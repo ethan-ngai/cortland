@@ -616,7 +616,7 @@ pub fn render_editorial_sheet(
         .or_else(|| collection.release_year.map(|y| y.to_string()));
 
     let slide_y = (1.0 - open_t) * 20.0;
-    let sheet_bg = theme.glass_dock.alpha(0.92);
+    let sheet_bg = theme.glass_dock.alpha(1.0);
 
     div()
         .id("editorial-sheet-scrim")
@@ -631,6 +631,7 @@ pub fn render_editorial_sheet(
         .child(
             div()
                 .id("editorial-sheet-card")
+                .relative()
                 .w(px(660.))
                 .max_w_full()
                 .mt(px(slide_y))
@@ -645,8 +646,8 @@ pub fn render_editorial_sheet(
                 ])
                 .p_7()
                 .flex()
-                .items_stretch()
-                .gap_6()
+                .items_start()
+                .gap_7()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 // Left column: large squircle cover + album title, artist, genre, full release date & runtime
                 .child(
@@ -709,47 +710,33 @@ pub fn render_editorial_sheet(
                                 ),
                         ),
                 )
-                // Vertical hairline separator
-                .child(div().w(px(1.)).bg(theme.row_divider))
-                // Right column: Editors' Notes header + Close button + full description
+                // Right column: full description aligned cleanly with the album cover
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text_muted)
-                                        .child("EDITORS’ NOTES"),
-                                )
-                                .child(SpringIconButton::new(
-                                    "editorial-sheet-close",
-                                    CortlandIcon::Close,
-                                    30.0,
-                                    14.0,
-                                    false,
-                                    theme.text_secondary,
-                                    theme.accent_soft,
-                                    theme.row_hover,
-                                    cx.listener(|this, _, _, cx| this.close_notes(cx)),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .line_height(relative(1.68))
-                                .text_color(theme.text_primary.alpha(0.88))
-                                .child(notes),
-                        ),
+                        .pr_7()
+                        .text_size(px(14.5))
+                        .line_height(relative(1.68))
+                        .text_color(theme.text_primary.alpha(0.88))
+                        .child(notes),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_4()
+                        .right_4()
+                        .child(SpringIconButton::new(
+                            "editorial-sheet-close",
+                            CortlandIcon::Close,
+                            30.0,
+                            14.0,
+                            false,
+                            theme.text_secondary,
+                            theme.accent_soft,
+                            theme.row_hover,
+                            cx.listener(|this, _, _, cx| this.close_notes(cx)),
+                        )),
                 ),
         )
         .into_any_element()
