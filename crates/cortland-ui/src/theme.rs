@@ -186,7 +186,33 @@ impl CortlandTheme {
     }
 }
 
-/// Primary Cal Sans Text UI font applied across the workspace.
+/// Optical display cut (`Cal Sans` v2.020) for titles, artist headers, and synced lyrics
+/// (>= 18px), mirroring Apple's tighter SF Pro Display optical metrics and kerning.
+pub(crate) fn display_font() -> Font {
+    static FONT: LazyLock<Font> = LazyLock::new(|| Font {
+        fallbacks: Some(FontFallbacks(Arc::new(
+            [
+                "Cal Sans Text UI",
+                ".AppleSystemUIFont",
+                "SF Pro Display",
+                "Inter",
+                "sans-serif",
+            ]
+            .map(str::to_owned)
+            .into(),
+        ))),
+        features: FontFeatures(Arc::new(vec![
+            ("kern".into(), 1),
+            ("calt".into(), 1),
+            ("liga".into(), 1),
+        ])),
+        weight: FontWeight::BOLD,
+        ..font("Cal Sans")
+    });
+    FONT.clone()
+}
+
+/// Primary Cal Sans Text UI (v2.020) font for 11–15px interface chrome and track lists.
 pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -200,6 +226,11 @@ pub(crate) fn ui_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
+        features: FontFeatures(Arc::new(vec![
+            ("kern".into(), 1),
+            ("calt".into(), 1),
+            ("liga".into(), 1),
+        ])),
         weight: FontWeight::NORMAL,
         ..font("Cal Sans Text UI")
     });
@@ -220,7 +251,7 @@ pub(crate) fn tabular_sans_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
+        features: FontFeatures(Arc::new(vec![("kern".into(), 1), ("tnum".into(), 1)])),
         weight: FontWeight::NORMAL,
         ..font("Cal Sans Text UI")
     });

@@ -153,7 +153,7 @@ pub fn render_now_playing_dock(
                                         .whitespace_nowrap()
                                         .text_size(px(13.))
                                         .line_height(relative(1.15))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text_primary)
                                         .child(track.as_ref().map_or_else(
                                             || "Nothing Playing".into(),

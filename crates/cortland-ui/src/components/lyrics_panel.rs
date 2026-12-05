@@ -1,7 +1,7 @@
 use crate::{
     app::CortlandApp,
     components::glass::{cover_image, format_duration},
-    theme::{CortlandTheme, tabular_sans_font},
+    theme::{CortlandTheme, display_font, tabular_sans_font},
 };
 use cortland_core::{LyricLine, Track};
 use gpui_kit::{
@@ -123,10 +123,11 @@ fn render_lyrics_body(
 
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
+                .font(display_font())
                 .cursor_pointer()
-                .pl(px(focus_t * 4.0))
-                .text_size(px(24.0 + focus_t * 2.0))
-                .line_height(relative(1.24))
+                .pl(px(focus_t * 3.5))
+                .text_size(px(23.5 + focus_t * 2.0))
+                .line_height(relative(1.20))
                 .font_weight(FontWeight::BOLD)
                 .text_color(color)
                 .when(!is_active, |el| {

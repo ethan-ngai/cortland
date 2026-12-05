@@ -4,22 +4,32 @@ use gpui_kit::{
 };
 use std::borrow::Cow;
 
+const CAL_SANS_DISPLAY_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSans-Regular.ttf");
+const CAL_SANS_DISPLAY_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSans-Medium.ttf");
+const CAL_SANS_DISPLAY_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CalSans-SemiBold.ttf");
+const CAL_SANS_DISPLAY_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSans-Bold.ttf");
+
 const CAL_SANS_TEXT_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Regular.ttf");
 const CAL_SANS_TEXT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Medium.ttf");
 const CAL_SANS_TEXT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-SemiBold.ttf");
 const CAL_SANS_TEXT_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Bold.ttf");
 
-/// Registers bundled Cal Sans Text UI font weights with GPUI's text system so
-/// typography renders identically across macOS, Windows, and Linux.
+/// Registers bundled Cal Sans Display (for headings/lyrics >= 18px) and
+/// Cal Sans Text UI (for 11–15px interface text) weights with GPUI so optical
+/// widths and kerning mirror Apple's SF Pro Display + SF Pro Text pairing.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(vec![
+            Cow::Borrowed(CAL_SANS_DISPLAY_REGULAR),
+            Cow::Borrowed(CAL_SANS_DISPLAY_MEDIUM),
+            Cow::Borrowed(CAL_SANS_DISPLAY_SEMIBOLD),
+            Cow::Borrowed(CAL_SANS_DISPLAY_BOLD),
             Cow::Borrowed(CAL_SANS_TEXT_REGULAR),
             Cow::Borrowed(CAL_SANS_TEXT_MEDIUM),
             Cow::Borrowed(CAL_SANS_TEXT_SEMIBOLD),
             Cow::Borrowed(CAL_SANS_TEXT_BOLD),
         ])
-        .expect("failed to register bundled Cal Sans Text UI fonts");
+        .expect("failed to register bundled Cal Sans v2 fonts");
 }
 
 /// Unified asset source serving Cortland's sculpted Apple-style SVG icons first

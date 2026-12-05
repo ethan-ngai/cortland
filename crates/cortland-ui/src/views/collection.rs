@@ -5,7 +5,7 @@ use crate::{
         glass::{SpringIconButton, cover_image, format_duration, icon, icon_wh},
         liquid_glass::{GlassKind, LiquidGlass},
     },
-    theme::{CortlandTheme, RADIUS_FULL, tabular_sans_font},
+    theme::{CortlandTheme, RADIUS_FULL, display_font, tabular_sans_font},
 };
 use cortland_core::{AudioQuality, CollectionKind, Track};
 use gpui_kit::{
@@ -178,7 +178,8 @@ pub fn render_collection_stage(
                                 .gap_1p5()
                                 .child(
                                     div()
-                                        .text_size(px(30.))
+                                        .font(display_font())
+                                        .text_size(px(28.))
                                         .line_height(relative(1.12))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(theme.text_primary)
@@ -186,7 +187,8 @@ pub fn render_collection_stage(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(20.))
+                                        .font(display_font())
+                                        .text_size(px(19.5))
                                         .line_height(relative(1.2))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.accent_text)
@@ -201,7 +203,7 @@ pub fn render_collection_stage(
                                         .items_center()
                                         .gap_1p5()
                                         .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(FontWeight::NORMAL)
                                         .text_color(theme.text_secondary)
                                         .child(genre_year)
                                         .children(collection.qualities.iter().map(|q| {

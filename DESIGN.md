@@ -49,15 +49,15 @@ colors:
 
 typography:
   heading:
-    fontFamily: "'Cal Sans Text UI', '.AppleSystemUIFont', 'SF Pro Display', 'Inter', system-ui, sans-serif"
+    fontFamily: "'Cal Sans', 'Cal Sans Text UI', '.AppleSystemUIFont', 'SF Pro Display', 'Inter', system-ui, sans-serif"
     h1:
-      fontSize: "1.875rem"
+      fontSize: "1.75rem"
       fontWeight: "700"
       lineHeight: "1.12"
       letterSpacing: "-0.025em"
     h2:
-      fontSize: "1.25rem"
-      fontWeight: "600"
+      fontSize: "1.22rem"
+      fontWeight: "500"
       lineHeight: "1.20"
       letterSpacing: "-0.015em"
     h3:
@@ -67,13 +67,13 @@ typography:
       letterSpacing: "-0.01em"
   body:
     fontFamily: "'Cal Sans Text UI', '.AppleSystemUIFont', 'SF Pro Text', 'Inter', system-ui, sans-serif"
-    fontSize: "0.875rem"
+    fontSize: "0.84375rem"
     fontWeight: "400"
     lineHeight: "1.48"
     letterSpacing: "0em"
   monospace:
     fontFamily: "'Cal Sans Text UI', '.AppleSystemUIFont', 'SF Pro Text', 'Inter', system-ui, sans-serif"
-    fontSize: "0.8125rem"
+    fontSize: "0.78125rem"
     fontWeight: "400"
     lineHeight: "1.40"
     letterSpacing: "0em"
