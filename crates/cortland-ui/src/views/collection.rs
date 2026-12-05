@@ -74,13 +74,16 @@ pub fn render_collection_stage(
         metadata_items.push(metadata_quality_item(*quality, &theme));
     }
     let metadata_row = metadata_items.into_iter().enumerate().fold(
-        div().pt_0p5().flex().flex_wrap().items_center().gap_2(),
+        div().pt_0p5().flex().flex_wrap().items_center().gap_1p5(),
         |row, (idx, item)| {
             if idx > 0 {
                 row.child(
                     div()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .h(px(15.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.5))
+                        .line_height(px(15.))
                         .text_color(theme.text_muted)
                         .child("·"),
                 )
@@ -365,32 +368,41 @@ fn metadata_text_item(label: String, theme: &CortlandTheme) -> Div {
     div()
         .flex()
         .items_center()
-        .h(px(16.))
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .font_weight(FontWeight::NORMAL)
+        .h(px(15.))
+        .text_size(px(11.5))
+        .line_height(px(15.))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_secondary)
         .child(label)
 }
 
 fn metadata_quality_item(quality: AudioQuality, theme: &CortlandTheme) -> Div {
-    let badge_icon = match quality {
-        AudioQuality::DolbyAtmos => CortlandIcon::DolbyAtmos,
+    match quality {
+        AudioQuality::DolbyAtmos => div().flex().items_center().h(px(15.)).child(icon_wh(
+            CortlandIcon::DolbyAtmos,
+            px(78.),
+            px(12.6),
+            theme.text_secondary,
+        )),
         AudioQuality::Lossless { .. }
         | AudioQuality::HiResLossless { .. }
-        | AudioQuality::Aac256 => CortlandIcon::LosslessWave,
-    };
-    div()
-        .flex()
-        .items_center()
-        .h(px(16.))
-        .gap_1()
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .font_weight(FontWeight::NORMAL)
-        .text_color(theme.text_secondary)
-        .child(icon_wh(badge_icon, px(16.), px(11.), theme.text_secondary))
-        .child(quality.badge_label())
+        | AudioQuality::Aac256 => div()
+            .flex()
+            .items_center()
+            .h(px(15.))
+            .gap_1()
+            .text_size(px(11.5))
+            .line_height(px(15.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_secondary)
+            .child(icon_wh(
+                CortlandIcon::LosslessWave,
+                px(15.5),
+                px(10.5),
+                theme.text_secondary,
+            ))
+            .child(quality.badge_label()),
+    }
 }
 
 fn render_search_pill(

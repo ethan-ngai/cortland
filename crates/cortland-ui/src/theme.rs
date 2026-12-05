@@ -213,7 +213,7 @@ fn apple_tuned_features(tabular: bool) -> FontFeatures {
     FontFeatures(Arc::new(feats))
 }
 
-fn inter_ui_features(tabular: bool) -> FontFeatures {
+fn ui_text_features(tabular: bool) -> FontFeatures {
     let mut feats = vec![("kern".into(), 1), ("calt".into(), 1), ("liga".into(), 1)];
     if tabular {
         feats.push(("tnum".into(), 1));
@@ -228,7 +228,7 @@ pub(crate) fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
-                "Inter",
+                "Host Grotesk",
                 ".AppleSystemUIFont",
                 "SF Pro Display",
                 "sans-serif",
@@ -243,8 +243,8 @@ pub(crate) fn display_font() -> Font {
     FONT.clone()
 }
 
-/// Clean neutral UI body font (`Inter` v4.1) for 11–15px interface chrome, metadata,
-/// sidebar, and track lists: refined strokes, zero quirky roundness, crisp dark-mode legibility.
+/// Modern architectural neo-grotesque body font (`Host Grotesk`, dark-mode tuned weights
+/// 385/490/590/700) for 11–15px interface chrome, metadata, sidebar, and track lists.
 pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -257,14 +257,14 @@ pub(crate) fn ui_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: inter_ui_features(false),
+        features: ui_text_features(false),
         weight: FontWeight::NORMAL,
-        ..font("Inter")
+        ..font("Host Grotesk")
     });
     FONT.clone()
 }
 
-/// `Inter` v4.1 with tabular numerals (`tnum`) for aligned track durations and track indices.
+/// `Host Grotesk` with tabular numerals (`tnum`) for aligned track durations and track indices.
 pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -277,9 +277,9 @@ pub(crate) fn tabular_sans_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: inter_ui_features(true),
+        features: ui_text_features(true),
         weight: FontWeight::NORMAL,
-        ..font("Inter")
+        ..font("Host Grotesk")
     });
     FONT.clone()
 }
