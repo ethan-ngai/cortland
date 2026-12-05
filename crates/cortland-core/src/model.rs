@@ -54,6 +54,8 @@ pub struct Track {
     pub explicit: bool,
     pub is_popular: bool,
     pub qualities: Vec<AudioQuality>,
+    #[serde(default)]
+    pub writers: Vec<String>,
 }
 
 impl Track {
@@ -123,6 +125,7 @@ mod tests {
             explicit: false,
             is_popular: true,
             qualities: vec![AudioQuality::DolbyAtmos],
+            writers: vec!["Lizzy McAlpine".into(), "Mason Stoops".into()],
         };
 
         assert_eq!(track.formatted_duration(), "3:45");

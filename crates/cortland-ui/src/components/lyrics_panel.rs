@@ -53,6 +53,10 @@ pub fn render_companion_panel(
     let tab = app.companion_tab();
     let lyrics: Vec<LyricLine> = app.current_lyrics().to_vec();
     let active_lyric_idx = app.active_lyric_index();
+    let writers: Vec<String> = app
+        .current_track()
+        .map(|t| t.writers.clone())
+        .unwrap_or_default();
     let queue_tracks: Vec<Track> = app.upcoming_queue();
 
     let tab_t = spring(
@@ -95,6 +99,7 @@ pub fn render_companion_panel(
                             .child(render_lyrics_body(
                                 lyrics,
                                 active_lyric_idx,
+                                writers,
                                 &theme,
                                 window,
                                 cx,
@@ -118,6 +123,7 @@ pub fn render_companion_panel(
 fn render_lyrics_body(
     lyrics: Vec<LyricLine>,
     active_idx: Option<usize>,
+    writers: Vec<String>,
     theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
@@ -261,6 +267,17 @@ fn render_lyrics_body(
         .flex_col()
         .gap(px(20.))
         .children(rendered_lines)
+        .when(!writers.is_empty(), |el| {
+            el.child(
+                div()
+                    .pt_4()
+                    .text_size(px(12.5))
+                    .line_height(relative(1.45))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_muted)
+                    .child(format!("Written by {}", writers.join(", "))),
+            )
+        })
         .into_any_element()
 }
 

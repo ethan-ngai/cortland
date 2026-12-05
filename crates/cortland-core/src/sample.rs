@@ -327,6 +327,20 @@ impl<'a> TrackSeed<'a> {
     }
 }
 
+fn default_writers_for(collection_id: &str, artist: &str) -> Vec<String> {
+    match collection_id {
+        "angel" => vec!["Lizzy McAlpine".into(), "Mason Stoops".into()],
+        "secret-of-us" => vec![
+            "Gracie Abrams".into(),
+            "Aaron Dessner".into(),
+            "Audrey Hobert".into(),
+        ],
+        "found-heaven" => vec!["Conan Gray".into(), "Max Martin".into()],
+        "guts" => vec!["Olivia Rodrigo".into(), "Dan Nigro".into()],
+        _ => vec![artist.into()],
+    }
+}
+
 fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collection {
     collection.tracks = (1..)
         .zip(seeds)
@@ -334,6 +348,7 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
             let (artist, album) = seed
                 .credits
                 .unwrap_or((&collection.subtitle, &collection.title));
+            let writers = default_writers_for(&collection.id, artist);
             Track {
                 id: format!("{}-{number}", collection.id),
                 number,
@@ -344,6 +359,7 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
                 explicit: seed.explicit,
                 is_popular: seed.popular,
                 qualities: collection.qualities.clone(),
+                writers,
             }
         })
         .collect();

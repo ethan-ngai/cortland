@@ -6,7 +6,7 @@ use crate::{
         sidebar::{SidebarNav, render_sidebar},
     },
     theme::{AppearanceMode, CortlandTheme, ui_font},
-    views::collection::render_collection_stage,
+    views::collection::{render_collection_stage, render_editorial_sheet},
 };
 use cortland_core::{
     Collection, LyricLine, PlaybackState, RepeatMode, SampleLibrary, Track, sample_library,
@@ -435,6 +435,13 @@ impl CortlandApp {
         cx.notify();
     }
 
+    pub fn close_notes(&mut self, cx: &mut Context<Self>) {
+        if self.notes_expanded {
+            self.notes_expanded = false;
+            cx.notify();
+        }
+    }
+
     pub fn toggle_save_collection(&mut self, cx: &mut Context<Self>) {
         let id = self.active_collection_id.clone();
         if !self.saved_collections.remove(&id) {
@@ -666,7 +673,11 @@ impl CortlandApp {
         }
 
         if key == "escape" {
-            self.clear_search(cx);
+            if self.notes_expanded {
+                self.close_notes(cx);
+            } else {
+                self.clear_search(cx);
+            }
             return;
         }
 
@@ -781,5 +792,7 @@ impl Render for CortlandApp {
                     )
                     .child(render_companion_panel(self, window, cx)),
             )
+            // Floating Liquid Glass editorial notes sheet overlay
+            .child(render_editorial_sheet(self, window, cx))
     }
 }

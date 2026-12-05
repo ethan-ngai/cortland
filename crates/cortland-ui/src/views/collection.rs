@@ -35,7 +35,6 @@ pub fn render_collection_stage(
     let cover = app.cover_for(&collection.id);
     let search_query = app.search_query().to_owned();
     let search_focused = app.search_focused();
-    let notes_expanded = app.notes_expanded();
     let is_saved = app.is_collection_saved(&collection.id);
     let playback = app.playback_state();
 
@@ -213,10 +212,10 @@ pub fn render_collection_stage(
                                 )
                                 // Uniform normalized inline metadata row (genre, year, Dolby Atmos, Lossless)
                                 .child(metadata_row)
-                                // Editorial description with inline MORE/LESS
+                                // Compact editorial snippet; clicking MORE opens the Liquid Glass Editorial Sheet
                                 .when_some(collection.editorial_notes.as_ref(), |parent, notes| {
                                     let is_long = notes.chars().count() > 142;
-                                    let display_notes = if notes_expanded || !is_long {
+                                    let display_notes = if !is_long {
                                         notes.clone()
                                     } else {
                                         let prefix: String = notes.chars().take(142).collect();
@@ -275,11 +274,7 @@ pub fn render_collection_stage(
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.toggle_notes_expanded(cx)
                                                         }))
-                                                        .child(if notes_expanded {
-                                                            "LESS"
-                                                        } else {
-                                                            "MORE"
-                                                        }),
+                                                        .child("MORE"),
                                                 )
                                             }),
                                     )
@@ -555,7 +550,164 @@ fn render_tracklist(
         })
         .collect();
 
-    div().flex().flex_col().children(rows)
+    let total_secs: u64 = tracks.iter().map(|t| t.duration.as_secs()).sum();
+    let summary_text = format_collection_summary(tracks.len(), total_secs);
+
+    div().flex().flex_col().children(rows).child(
+        div()
+            .pt_4()
+            .pl(px(40.))
+            .text_size(px(12.5))
+            .text_color(theme.text_muted)
+            .child(summary_text),
+    )
+}
+
+fn format_collection_summary(count: usize, total_secs: u64) -> String {
+    let song_word = if count == 1 { "song" } else { "songs" };
+    let total_mins = (total_secs + 30) / 60;
+    let runtime = if total_mins >= 60 {
+        let hrs = total_mins / 60;
+        let rem_mins = total_mins % 60;
+        let hr_word = if hrs == 1 { "hour" } else { "hours" };
+        if rem_mins == 0 {
+            format!("{hrs} {hr_word}")
+        } else {
+            let min_word = if rem_mins == 1 { "minute" } else { "minutes" };
+            format!("{hrs} {hr_word}, {rem_mins} {min_word}")
+        }
+    } else {
+        let mins = total_mins.max(1);
+        let min_word = if mins == 1 { "minute" } else { "minutes" };
+        format!("{mins} {min_word}")
+    };
+    format!("{count} {song_word}, {runtime}")
+}
+
+/// Spring-animated Liquid Glass modal sheet displaying the full album editorial
+/// notes without shifting the hero layout or tracklist underneath.
+pub fn render_editorial_sheet(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> impl IntoElement {
+    let open_t = spring(
+        "editorial-sheet-open",
+        if app.notes_expanded() { 1.0_f32 } else { 0.0 },
+        Spring::new(Duration::from_millis(260)).with_damping(0.84),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+
+    if open_t < 0.01 {
+        return div().into_any_element();
+    }
+
+    let theme = app.theme();
+    let collection = app.active_collection().clone();
+    let cover = app.cover_for(&collection.id);
+    let notes = collection.editorial_notes.clone().unwrap_or_default();
+    let meta = match (&collection.genre, collection.release_year) {
+        (Some(g), Some(y)) => Some(format!("{g} · {y}")),
+        (Some(g), None) => Some(g.clone()),
+        (None, Some(y)) => Some(y.to_string()),
+        (None, None) => None,
+    };
+
+    let slide_y = (1.0 - open_t) * 20.0;
+    let sheet_bg = theme.glass_dock.alpha(0.92);
+
+    div()
+        .id("editorial-sheet-scrim")
+        .absolute()
+        .inset_0()
+        .bg(hsla(0., 0., 0., 0.50 * open_t))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_6()
+        .on_click(cx.listener(|this, _, _, cx| this.close_notes(cx)))
+        .child(
+            div()
+                .id("editorial-sheet-card")
+                .w(px(520.))
+                .max_w_full()
+                .mt(px(slide_y))
+                .opacity(open_t)
+                .rounded(px(22.))
+                .bg(sheet_bg)
+                .border_1()
+                .border_color(theme.glass_dock_border)
+                .shadow(vec![
+                    BoxShadow::new(Pixels::ZERO, px(24.), hsla(0., 0., 0., 0.48))
+                        .blur_radius(px(56.)),
+                ])
+                .p_6()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_3p5()
+                        .child(cover_image(cover, px(56.), px(10.), &theme, false))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .font(display_font())
+                                        .text_size(px(20.))
+                                        .line_height(relative(1.15))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_primary)
+                                        .child(collection.title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .text_color(theme.text_secondary)
+                                        .child(collection.subtitle),
+                                )
+                                .when_some(meta, |el, text| {
+                                    el.child(
+                                        div()
+                                            .pt(px(2.))
+                                            .text_size(px(11.5))
+                                            .text_color(theme.text_muted)
+                                            .child(text),
+                                    )
+                                }),
+                        )
+                        .child(SpringIconButton::new(
+                            "editorial-sheet-close",
+                            CortlandIcon::Close,
+                            30.0,
+                            14.0,
+                            false,
+                            theme.text_secondary,
+                            theme.accent_soft,
+                            theme.row_hover,
+                            cx.listener(|this, _, _, cx| this.close_notes(cx)),
+                        )),
+                )
+                .child(div().h(px(1.)).w_full().bg(theme.row_divider))
+                .child(
+                    div()
+                        .text_size(px(14.5))
+                        .line_height(relative(1.62))
+                        .text_color(theme.text_primary.alpha(0.88))
+                        .child(notes),
+                ),
+        )
+        .into_any_element()
 }
 
 #[derive(Default, Clone, Copy)]
