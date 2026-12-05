@@ -387,45 +387,46 @@ impl RenderOnce for VolumeIconButton {
         )
         .clamp(0.0, 1.0);
 
-        let is_mute = self.volume == 0;
-        let is_low = self.volume > 0 && self.volume < 50;
-        let is_high = self.volume >= 50;
+        let show_mute = self.volume == 0;
+        let show_wave1 = self.volume > 0;
+        let show_wave2 = self.volume >= 50;
 
-        let morph = Spring::new(Duration::from_millis(210)).with_damping(0.64);
+        let wave_spring = Spring::new(Duration::from_millis(190)).with_damping(0.86);
         let mute_t = spring(
             ("vol-mute", self.id.clone()),
-            if is_mute { 1.0_f32 } else { 0.0 },
-            morph,
+            if show_mute { 1.0_f32 } else { 0.0 },
+            wave_spring,
             window,
             cx,
-        );
-        let low_t = spring(
-            ("vol-low", self.id.clone()),
-            if is_low { 1.0_f32 } else { 0.0 },
-            morph,
+        )
+        .clamp(0.0, 1.0);
+        let wave1_t = spring(
+            ("vol-wave1", self.id.clone()),
+            if show_wave1 { 1.0_f32 } else { 0.0 },
+            wave_spring,
             window,
             cx,
-        );
-        let high_t = spring(
-            ("vol-high", self.id.clone()),
-            if is_high { 1.0_f32 } else { 0.0 },
-            morph,
+        )
+        .clamp(0.0, 1.0);
+        let wave2_t = spring(
+            ("vol-wave2", self.id.clone()),
+            if show_wave2 { 1.0_f32 } else { 0.0 },
+            wave_spring,
             window,
             cx,
-        );
+        )
+        .clamp(0.0, 1.0);
 
         let interaction_scale = (1.0 + hover_t * 0.06 - press_t * 0.16).clamp(0.76, 1.12);
-        let layers = [
-            (CortlandIcon::VolumeMute, mute_t),
-            (CortlandIcon::VolumeLow, low_t),
-            (CortlandIcon::VolumeHigh, high_t),
-        ];
+        let base_sz = (self.icon_size * interaction_scale).clamp(6.0, self.icon_size * 1.24);
 
         let hover_state = press_state.clone();
         let down_state = press_state.clone();
         let up_state = press_state.clone();
         let up_out_state = press_state;
 
+        // Static speaker cone stays rock-steady; only the right-side waves or
+        // mute X smoothly animate in and out without popping the whole icon.
         let mut root = div()
             .id(self.id)
             .relative()
@@ -464,22 +465,35 @@ impl RenderOnce for VolumeIconButton {
                     cx.notify();
                 });
             })
-            .on_click(self.on_click);
+            .on_click(self.on_click)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(CortlandIcon::VolumeSpeaker, px(base_sz), self.fg)),
+            );
 
-        for (glyph, t) in layers {
-            let alpha = t.clamp(0.0, 1.0);
-            if alpha > 0.02 {
-                let sz = (self.icon_size * interaction_scale * (0.64 + t.max(0.0) * 0.36))
-                    .clamp(6.0, self.icon_size * 1.24);
+        let right_layers = [
+            (CortlandIcon::VolumeWave1, wave1_t, 1.4_f32),
+            (CortlandIcon::VolumeWave2, wave2_t, 2.0_f32),
+            (CortlandIcon::VolumeX, mute_t, 0.8_f32),
+        ];
+        for (glyph, t, slide_px) in right_layers {
+            if t > 0.01 {
+                let offset_x = (t - 1.0) * slide_px;
                 root = root.child(
                     div()
                         .absolute()
                         .inset_0()
+                        .ml(px(offset_x))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .opacity(alpha)
-                        .child(icon(glyph, px(sz), self.fg)),
+                        .opacity(t)
+                        .child(icon(glyph, px(base_sz), self.fg)),
                 );
             }
         }
