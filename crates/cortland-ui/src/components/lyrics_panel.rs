@@ -102,6 +102,14 @@ fn render_lyrics_body(
             .into_any_element();
     }
 
+    const INACTIVE_SIZE: f32 = 23.0;
+    const ACTIVE_SIZE: f32 = 28.0;
+    const INACTIVE_LINE_H: f32 = 29.0;
+    const ACTIVE_LINE_H: f32 = 34.0;
+    // Inner text width inside the fixed 344px companion column (pl_6 = 24px, pr_8 = 32px)
+    const LYRIC_TEXT_W: Pixels = px(288.0);
+    let lyric_font = display_font();
+
     let rendered_lines: Vec<Stateful<Div>> = lyrics
         .into_iter()
         .enumerate()
@@ -129,15 +137,30 @@ fn render_lyrics_body(
             let color = theme.lyrics_active.alpha(animated_alpha);
             let hover_color = theme.lyrics_hover;
 
-            // Keep font size, line height, and horizontal width constant across
-            // active/inactive states so selecting a lyric never reflows or shifts
-            // surrounding lines.
+            // Pre-wrap at the active 28px font size and reserve that fixed vertical
+            // slot so non-current lyrics render smaller (23px -> 28px on focus) with
+            // zero word re-wrapping and zero vertical shifting of surrounding lines.
+            let wrapped = wrap_lyric_lines(
+                &line.text,
+                LYRIC_TEXT_W,
+                px(ACTIVE_SIZE),
+                &lyric_font,
+                window,
+            );
+            let slot_h = wrapped.len().max(1) as f32 * ACTIVE_LINE_H;
+            let font_size = INACTIVE_SIZE + (ACTIVE_SIZE - INACTIVE_SIZE) * focus_t;
+            let line_h = INACTIVE_LINE_H + (ACTIVE_LINE_H - INACTIVE_LINE_H) * focus_t;
+
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
-                .font(display_font())
+                .h(px(slot_h))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .font(lyric_font.clone())
                 .cursor_pointer()
-                .text_size(px(27.))
-                .line_height(relative(1.24))
+                .text_size(px(font_size))
+                .line_height(px(line_h))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
                 .when(!is_active, |el| {
@@ -146,7 +169,11 @@ fn render_lyrics_body(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.seek_to(seek_to, cx);
                 }))
-                .child(line.text)
+                .children(
+                    wrapped
+                        .into_iter()
+                        .map(|segment| div().whitespace_nowrap().child(segment)),
+                )
         })
         .collect();
 
@@ -160,9 +187,56 @@ fn render_lyrics_body(
         .pb(px(120.))
         .flex()
         .flex_col()
-        .gap(px(24.))
+        .gap(px(20.))
         .children(rendered_lines)
         .into_any_element()
+}
+
+/// Greedily wraps a lyric line at its maximum (active) font size using GPUI's
+/// text shaper so line breaks never change as the lyric scales between inactive
+/// and active sizes.
+fn wrap_lyric_lines(
+    text: &str,
+    max_width: Pixels,
+    font_size: Pixels,
+    font: &Font,
+    window: &Window,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let text_system = window.text_system();
+
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+            continue;
+        }
+        let mut candidate = String::with_capacity(current.len() + 1 + word.len());
+        candidate.push_str(&current);
+        candidate.push(' ');
+        candidate.push_str(word);
+
+        let run = TextRun {
+            len: candidate.len(),
+            font: font.clone(),
+            ..Default::default()
+        };
+        let shaped = text_system.shape_line(candidate.clone().into(), font_size, &[run], None);
+        if shaped.width <= max_width {
+            current = candidate;
+        } else {
+            lines.push(current);
+            current = word.to_owned();
+        }
+    }
+
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 fn render_queue_body(

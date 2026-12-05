@@ -19,7 +19,8 @@ use std::{
 const BUTTON_SPRING: Spring = Spring::new(Duration::from_millis(190)).with_damping(0.58);
 const POP_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(0.46);
 const PLAY_PAUSE_MORPH_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.56);
-const SLIDER_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.80);
+const SLIDER_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.95);
+const SLIDER_VALUE_SPRING: Spring = Spring::new(Duration::from_millis(135)).with_damping(0.96);
 
 pub fn icon(glyph: CortlandIcon, size: Pixels, color: Hsla) -> Svg {
     svg().path(glyph.path()).size(size).text_color(color)
@@ -499,7 +500,7 @@ impl RenderOnce for HairlineSlider {
             window,
             cx,
         )
-        .clamp(0.0, 1.15);
+        .clamp(0.0, 1.0);
 
         let slider = self.state.read(cx);
         let min = slider.min_value();
@@ -508,15 +509,28 @@ impl RenderOnce for HairlineSlider {
             SliderValue::Single(v) => v,
             SliderValue::Range(_, end) => end,
         };
-        let ratio = if max > min {
+        let target_ratio = if max > min {
             ((current - min) / (max - min)).clamp(0.0, 1.0)
         } else {
             0.0
         };
+        // Fast critically-damped spring so clicking a new position, clicking a
+        // lyric to seek, or skipping tracks glides crisply without overshoot.
+        let ratio = spring(
+            ("sl-val", self.id.clone()),
+            target_ratio,
+            SLIDER_VALUE_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
 
+        let hit_h = f32::from(self.hit_height);
         let track_h = self.base_track_height + hover_t * 2.0;
-        let thumb_d = (hover_t * 10.0).clamp(0.0, 11.0);
-        let thumb_top = (track_h - thumb_d) * 0.5;
+        let track_top = (hit_h - track_h) * 0.5;
+        const THUMB_MAX: f32 = 10.0;
+        let thumb_d = (hover_t * THUMB_MAX).clamp(0.0, THUMB_MAX);
+        let thumb_slot_top = (hit_h - THUMB_MAX) * 0.5;
 
         div()
             .id(self.id)
@@ -544,14 +558,15 @@ impl RenderOnce for HairlineSlider {
                     .child(
                         SliderTrack::new(&self.state)
                             .axis(Axis::Horizontal)
+                            .relative()
                             .w_full()
                             .h(self.hit_height)
-                            .flex()
-                            .items_center()
                             .child(
                                 SliderIndicator::new(&self.state)
-                                    .relative()
-                                    .w_full()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top(px(track_top))
                                     .h(px(track_h))
                                     .rounded(RADIUS_FULL)
                                     .bg(self.track_color)
@@ -564,19 +579,28 @@ impl RenderOnce for HairlineSlider {
                                             .w(relative(ratio))
                                             .rounded(RADIUS_FULL)
                                             .bg(self.fill_color),
-                                    )
+                                    ),
+                            )
+                            .child(
+                                // Fixed 10x10 anchor centered on the track so the playhead
+                                // never jitters horizontally or vertically while hovering.
+                                SliderThumb::new(&self.state)
+                                    .axis(Axis::Horizontal)
+                                    .start(false)
+                                    .absolute()
+                                    .top(px(thumb_slot_top))
+                                    .left(relative(ratio))
+                                    .ml(px(-THUMB_MAX * 0.5))
+                                    .size(px(THUMB_MAX))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .child(
-                                        SliderThumb::new(&self.state)
-                                            .axis(Axis::Horizontal)
-                                            .start(false)
-                                            .absolute()
-                                            .top(px(thumb_top))
-                                            .left(relative(ratio))
-                                            .ml(px(-thumb_d * 0.5))
+                                        div()
                                             .size(px(thumb_d))
                                             .rounded(RADIUS_FULL)
                                             .bg(self.thumb_color)
-                                            .opacity(hover_t.clamp(0.0, 1.0)),
+                                            .opacity(hover_t),
                                     ),
                             ),
                     ),

@@ -169,14 +169,14 @@ pub fn render_now_playing_dock(
                                         )),
                                 )
                                 .child(
-                                    div().pt(px(3.)).child(HairlineSlider::new(
+                                    div().pt(px(2.)).child(HairlineSlider::new(
                                         "dock-scrub-slider",
                                         app.scrub_slider(),
                                         theme.scrubber_fill,
                                         theme.scrubber_track,
                                         theme.text_primary,
                                         2.5,
-                                        px(11.),
+                                        px(12.),
                                     )),
                                 ),
                         ),
