@@ -1,0 +1,32 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment, secrets, and Apple Developer keys
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.pem
+*token*.json
+cookies.txt
+
+# Local app caches & databases
+*.sqlite
+*.sqlite3
+*.db
+.cortland/

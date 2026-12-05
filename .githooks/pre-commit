@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || echo "")"
+
+if [[ "$branch" == "main" && "${CORTLAND_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
+  cat >&2 <<'EOF'
+error: direct commits to 'main' are blocked.
+
+Commit to 'dev' (or a feature branch off 'dev') instead:
+  git checkout dev
+
+For intentional release merges, override with:
+  CORTLAND_ALLOW_MAIN_COMMIT=1 git commit ...
+EOF
+  exit 1
+fi
+
+# Block accidental staging of secrets or Apple Developer keys
+staged_files="$(git diff --cached --name-only --diff-filter=ACM)"
+if [[ -n "$staged_files" ]]; then
+  while IFS= read -r file; do
+    case "$file" in
+      *.p8|*.p12|*.pem|.env|.env.*|*token*.json|cookies.txt)
+        if [[ "$file" != ".env.example" ]]; then
+          echo "error: refusing to commit potential secret file: $file" >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done <<< "$staged_files"
+
+  # Check formatting when Rust files are staged
+  if echo "$staged_files" | grep -q '\.rs$' && [[ -f Cargo.toml ]]; then
+    if ! cargo fmt --all -- --check; then
+      echo "error: Rust files are not formatted. Run 'cargo fmt --all' and restage." >&2
+      exit 1
+    fi
+  fi
+fi

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${CORTLAND_ALLOW_MAIN_PUSH:-0}" == "1" ]]; then
+  exit 0
+fi
+
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [[ "$remote_ref" == "refs/heads/main" ]]; then
+    cat >&2 <<'EOF'
+error: direct pushes to 'main' are blocked.
+
+Push to 'dev' (or a feature branch) and merge into 'main' via pull request.
+To override intentionally:
+  CORTLAND_ALLOW_MAIN_PUSH=1 git push ...
+EOF
+    exit 1
+  fi
+done
