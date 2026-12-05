@@ -182,23 +182,27 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
             f32::from(px[2]) / 255.0,
         ];
     }
-    // Soft cover blur so bars smoothly track the album art's 2D color regions
-    for _ in 0..3 {
-        grid = box_blur_h(&grid, gw, gh, 3);
-        grid = box_blur_v(&grid, gw, gh, 3);
+    // Heavy cover blur (matching Alcove's soft masked artwork layer) so dark
+    // silhouettes dissolve into cohesive cover tones while preserving broad
+    // left-to-right and top-to-bottom spatial gradients.
+    for _ in 0..4 {
+        grid = box_blur_h(&grid, gw, gh, 8);
+        grid = box_blur_v(&grid, gw, gh, 8);
     }
 
     let sample_toned = |u: f32, v: f32| -> Hsla {
         let mut c = bicubic_sample(&grid, gw, gh, u, v);
+        // Alcove's muted atmospheric vibrancy: slightly restrained saturation,
+        // calm luminance window (dark ~0.26..0.58, light ~0.24..0.52), zero neon boost.
         let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        // Subtle saturation lift + dark/light legibility bounds matching Alcove's muted glow
         for ch in &mut c {
-            *ch = (luma + (*ch - luma) * 1.15).clamp(0.0, 1.0);
+            *ch = (luma + (*ch - luma) * 0.94).clamp(0.0, 1.0);
         }
+        let scaled_luma = luma * if dark { 0.76 } else { 0.68 };
         let target_luma = if dark {
-            luma.clamp(0.32, 0.74)
+            scaled_luma.clamp(0.26, 0.58)
         } else {
-            luma.clamp(0.24, 0.56)
+            scaled_luma.clamp(0.24, 0.52)
         };
         if luma > 1e-4 {
             let gain = target_luma / luma;
@@ -206,9 +210,9 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
                 *ch = (*ch * gain).clamp(0.0, 1.0);
             }
         } else if dark {
-            c = [0.42, 0.42, 0.44];
+            c = [0.34, 0.34, 0.36];
         } else {
-            c = [0.32, 0.32, 0.34];
+            c = [0.28, 0.28, 0.30];
         }
         Rgba {
             r: c[0],
