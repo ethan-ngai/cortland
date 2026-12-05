@@ -799,7 +799,7 @@ impl RenderOnce for SpringTrackRow {
                                     SharedString::from(format!("wave-{}", self.track.id)),
                                     self.is_playing,
                                     theme.reduce_motion,
-                                    theme.accent_text,
+                                    theme.waveform_bars,
                                 )),
                         )
                     })

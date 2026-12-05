@@ -326,15 +326,16 @@ impl RenderOnce for PlayPauseButton {
     }
 }
 
-/// Live 3-bar organic equalizer waveform that animates smoothly at 60 FPS while
-/// playback is active (and collapses gracefully with zero CPU cost when paused or
-/// when Reduce Motion is enabled).
+/// Alcove-style 6-bar center-aligned symmetric audio waveform tinted across the
+/// album artwork's dominant, accent, and secondary colors. Animates smoothly at
+/// 60 FPS while playback is active and collapses cleanly to centered dots when
+/// paused (with a calm static symmetric fallback under Reduce Motion).
 #[derive(IntoElement)]
 pub struct AnimatedWaveform {
     id: SharedString,
     playing: bool,
     reduce_motion: bool,
-    color: Hsla,
+    bar_colors: [Hsla; 6],
 }
 
 impl AnimatedWaveform {
@@ -342,13 +343,13 @@ impl AnimatedWaveform {
         id: impl Into<SharedString>,
         playing: bool,
         reduce_motion: bool,
-        color: Hsla,
+        bar_colors: [Hsla; 6],
     ) -> Self {
         Self {
             id: id.into(),
             playing,
             reduce_motion,
-            color,
+            bar_colors,
         }
     }
 }
@@ -364,7 +365,7 @@ impl RenderOnce for AnimatedWaveform {
         let active_t = spring(
             ("wave-active", self.id),
             if self.playing { 1.0_f32 } else { 0.0 },
-            Spring::new(Duration::from_millis(220)).with_damping(0.82),
+            Spring::new(Duration::from_millis(240)).with_damping(0.76),
             window,
             cx,
         )
@@ -374,48 +375,47 @@ impl RenderOnce for AnimatedWaveform {
             window.request_animation_frame();
         }
 
-        let bar_height = |phase: f32, f1: f32, f2: f32, rest: f32| -> f32 {
-            if self.reduce_motion || !self.playing {
-                return 3.0 + (rest - 3.0) * active_t;
-            }
-            let wave = 0.5 + 0.34 * (t * f1 + phase).sin() + 0.16 * (t * f2 + phase * 1.7).cos();
-            let live = 3.2 + wave.clamp(0.0, 1.0) * 9.8;
-            3.0 + (live - 3.0) * active_t
-        };
+        // Bell-curve symmetric Alcove profile: taller in center, tapered at outer edges.
+        // Each bar uses distinct incommensurate frequencies so motion feels organic.
+        const SPECS: [(f32, f32, f32, f32, f32); 6] = [
+            // (phase, f1, f2, max_extra_h, static_h)
+            (0.4, 5.1, 8.3, 5.4, 5.0),
+            (1.7, 6.4, 10.7, 9.6, 8.5),
+            (3.1, 7.2, 11.9, 12.0, 11.5),
+            (0.9, 6.8, 10.1, 11.4, 10.0),
+            (2.5, 5.9, 9.4, 8.8, 7.5),
+            (4.2, 4.7, 7.9, 5.0, 4.8),
+        ];
 
-        let h0 = bar_height(0.3, 5.6, 9.1, 7.5);
-        let h1 = bar_height(1.9, 6.8, 11.3, 11.5);
-        let h2 = bar_height(3.4, 4.9, 8.3, 6.0);
-
-        div()
-            .w(px(13.))
-            .h(px(14.))
+        let mut container = div()
+            .w(px(20.))
+            .h(px(16.))
             .flex()
-            .items_end()
+            .items_center()
             .justify_center()
-            .gap(px(2.))
-            .pb(px(1.))
-            .child(
+            .gap(px(1.6));
+
+        for (i, &(phase, f1, f2, max_extra, static_h)) in SPECS.iter().enumerate() {
+            let dot_h = 2.2_f32;
+            let h = if self.reduce_motion || !self.playing {
+                dot_h + (static_h - dot_h) * active_t
+            } else {
+                let wave =
+                    0.5 + 0.34 * (t * f1 + phase).sin() + 0.16 * (t * f2 + phase * 1.63).cos();
+                let live_h = 2.8 + wave.clamp(0.0, 1.0) * max_extra;
+                dot_h + (live_h - dot_h) * active_t
+            };
+
+            container = container.child(
                 div()
-                    .w(px(2.4))
-                    .h(px(h0))
+                    .w(px(1.9))
+                    .h(px(h))
                     .rounded(RADIUS_FULL)
-                    .bg(self.color),
-            )
-            .child(
-                div()
-                    .w(px(2.4))
-                    .h(px(h1))
-                    .rounded(RADIUS_FULL)
-                    .bg(self.color),
-            )
-            .child(
-                div()
-                    .w(px(2.4))
-                    .h(px(h2))
-                    .rounded(RADIUS_FULL)
-                    .bg(self.color),
-            )
+                    .bg(self.bar_colors[i]),
+            );
+        }
+
+        container
     }
 }
 
