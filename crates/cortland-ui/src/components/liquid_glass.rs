@@ -86,7 +86,7 @@ pub struct LiquidGlass {
 impl LiquidGlass {
     pub fn new(id: impl Into<SharedString>, kind: GlassKind, theme: CortlandTheme) -> Self {
         let (width, height, radius, squircle) = match kind {
-            GlassKind::Dock => (700.0, 66.0, px(20.), true),
+            GlassKind::Dock => (700.0, 68.0, px(20.), true),
             GlassKind::PrimaryPill => (124.0, 38.0, RADIUS_FULL, false),
             GlassKind::Pill => (36.0, 36.0, RADIUS_FULL, false),
         };

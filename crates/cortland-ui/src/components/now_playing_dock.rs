@@ -2,10 +2,14 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        glass::{HairlineSlider, PlayPauseButton, SpringIconButton, VolumeIconButton, cover_image},
+        glass::{
+            HairlineSlider, PlayPauseButton, SpringIconButton, VolumeIconButton, cover_image,
+            format_duration,
+        },
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::CompanionTab,
     },
+    theme::tabular_sans_font,
 };
 use cortland_core::RepeatMode;
 use gpui_kit::*;
@@ -41,7 +45,7 @@ pub fn render_now_playing_dock(
         .justify_center()
         .child(
             LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
-                .glass_size(700.0, 66.0)
+                .glass_size(700.0, 68.0)
                 .squircle(px(20.))
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
@@ -117,60 +121,88 @@ pub fn render_now_playing_dock(
                             cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
                         )),
                 )
-                // Center: Squircle cover top-aligned with song title + artist + continuous scrub bar
+                // Center: Squircle cover + song/artist row above full-width scrub bar with timestamps
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .pt(px(11.))
-                        .pb(px(9.))
+                        .pt(px(10.))
+                        .pb(px(8.))
                         .flex()
-                        .items_start()
-                        .gap_3()
-                        .child(cover_image(cover, px(44.), px(8.), &theme, false))
+                        .flex_col()
+                        .justify_between()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
                                 .flex()
-                                .flex_col()
-                                .gap(px(1.))
+                                .items_start()
+                                .gap_2p5()
+                                .child(cover_image(cover, px(32.), px(7.), &theme, false))
                                 .child(
                                     div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_size(px(13.5))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text_primary)
-                                        .child(track.as_ref().map_or_else(
-                                            || "Nothing Playing".into(),
-                                            |t| t.title.clone(),
-                                        )),
-                                )
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(px(13.))
+                                                .line_height(px(16.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text_primary)
+                                                .child(track.as_ref().map_or_else(
+                                                    || "Nothing Playing".into(),
+                                                    |t| t.title.clone(),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(px(11.5))
+                                                .line_height(px(14.))
+                                                .text_color(theme.text_secondary)
+                                                .child(track.as_ref().map_or_else(
+                                                    || "Select a song".into(),
+                                                    |t| t.artist.clone(),
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
                                 .child(
                                     div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_size(px(11.5))
-                                        .line_height(px(14.))
-                                        .text_color(theme.text_secondary)
-                                        .child(track.as_ref().map_or_else(
-                                            || "Select a song".into(),
-                                            |t| t.artist.clone(),
-                                        )),
+                                        .flex_none()
+                                        .font(tabular_sans_font())
+                                        .text_size(px(10.5))
+                                        .line_height(px(12.))
+                                        .text_color(theme.text_muted)
+                                        .child(format_duration(playback.position.as_secs())),
                                 )
+                                .child(div().flex_1().min_w_0().child(HairlineSlider::new(
+                                    "dock-scrub-slider",
+                                    app.scrub_slider(),
+                                    theme.scrubber_fill,
+                                    theme.scrubber_track,
+                                    theme.text_primary,
+                                    4.0,
+                                    px(12.),
+                                )))
                                 .child(
-                                    div().pt(px(2.)).child(HairlineSlider::new(
-                                        "dock-scrub-slider",
-                                        app.scrub_slider(),
-                                        theme.scrubber_fill,
-                                        theme.scrubber_track,
-                                        theme.text_primary,
-                                        4.0,
-                                        px(12.),
-                                    )),
+                                    div()
+                                        .flex_none()
+                                        .font(tabular_sans_font())
+                                        .text_size(px(10.5))
+                                        .line_height(px(12.))
+                                        .text_color(theme.text_muted)
+                                        .child(format_duration(playback.duration.as_secs())),
                                 ),
                         ),
                 )
