@@ -339,14 +339,48 @@ fn render_queue_body(
     )
     .clamp(0.0, 1.0);
 
+    // Evaluate each row's live spring y-position first so we can compute a
+    // suffix-minimum "curtain" from all rows below it: when existing tracks
+    // glide downward to make room for newly inserted tracks above them, each
+    // newly inserted row reveals one-by-one only as physical space opens up.
+    let slot_ys: Vec<f32> = upcoming
+        .iter()
+        .enumerate()
+        .map(|(idx, track)| {
+            spring(
+                ("queue-y", SharedString::from(track.id.clone())),
+                idx as f32 * QUEUE_ROW_STRIDE,
+                QUEUE_REORDER_SPRING,
+                window,
+                cx,
+            )
+        })
+        .collect();
+
+    let mut curtain_below = vec![f32::INFINITY; slot_ys.len()];
+    let mut min_below = f32::INFINITY;
+    for i in (0..slot_ys.len()).rev() {
+        curtain_below[i] = min_below;
+        min_below = min_below.min(slot_ys[i]);
+    }
+
     let rows: Vec<SpringQueueRow> = upcoming
         .into_iter()
         .enumerate()
         .map(|(idx, track)| {
+            let slot_y = slot_ys[idx];
+            let clearance = if curtain_below[idx].is_finite() {
+                ((curtain_below[idx] - (slot_y + QUEUE_ROW_STRIDE * 0.45))
+                    / (QUEUE_ROW_STRIDE * 0.55))
+                    .clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             let track_id = track.id.clone();
             SpringQueueRow {
                 track,
-                index: idx,
+                slot_y,
+                reveal_alpha: clearance,
                 cover: cover.clone(),
                 theme,
                 on_play: Box::new(cx.listener(move |this, _, _, cx| {
@@ -408,11 +442,13 @@ struct QueueRowInteract {
 
 /// Spring-animated Playing Next row keyed by stable `track.id`:
 /// - Glides smoothly to its new vertical slot whenever the queue advances or reorders
+/// - Reveals one-by-one as rows below glide down to open physical space
 /// - Animates hover highlight, subtle horizontal nudge, and tactile press feedback
 #[derive(IntoElement)]
 struct SpringQueueRow {
     track: Track,
-    index: usize,
+    slot_y: f32,
+    reveal_alpha: f32,
     cover: std::sync::Arc<Image>,
     theme: CortlandTheme,
     on_play: ClickHandler,
@@ -428,13 +464,6 @@ impl RenderOnce for SpringQueueRow {
         );
         let snap = *interact.read(cx);
 
-        let slot_y = spring(
-            ("queue-y", key.clone()),
-            self.index as f32 * QUEUE_ROW_STRIDE,
-            QUEUE_REORDER_SPRING,
-            window,
-            cx,
-        );
         let hover_t = spring(
             ("queue-hover", key.clone()),
             if snap.hovered { 1.0_f32 } else { 0.0 },
@@ -457,6 +486,7 @@ impl RenderOnce for SpringQueueRow {
             .row_hover
             .alpha(theme.row_hover.a * (hover_t * 0.85 + press_t * 0.35));
         let nudge_x = hover_t * 2.0 - press_t * 1.0;
+        let reveal_y_offset = (1.0 - self.reveal_alpha) * -6.0;
 
         let hover_st = interact.clone();
         let down_st = interact.clone();
@@ -468,8 +498,9 @@ impl RenderOnce for SpringQueueRow {
             .absolute()
             .left_0()
             .right_0()
-            .top(px(slot_y))
+            .top(px(self.slot_y + reveal_y_offset))
             .h(px(QUEUE_ROW_H))
+            .opacity(self.reveal_alpha)
             .px_2()
             .rounded(px(10.))
             .bg(bg)
