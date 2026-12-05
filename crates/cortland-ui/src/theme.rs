@@ -123,7 +123,7 @@ impl CortlandTheme {
             glass_dock_specular: white.alpha(pick(0.28, 0.88)),
             row_divider: edge.alpha(pick(0.055, 0.06)),
             row_hover: edge.alpha(pick(0.065, 0.045)),
-            row_active: edge.alpha(pick(0.052, 0.042)),
+            row_active: edge.alpha(pick(0.11, 0.075)),
             text_primary,
             text_secondary,
             text_muted,
@@ -191,13 +191,6 @@ impl CortlandTheme {
         };
         Self::from_palette(mode, palette)
             .with_accessibility(self.reduce_transparency, self.reduce_motion)
-    }
-
-    pub(crate) fn artwork_rim(self) -> Hsla {
-        self.glass_specular.alpha(match self.mode {
-            AppearanceMode::Dark => 0.14,
-            AppearanceMode::Light => 0.45,
-        })
     }
 }
 

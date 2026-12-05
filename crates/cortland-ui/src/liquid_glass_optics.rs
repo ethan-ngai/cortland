@@ -76,7 +76,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         ],
         region: params
             .uv_rect
-            .map(|v| (v.clamp(0.0, 1.0) * 64.0).round() as u16),
+            .map(|v| (v.clamp(0.0, 1.0) * 6.0).round() as u16),
         backdrop_id: params.backdrop_id,
     };
 

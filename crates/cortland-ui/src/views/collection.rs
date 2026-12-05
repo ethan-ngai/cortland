@@ -724,13 +724,13 @@ impl RenderOnce for SpringTrackRow {
                 });
             })
             .on_click(self.on_play)
-            // Subtle popularity dot (omitted on the currently playing track)
+            // Subtle popularity dot (retained even when the song is active)
             .child(
                 div()
                     .w(px(8.))
                     .flex()
                     .justify_center()
-                    .when(self.track.is_popular && !self.is_current, |el| {
+                    .when(self.track.is_popular, |el| {
                         el.child(
                             div()
                                 .size(px(4.0))
@@ -777,11 +777,7 @@ impl RenderOnce for SpringTrackRow {
                                 .child(icon(
                                     CortlandIcon::Play,
                                     px(sz),
-                                    if self.is_current {
-                                        theme.accent_text
-                                    } else {
-                                        theme.text_primary.alpha(0.92)
-                                    },
+                                    theme.text_primary.alpha(0.94),
                                 )),
                         )
                     })
@@ -812,7 +808,11 @@ impl RenderOnce for SpringTrackRow {
                                 .items_center()
                                 .justify_center()
                                 .opacity(pause_t.clamp(0.0, 1.0))
-                                .child(icon(CortlandIcon::Pause, px(sz), theme.accent_text)),
+                                .child(icon(
+                                    CortlandIcon::Pause,
+                                    px(sz),
+                                    theme.text_primary.alpha(0.94),
+                                )),
                         )
                     }),
             )
@@ -844,14 +844,14 @@ impl RenderOnce for SpringTrackRow {
                                         div()
                                             .text_size(px(13.5))
                                             .font_weight(if self.is_current {
-                                                FontWeight::MEDIUM
+                                                FontWeight::SEMIBOLD
                                             } else {
                                                 FontWeight::NORMAL
                                             })
                                             .text_color(if self.is_current {
                                                 theme.text_primary
                                             } else {
-                                                theme.text_primary.alpha(0.90 + row_hover_t * 0.10)
+                                                theme.text_primary.alpha(0.86 + row_hover_t * 0.14)
                                             })
                                             .whitespace_nowrap()
                                             .child(self.track.title.clone()),

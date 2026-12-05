@@ -61,12 +61,93 @@ fn bundled_cover_bytes(collection_id: &str) -> Option<&'static [u8]> {
     }
 }
 
-/// Returns the real album cover image for demo collections.
+/// Returns the real album cover image pre-masked into a true continuous Apple
+/// squircle (`p = 4.6` superellipse) so every album art surface across the app
+/// shares uniform squircle geometry with crisp anti-aliased edges.
 pub fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> Arc<Image> {
-    if let Some(bytes) = bundled_cover_bytes(collection_id) {
-        return Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes.to_vec()));
+    if let Some(bytes) = bundled_cover_bytes(collection_id)
+        && let Ok(decoded) = image::load_from_memory(bytes)
+    {
+        return bake_squircle_cover(&decoded);
     }
     generate_fallback_backdrop(palette, true).image
+}
+
+/// Masks an album cover into a true continuous Apple squircle (`p = 4.6`
+/// superellipse, corner radius `16%` of side length) at 480×480 (2× Retina for
+/// the 236pt hero cover) with smooth analytical edge anti-aliasing.
+fn bake_squircle_cover(decoded: &image::DynamicImage) -> Arc<Image> {
+    const SIZE: u32 = 480;
+    let rgb = decoded
+        .resize_exact(SIZE, SIZE, FilterType::Lanczos3)
+        .to_rgb8();
+
+    let s = SIZE as f32;
+    let half = s * 0.5;
+    let r = s * 0.16;
+    let inner = half - r;
+    const P: f32 = 4.6;
+    let inv_p = 1.0 / P;
+
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for y in 0..SIZE {
+        let py = (y as f32 + 0.5 - half).abs();
+        let dy = (py - inner).max(0.0);
+        for x in 0..SIZE {
+            let px = (x as f32 + 0.5 - half).abs();
+            let dx = (px - inner).max(0.0);
+
+            let idx = ((y * SIZE + x) * 4) as usize;
+            let src = rgb.get_pixel(x, y);
+
+            // Signed distance in pixels to the p=4.6 superellipse boundary
+            let sd = if dx > 0.0 && dy > 0.0 {
+                let nx = dx / r;
+                let ny = dy / r;
+                let norm = (nx.powf(P) + ny.powf(P)).powf(inv_p);
+                // Approximate Euclidean distance via gradient magnitude of L_p norm
+                let gx = nx.powf(P - 1.0);
+                let gy = ny.powf(P - 1.0);
+                let grad = (gx * gx + gy * gy).sqrt() / norm.powf(P - 1.0).max(1e-6);
+                ((norm - 1.0) * r) / grad.max(1e-4)
+            } else {
+                px.max(py) - half
+            };
+
+            // Smooth 1.2px analytical anti-aliasing across the squircle edge
+            let coverage = (0.5 - sd / 1.2).clamp(0.0, 1.0);
+            if coverage <= 0.001 {
+                continue;
+            }
+
+            // Subtle 1.5px inner glass rim catchlight along the squircle perimeter
+            let rim = if sd < 0.0 && sd > -2.0 {
+                (1.0 - (-sd / 2.0)).clamp(0.0, 1.0) * 0.14
+            } else {
+                0.0
+            };
+
+            let r_ch = (f32::from(src[0]) + (255.0 - f32::from(src[0])) * rim)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let g_ch = (f32::from(src[1]) + (255.0 - f32::from(src[1])) * rim)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b_ch = (f32::from(src[2]) + (255.0 - f32::from(src[2])) * rim)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+
+            rgba[idx] = r_ch;
+            rgba[idx + 1] = g_ch;
+            rgba[idx + 2] = b_ch;
+            rgba[idx + 3] = (coverage * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        encode_rgba_png(SIZE, SIZE, &rgba),
+    ))
 }
 
 /// Interleaved Gradient Noise (Jorge Jimenez) normalized to [-0.45, +0.45] LSB.
@@ -503,12 +584,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_real_jpeg_cover_and_blurred_png_backdrop() {
+    fn loads_real_squircle_cover_and_blurred_png_backdrop() {
         let palette = ArtworkPalette::default();
         let cover = load_cover_image("angel", palette);
         let backdrop = generate_ambient_backdrop("angel", palette, true);
-        assert_eq!(cover.format(), ImageFormat::Jpeg);
-        assert!(cover.bytes().starts_with(&[0xff, 0xd8]));
+        assert_eq!(cover.format(), ImageFormat::Png);
+        assert!(
+            cover
+                .bytes()
+                .starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
+        );
+        let decoded = image::load_from_memory(cover.bytes())
+            .expect("squircle cover PNG decodes")
+            .to_rgba8();
+        assert_eq!(
+            decoded.get_pixel(0, 0)[3],
+            0,
+            "squircle corner is transparent"
+        );
+        assert_eq!(
+            decoded.get_pixel(decoded.width() / 2, decoded.height() / 2)[3],
+            255,
+            "squircle center is opaque"
+        );
         assert_eq!(backdrop.image.format(), ImageFormat::Png);
         assert!(
             backdrop

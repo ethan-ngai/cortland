@@ -52,14 +52,22 @@ pub fn render_companion_panel(
         .flex_none()
         .overflow_hidden()
         .opacity(open_t)
-        .flex()
-        .flex_col()
-        .child(match tab {
-            CompanionTab::Lyrics => {
-                render_lyrics_body(lyrics, active_lyric_idx, &theme, window, cx)
-            }
-            CompanionTab::Queue => render_queue_body(queue_tracks, app, &theme, cx),
-        })
+        .child(
+            // Fixed 344px inner width so lyrics and queue never reflow or re-wrap
+            // while the outer clip container springs open and closed.
+            div()
+                .w(px(344.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(match tab {
+                    CompanionTab::Lyrics => {
+                        render_lyrics_body(lyrics, active_lyric_idx, &theme, window, cx)
+                    }
+                    CompanionTab::Queue => render_queue_body(queue_tracks, app, &theme, cx),
+                }),
+        )
 }
 
 fn render_lyrics_body(

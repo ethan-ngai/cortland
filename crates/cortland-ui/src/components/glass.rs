@@ -446,27 +446,7 @@ pub fn cover_image(
         .flex_none()
         .rounded(radius)
         .shadow(shadow)
-        .child(
-            div()
-                .relative()
-                .size_full()
-                .rounded(radius)
-                .overflow_hidden()
-                .child(
-                    img(image)
-                        .size(size)
-                        .object_fit(ObjectFit::Cover)
-                        .rounded(radius),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(radius)
-                        .border_1()
-                        .border_color(theme.artwork_rim()),
-                ),
-        )
+        .child(img(image).size(size).object_fit(ObjectFit::Cover))
 }
 
 /// True continuous draggable Alcove-style hairline slider backed by `gpui_base::Slider`

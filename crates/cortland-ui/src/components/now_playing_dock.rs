@@ -48,8 +48,8 @@ pub fn render_now_playing_dock(
         .justify_center()
         .child(
             LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
-                .glass_size(680.0, 56.0)
-                .squircle(px(18.))
+                .glass_size(700.0, 66.0)
+                .squircle(px(20.))
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
                 .px_4()
@@ -65,8 +65,8 @@ pub fn render_now_playing_dock(
                         .child(SpringIconButton::new(
                             "dock-shuffle",
                             CortlandIcon::Shuffle,
-                            28.0,
-                            13.5,
+                            30.0,
+                            14.5,
                             playback.shuffle,
                             if playback.shuffle {
                                 theme.accent_text
@@ -80,10 +80,10 @@ pub fn render_now_playing_dock(
                         .child(SpringIconButton::new(
                             "dock-prev",
                             CortlandIcon::SkipBack,
-                            28.0,
-                            15.5,
+                            34.0,
+                            19.5,
                             false,
-                            theme.text_primary.alpha(0.9),
+                            theme.text_primary.alpha(0.92),
                             theme.accent_soft,
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.prev_track(cx)),
@@ -91,8 +91,8 @@ pub fn render_now_playing_dock(
                         .child(PlayPauseButton::new(
                             "dock-play-pause",
                             playback.is_playing,
-                            32.0,
-                            18.5,
+                            40.0,
+                            24.0,
                             theme.text_primary,
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)),
@@ -100,10 +100,10 @@ pub fn render_now_playing_dock(
                         .child(SpringIconButton::new(
                             "dock-next",
                             CortlandIcon::SkipForward,
-                            28.0,
-                            15.5,
+                            34.0,
+                            19.5,
                             false,
-                            theme.text_primary.alpha(0.9),
+                            theme.text_primary.alpha(0.92),
                             theme.accent_soft,
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.next_track(cx)),
@@ -111,8 +111,8 @@ pub fn render_now_playing_dock(
                         .child(SpringIconButton::new(
                             "dock-repeat",
                             repeat_icon,
-                            28.0,
-                            13.5,
+                            30.0,
+                            14.5,
                             playback.repeat != RepeatMode::Off,
                             if playback.repeat != RepeatMode::Off {
                                 theme.accent_text
@@ -124,29 +124,31 @@ pub fn render_now_playing_dock(
                             cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
                         )),
                 )
-                // Center: Compact cover + track metadata + spring-expanding continuous scrub bar
+                // Center: Squircle cover top-aligned with song title + artist + continuous scrub bar
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .h_full()
+                        .pt(px(11.))
+                        .pb(px(9.))
                         .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .child(cover_image(cover, px(36.), px(7.), &theme, false))
+                        .items_start()
+                        .gap_3()
+                        .child(cover_image(cover, px(44.), px(8.), &theme, false))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .justify_center()
-                                .gap(px(2.))
+                                .gap(px(1.))
                                 .child(
                                     div()
                                         .overflow_hidden()
                                         .whitespace_nowrap()
-                                        .text_size(px(13.))
-                                        .line_height(relative(1.15))
+                                        .text_size(px(13.5))
+                                        .line_height(px(16.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text_primary)
                                         .child(track.as_ref().map_or_else(
@@ -159,22 +161,24 @@ pub fn render_now_playing_dock(
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_size(px(11.5))
-                                        .line_height(relative(1.15))
+                                        .line_height(px(14.))
                                         .text_color(theme.text_secondary)
                                         .child(track.as_ref().map_or_else(
                                             || "Select a song".into(),
-                                            |t| format!("{} — {}", t.artist, t.album),
+                                            |t| t.artist.clone(),
                                         )),
                                 )
-                                .child(HairlineSlider::new(
-                                    "dock-scrub-slider",
-                                    app.scrub_slider(),
-                                    theme.scrubber_fill,
-                                    theme.scrubber_track,
-                                    theme.text_primary,
-                                    2.5,
-                                    px(12.),
-                                )),
+                                .child(
+                                    div().pt(px(3.)).child(HairlineSlider::new(
+                                        "dock-scrub-slider",
+                                        app.scrub_slider(),
+                                        theme.scrubber_fill,
+                                        theme.scrubber_track,
+                                        theme.text_primary,
+                                        2.5,
+                                        px(11.),
+                                    )),
+                                ),
                         ),
                 )
                 // Right: Lyrics, Queue, Mute + spring-expanding continuous volume slider
