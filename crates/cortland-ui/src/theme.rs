@@ -4,6 +4,11 @@ use std::sync::{Arc, LazyLock};
 
 pub(crate) const RADIUS_FULL: Pixels = px(9999.);
 
+/// Fixed default Cortland icon/UI accent derived from the "Angel" warm coral-rose palette.
+/// Kept uniform across all albums so interactive icons stay visually consistent while
+/// ambient backdrops and the Alcove waveform still adapt to each album's artwork.
+const DEFAULT_ACCENT_RGB: [u8; 3] = [236, 128, 122];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppearanceMode {
     Dark,
@@ -34,6 +39,8 @@ pub struct CortlandTheme {
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
+    pub explicit_badge_bg: Hsla,
+    pub explicit_badge_fg: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
     pub accent_text: Hsla,
@@ -55,7 +62,7 @@ impl CortlandTheme {
         let pick = |d, l| if dark { d } else { l };
 
         let dominant = ArtworkTone::from_rgb(palette.dominant_rgb, 16.);
-        let vivid = ArtworkTone::from_rgb(palette.accent_rgb, 18.);
+        let vivid = ArtworkTone::from_rgb(DEFAULT_ACCENT_RGB, 18.);
 
         let white = hsla(0., 0., 1., 1.);
         let ink = oklch(0.18, 0.008, 260.);
@@ -70,6 +77,12 @@ impl CortlandTheme {
         let text_primary = oklch(pick(0.95, 0.16), pick(0.004, 0.008), 260.);
         let text_secondary = oklch(pick(0.68, 0.45), pick(0.006, 0.008), 260.);
         let text_muted = oklch(pick(0.54, 0.56), pick(0.006, 0.008), 260.);
+        let explicit_badge_bg = hsla(0., 0., pick(0.58, 0.46), 0.86);
+        let explicit_badge_fg = if dark {
+            oklch(0.14, 0.004, 260.)
+        } else {
+            white.alpha(0.96)
+        };
 
         let accent = vivid.color(pick(0.75, 0.52), pick(0.14, 0.17));
         let accent_text = vivid.color(pick(0.84, 0.42), pick(0.13, 0.15));
@@ -110,10 +123,12 @@ impl CortlandTheme {
             glass_dock_specular: white.alpha(pick(0.28, 0.88)),
             row_divider: edge.alpha(pick(0.055, 0.06)),
             row_hover: edge.alpha(pick(0.065, 0.045)),
-            row_active: accent_soft,
+            row_active: edge.alpha(pick(0.052, 0.042)),
             text_primary,
             text_secondary,
             text_muted,
+            explicit_badge_bg,
+            explicit_badge_fg,
             accent,
             accent_soft,
             accent_text,

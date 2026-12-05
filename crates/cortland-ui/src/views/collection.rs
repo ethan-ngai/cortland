@@ -516,7 +516,7 @@ fn render_tracklist(
                 is_current,
                 is_playing,
                 is_fav,
-                show_divider: idx + 1 < tracks.len() && !is_current,
+                show_divider: idx + 1 < tracks.len(),
                 theme,
                 waveform_gradient,
                 on_play: Box::new(cx.listener(move |this, _, _, cx| {
@@ -724,22 +724,18 @@ impl RenderOnce for SpringTrackRow {
                 });
             })
             .on_click(self.on_play)
-            // Subtle popularity dot
+            // Subtle popularity dot (omitted on the currently playing track)
             .child(
                 div()
                     .w(px(8.))
                     .flex()
                     .justify_center()
-                    .when(self.track.is_popular || self.is_current, |el| {
+                    .when(self.track.is_popular && !self.is_current, |el| {
                         el.child(
                             div()
-                                .size(px(4.0 + active_t * 0.8))
+                                .size(px(4.0))
                                 .rounded(RADIUS_FULL)
-                                .bg(if self.is_current {
-                                    theme.accent
-                                } else {
-                                    theme.text_muted.alpha(0.55 + row_hover_t * 0.25)
-                                }),
+                                .bg(theme.text_muted.alpha(0.55 + row_hover_t * 0.25)),
                         )
                     }),
             )
@@ -853,9 +849,9 @@ impl RenderOnce for SpringTrackRow {
                                                 FontWeight::NORMAL
                                             })
                                             .text_color(if self.is_current {
-                                                theme.accent_text
+                                                theme.text_primary
                                             } else {
-                                                theme.text_primary.alpha(0.92 + row_hover_t * 0.08)
+                                                theme.text_primary.alpha(0.90 + row_hover_t * 0.10)
                                             })
                                             .whitespace_nowrap()
                                             .child(self.track.title.clone()),
@@ -863,13 +859,16 @@ impl RenderOnce for SpringTrackRow {
                                     .when(self.track.explicit, |el| {
                                         el.child(
                                             div()
-                                                .px(px(4.))
-                                                .py(px(1.))
-                                                .rounded(px(3.))
-                                                .bg(theme.row_hover)
-                                                .text_size(px(9.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.text_muted)
+                                                .size(px(13.))
+                                                .rounded(px(2.5))
+                                                .bg(theme.explicit_badge_bg)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(9.0))
+                                                .line_height(px(9.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(theme.explicit_badge_fg)
                                                 .child("E"),
                                         )
                                     }),

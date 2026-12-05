@@ -213,11 +213,16 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
 
     let sample_toned = |u: f32, v: f32| -> Hsla {
         let raw = bicubic_sample(&grid, gw, gh, u, v);
-        let mut c = [
-            (raw[0] * exposure).clamp(0.0, 1.0),
-            (raw[1] * exposure).clamp(0.0, 1.0),
-            (raw[2] * exposure).clamp(0.0, 1.0),
-        ];
+        let mut c = [raw[0] * exposure, raw[1] * exposure, raw[2] * exposure];
+        // Hue-preserving soft shoulder so bright/high-key covers never clip or shift hue.
+        let peak = c[0].max(c[1]).max(c[2]);
+        if peak > 0.90 {
+            let compressed = 0.90 + (peak - 0.90) / (1.0 + (peak - 0.90) * 5.0);
+            let scale = compressed.min(0.96) / peak;
+            for ch in &mut c {
+                *ch *= scale;
+            }
+        }
 
         // Restrained vibrancy lift (+20%) matching Alcove's warm, non-neon glow.
         let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
