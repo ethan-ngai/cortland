@@ -117,7 +117,7 @@ fn render_lyrics_body(
                 window,
                 cx,
             )
-            .clamp(0.0, 1.05);
+            .clamp(0.0, 1.0);
 
             let base_alpha = if is_past {
                 theme.lyrics_past.a
@@ -129,12 +129,14 @@ fn render_lyrics_body(
             let color = theme.lyrics_active.alpha(animated_alpha);
             let hover_color = theme.lyrics_hover;
 
+            // Keep font size, line height, and horizontal width constant across
+            // active/inactive states so selecting a lyric never reflows or shifts
+            // surrounding lines.
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
                 .font(display_font())
                 .cursor_pointer()
-                .pl(px(focus_t * 3.5))
-                .text_size(px(26.0 + focus_t * 2.0))
+                .text_size(px(27.))
                 .line_height(relative(1.24))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
