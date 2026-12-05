@@ -527,10 +527,65 @@ impl RenderOnce for HairlineSlider {
 
         let hit_h = f32::from(self.hit_height);
         let track_h = self.base_track_height + hover_t * 2.0;
-        let track_top = (hit_h - track_h) * 0.5;
         const THUMB_MAX: f32 = 10.0;
         let thumb_d = (hover_t * THUMB_MAX).clamp(0.0, THUMB_MAX);
-        let thumb_slot_top = (hit_h - THUMB_MAX) * 0.5;
+        let track_color = self.track_color;
+        let fill_color = self.fill_color;
+        let thumb_color = self.thumb_color.alpha(self.thumb_color.a * hover_t);
+
+        // Paint track, fill, and playhead directly via GPU quads at exact floating-point
+        // center coordinates (no Taffy integer-pixel layout rounding, zero hover jitter),
+        // while keeping SliderIndicator and SliderThumb bounds 100% static.
+        let bar_canvas = canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let left = f32::from(bounds.origin.x);
+                let w = f32::from(bounds.size.width).max(0.0);
+                let track_y = cy - track_h * 0.5;
+                let track_r = track_h * 0.5;
+
+                // Track background
+                window.paint_quad(
+                    fill(
+                        Bounds::new(point(px(left), px(track_y)), size(px(w), px(track_h))),
+                        track_color,
+                    )
+                    .corner_radii(px(track_r)),
+                );
+
+                // Active fill
+                let fill_w = (w * ratio).max(0.0);
+                if fill_w > 0.5 {
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(px(left), px(track_y)),
+                                size(px(fill_w), px(track_h)),
+                            ),
+                            fill_color,
+                        )
+                        .corner_radii(px(track_r)),
+                    );
+                }
+
+                // Centered playhead thumb (sub-pixel accurate, never shifts)
+                if thumb_d > 0.4 {
+                    let cx = left + w * ratio;
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(px(cx - thumb_d * 0.5), px(cy - thumb_d * 0.5)),
+                                size(px(thumb_d), px(thumb_d)),
+                            ),
+                            thumb_color,
+                        )
+                        .corner_radii(px(thumb_d * 0.5)),
+                    );
+                }
+            },
+        )
+        .size_full();
 
         div()
             .id(self.id)
@@ -563,45 +618,20 @@ impl RenderOnce for HairlineSlider {
                             .h(self.hit_height)
                             .child(
                                 SliderIndicator::new(&self.state)
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .top(px(track_top))
-                                    .h(px(track_h))
-                                    .rounded(RADIUS_FULL)
-                                    .bg(self.track_color)
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .bottom_0()
-                                            .left_0()
-                                            .w(relative(ratio))
-                                            .rounded(RADIUS_FULL)
-                                            .bg(self.fill_color),
-                                    ),
+                                    .relative()
+                                    .size_full()
+                                    .child(bar_canvas),
                             )
                             .child(
-                                // Fixed 10x10 anchor centered on the track so the playhead
-                                // never jitters horizontally or vertically while hovering.
+                                // Static invisible drag hit target centered on the playhead
                                 SliderThumb::new(&self.state)
                                     .axis(Axis::Horizontal)
                                     .start(false)
                                     .absolute()
-                                    .top(px(thumb_slot_top))
+                                    .top(px((hit_h - 12.0).max(0.0) * 0.5))
                                     .left(relative(ratio))
-                                    .ml(px(-THUMB_MAX * 0.5))
-                                    .size(px(THUMB_MAX))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .size(px(thumb_d))
-                                            .rounded(RADIUS_FULL)
-                                            .bg(self.thumb_color)
-                                            .opacity(hover_t),
-                                    ),
+                                    .ml(px(-6.))
+                                    .size(px(12.)),
                             ),
                     ),
             )

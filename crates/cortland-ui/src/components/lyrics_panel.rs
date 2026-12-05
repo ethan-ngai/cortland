@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use std::time::Duration;
 
-const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(340)).with_damping(0.80);
+const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,10 +102,10 @@ fn render_lyrics_body(
             .into_any_element();
     }
 
-    const INACTIVE_SIZE: f32 = 23.0;
-    const ACTIVE_SIZE: f32 = 28.0;
-    const INACTIVE_LINE_H: f32 = 29.0;
-    const ACTIVE_LINE_H: f32 = 34.0;
+    const INACTIVE_SIZE: f32 = 24.5;
+    const ACTIVE_SIZE: f32 = 27.0;
+    const INACTIVE_LINE_H: f32 = 31.0;
+    const ACTIVE_LINE_H: f32 = 33.5;
     // Inner text width inside the fixed 344px companion column (pl_6 = 24px, pr_8 = 32px)
     const LYRIC_TEXT_W: Pixels = px(288.0);
     let lyric_font = display_font();

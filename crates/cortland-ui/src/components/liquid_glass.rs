@@ -179,7 +179,7 @@ impl RenderOnce for LiquidGlass {
             1.0
         } else if active_press {
             1.0 + max_scale_delta
-        } else if snap.hovered {
+        } else if snap.hovered && self.kind != GlassKind::Dock {
             1.0 + max_scale_delta * 0.28
         } else {
             1.0
