@@ -526,20 +526,22 @@ impl RenderOnce for HairlineSlider {
         .clamp(0.0, 1.0);
 
         let hit_h = f32::from(self.hit_height);
-        let track_h = self.base_track_height + hover_t * 2.0;
-        const THUMB_MAX: f32 = 10.0;
-        let thumb_d = (hover_t * THUMB_MAX).clamp(0.0, THUMB_MAX);
-        let track_color = self.track_color;
-        let fill_color = self.fill_color;
+        // Keep track height and playhead diameter constant on hover (no pixel-stepping
+        // resize jitter); communicate hover purely through smooth opacity & fill lift.
+        let track_h = self.base_track_height;
+        const THUMB_D: f32 = 10.0;
+        let track_color = self
+            .track_color
+            .alpha((self.track_color.a + hover_t * 0.08).min(1.0));
+        let fill_color = self
+            .fill_color
+            .alpha((self.fill_color.a + hover_t * 0.12).min(1.0));
         let thumb_color = self.thumb_color.alpha(self.thumb_color.a * hover_t);
 
-        // Paint track, fill, and playhead directly via GPU quads at exact floating-point
-        // center coordinates (no Taffy integer-pixel layout rounding, zero hover jitter),
-        // while keeping SliderIndicator and SliderThumb bounds 100% static.
         let bar_canvas = canvas(
             |bounds, _, _| bounds,
             move |bounds, _, window, _| {
-                let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let cy = (f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5).round();
                 let left = f32::from(bounds.origin.x);
                 let w = f32::from(bounds.size.width).max(0.0);
                 let track_y = cy - track_h * 0.5;
@@ -569,18 +571,18 @@ impl RenderOnce for HairlineSlider {
                     );
                 }
 
-                // Centered playhead thumb (sub-pixel accurate, never shifts)
-                if thumb_d > 0.4 {
+                // Fixed-size playhead thumb fading in cleanly on hover (zero resize jitter)
+                if hover_t > 0.01 {
                     let cx = left + w * ratio;
                     window.paint_quad(
                         fill(
                             Bounds::new(
-                                point(px(cx - thumb_d * 0.5), px(cy - thumb_d * 0.5)),
-                                size(px(thumb_d), px(thumb_d)),
+                                point(px(cx - THUMB_D * 0.5), px(cy - THUMB_D * 0.5)),
+                                size(px(THUMB_D), px(THUMB_D)),
                             ),
                             thumb_color,
                         )
-                        .corner_radii(px(thumb_d * 0.5)),
+                        .corner_radii(px(THUMB_D * 0.5)),
                     );
                 }
             },
