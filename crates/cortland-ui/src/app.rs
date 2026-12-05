@@ -1,59 +1,575 @@
-use crate::theme::{AppearanceMode, CortlandTheme};
-use cortland_core::ArtworkPalette;
-use gpui_kit::*;
+use crate::{
+    components::{
+        glass::ambient_backdrop,
+        lyrics_panel::{CompanionTab, render_companion_panel},
+        now_playing_dock::render_now_playing_dock,
+        sidebar::{SidebarNav, render_sidebar},
+    },
+    theme::{AppearanceMode, CortlandTheme},
+    views::collection::render_collection_stage,
+};
+use cortland_core::{
+    ArtworkPalette, Collection, LyricLine, PlaybackState, RepeatMode, SampleLibrary, Track,
+    sample_library,
+};
+use gpui_kit::{prelude::FluentBuilder as _, *};
+use std::{collections::HashSet, time::Duration};
 
 pub struct CortlandApp {
+    library: SampleLibrary,
+    active_collection_id: String,
+    active_nav: SidebarNav,
+    pins_expanded: bool,
+    companion_open: bool,
+    companion_tab: CompanionTab,
+    notes_expanded: bool,
+    search_query: String,
+    search_focused: bool,
+    saved_collections: HashSet<String>,
+    favorite_tracks: HashSet<String>,
+    playback: PlaybackState,
+    last_nonzero_volume: u8,
     theme: CortlandTheme,
+    focus_handle: FocusHandle,
 }
 
 impl CortlandApp {
-    pub fn new() -> Self {
-        Self {
-            theme: CortlandTheme::from_palette(AppearanceMode::Dark, ArtworkPalette::default()),
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let library = sample_library();
+        let default_collection = library.default_collection().clone();
+        let initial_track = default_collection
+            .tracks
+            .iter()
+            .find(|t| t.id == "angel-9")
+            .or_else(|| default_collection.tracks.first())
+            .cloned();
+
+        let (track_id, duration) = initial_track
+            .as_ref()
+            .map_or((None, Duration::ZERO), |t| (Some(t.id.clone()), t.duration));
+        let initial_quality = default_collection.qualities.first().copied();
+
+        let mut saved_collections = HashSet::new();
+        saved_collections.insert(default_collection.id.clone());
+
+        let mut favorite_tracks = HashSet::new();
+        favorite_tracks.insert("angel-1".into());
+        favorite_tracks.insert("angel-9".into());
+
+        let theme = CortlandTheme::from_palette(AppearanceMode::Dark, default_collection.palette);
+
+        let app = Self {
+            library,
+            active_collection_id: default_collection.id,
+            active_nav: SidebarNav::Collection,
+            pins_expanded: true,
+            companion_open: true,
+            companion_tab: CompanionTab::Lyrics,
+            notes_expanded: false,
+            search_query: String::new(),
+            search_focused: false,
+            saved_collections,
+            favorite_tracks,
+            playback: PlaybackState {
+                current_track_id: track_id,
+                is_playing: true,
+                position: Duration::from_secs(7),
+                duration,
+                volume: 80,
+                shuffle: false,
+                repeat: RepeatMode::Off,
+                active_quality: initial_quality,
+            },
+            last_nonzero_volume: 80,
+            theme,
+            focus_handle: cx.focus_handle(),
+        };
+
+        // Smooth background playback ticker so scrub bar and synced lyrics advance live
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let keep_running = this
+                    .update(cx, |app, cx| {
+                        if app.playback.is_playing {
+                            app.advance_playback(Duration::from_millis(250));
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !keep_running {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        app
+    }
+
+    pub fn theme(&self) -> CortlandTheme {
+        self.theme
+    }
+
+    pub fn library(&self) -> &SampleLibrary {
+        &self.library
+    }
+
+    pub fn active_collection(&self) -> &Collection {
+        self.library
+            .collection(&self.active_collection_id)
+            .unwrap_or_else(|| self.library.default_collection())
+    }
+
+    pub fn active_nav(&self) -> SidebarNav {
+        self.active_nav
+    }
+
+    pub fn pins_expanded(&self) -> bool {
+        self.pins_expanded
+    }
+
+    pub fn companion_open(&self) -> bool {
+        self.companion_open
+    }
+
+    pub fn companion_tab(&self) -> CompanionTab {
+        self.companion_tab
+    }
+
+    pub fn notes_expanded(&self) -> bool {
+        self.notes_expanded
+    }
+
+    pub fn search_query(&self) -> &str {
+        &self.search_query
+    }
+
+    pub fn search_focused(&self) -> bool {
+        self.search_focused
+    }
+
+    pub fn playback_state(&self) -> &PlaybackState {
+        &self.playback
+    }
+
+    pub fn is_collection_saved(&self, id: &str) -> bool {
+        self.saved_collections.contains(id)
+    }
+
+    pub fn is_track_favorited(&self, id: &str) -> bool {
+        self.favorite_tracks.contains(id)
+    }
+
+    pub fn favorite_count(&self) -> usize {
+        self.favorite_tracks.len()
+    }
+
+    pub fn current_track(&self) -> Option<&Track> {
+        let current_id = self.playback.current_track_id.as_deref()?;
+        self.library
+            .collections
+            .iter()
+            .flat_map(|c| &c.tracks)
+            .find(|t| t.id == current_id)
+    }
+
+    pub fn playing_palette(&self) -> ArtworkPalette {
+        if let Some(current_id) = self.playback.current_track_id.as_deref()
+            && let Some(collection) = self
+                .library
+                .collections
+                .iter()
+                .find(|c| c.tracks.iter().any(|t| t.id == current_id))
+        {
+            return collection.palette;
+        }
+        self.active_collection().palette
+    }
+
+    pub fn current_lyrics(&self) -> &[LyricLine] {
+        self.playback
+            .current_track_id
+            .as_deref()
+            .map_or(&[], |id| self.library.lyrics_for(id))
+    }
+
+    pub fn active_lyric_index(&self) -> Option<usize> {
+        let lyrics = self.current_lyrics();
+        if lyrics.is_empty() {
+            return None;
+        }
+        let pos = self.playback.position;
+        lyrics
+            .iter()
+            .rposition(|line| line.start <= pos)
+            .or(Some(0))
+    }
+
+    pub fn upcoming_queue(&self) -> Vec<Track> {
+        let tracks = &self.active_collection().tracks;
+        if let Some(current_id) = self.playback.current_track_id.as_deref()
+            && let Some(idx) = tracks.iter().position(|t| t.id == current_id)
+        {
+            return tracks[idx + 1..].to_vec();
+        }
+        tracks.clone()
+    }
+
+    pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(collection) = self.library.collection(id) {
+            let palette = collection.palette;
+            self.active_collection_id = id.to_owned();
+            self.active_nav = SidebarNav::Collection;
+            self.notes_expanded = false;
+            self.search_query.clear();
+            self.search_focused = false;
+            self.theme = self.theme.with_palette(palette);
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_collection(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let count = self.library.collections.len();
+        if count == 0 {
+            return;
+        }
+        let current_idx = self
+            .library
+            .collections
+            .iter()
+            .position(|c| c.id == self.active_collection_id)
+            .unwrap_or(0);
+        let next_idx = if forward {
+            (current_idx + 1) % count
+        } else {
+            (current_idx + count - 1) % count
+        };
+        let next_id = self.library.collections[next_idx].id.clone();
+        self.select_collection(&next_id, cx);
+    }
+
+    pub fn select_nav(&mut self, nav: SidebarNav, cx: &mut Context<Self>) {
+        self.active_nav = nav;
+        self.search_focused = false;
+        cx.notify();
+    }
+
+    pub fn toggle_pins(&mut self, cx: &mut Context<Self>) {
+        self.pins_expanded = !self.pins_expanded;
+        cx.notify();
+    }
+
+    pub fn toggle_notes_expanded(&mut self, cx: &mut Context<Self>) {
+        self.notes_expanded = !self.notes_expanded;
+        cx.notify();
+    }
+
+    pub fn toggle_save_collection(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_collection_id.clone();
+        if !self.saved_collections.remove(&id) {
+            self.saved_collections.insert(id);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_favorite_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        if !self.favorite_tracks.remove(track_id) {
+            self.favorite_tracks.insert(track_id.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn play_or_toggle_collection(&mut self, cx: &mut Context<Self>) {
+        let collection = self.active_collection().clone();
+        let playing_in_collection = self
+            .playback
+            .current_track_id
+            .as_ref()
+            .is_some_and(|id| collection.tracks.iter().any(|t| &t.id == id));
+
+        if playing_in_collection {
+            self.playback.is_playing = !self.playback.is_playing;
+        } else if let Some(first) = collection.tracks.first() {
+            self.start_track(first);
+        }
+        cx.notify();
+    }
+
+    pub fn play_or_toggle_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        if self.playback.current_track_id.as_deref() == Some(track_id) {
+            self.playback.is_playing = !self.playback.is_playing;
+            cx.notify();
+            return;
+        }
+        self.play_track_by_id(track_id, cx);
+    }
+
+    pub fn play_track_by_id(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        if let Some(track) = self
+            .library
+            .collections
+            .iter()
+            .flat_map(|c| &c.tracks)
+            .find(|t| t.id == track_id)
+            .cloned()
+        {
+            self.start_track(&track);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
+        if self.playback.current_track_id.is_none()
+            && let Some(first) = self.active_collection().tracks.first().cloned()
+        {
+            self.start_track(&first);
+        } else {
+            self.playback.is_playing = !self.playback.is_playing;
+        }
+        cx.notify();
+    }
+
+    pub fn next_track(&mut self, cx: &mut Context<Self>) {
+        let tracks = self.active_collection().tracks.clone();
+        if tracks.is_empty() {
+            return;
+        }
+        let next_idx = self
+            .playback
+            .current_track_id
+            .as_deref()
+            .and_then(|id| tracks.iter().position(|t| t.id == id))
+            .map_or(0, |idx| (idx + 1) % tracks.len());
+        self.start_track(&tracks[next_idx]);
+        cx.notify();
+    }
+
+    pub fn prev_track(&mut self, cx: &mut Context<Self>) {
+        if self.playback.position > Duration::from_secs(3) {
+            self.playback.position = Duration::ZERO;
+            cx.notify();
+            return;
+        }
+        let tracks = self.active_collection().tracks.clone();
+        if tracks.is_empty() {
+            return;
+        }
+        let prev_idx = self
+            .playback
+            .current_track_id
+            .as_deref()
+            .and_then(|id| tracks.iter().position(|t| t.id == id))
+            .map_or(0, |idx| (idx + tracks.len() - 1) % tracks.len());
+        self.start_track(&tracks[prev_idx]);
+        cx.notify();
+    }
+
+    pub fn seek_to(&mut self, position: Duration, cx: &mut Context<Self>) {
+        self.playback.position = position.min(self.playback.duration);
+        cx.notify();
+    }
+
+    pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        self.playback.shuffle = !self.playback.shuffle;
+        cx.notify();
+    }
+
+    pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        self.playback.repeat = match self.playback.repeat {
+            RepeatMode::Off => RepeatMode::All,
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
+        };
+        cx.notify();
+    }
+
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if self.playback.volume > 0 {
+            self.last_nonzero_volume = self.playback.volume;
+            self.playback.volume = 0;
+        } else {
+            self.playback.volume = self.last_nonzero_volume.max(25);
+        }
+        cx.notify();
+    }
+
+    pub fn set_volume(&mut self, level: u8, cx: &mut Context<Self>) {
+        let clamped = level.min(100);
+        self.playback.volume = clamped;
+        if clamped > 0 {
+            self.last_nonzero_volume = clamped;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_companion(&mut self, tab: CompanionTab, cx: &mut Context<Self>) {
+        if self.companion_open && self.companion_tab == tab {
+            self.companion_open = false;
+        } else {
+            self.companion_open = true;
+            self.companion_tab = tab;
+        }
+        cx.notify();
+    }
+
+    pub fn set_companion_tab(&mut self, tab: CompanionTab, cx: &mut Context<Self>) {
+        self.companion_tab = tab;
+        self.companion_open = true;
+        cx.notify();
+    }
+
+    pub fn close_companion(&mut self, cx: &mut Context<Self>) {
+        self.companion_open = false;
+        cx.notify();
+    }
+
+    pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+        let palette = self.active_collection().palette;
+        self.theme = self.theme.toggled_mode(palette);
+        cx.notify();
+    }
+
+    pub fn toggle_reduce_transparency(&mut self, cx: &mut Context<Self>) {
+        self.theme = self
+            .theme
+            .with_accessibility(!self.theme.reduce_transparency, self.theme.reduce_motion);
+        cx.notify();
+    }
+
+    pub fn focus_search(&mut self, cx: &mut Context<Self>) {
+        self.search_focused = true;
+        cx.notify();
+    }
+
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search_query.clear();
+        self.search_focused = false;
+        cx.notify();
+    }
+
+    fn start_track(&mut self, track: &Track) {
+        self.playback.current_track_id = Some(track.id.clone());
+        self.playback.is_playing = true;
+        self.playback.position = Duration::ZERO;
+        self.playback.duration = track.duration;
+        self.playback.active_quality = track.qualities.first().copied();
+    }
+
+    fn advance_playback(&mut self, delta: Duration) {
+        if self.playback.duration.is_zero() {
+            return;
+        }
+        let next = self.playback.position + delta;
+        if next >= self.playback.duration {
+            match self.playback.repeat {
+                RepeatMode::One => self.playback.position = Duration::ZERO,
+                RepeatMode::All | RepeatMode::Off => {
+                    let tracks = self.active_collection().tracks.clone();
+                    if let Some(current_id) = self.playback.current_track_id.as_deref()
+                        && let Some(idx) = tracks.iter().position(|t| t.id == current_id)
+                    {
+                        if idx + 1 < tracks.len() {
+                            self.start_track(&tracks[idx + 1]);
+                        } else if self.playback.repeat == RepeatMode::All {
+                            self.start_track(&tracks[0]);
+                        } else {
+                            self.playback.position = self.playback.duration;
+                            self.playback.is_playing = false;
+                        }
+                    }
+                }
+            }
+        } else {
+            self.playback.position = next;
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+
+        if (mods.platform || mods.control) && key.eq_ignore_ascii_case("f") {
+            self.focus_search(cx);
+            return;
+        }
+
+        if key == "escape" {
+            self.clear_search(cx);
+            return;
+        }
+
+        if self.search_focused {
+            if key == "backspace" {
+                self.search_query.pop();
+                cx.notify();
+            } else if key == "space" {
+                self.search_query.push(' ');
+                cx.notify();
+            } else if let Some(ch) = &event.keystroke.key_char
+                && !mods.platform
+                && !mods.control
+                && !ch.chars().any(char::is_control)
+            {
+                self.search_query.push_str(ch);
+                cx.notify();
+            }
+            return;
+        }
+
+        match key {
+            "space" => self.toggle_play_pause(cx),
+            "l" => self.toggle_companion(CompanionTab::Lyrics, cx),
+            "q" => self.toggle_companion(CompanionTab::Queue, cx),
+            "s" => self.toggle_shuffle(cx),
+            "r" => self.cycle_repeat(cx),
+            "t" => self.toggle_appearance(cx),
+            _ => {}
         }
     }
 }
 
-impl Default for CortlandApp {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Render for CortlandApp {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let companion_open = self.companion_open;
 
         div()
+            .id("cortland-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .relative()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.background)
+            .overflow_hidden()
             .text_color(theme.text_primary)
+            // Full-bleed living album-colored ambient canvas behind all three zones
+            .child(ambient_backdrop(&theme))
+            // Three-zone shell
             .child(
                 div()
+                    .relative()
+                    .size_full()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .px_6()
-                    .py_4()
-                    .rounded_2xl()
-                    .bg(theme.glass_surface)
-                    .border_1()
-                    .border_color(theme.glass_border)
+                    .child(render_sidebar(self, cx))
                     .child(
                         div()
-                            .text_xl()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Cortland"),
+                            .relative()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .child(render_collection_stage(self, cx))
+                            .child(render_now_playing_dock(self, cx)),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.text_secondary)
-                            .child("Atmospheric Liquid Glass workspace initialized."),
-                    ),
+                    .when(companion_open, |parent| {
+                        parent.child(render_companion_panel(self, cx))
+                    }),
             )
     }
 }

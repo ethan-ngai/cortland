@@ -2,13 +2,22 @@ use cortland_ui::CortlandApp;
 use gpui_kit::*;
 
 fn main() {
-    application().with_assets(assets::Assets).run(|cx| {
+    application().with_assets(assets::AllAssets).run(|cx| {
         init(cx);
 
-        open_window(WindowOptions::default(), cx, |_, cx| {
-            cx.new(|_| CortlandApp::new())
-        })
-        .expect("failed to open Cortland window");
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Cortland".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(16.))),
+            }),
+            window_min_size: Some(size(px(960.), px(620.))),
+            ..WindowOptions::default()
+        };
+
+        open_window(options, cx, |_, cx| cx.new(CortlandApp::new))
+            .expect("failed to open Cortland window");
         cx.activate(true);
     });
 }
