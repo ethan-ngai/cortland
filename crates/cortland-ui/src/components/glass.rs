@@ -374,27 +374,27 @@ impl RenderOnce for AnimatedWaveform {
             window.request_animation_frame();
         }
 
-        // Exact measured Alcove geometry: 6 bars, 2.0pt width, 2.0pt gap (22pt total),
-        // 3.0pt circular dot floor up to 15.0pt center peak.
-        const BAR_W: f32 = 2.0;
-        const DOT_H: f32 = 3.0;
+        // Compact proportionally scaled Alcove geometry for the track-number slot:
+        // 6 bars, 1.5pt width, 1.5pt gap (16.5pt total), 2.0pt dot floor to 11.0pt peak.
+        const BAR_W: f32 = 1.5;
+        const DOT_H: f32 = 2.0;
         const SPECS: [(f32, f32, f32, f32, f32); 6] = [
             // (phase, f1, f2, peak_extra_h, static_h)
-            (0.6, 4.8, 7.9, 6.2, 6.0),
-            (2.3, 6.1, 10.3, 8.8, 8.5),
-            (4.1, 6.9, 11.7, 12.0, 14.0),
-            (1.2, 6.4, 9.8, 11.2, 11.0),
-            (3.5, 5.5, 8.9, 8.4, 8.0),
-            (5.1, 4.4, 7.3, 5.8, 5.5),
+            (0.6, 4.8, 7.9, 4.4, 4.2),
+            (2.3, 6.1, 10.3, 6.4, 6.2),
+            (4.1, 6.9, 11.7, 9.0, 10.0),
+            (1.2, 6.4, 9.8, 8.2, 8.0),
+            (3.5, 5.5, 8.9, 6.0, 5.8),
+            (5.1, 4.4, 7.3, 4.0, 4.0),
         ];
 
         let mut container = div()
-            .w(px(22.))
-            .h(px(16.))
+            .w(px(17.))
+            .h(px(12.))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(2.0));
+            .gap(px(1.5));
 
         for (i, &(phase, f1, f2, peak_extra, static_h)) in SPECS.iter().enumerate() {
             let h = if self.reduce_motion || !self.playing {

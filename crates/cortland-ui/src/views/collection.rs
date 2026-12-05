@@ -747,7 +747,7 @@ impl RenderOnce for SpringTrackRow {
             .child(
                 div()
                     .relative()
-                    .w(px(26.))
+                    .w(px(22.))
                     .h(px(22.))
                     .flex()
                     .items_center()
