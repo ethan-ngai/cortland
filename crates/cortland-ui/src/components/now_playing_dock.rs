@@ -2,7 +2,7 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        glass::{HairlineSlider, PlayPauseButton, SpringIconButton, cover_image},
+        glass::{HairlineSlider, PlayPauseButton, SpringIconButton, VolumeIconButton, cover_image},
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::CompanionTab,
     },
@@ -27,13 +27,6 @@ pub fn render_now_playing_dock(
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
 
     let volume = playback.volume;
-    let volume_icon = if volume == 0 {
-        CortlandIcon::VolumeMute
-    } else if volume < 50 {
-        CortlandIcon::VolumeLow
-    } else {
-        CortlandIcon::VolumeHigh
-    };
     let repeat_icon = match playback.repeat {
         RepeatMode::One => CortlandIcon::RepeatOne,
         RepeatMode::Off | RepeatMode::All => CortlandIcon::Repeat,
@@ -225,14 +218,12 @@ pub fn render_now_playing_dock(
                                 this.toggle_companion(CompanionTab::Queue, cx)
                             }),
                         ))
-                        .child(SpringIconButton::new(
+                        .child(VolumeIconButton::new(
                             "dock-mute",
-                            volume_icon,
+                            volume,
                             28.0,
                             15.5,
-                            false,
                             theme.text_secondary,
-                            theme.accent_soft,
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
                         ))

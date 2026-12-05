@@ -327,6 +327,167 @@ impl RenderOnce for PlayPauseButton {
     }
 }
 
+/// Dedicated Volume button with spring press compress, bouncy release, and
+/// smooth crossfade + elastic scale morph whenever volume crosses Mute / Low / High.
+#[derive(IntoElement)]
+pub struct VolumeIconButton {
+    id: SharedString,
+    volume: u8,
+    size: f32,
+    icon_size: f32,
+    fg: Hsla,
+    hover_bg: Hsla,
+    on_click: ClickHandler,
+}
+
+impl VolumeIconButton {
+    pub fn new(
+        id: impl Into<SharedString>,
+        volume: u8,
+        size: f32,
+        icon_size: f32,
+        fg: Hsla,
+        hover_bg: Hsla,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            volume,
+            size,
+            icon_size,
+            fg,
+            hover_bg,
+            on_click: Box::new(on_click),
+        }
+    }
+}
+
+impl RenderOnce for VolumeIconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let press_state = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("vol-btn-{}", self.id))),
+            cx,
+            |_, _| PressState::default(),
+        );
+        let snap = *press_state.read(cx);
+
+        let press_t = spring(
+            ("vol-press", self.id.clone()),
+            if snap.pressed { 1.0_f32 } else { 0.0 },
+            BUTTON_SPRING,
+            window,
+            cx,
+        );
+        let hover_t = spring(
+            ("vol-hover", self.id.clone()),
+            if snap.hovered { 1.0_f32 } else { 0.0 },
+            Spring::new(Duration::from_millis(160)).with_damping(0.88),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        let is_mute = self.volume == 0;
+        let is_low = self.volume > 0 && self.volume < 50;
+        let is_high = self.volume >= 50;
+
+        let morph = Spring::new(Duration::from_millis(210)).with_damping(0.64);
+        let mute_t = spring(
+            ("vol-mute", self.id.clone()),
+            if is_mute { 1.0_f32 } else { 0.0 },
+            morph,
+            window,
+            cx,
+        );
+        let low_t = spring(
+            ("vol-low", self.id.clone()),
+            if is_low { 1.0_f32 } else { 0.0 },
+            morph,
+            window,
+            cx,
+        );
+        let high_t = spring(
+            ("vol-high", self.id.clone()),
+            if is_high { 1.0_f32 } else { 0.0 },
+            morph,
+            window,
+            cx,
+        );
+
+        let interaction_scale = (1.0 + hover_t * 0.06 - press_t * 0.16).clamp(0.76, 1.12);
+        let layers = [
+            (CortlandIcon::VolumeMute, mute_t),
+            (CortlandIcon::VolumeLow, low_t),
+            (CortlandIcon::VolumeHigh, high_t),
+        ];
+
+        let hover_state = press_state.clone();
+        let down_state = press_state.clone();
+        let up_state = press_state.clone();
+        let up_out_state = press_state;
+
+        let mut root = div()
+            .id(self.id)
+            .relative()
+            .size(px(self.size))
+            .flex_none()
+            .rounded(RADIUS_FULL)
+            .bg(self.hover_bg.alpha(self.hover_bg.a * hover_t))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_hover(move |entered, _, cx| {
+                let entered = *entered;
+                hover_state.update(cx, |s, cx| {
+                    if s.hovered != entered {
+                        s.hovered = entered;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                down_state.update(cx, |s, cx| {
+                    s.pressed = true;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                up_state.update(cx, |s, cx| {
+                    s.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                up_out_state.update(cx, |s, cx| {
+                    s.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_click(self.on_click);
+
+        for (glyph, t) in layers {
+            let alpha = t.clamp(0.0, 1.0);
+            if alpha > 0.02 {
+                let sz = (self.icon_size * interaction_scale * (0.64 + t.max(0.0) * 0.36))
+                    .clamp(6.0, self.icon_size * 1.24);
+                root = root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(alpha)
+                        .child(icon(glyph, px(sz), self.fg)),
+                );
+            }
+        }
+
+        root
+    }
+}
+
 /// Alcove-style 6-bar center-aligned symmetric audio waveform masked over the
 /// real 2D blurred album-cover color field (exact 2pt bar / 2pt gap geometry,
 /// 3pt dot minimum to 15pt center peak, top-to-bottom vertical gradient per bar).
