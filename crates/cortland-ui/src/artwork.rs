@@ -1,5 +1,5 @@
 use cortland_core::ArtworkPalette;
-use gpui_kit::{Image, ImageFormat};
+use gpui_kit::{Hsla, Image, ImageFormat, Rgba};
 use image::imageops::FilterType;
 use std::sync::Arc;
 
@@ -9,14 +9,16 @@ const FOUND_HEAVEN_COVER: &[u8] = include_bytes!("../assets/artwork/found-heaven
 const GUTS_COVER: &[u8] = include_bytes!("../assets/artwork/guts.jpg");
 const LATE_NIGHT_DRIVE_COVER: &[u8] = include_bytes!("../assets/artwork/late-night-drive.jpg");
 
-/// Stores both the GPU-ready backdrop image and its raw RGB field so Liquid Glass
-/// surfaces can evaluate true outward Snell's-law refraction against the backdrop.
+/// Stores the GPU-ready backdrop image, its raw RGB field (for Liquid Glass
+/// Snell refraction), and a 6-column 2D blurred cover color field (top, bottom)
+/// so the Alcove-style waveform samples the album artwork's true spatial gradient.
 #[derive(Clone)]
 pub struct BackdropAsset {
     pub image: Arc<Image>,
     pub width: usize,
     pub height: usize,
     pub rgb: Arc<Vec<[f32; 3]>>,
+    pub waveform_gradient: [(Hsla, Hsla); 6],
 }
 
 impl BackdropAsset {
@@ -150,6 +152,10 @@ pub fn generate_ambient_backdrop(
         }
     }
 
+    // Extract 6-column 2D spatial color gradient directly from the blurred album cover
+    // (preserving left-to-right and top-to-bottom cover color geography like Alcove).
+    let waveform_gradient = extract_waveform_gradient(&decoded, dark);
+
     BackdropAsset {
         image: Arc::new(Image::from_bytes(
             ImageFormat::Png,
@@ -158,7 +164,65 @@ pub fn generate_ambient_backdrop(
         width: blur_w,
         height: blur_h,
         rgb: Arc::new(graded_rgb),
+        waveform_gradient,
     }
+}
+
+fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsla, Hsla); 6] {
+    let gw: usize = 24;
+    let gh: usize = 24;
+    let small = decoded
+        .resize_exact(gw as u32, gh as u32, FilterType::Triangle)
+        .to_rgb8();
+    let mut grid = vec![[0.0_f32; 3]; gw * gh];
+    for (i, px) in small.pixels().enumerate() {
+        grid[i] = [
+            f32::from(px[0]) / 255.0,
+            f32::from(px[1]) / 255.0,
+            f32::from(px[2]) / 255.0,
+        ];
+    }
+    // Soft cover blur so bars smoothly track the album art's 2D color regions
+    for _ in 0..3 {
+        grid = box_blur_h(&grid, gw, gh, 3);
+        grid = box_blur_v(&grid, gw, gh, 3);
+    }
+
+    let sample_toned = |u: f32, v: f32| -> Hsla {
+        let mut c = bicubic_sample(&grid, gw, gh, u, v);
+        let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        // Subtle saturation lift + dark/light legibility bounds matching Alcove's muted glow
+        for ch in &mut c {
+            *ch = (luma + (*ch - luma) * 1.15).clamp(0.0, 1.0);
+        }
+        let target_luma = if dark {
+            luma.clamp(0.32, 0.74)
+        } else {
+            luma.clamp(0.24, 0.56)
+        };
+        if luma > 1e-4 {
+            let gain = target_luma / luma;
+            for ch in &mut c {
+                *ch = (*ch * gain).clamp(0.0, 1.0);
+            }
+        } else if dark {
+            c = [0.42, 0.42, 0.44];
+        } else {
+            c = [0.32, 0.32, 0.34];
+        }
+        Rgba {
+            r: c[0],
+            g: c[1],
+            b: c[2],
+            a: 1.0,
+        }
+        .into()
+    };
+
+    std::array::from_fn(|i| {
+        let u = 0.14 + (i as f32 / 5.0) * 0.72;
+        (sample_toned(u, 0.22), sample_toned(u, 0.78))
+    })
 }
 
 fn grade_backdrop_pixel(
@@ -220,6 +284,18 @@ fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAs
         }
     }
 
+    let fallback_stop = |rgb: [f32; 3]| -> Hsla {
+        Rgba {
+            r: (rgb[0] / 255.0).clamp(0.0, 1.0),
+            g: (rgb[1] / 255.0).clamp(0.0, 1.0),
+            b: (rgb[2] / 255.0).clamp(0.0, 1.0),
+            a: 1.0,
+        }
+        .into()
+    };
+    let top_fb = fallback_stop(dom);
+    let bot_fb = fallback_stop(sec);
+
     BackdropAsset {
         image: Arc::new(Image::from_bytes(
             ImageFormat::Png,
@@ -228,6 +304,7 @@ fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAs
         width,
         height,
         rgb: Arc::new(graded_rgb),
+        waveform_gradient: [(top_fb, bot_fb); 6],
     }
 }
 

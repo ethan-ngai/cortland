@@ -326,15 +326,15 @@ impl RenderOnce for PlayPauseButton {
     }
 }
 
-/// Alcove-style 6-bar center-aligned symmetric audio waveform in a single cohesive
-/// album-artwork-derived tone. Bars animate with wide dot-to-pill dynamic range and
-/// height-linked luminance (short dots dim softly, tall peaks glow brighter).
+/// Alcove-style 6-bar center-aligned symmetric audio waveform masked over the
+/// real 2D blurred album-cover color field (exact 2pt bar / 2pt gap geometry,
+/// 3pt dot minimum to 15pt center peak, top-to-bottom vertical gradient per bar).
 #[derive(IntoElement)]
 pub struct AnimatedWaveform {
     id: SharedString,
     playing: bool,
     reduce_motion: bool,
-    color: Hsla,
+    bar_gradients: [(Hsla, Hsla); 6],
 }
 
 impl AnimatedWaveform {
@@ -342,13 +342,13 @@ impl AnimatedWaveform {
         id: impl Into<SharedString>,
         playing: bool,
         reduce_motion: bool,
-        color: Hsla,
+        bar_gradients: [(Hsla, Hsla); 6],
     ) -> Self {
         Self {
             id: id.into(),
             playing,
             reduce_motion,
-            color,
+            bar_gradients,
         }
     }
 }
@@ -374,50 +374,47 @@ impl RenderOnce for AnimatedWaveform {
             window.request_animation_frame();
         }
 
-        // Alcove 6-bar symmetric silhouette: crisp 2.3px capsules with 2.0px breathing gaps,
-        // wide dynamic range from circular 2.3px dots up to 15.5px center peaks.
-        const BAR_W: f32 = 2.3;
+        // Exact measured Alcove geometry: 6 bars, 2.0pt width, 2.0pt gap (22pt total),
+        // 3.0pt circular dot floor up to 15.0pt center peak.
+        const BAR_W: f32 = 2.0;
+        const DOT_H: f32 = 3.0;
         const SPECS: [(f32, f32, f32, f32, f32); 6] = [
             // (phase, f1, f2, peak_extra_h, static_h)
-            (0.6, 4.8, 7.9, 6.2, 5.8),
-            (2.3, 6.1, 10.3, 9.4, 8.6),
-            (4.1, 6.9, 11.7, 13.2, 13.6),
-            (1.2, 6.4, 9.8, 12.4, 11.2),
-            (3.5, 5.5, 8.9, 8.8, 8.0),
-            (5.1, 4.4, 7.3, 5.8, 5.2),
+            (0.6, 4.8, 7.9, 6.2, 6.0),
+            (2.3, 6.1, 10.3, 8.8, 8.5),
+            (4.1, 6.9, 11.7, 12.0, 14.0),
+            (1.2, 6.4, 9.8, 11.2, 11.0),
+            (3.5, 5.5, 8.9, 8.4, 8.0),
+            (5.1, 4.4, 7.3, 5.8, 5.5),
         ];
 
         let mut container = div()
-            .w(px(24.))
+            .w(px(22.))
             .h(px(16.))
             .flex()
             .items_center()
             .justify_center()
             .gap(px(2.0));
 
-        for &(phase, f1, f2, peak_extra, static_h) in &SPECS {
-            let (h, norm) = if self.reduce_motion || !self.playing {
-                let h = BAR_W + (static_h - BAR_W) * active_t;
-                (h, ((h - BAR_W) / peak_extra.max(1.0)).clamp(0.0, 1.0))
+        for (i, &(phase, f1, f2, peak_extra, static_h)) in SPECS.iter().enumerate() {
+            let h = if self.reduce_motion || !self.playing {
+                DOT_H + (static_h - DOT_H) * active_t
             } else {
-                // Shaped harmonic pulse so individual bars naturally drop all the way
-                // down to circular dots while neighbors peak tall (Alcove rhythm).
                 let raw =
                     0.5 + 0.36 * (t * f1 + phase).sin() + 0.14 * (t * f2 + phase * 1.57).cos();
                 let shaped = raw.clamp(0.0, 1.0).powf(1.55);
-                let live_h = BAR_W + shaped * peak_extra;
-                let h = BAR_W + (live_h - BAR_W) * active_t;
-                (h, shaped * active_t)
+                let live_h = DOT_H + shaped * peak_extra;
+                DOT_H + (live_h - DOT_H) * active_t
             };
 
-            let bar_alpha = (0.48 + norm * 0.52).clamp(0.42, 1.0);
-            container = container.child(
-                div()
-                    .w(px(BAR_W))
-                    .h(px(h))
-                    .rounded(RADIUS_FULL)
-                    .bg(self.color.alpha(self.color.a * bar_alpha)),
-            );
+            let (top_col, bot_col) = self.bar_gradients[i];
+            container = container.child(div().w(px(BAR_W)).h(px(h)).rounded(RADIUS_FULL).bg(
+                linear_gradient(
+                    180.,
+                    linear_color_stop(top_col, 0.),
+                    linear_color_stop(bot_col, 1.),
+                ),
+            ));
         }
 
         container

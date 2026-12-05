@@ -47,8 +47,6 @@ pub struct CortlandTheme {
     pub scrubber_fill: Hsla,
     pub cover_shadow: Hsla,
     pub dock_shadow_color: Hsla,
-    /// Cohesive muted album-artwork tint for the Alcove-style symmetric waveform.
-    pub waveform_color: Hsla,
 }
 
 impl CortlandTheme {
@@ -58,9 +56,6 @@ impl CortlandTheme {
 
         let dominant = ArtworkTone::from_rgb(palette.dominant_rgb, 16.);
         let vivid = ArtworkTone::from_rgb(palette.accent_rgb, 18.);
-
-        // Single cohesive, refined album-art tint for the Alcove waveform (never neon rainbow)
-        let waveform_color = vivid.color(pick(0.73, 0.48), pick(0.085, 0.115));
 
         let white = hsla(0., 0., 1., 1.);
         let ink = oklch(0.18, 0.008, 260.);
@@ -136,7 +131,6 @@ impl CortlandTheme {
             scrubber_fill: text_primary.alpha(0.88),
             cover_shadow: hsla(0., 0., 0., pick(0.46, 0.18)),
             dock_shadow_color: hsla(0., 0., 0., pick(0.52, 0.22)),
-            waveform_color,
         }
         .with_accessibility(false, false)
     }

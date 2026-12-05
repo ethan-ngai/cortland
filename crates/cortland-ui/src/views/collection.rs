@@ -499,6 +499,7 @@ fn render_tracklist(
             );
     }
 
+    let waveform_gradient = app.active_backdrop().0.waveform_gradient;
     let rows: Vec<SpringTrackRow> = tracks
         .iter()
         .enumerate()
@@ -517,6 +518,7 @@ fn render_tracklist(
                 is_fav,
                 show_divider: idx + 1 < tracks.len() && !is_current,
                 theme,
+                waveform_gradient,
                 on_play: Box::new(cx.listener(move |this, _, _, cx| {
                     this.play_or_toggle_track(&track_id_play, cx);
                 })),
@@ -553,6 +555,7 @@ struct SpringTrackRow {
     is_fav: bool,
     show_divider: bool,
     theme: CortlandTheme,
+    waveform_gradient: [(Hsla, Hsla); 6],
     on_play: ClickHandler,
     on_fav: ClickHandler,
 }
@@ -799,7 +802,7 @@ impl RenderOnce for SpringTrackRow {
                                     SharedString::from(format!("wave-{}", self.track.id)),
                                     self.is_playing,
                                     theme.reduce_motion,
-                                    theme.waveform_color,
+                                    self.waveform_gradient,
                                 )),
                         )
                     })
