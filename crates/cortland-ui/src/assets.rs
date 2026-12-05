@@ -4,33 +4,22 @@ use gpui_kit::{
 };
 use std::borrow::Cow;
 
-const CAL_SANS_GEO_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansGeo-Regular.ttf");
-const CAL_SANS_GEO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansGeo-Medium.ttf");
-const CAL_SANS_GEO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CalSansGeo-SemiBold.ttf");
-const CAL_SANS_GEO_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansGeo-Bold.ttf");
+const GEIST_REGULAR: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
+const GEIST_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Geist-Medium.ttf");
+const GEIST_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+const GEIST_BOLD: &[u8] = include_bytes!("../assets/fonts/Geist-Bold.ttf");
 
-const CAL_SANS_TEXT_GEO_REGULAR: &[u8] =
-    include_bytes!("../assets/fonts/CalSansTextGeo-Regular.ttf");
-const CAL_SANS_TEXT_GEO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansTextGeo-Medium.ttf");
-const CAL_SANS_TEXT_GEO_SEMIBOLD: &[u8] =
-    include_bytes!("../assets/fonts/CalSansTextGeo-SemiBold.ttf");
-const CAL_SANS_TEXT_GEO_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansTextGeo-Bold.ttf");
-
-/// Registers bundled Cal Sans Geo (Display >= 18px) and Cal Sans Text Geo (UI 11–15px)
-/// weights with GPUI for crisp, architectural geometric typography with Apple optical widths.
+/// Registers bundled Geist (v1.9.2) font weights with GPUI for crisp,
+/// zero-quirk Swiss-geometric typography uniform across macOS, Windows, and Linux.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(vec![
-            Cow::Borrowed(CAL_SANS_GEO_REGULAR),
-            Cow::Borrowed(CAL_SANS_GEO_MEDIUM),
-            Cow::Borrowed(CAL_SANS_GEO_SEMIBOLD),
-            Cow::Borrowed(CAL_SANS_GEO_BOLD),
-            Cow::Borrowed(CAL_SANS_TEXT_GEO_REGULAR),
-            Cow::Borrowed(CAL_SANS_TEXT_GEO_MEDIUM),
-            Cow::Borrowed(CAL_SANS_TEXT_GEO_SEMIBOLD),
-            Cow::Borrowed(CAL_SANS_TEXT_GEO_BOLD),
+            Cow::Borrowed(GEIST_REGULAR),
+            Cow::Borrowed(GEIST_MEDIUM),
+            Cow::Borrowed(GEIST_SEMIBOLD),
+            Cow::Borrowed(GEIST_BOLD),
         ])
-        .expect("failed to register bundled Cal Sans Geo v2 fonts");
+        .expect("failed to register bundled Geist fonts");
 }
 
 /// Unified asset source serving Cortland's sculpted Apple-style SVG icons first
