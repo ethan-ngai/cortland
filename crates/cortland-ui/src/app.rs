@@ -1,5 +1,5 @@
 use crate::{
-    artwork::{generate_ambient_backdrop, load_cover_image},
+    artwork::{BackdropAsset, generate_ambient_backdrop, load_cover_image},
     components::{
         lyrics_panel::{CompanionTab, render_companion_panel},
         now_playing_dock::render_now_playing_dock,
@@ -31,7 +31,7 @@ const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_dam
 pub struct CortlandApp {
     library: SampleLibrary,
     cover_cache: HashMap<String, Arc<Image>>,
-    backdrop_cache: HashMap<(String, AppearanceMode), Arc<Image>>,
+    backdrop_cache: HashMap<(String, AppearanceMode), BackdropAsset>,
     previous_backdrop: Option<Arc<Image>>,
     backdrop_epoch: u64,
     active_collection_id: String,
@@ -320,7 +320,20 @@ impl CortlandApp {
         tracks.clone()
     }
 
-    fn ensure_backdrop(&mut self) -> Arc<Image> {
+    pub fn active_backdrop(&self) -> (BackdropAsset, u64) {
+        let key = (self.active_collection_id.clone(), self.theme.mode);
+        let asset = self.backdrop_cache.get(&key).cloned().unwrap_or_else(|| {
+            let palette = self.active_collection().palette;
+            generate_ambient_backdrop(
+                &self.active_collection_id,
+                palette,
+                self.theme.mode == AppearanceMode::Dark,
+            )
+        });
+        (asset, self.backdrop_epoch)
+    }
+
+    fn ensure_backdrop(&mut self) -> BackdropAsset {
         let key = (self.active_collection_id.clone(), self.theme.mode);
         if let Some(existing) = self.backdrop_cache.get(&key) {
             return existing.clone();
@@ -340,7 +353,7 @@ impl CortlandApp {
         }
         if let Some(collection) = self.library.collection(id) {
             let palette = collection.palette;
-            let prev = self.ensure_backdrop();
+            let prev = self.ensure_backdrop().image;
             self.previous_backdrop = Some(prev);
             self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
             self.active_collection_id = id.to_owned();
@@ -529,7 +542,7 @@ impl CortlandApp {
     }
 
     pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        let prev = self.ensure_backdrop();
+        let prev = self.ensure_backdrop().image;
         self.previous_backdrop = Some(prev);
         self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
         let palette = self.active_collection().palette;
@@ -705,7 +718,7 @@ impl Render for CortlandApp {
             })
             // Current blurred real album cover fading smoothly in
             .child(
-                img(backdrop)
+                img(backdrop.image)
                     .absolute()
                     .inset_0()
                     .size_full()

@@ -2,6 +2,7 @@ pub mod app;
 pub mod artwork;
 pub mod assets;
 pub mod components;
+pub mod liquid_glass_optics;
 pub mod theme;
 pub mod views;
 

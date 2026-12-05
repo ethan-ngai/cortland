@@ -1,0 +1,395 @@
+//! Physically-derived Apple Liquid Glass optical renderer.
+//!
+//! Implements the calibrated Liquid Glass optical model:
+//! 0. Exact rounded-rect SDF with wide-epsilon gradient & medial-axis confidence fade
+//! 1. Superellipse (`p = 4`) bevel height field + exact Snell's law tangent-difference
+//!    refraction (`n = 1.5`) with C1 inner fade and outward backdrop sampling
+//! 2. Calibrated subtle chromatic dispersion (`uDispersion = 0.018`)
+//! 3. Mirrored edge band (`mirrorW = max(14, 0.7 * min(halfW, halfH))`, squared falloff)
+//! 4. Per-pixel adaptive tone-mapped tinting
+//! 5. Narrow lit bevel (`uBevel = 4px`, fixed studio key light `L = (-0.35, -0.94)`):
+//!    key lobe `pow(6.0)`, counter-lobe `pow(9.6) * 0.35`, outermost 2px rim with 0.07
+//!    omnidirectional floor, Schlick Fresnel (`F0 = 0.04`), and subtle inner thickness line.
+
+use crate::artwork::{BackdropAsset, encode_rgba_png};
+use gpui_kit::{Hsla, Image, ImageFormat, Rgba};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+const IOR: f32 = 1.5;
+const F0: f32 = 0.04;
+const DISPERSION: f32 = 0.018;
+// Fixed simulated studio key light direction, normalized (-0.35, -0.94).
+const LIGHT_X: f32 = -0.348_96;
+const LIGHT_Y: f32 = -0.937_14;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlassLensKey {
+    pub width: u32,
+    pub height: u32,
+    pub radius_x2: u32,
+    pub dark: bool,
+    pub active: bool,
+    pub reduce_transparency: bool,
+    pub tint_rgb: [u8; 3],
+    /// Quantized normalized window position (u0, v0, uw, vh in 0..100) for backdrop sampling
+    pub region: [u16; 4],
+    pub backdrop_id: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GlassLensParams {
+    pub width: u32,
+    pub height: u32,
+    pub radius: f32,
+    pub dark: bool,
+    pub active: bool,
+    pub reduce_transparency: bool,
+    pub tint: Hsla,
+    /// Normalized window UV rect `[u0, v0, uw, vh]` where the glass surface sits.
+    pub uv_rect: [f32; 4],
+    pub backdrop_id: u64,
+}
+
+static LENS_CACHE: OnceLock<Mutex<HashMap<GlassLensKey, Arc<Image>>>> = OnceLock::new();
+
+pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>) -> Arc<Image> {
+    let Rgba { r, g, b, .. } = params.tint.into();
+    let key = GlassLensKey {
+        width: params.width.max(4),
+        height: params.height.max(4),
+        radius_x2: (params.radius * 2.0).round() as u32,
+        dark: params.dark,
+        active: params.active,
+        reduce_transparency: params.reduce_transparency,
+        tint_rgb: [
+            (r * 255.0).round() as u8,
+            (g * 255.0).round() as u8,
+            (b * 255.0).round() as u8,
+        ],
+        region: params
+            .uv_rect
+            .map(|v| (v.clamp(0.0, 1.0) * 64.0).round() as u16),
+        backdrop_id: params.backdrop_id,
+    };
+
+    let cache = LENS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return hit.clone();
+    }
+
+    let baked = bake_glass_lens(params, backdrop);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 96 {
+            guard.clear();
+        }
+        guard.insert(key, baked.clone());
+    }
+    baked
+}
+
+/// Evaluates the full Liquid Glass optical model onto an RGBA PNG texture.
+pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>) -> Arc<Image> {
+    let scale = 1.0_f32;
+    let w = (params.width as usize).max(8);
+    let h = (params.height as usize).max(8);
+    let half_w = w as f32 * 0.5;
+    let half_h = h as f32 * 0.5;
+    let min_dim = (w as f32).min(h as f32);
+    let radius = (params.radius * scale).min(min_dim * 0.5);
+
+    // Optical geometry parameters scaled proportionally to element size
+    let band = (min_dim * 0.42).clamp(6.0, 22.0);
+    let depth_px = (min_dim * 0.24).clamp(5.0, 14.0);
+    let bevel = (min_dim * 0.10).clamp(2.2, 4.5);
+    let eps = (band * 0.30).clamp(1.0, 12.0);
+    let mirror_w = (0.70 * half_w.min(half_h)).max(7.0 * scale);
+
+    // Maximum Snell bend at vertical rim: sqrt(n^2 - 1)
+    let max_bend = (IOR * IOR - 1.0).sqrt();
+
+    let Rgba {
+        r: tr,
+        g: tg,
+        b: tb,
+        ..
+    } = params.tint.into();
+    let tint_rgb = [tr, tg, tb];
+    let default_ground = if params.dark {
+        [0.09, 0.09, 0.11]
+    } else {
+        [0.95, 0.94, 0.92]
+    };
+
+    let [u0, v0, uw, vh] = params.uv_rect;
+    let sample_bg = |px: f32, py: f32| -> [f32; 3] {
+        if let Some(bg) = backdrop {
+            let u = u0 + (px / w as f32) * uw;
+            let v = v0 + (py / h as f32) * vh;
+            bg.sample_uv(u, v)
+        } else {
+            default_ground
+        }
+    };
+
+    let mut rgba = vec![0u8; w * h * 4];
+
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        let ly = py - half_h;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let lx = px - half_w;
+
+            // 0 — Signed distance field
+            let d = sd_round_rect(lx, ly, half_w - 0.5, half_h - 0.5, radius);
+            if d > 0.75 {
+                continue;
+            }
+            let aa_alpha = smoothstep(0.75, -0.75, d);
+            let depth = (-d).max(0.0);
+            let e = (depth / band).clamp(0.0, 1.0);
+
+            // Wide-epsilon central-difference normal + medial-axis confidence fade
+            let gx = sd_round_rect(lx + eps, ly, half_w - 0.5, half_h - 0.5, radius)
+                - sd_round_rect(lx - eps, ly, half_w - 0.5, half_h - 0.5, radius);
+            let gy = sd_round_rect(lx, ly + eps, half_w - 0.5, half_h - 0.5, radius)
+                - sd_round_rect(lx, ly - eps, half_w - 0.5, half_h - 0.5, radius);
+            let g_len = gx.hypot(gy);
+            let (nx, ny) = if g_len > 1e-5 {
+                (gx / g_len, gy / g_len)
+            } else {
+                (0.0, -1.0)
+            };
+            let conf = (g_len / (2.0 * eps)).clamp(0.0, 1.0);
+            let axis_fade = smoothstep(0.15, 0.80, conf);
+
+            // 1 — Superellipse (p = 4) bevel slope + exact Snell deviation
+            let (bend, cos_theta) = superellipse_snell(e, max_bend);
+            let c1_fade = smoothstep(1.0, 0.75, e);
+            let disp = bend * c1_fade * axis_fade * depth_px;
+
+            // 2 — Outward displacement + calibrated subtle chromatic dispersion (0.018)
+            let s = DISPERSION * bend * c1_fade;
+            let r_col = sample_bg(px + nx * disp * (1.0 - s), py + ny * disp * (1.0 - s))[0];
+            let g_col = sample_bg(px + nx * disp, py + ny * disp)[1];
+            let b_col = sample_bg(px + nx * disp * (1.0 + s), py + ny * disp * (1.0 + s))[2];
+            let sharp = [r_col, g_col, b_col];
+
+            // Soft interior scatter (5-tap local frost weighted toward interior)
+            let blur_r = (3.5 * e * scale).max(0.5);
+            let soft = average5(
+                sample_bg(px, py),
+                sample_bg(px + blur_r, py),
+                sample_bg(px - blur_r, py),
+                sample_bg(px, py + blur_r),
+                sample_bg(px, py - blur_r),
+            );
+            let rim_crispness = (1.0 - e) * (1.0 - e);
+            let mut color = mix3(soft, sharp, rim_crispness);
+
+            // 3 — Mirrored edge band (broad soft reflection of surrounding content)
+            let mirror_mask = (1.0 - (depth / mirror_w).clamp(0.0, 1.0)).powi(2) * axis_fade;
+            if mirror_mask > 0.005 {
+                let mirrored = sample_bg(
+                    px - nx * mirror_mask * depth_px * 2.2,
+                    py - ny * mirror_mask * depth_px * 2.2,
+                );
+                color = mix3(color, mirrored, mirror_mask * 0.16);
+            }
+
+            // 4 — Per-pixel adaptive tone-mapped tinting
+            let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+            let base_tint_strength = if params.reduce_transparency {
+                if params.dark { 0.78 } else { 0.82 }
+            } else if params.active {
+                if params.dark { 0.34 } else { 0.24 }
+            } else if params.dark {
+                0.38
+            } else {
+                0.56
+            };
+
+            let adaptive_tint = if params.active {
+                // Tone-map active accent glass per pixel against backdrop brightness
+                let lift = if params.dark { 0.14 } else { 0.0 };
+                [
+                    (tint_rgb[0] * (0.85 + 0.25 * luma) + lift).clamp(0.0, 1.0),
+                    (tint_rgb[1] * (0.85 + 0.25 * luma) + lift).clamp(0.0, 1.0),
+                    (tint_rgb[2] * (0.85 + 0.25 * luma) + lift).clamp(0.0, 1.0),
+                ]
+            } else if params.dark {
+                // Smoked neutral glass lifted softly over dark ground
+                let lifted = 0.13 + luma * 0.18;
+                [
+                    lerp(lifted, tint_rgb[0], 0.16),
+                    lerp(lifted, tint_rgb[1], 0.16),
+                    lerp(lifted, tint_rgb[2], 0.16),
+                ]
+            } else {
+                // Bright alabaster glass over light ground
+                let bright = 0.94 + luma * 0.05;
+                [bright, bright, bright]
+            };
+            color = mix3(color, adaptive_tint, base_tint_strength);
+
+            // 5 — Geometric 2D lighting over the narrow lit bevel (uBevel)
+            let bevel_t = (depth / bevel).clamp(0.0, 1.0);
+            let bevel_band = 1.0 - smoothstep(0.0, 1.0, bevel_t);
+
+            // Inner dark thickness line at [bevel, 2.2 * bevel], deliberately weak
+            let thickness_in = smoothstep(bevel * 0.85, bevel * 1.4, depth)
+                * (1.0 - smoothstep(bevel * 1.6, bevel * 2.4, depth));
+            let dark_dip = thickness_in * if params.dark { 0.08 } else { 0.045 };
+            color = [
+                (color[0] * (1.0 - dark_dip)).clamp(0.0, 1.0),
+                (color[1] * (1.0 - dark_dip)).clamp(0.0, 1.0),
+                (color[2] * (1.0 - dark_dip)).clamp(0.0, 1.0),
+            ];
+
+            // Key specular lobe + opposite counter-lobe (two-sided glass rim)
+            let ndotl = nx * LIGHT_X + ny * LIGHT_Y;
+            let key_lobe = ndotl.max(0.0).powf(6.0);
+            let counter_lobe = (-ndotl).max(0.0).powf(9.6) * 0.35;
+
+            // Outermost 2px directional edge line + 0.07 omnidirectional floor
+            let edge_px = (1.0 - smoothstep(0.0, 2.0 * scale.max(0.75), depth)).clamp(0.0, 1.0);
+            let dir_edge = edge_px * (0.07 + 0.58 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0));
+
+            // Schlick Fresnel F0 + (1 - F0) * (1 - cosθ)^5
+            let fresnel = (F0 + (1.0 - F0) * (1.0 - cos_theta).powi(5)) * bevel_band;
+
+            let spec_gain = if params.dark { 0.54 } else { 0.72 };
+            let specular =
+                ((key_lobe + counter_lobe) * bevel_band * 0.55 + dir_edge * 0.62 + fresnel * 0.42)
+                    * spec_gain
+                    * axis_fade.max(0.35);
+
+            // Screen-like luminous highlight blend so glass rims feel like light, not grey paint
+            for c in &mut color {
+                *c = (1.0 - (1.0 - *c) * (1.0 - specular.clamp(0.0, 0.88))).clamp(0.0, 1.0);
+            }
+
+            let out_alpha = if params.reduce_transparency {
+                aa_alpha * 0.96
+            } else {
+                // Keep outer glass bevel opaque-crisp and interior semi-translucent
+                // so real scrolling track content subtly shines through the glass!
+                let base_a = if params.dark { 0.72 } else { 0.78 };
+                let rim_a = (base_a + bevel_band * 0.18 + specular * 0.22).min(0.95);
+                aa_alpha * rim_a
+            };
+
+            let idx = (y * w + x) * 4;
+            rgba[idx] = (color[0] * 255.0).round() as u8;
+            rgba[idx + 1] = (color[1] * 255.0).round() as u8;
+            rgba[idx + 2] = (color[2] * 255.0).round() as u8;
+            rgba[idx + 3] = (out_alpha * 255.0).round() as u8;
+        }
+    }
+
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        encode_rgba_png(w as u32, h as u32, &rgba),
+    ))
+}
+
+/// Exact signed distance to a rounded rectangle centered at the origin.
+fn sd_round_rect(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32) -> f32 {
+    let bx = (half_w - radius).max(0.0);
+    let by = (half_h - radius).max(0.0);
+    let qx = px.abs() - bx;
+    let qy = py.abs() - by;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+/// Evaluates the superellipse (`p = 4`) squircle bevel slope and exact Snell deviation
+/// using the transcendental-free tangent-difference identity.
+/// Returns `(normalized_bend, cos_theta)`.
+fn superellipse_snell(e: f32, max_bend: f32) -> (f32, f32) {
+    if e >= 1.0 {
+        return (0.0, 1.0);
+    }
+    let u = (1.0 - e).clamp(0.0, 0.9995);
+    let u3 = u * u * u;
+    let u4 = u3 * u;
+    let inner = (1.0 - u4).max(1e-6);
+    // Exact derivative dh/de of h(e) = (1 - (1 - e)^4)^(1/4):
+    // dh/de = (1 - e)^3 / (1 - (1 - e)^4)^(3/4)
+    let slope = (u3 / inner.powf(0.75)).min(24.0);
+    let inv_hyp = 1.0 / (1.0 + slope * slope).sqrt();
+    let sin_t = slope * inv_hyp;
+    let cos_t = inv_hyp;
+    let sin_tp = (sin_t / IOR).min(0.9999);
+    let cos_tp = (1.0 - sin_tp * sin_tp).sqrt();
+    let bend_raw = (sin_t * cos_tp - cos_t * sin_tp) / (cos_t * cos_tp + sin_t * sin_tp).max(1e-6);
+    ((bend_raw / max_bend).clamp(0.0, 1.0), cos_t)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+    ]
+}
+
+fn average5(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3], e: [f32; 3]) -> [f32; 3] {
+    [
+        (a[0] + b[0] + c[0] + d[0] + e[0]) * 0.2,
+        (a[1] + b[1] + c[1] + d[1] + e[1]) * 0.2,
+        (a[2] + b[2] + c[2] + d[2] + e[2]) * 0.2,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snell_bevel_is_self_bounding_and_flat_in_interior() {
+        let max_bend = (IOR * IOR - 1.0).sqrt();
+        let (rim_bend, rim_cos) = superellipse_snell(0.0, max_bend);
+        let (mid_bend, _) = superellipse_snell(0.5, max_bend);
+        let (flat_bend, flat_cos) = superellipse_snell(1.0, max_bend);
+
+        assert!(rim_bend > 0.9 && rim_bend <= 1.0);
+        assert!(mid_bend > 0.0 && mid_bend < rim_bend);
+        assert_eq!(flat_bend, 0.0);
+        assert!(rim_cos < flat_cos);
+        assert_eq!(flat_cos, 1.0);
+    }
+
+    #[test]
+    fn bakes_valid_png_lens() {
+        let lens = bake_glass_lens(
+            GlassLensParams {
+                width: 120,
+                height: 40,
+                radius: 20.0,
+                dark: true,
+                active: false,
+                reduce_transparency: false,
+                tint: gpui_kit::hsla(0.05, 0.5, 0.5, 1.0),
+                uv_rect: [0.2, 0.8, 0.5, 0.1],
+                backdrop_id: 1,
+            },
+            None,
+        );
+        assert_eq!(lens.format(), ImageFormat::Png);
+        assert!(lens.bytes().starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
+    }
+}

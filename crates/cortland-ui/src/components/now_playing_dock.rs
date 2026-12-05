@@ -18,6 +18,7 @@ pub fn render_now_playing_dock(
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let theme = app.theme();
+    let (backdrop, backdrop_id) = app.active_backdrop();
     let playback = app.playback_state();
     let track = app.current_track().cloned();
     let cover = app.playing_cover();
@@ -48,7 +49,7 @@ pub fn render_now_playing_dock(
         .child(
             LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
                 .glass_size(680.0, 56.0)
-                .pull_limit(13.0)
+                .backdrop(backdrop, backdrop_id)
                 .max_w_full()
                 .px_4()
                 .flex()

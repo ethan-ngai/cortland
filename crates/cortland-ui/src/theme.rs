@@ -2,7 +2,6 @@ use cortland_core::ArtworkPalette;
 use gpui_kit::{Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rgba, font, hsla, px};
 use std::sync::{Arc, LazyLock};
 
-pub(crate) const HAIRLINE: Pixels = px(1.);
 pub(crate) const RADIUS_FULL: Pixels = px(9999.);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

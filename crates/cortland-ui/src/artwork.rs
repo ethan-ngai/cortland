@@ -9,6 +9,45 @@ const FOUND_HEAVEN_COVER: &[u8] = include_bytes!("../assets/artwork/found-heaven
 const GUTS_COVER: &[u8] = include_bytes!("../assets/artwork/guts.jpg");
 const LATE_NIGHT_DRIVE_COVER: &[u8] = include_bytes!("../assets/artwork/late-night-drive.jpg");
 
+/// Stores both the GPU-ready backdrop image and its raw RGB field so Liquid Glass
+/// surfaces can evaluate true outward Snell's-law refraction against the backdrop.
+#[derive(Clone)]
+pub struct BackdropAsset {
+    pub image: Arc<Image>,
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Arc<Vec<[f32; 3]>>,
+}
+
+impl BackdropAsset {
+    /// Bilinearly samples the backdrop at normalized window coordinates `u, v ∈ [0, 1]`,
+    /// clamped cleanly to the backdrop bounds (per Host Obligation #3).
+    pub fn sample_uv(&self, u: f32, v: f32) -> [f32; 3] {
+        let fx = (u.clamp(0.0, 1.0) * (self.width - 1) as f32).clamp(0.0, (self.width - 1) as f32);
+        let fy =
+            (v.clamp(0.0, 1.0) * (self.height - 1) as f32).clamp(0.0, (self.height - 1) as f32);
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+
+        let c00 = self.rgb[y0 * self.width + x0];
+        let c10 = self.rgb[y0 * self.width + x1];
+        let c01 = self.rgb[y1 * self.width + x0];
+        let c11 = self.rgb[y1 * self.width + x1];
+
+        let mut out = [0.0_f32; 3];
+        for c in 0..3 {
+            let top = lerp(c00[c], c10[c], tx);
+            let bot = lerp(c01[c], c11[c], tx);
+            out[c] = lerp(top, bot, ty);
+        }
+        out
+    }
+}
+
 fn bundled_cover_bytes(collection_id: &str) -> Option<&'static [u8]> {
     match collection_id {
         "angel" => Some(ANGEL_COVER),
@@ -20,24 +59,21 @@ fn bundled_cover_bytes(collection_id: &str) -> Option<&'static [u8]> {
     }
 }
 
-/// Returns the real album cover image for demo collections (falling back to a
-/// smooth tonal image if an unknown collection ID is requested).
+/// Returns the real album cover image for demo collections.
 pub fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> Arc<Image> {
     if let Some(bytes) = bundled_cover_bytes(collection_id) {
         return Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes.to_vec()));
     }
-    generate_fallback_backdrop(collection_id, palette, true)
+    generate_fallback_backdrop(collection_id, palette, true).image
 }
 
 /// Generates a real Gaussian-blurred, darkroom-graded atmospheric backdrop
-/// directly from the actual album cover pixels so the entire listening room
-/// gently breathes with the record's true colors—with subtle film grain to
-/// prevent 8-bit banding.
+/// directly from the actual album cover pixels.
 pub fn generate_ambient_backdrop(
     collection_id: &str,
     palette: ArtworkPalette,
     dark: bool,
-) -> Arc<Image> {
+) -> BackdropAsset {
     let Some(bytes) = bundled_cover_bytes(collection_id) else {
         return generate_fallback_backdrop(collection_id, palette, dark);
     };
@@ -51,7 +87,6 @@ pub fn generate_ambient_backdrop(
         .resize_exact(width as u32, height as u32, FilterType::Triangle)
         .to_rgb8();
 
-    // Multi-pass separable box blur approximates a deep silky Gaussian blur
     let mut rgb = vec![[0.0_f32; 3]; width * height];
     for (i, px) in small.pixels().enumerate() {
         rgb[i] = [f32::from(px[0]), f32::from(px[1]), f32::from(px[2])];
@@ -68,6 +103,7 @@ pub fn generate_ambient_backdrop(
         [244.0_f32, 242.0, 238.0]
     };
 
+    let mut graded_rgb = vec![[0.0_f32; 3]; width * height];
     let mut rgba = vec![0u8; width * height * 4];
     for y in 0..height {
         let ny = y as f32 / (height - 1) as f32;
@@ -75,13 +111,11 @@ pub fn generate_ambient_backdrop(
             let nx = x as f32 / (width - 1) as f32;
             let mut color = rgb[y * width + x];
 
-            // Slightly enrich natural pigment saturation before darkroom blending
             let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
             for c in &mut color {
                 *c = (luma + (*c - luma) * 1.24).clamp(0.0, 255.0);
             }
 
-            // Concentrate warmth softly behind the hero & lyrics, calming toward the bottom
             let vertical_calm = (1.0 - ny * 0.56).clamp(0.28, 1.0);
             let hero_boost =
                 1.0 + smooth_falloff(((nx - 0.34) * 1.1).hypot(ny - 0.24), 0.72) * 0.35;
@@ -93,24 +127,37 @@ pub fn generate_ambient_backdrop(
 
             let grain = (hash_noise(x as u32, y as u32, seed) - 0.5) * 2.0;
             let idx = (y * width + x) * 4;
+            let mut out = [0.0_f32; 3];
             for c in 0..3 {
                 let blended = lerp(base[c], color[c], mix);
+                out[c] = (blended / 255.0).clamp(0.0, 1.0);
                 rgba[idx + c] = (blended + grain).clamp(0.0, 255.0) as u8;
             }
+            graded_rgb[y * width + x] = out;
             rgba[idx + 3] = if dark { 244 } else { 248 };
         }
     }
 
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(width as u32, height as u32, &rgba),
-    ))
+    BackdropAsset {
+        image: Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            encode_rgba_png(width as u32, height as u32, &rgba),
+        )),
+        width,
+        height,
+        rgb: Arc::new(graded_rgb),
+    }
 }
 
-fn generate_fallback_backdrop(seed_key: &str, palette: ArtworkPalette, dark: bool) -> Arc<Image> {
+fn generate_fallback_backdrop(
+    seed_key: &str,
+    palette: ArtworkPalette,
+    dark: bool,
+) -> BackdropAsset {
     let width: usize = 160;
     let height: usize = 100;
     let seed = fnv_hash(seed_key);
+    let mut graded_rgb = vec![[0.0_f32; 3]; width * height];
     let mut pixels = vec![0u8; width * height * 4];
     let base = if dark {
         [13.0_f32, 13.0, 15.0]
@@ -129,19 +176,27 @@ fn generate_fallback_backdrop(seed_key: &str, palette: ArtworkPalette, dark: boo
             let calm = (1.0 - ny * 0.5).clamp(0.3, 1.0);
             let grain = (hash_noise(x as u32, y as u32, seed) - 0.5) * 2.0;
             let idx = (y * width + x) * 4;
+            let mut out = [0.0_f32; 3];
             for c in 0..3 {
                 let mut v = lerp(base[c], dom[c], w1 * calm * if dark { 0.30 } else { 0.16 });
                 v = lerp(v, sec[c], w2 * calm * if dark { 0.22 } else { 0.12 });
+                out[c] = (v / 255.0).clamp(0.0, 1.0);
                 pixels[idx + c] = (v + grain).clamp(0.0, 255.0) as u8;
             }
+            graded_rgb[y * width + x] = out;
             pixels[idx + 3] = 246;
         }
     }
 
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(width as u32, height as u32, &pixels),
-    ))
+    BackdropAsset {
+        image: Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            encode_rgba_png(width as u32, height as u32, &pixels),
+        )),
+        width,
+        height,
+        rgb: Arc::new(graded_rgb),
+    }
 }
 
 fn box_blur_h(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
@@ -210,7 +265,7 @@ fn fnv_hash(text: &str) -> u64 {
     hash
 }
 
-fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let row_len = (width as usize) * 4;
     let mut raw = Vec::with_capacity((row_len + 1) * (height as usize));
     for row in rgba.chunks_exact(row_len) {
@@ -291,9 +346,10 @@ mod tests {
         let backdrop = generate_ambient_backdrop("angel", palette, true);
         assert_eq!(cover.format(), ImageFormat::Jpeg);
         assert!(cover.bytes().starts_with(&[0xff, 0xd8]));
-        assert_eq!(backdrop.format(), ImageFormat::Png);
+        assert_eq!(backdrop.image.format(), ImageFormat::Png);
         assert!(
             backdrop
+                .image
                 .bytes()
                 .starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
         );

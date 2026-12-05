@@ -23,6 +23,7 @@ pub fn render_collection_stage(
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let theme = app.theme();
+    let (backdrop, backdrop_id) = app.active_backdrop();
     let collection = app.active_collection().clone();
     let cover = app.cover_for(&collection.id);
     let search_query = app.search_query().to_owned();
@@ -83,6 +84,7 @@ pub fn render_collection_stage(
                 .child(
                     LiquidGlass::new("toolbar-back", GlassKind::Pill, theme)
                         .glass_circle(34.0)
+                        .backdrop(backdrop.clone(), backdrop_id)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -101,6 +103,7 @@ pub fn render_collection_stage(
                         .child(
                             LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
                                 .glass_size(68.0, 34.0)
+                                .backdrop(backdrop.clone(), backdrop_id)
                                 .px_1()
                                 .flex()
                                 .items_center()
@@ -133,6 +136,8 @@ pub fn render_collection_stage(
                             search_placeholder,
                             search_focused,
                             &theme,
+                            backdrop.clone(),
+                            backdrop_id,
                             cx,
                         )),
                 ),
@@ -250,6 +255,7 @@ pub fn render_collection_stage(
                                             LiquidGlass::new("hero-shuffle", GlassKind::Pill, theme)
                                                 .active(playback.shuffle)
                                                 .glass_circle(38.0)
+                                                .backdrop(backdrop.clone(), backdrop_id)
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -302,6 +308,7 @@ pub fn render_collection_stage(
                                             LiquidGlass::new("hero-save", GlassKind::Pill, theme)
                                                 .active(is_saved)
                                                 .glass_circle(38.0)
+                                                .backdrop(backdrop.clone(), backdrop_id)
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -372,6 +379,8 @@ fn render_search_pill(
     placeholder: &'static str,
     focused: bool,
     theme: &CortlandTheme,
+    backdrop: crate::artwork::BackdropAsset,
+    backdrop_id: u64,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let display_text = if query.is_empty() {
@@ -388,7 +397,7 @@ fn render_search_pill(
     LiquidGlass::new("search-pill", GlassKind::Pill, *theme)
         .active(focused)
         .glass_size(196.0, 34.0)
-        .pull_limit(4.5)
+        .backdrop(backdrop, backdrop_id)
         .px_3()
         .flex()
         .items_center()
