@@ -182,46 +182,61 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
             f32::from(px[2]) / 255.0,
         ];
     }
-    // Broad cover blur (3 passes of r=6 on 24x24) so dark silhouettes dissolve
-    // cleanly while preserving top-to-bottom and left-to-right cover color shifts.
+    // Moderate cover blur (3 passes of r=4 on 24x24): smooths fine detail while
+    // keeping rich top-to-bottom and left-to-right cover gradients clearly visible.
     for _ in 0..3 {
-        grid = box_blur_h(&grid, gw, gh, 6);
-        grid = box_blur_v(&grid, gw, gh, 6);
+        grid = box_blur_h(&grid, gw, gh, 4);
+        grid = box_blur_v(&grid, gw, gh, 4);
     }
+
+    // Compute ONE album-level exposure gain from the cover's mean luminance instead
+    // of flattening each sample independently, so the cover's natural 2D brightness
+    // and hue gradients remain vivid and uncrushed against the colored glass backdrop.
+    let mean_luma = (grid
+        .iter()
+        .map(|px| 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2])
+        .sum::<f32>()
+        / grid.len() as f32)
+        .max(0.10);
+    let target_mean = if dark { 0.54_f32 } else { 0.42_f32 };
+    let exposure = (target_mean / mean_luma).clamp(0.90, 2.15);
 
     let sample_toned = |u: f32, v: f32| -> Hsla {
         let raw = bicubic_sample(&grid, gw, gh, u, v);
-        let (h, s, val) = rgb_to_hsb(raw);
-        // Pull chromatic saturation softly toward Alcove's atmospheric sweet spot (~0.54):
-        // lifts muted midtone covers (like Angel) into warm terracotta while calming
-        // hyper-saturated covers (like Found Heaven), preserving near-neutral grays.
-        let toned_s = if s < 0.06 {
-            s
-        } else {
-            (s + (0.54 - s) * 0.52).clamp(0.14, 0.66)
-        };
-        let mut c = hsb_to_rgb(h, toned_s, val.max(0.05));
+        let mut c = [raw[0] * exposure, raw[1] * exposure, raw[2] * exposure];
 
-        // Soft-normalize luminance around Alcove's target band (dark ~0.43, light ~0.37)
-        // instead of linearly darkening, so mid-dark and bright covers alike stay vivid
-        // and cohesive against glass surfaces.
-        let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let (anchor, min_l, max_l) = if dark {
-            (0.43_f32, 0.35_f32, 0.52_f32)
-        } else {
-            (0.37_f32, 0.29_f32, 0.46_f32)
-        };
-        let target_luma = (anchor + (luma - anchor) * 0.32).clamp(min_l, max_l);
-        if luma > 1e-4 {
-            let gain = target_luma / luma;
+        // Hue-preserving soft highlight shoulder so bright covers never clip to white.
+        let peak = c[0].max(c[1]).max(c[2]);
+        if peak > 0.86 {
+            let compressed = 0.86 + (peak - 0.86) / (1.0 + (peak - 0.86) * 4.0);
+            let scale = compressed.min(0.96) / peak;
             for ch in &mut c {
-                *ch = (*ch * gain).clamp(0.0, 1.0);
+                *ch *= scale;
             }
-        } else if dark {
-            c = [0.38, 0.38, 0.40];
-        } else {
-            c = [0.30, 0.30, 0.32];
         }
+
+        // Gentle vibrancy lift so the 2D gradient reads clearly on slim 1.5pt bars.
+        let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for ch in &mut c {
+            *ch = (luma + (*ch - luma) * 1.22).clamp(0.0, 1.0);
+        }
+
+        // Soft shadow floor so dark regions stay legible without flattening peaks.
+        let luma2 = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let floor = if dark { 0.30_f32 } else { 0.22_f32 };
+        if luma2 < floor && luma2 > 1e-4 {
+            let lift = (floor + (luma2 - floor) * 0.45) / luma2;
+            for ch in &mut c {
+                *ch = (*ch * lift).clamp(0.0, 1.0);
+            }
+        } else if luma2 <= 1e-4 {
+            c = if dark {
+                [0.44, 0.44, 0.46]
+            } else {
+                [0.32, 0.32, 0.34]
+            };
+        }
+
         Rgba {
             r: c[0],
             g: c[1],
@@ -232,46 +247,9 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
     };
 
     std::array::from_fn(|i| {
-        let u = 0.14 + (i as f32 / 5.0) * 0.72;
-        (sample_toned(u, 0.20), sample_toned(u, 0.80))
+        let u = 0.12 + (i as f32 / 5.0) * 0.76;
+        (sample_toned(u, 0.14), sample_toned(u, 0.86))
     })
-}
-
-fn rgb_to_hsb(c: [f32; 3]) -> (f32, f32, f32) {
-    let max_c = c[0].max(c[1]).max(c[2]);
-    let min_c = c[0].min(c[1]).min(c[2]);
-    let delta = max_c - min_c;
-    let h = if delta <= 1e-6 {
-        0.0
-    } else {
-        let raw_h = if (max_c - c[0]).abs() <= 1e-6 {
-            ((c[1] - c[2]) / delta).rem_euclid(6.0)
-        } else if (max_c - c[1]).abs() <= 1e-6 {
-            (c[2] - c[0]) / delta + 2.0
-        } else {
-            (c[0] - c[1]) / delta + 4.0
-        };
-        (raw_h / 6.0).rem_euclid(1.0)
-    };
-    let s = if max_c > 1e-6 { delta / max_c } else { 0.0 };
-    (h, s, max_c)
-}
-
-fn hsb_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
-    let h6 = h.rem_euclid(1.0) * 6.0;
-    let sector = (h6.floor() as u32) % 6;
-    let f = h6 - h6.floor();
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - f * s);
-    let t = v * (1.0 - (1.0 - f) * s);
-    match sector {
-        0 => [v, t, p],
-        1 => [q, v, p],
-        2 => [p, v, t],
-        3 => [p, q, v],
-        4 => [t, p, v],
-        _ => [v, p, q],
-    }
 }
 
 fn grade_backdrop_pixel(

@@ -374,23 +374,23 @@ impl RenderOnce for AnimatedWaveform {
             window.request_animation_frame();
         }
 
-        // Compact proportionally scaled Alcove geometry for the track-number slot:
-        // 6 bars, 1.5pt width, 1.5pt gap (16.5pt total), 2.0pt dot floor to 11.0pt peak.
+        // Compact proportionally scaled Alcove geometry for the 22px track-number slot:
+        // 6 bars, 1.5pt width, 1.5pt gap (16.5pt total), 2.0pt dot floor up to 16.5pt peak.
         const BAR_W: f32 = 1.5;
         const DOT_H: f32 = 2.0;
         const SPECS: [(f32, f32, f32, f32, f32); 6] = [
             // (phase, f1, f2, peak_extra_h, static_h)
-            (0.6, 4.8, 7.9, 4.4, 4.2),
-            (2.3, 6.1, 10.3, 6.4, 6.2),
-            (4.1, 6.9, 11.7, 9.0, 10.0),
-            (1.2, 6.4, 9.8, 8.2, 8.0),
-            (3.5, 5.5, 8.9, 6.0, 5.8),
-            (5.1, 4.4, 7.3, 4.0, 4.0),
+            (0.6, 4.8, 7.9, 6.5, 5.5),
+            (2.3, 6.1, 10.3, 10.5, 10.0),
+            (4.1, 6.9, 11.7, 14.5, 14.5),
+            (1.2, 6.4, 9.8, 12.8, 12.0),
+            (3.5, 5.5, 8.9, 9.5, 8.5),
+            (5.1, 4.4, 7.3, 6.0, 5.0),
         ];
 
         let mut container = div()
             .w(px(17.))
-            .h(px(12.))
+            .h(px(17.))
             .flex()
             .items_center()
             .justify_center()
@@ -401,8 +401,8 @@ impl RenderOnce for AnimatedWaveform {
                 DOT_H + (static_h - DOT_H) * active_t
             } else {
                 let raw =
-                    0.5 + 0.36 * (t * f1 + phase).sin() + 0.14 * (t * f2 + phase * 1.57).cos();
-                let shaped = raw.clamp(0.0, 1.0).powf(1.55);
+                    0.54 + 0.34 * (t * f1 + phase).sin() + 0.14 * (t * f2 + phase * 1.57).cos();
+                let shaped = raw.clamp(0.0, 1.0).powf(1.08);
                 let live_h = DOT_H + shaped * peak_extra;
                 DOT_H + (live_h - DOT_H) * active_t
             };
