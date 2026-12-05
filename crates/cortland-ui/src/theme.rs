@@ -186,11 +186,40 @@ impl CortlandTheme {
     }
 }
 
-/// Display Geist font for titles, artist headers, and synced lyrics (>= 18px).
+/// OpenType features that tune Cal Sans UI into Apple SF Pro-like clean geometry:
+/// - `ss02`: humanist double-story `a`
+/// - `ss05`: clean single-story Gothic `g`
+/// - `ss09`: humanist curved `j` and `y` (removes straight diagonal stick `y`)
+/// - `ss13`: straight vertical-stem `M`
+/// - `ss15`: clean curved humanist `f` and `t`
+/// - `ss16`: clean Grotesk `6` and `9`
+/// - `ss19`: straight vertical `l`
+fn apple_tuned_features(tabular: bool) -> FontFeatures {
+    let mut feats = vec![
+        ("kern".into(), 1),
+        ("calt".into(), 1),
+        ("liga".into(), 1),
+        ("ss02".into(), 1),
+        ("ss05".into(), 1),
+        ("ss09".into(), 1),
+        ("ss13".into(), 1),
+        ("ss15".into(), 1),
+        ("ss16".into(), 1),
+        ("ss19".into(), 1),
+    ];
+    if tabular {
+        feats.push(("tnum".into(), 1));
+    }
+    FontFeatures(Arc::new(feats))
+}
+
+/// Display optical cut (`Cal Sans UI` v2.020) tuned with Apple-aligned stylistic sets
+/// for album titles, artist headers, and synced lyrics (>= 18px).
 pub(crate) fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
+                "Cal Sans Text UI",
                 ".AppleSystemUIFont",
                 "SF Pro Display",
                 "Inter",
@@ -199,18 +228,15 @@ pub(crate) fn display_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: FontFeatures(Arc::new(vec![
-            ("kern".into(), 1),
-            ("calt".into(), 1),
-            ("liga".into(), 1),
-        ])),
+        features: apple_tuned_features(false),
         weight: FontWeight::BOLD,
-        ..font("Geist")
+        ..font("Cal Sans UI")
     });
     FONT.clone()
 }
 
-/// Primary Geist font for 11–15px interface chrome, sidebar, and track lists.
+/// Text optical cut (`Cal Sans Text UI` v2.020) tuned with Apple-aligned stylistic sets
+/// for 11–15px interface chrome, sidebar, and track lists.
 pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -224,18 +250,15 @@ pub(crate) fn ui_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: FontFeatures(Arc::new(vec![
-            ("kern".into(), 1),
-            ("calt".into(), 1),
-            ("liga".into(), 1),
-        ])),
+        features: apple_tuned_features(false),
         weight: FontWeight::NORMAL,
-        ..font("Geist")
+        ..font("Cal Sans Text UI")
     });
     FONT.clone()
 }
 
-/// Geist with tabular numerals (`tnum`) for aligned track durations and indices.
+/// `Cal Sans Text UI` with Apple-aligned stylistic sets + tabular numerals (`tnum`)
+/// for aligned track durations and track indices.
 pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -249,9 +272,9 @@ pub(crate) fn tabular_sans_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: FontFeatures(Arc::new(vec![("kern".into(), 1), ("tnum".into(), 1)])),
+        features: apple_tuned_features(true),
         weight: FontWeight::NORMAL,
-        ..font("Geist")
+        ..font("Cal Sans Text UI")
     });
     FONT.clone()
 }
