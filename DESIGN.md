@@ -113,37 +113,38 @@ Cortland is a quiet, intimate listening room: macOS Liquid Glass fused with Alco
 - **Floating Lyrics:** Large, confident `24px`–`26px` bold lines (`1.26` line-height) with zero surrounding boxes or headers—active line at crisp `0.96` luminance, surrounding lines at `0.26`–`0.32`, warming to `0.62` on hover.
 
 ## Layout & Spacing
-- **Edge-to-Edge Continuous Atmosphere:** No opaque vertical dividing walls between the main stage and lyrics.
-- **Floating Glass Sidebar (Left, `224px`):** Inset `10px` from the top, left, and bottom window edges (`rounded.lg`) so the album ambiance wraps gently around it. Traffic lights nest cleanly at top-left; no brand banner or SaaS footer pills.
+- **Edge-to-Edge Continuous Atmosphere:** No opaque vertical dividing walls between the main stage and lyrics; switching records smoothly spring-crossfades the real Gaussian-blurred album cover backdrop.
+- **Flush Full-Height Sidebar (Left, `224px`):** Anchored flush to the window edge with a subtle smoked translucent wash over the album ambiance and a `1px` vertical hairline edge—no floating card container. Traffic lights nest cleanly at top-left; no brand banner or SaaS footer pills.
 - **Minimal Floating Toolbar:** Circular `<` back button on the left; compact `Share | ...` capsule and `Find in Album` pill on the right. Nothing else.
-- **Main Stage + Pure Lyrics Companion:** Center hero (`236×236` cover art + details) over `44px` track rows with whisper-faint inset hairlines (`white 5%`) that dissolve into rounded `10px` glass hover pills; unobstructed right-hand Lyrics column (`340px`, toggled from the dock).
-- **Signature Floating Now Playing Dock:** Compact `54px`-tall smoked Liquid Glass capsule (`max-w-[680px]`) hovering `18px` above the bottom edge with crisp minimal transport controls, `36×36` cover + two-line title/artist + continuous `2.5px` draggable scrub bar, and trailing lyrics/queue/continuous-volume controls.
+- **Main Stage + Pure Lyrics Companion:** Center hero (`236×236` real cover art + details) over `44px` track rows with whisper-faint inset hairlines (`white 5.5%`) that dissolve into rounded `10px` glass hover pills; unobstructed right-hand Lyrics column (`344px`, spring-sliding open/closed from the dock).
+- **Signature Floating Now Playing Dock:** Compact `56px`-tall smoked Liquid Glass capsule (`max-w-[680px]`) hovering `18px` above the bottom edge with sculpted filled media glyphs, `36×36` cover + two-line title/artist + continuous `2.5px` draggable scrub bar, and trailing lyrics/queue/continuous-volume controls.
 
 ## Elevation & Depth
-- **Level 0:** Seamless full-bleed ambient album-art canvas.
-- **Level 1:** Floating inset Liquid Glass sidebar (`elevation.md` + `1px` glass rim).
-- **Level 2:** Cover artwork (`elevation.md` + subtle `1px` inner rim) and top floating toolbar pills (`elevation.sm`).
-- **Level 3:** Floating Now Playing dock (`elevation.lg` + brighter top specular highlight) hovering effortlessly over scrolling tracks.
+- **Level 0:** Seamless full-bleed Gaussian-blurred album-art canvas.
+- **Level 1:** Flush full-height translucent sidebar with hairline divider.
+- **Level 2:** Cover artwork (`elevation.md` + subtle `1px` inner rim) and interactive Liquid Glass toolbar/hero pills (`elevation.sm`).
+- **Level 3:** Floating Now Playing dock (`elevation.lg` + dynamic Fresnel rim refraction) hovering effortlessly over scrolling tracks.
 
 ## Shapes & Corners
-- **Floating Sidebar:** `rounded.lg` (`18px`).
-- **Hero Artwork:** `rounded.md` (`14px`); pin & dock thumbnails `rounded.sm` (`6px`–`8px`).
-- **Hover Track & Sidebar Rows:** `rounded.md` (`10px`–`12px`).
+- **Hero Artwork:** `rounded.md` (`14px`); pin & dock thumbnails `rounded.sm` (`5px`–`7px`).
+- **Hover Track & Sidebar Rows:** `rounded.md` (`9px`–`10px`).
 - **Floating Dock, Primary Play Pill, Search & Toolbar Controls:** `rounded.full`.
 
 ## Animation
-- Restraint over spectacle: crisp Alcove-style hover/press feedback, smooth continuous slider dragging, and calm visual transitions when switching records. Respect Reduce Motion and Reduce Transparency preferences globally.
+- **Liquid Glass Elastic Cursor-Pull & Light-Bending:** Every Liquid Glass surface (`LiquidGlass`) tracks pointer position at 120 FPS through damped harmonic springs: hovering gently leans the glass toward the pointer and sweeps a Fresnel specular caustic + counter-refracted chromatic rim dispersion across its curved lips; pressing and pulling applies rubber-band gel squash-and-stretch with bouncy overshoot snap-back on release.
+- **Spring Physics Everywhere:** Every button press (`SpringIconButton`), favorite heart toggle pop, sidebar Pins expand/collapse, Lyrics/Queue panel slide, active lyric focus nudge, and album ambient backdrop crossfade is driven by velocity-preserving damped springs (`gpui_base::spring`), automatically honoring Reduce Motion.
 
 ## Components
-- **Primary Play Pill:** Clean high-contrast pill (`36px` tall, white fill with dark glyph/label in dark mode) flanked by two `36px` circular Liquid Glass icon buttons (`Shuffle`, `+`).
-- **Continuous Sliders:** True continuous draggable hairline tracks (`2.5px`–`3px`) built on `gpui_base::Slider`—never segmented block bars.
-- **Inline Audio Metadata:** Unboxed typographic `Dolby Atmos` and `Lossless` indicators sitting inline with genre and release year.
-- **User Profile Row:** Quiet unboxed avatar + name anchored at the bottom of the floating sidebar.
+- **Primary Play Pill:** High-contrast Liquid Glass pill (`38px` tall) with sculpted filled Play/Pause glyph flanked by `38px` circular Liquid Glass `Shuffle` and `+`/`Check` controls.
+- **Continuous Sliders:** True continuous draggable hairline tracks (`2.5px`–`3px`) built on `gpui_base::Slider`.
+- **Inline Audio Metadata:** Unboxed typographic `Dolby Atmos` (double-D glyph) and `Lossless` (overlapping wave glyph) sitting inline with genre and release year.
+- **Track Favorite Heart:** Filled harmonized-accent heart with spring pop when favorited; hollow outline heart visible only on row hover; completely hidden at rest when not favorited.
+- **User Profile Row:** Quiet unboxed avatar + name anchored at the bottom of the flush sidebar.
 
 ## Rules
 - Anchor every visual value in `cortland-ui::theme` to this document; never hard-code raw colors in views or components.
-- Never use fake circular `BoxShadow` blobs for artwork or backgrounds; render smooth grain-dithered raster textures (`Arc<Image>`) for ambient washes and artwork.
-- Never box active lyric lines or add header chrome to the lyrics column.
-- Never clutter the sidebar or toolbar with demo switches, status dots, or SaaS pill tags.
-- Use continuous draggable sliders for scrubbing and volume.
-- Maintain uniform appearance across macOS, Windows, and Linux while respecting Reduce Transparency and Reduce Motion.
+- Derive ambient backdrops by Gaussian-blurring the real album cover artwork with subtle film grain rather than geometric CSS blobs.
+- Keep the sidebar flush and full-height with no floating card wrapper.
+- Use sculpted filled media glyphs and authentic Dolby Atmos / Lossless marks from `CortlandAssets` rather than generic thin wireframes.
+- Show filled hearts when favorited, hollow hearts on row hover, and nothing on non-hover.
+- Animate all Liquid Glass surfaces with cursor-pull spring physics and light-bending optics, honoring Reduce Transparency and Reduce Motion.

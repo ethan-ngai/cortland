@@ -1,19 +1,117 @@
 use cortland_core::ArtworkPalette;
 use gpui_kit::{Image, ImageFormat};
+use image::imageops::FilterType;
 use std::sync::Arc;
 
-/// Renders a smooth, film-grained atmospheric backdrop derived from the album's
-/// palette so GPU bilinear upscaling produces an organic, zero-banding wash.
+const ANGEL_COVER: &[u8] = include_bytes!("../assets/artwork/angel.jpg");
+const SECRET_OF_US_COVER: &[u8] = include_bytes!("../assets/artwork/secret-of-us.jpg");
+const FOUND_HEAVEN_COVER: &[u8] = include_bytes!("../assets/artwork/found-heaven.jpg");
+const GUTS_COVER: &[u8] = include_bytes!("../assets/artwork/guts.jpg");
+const LATE_NIGHT_DRIVE_COVER: &[u8] = include_bytes!("../assets/artwork/late-night-drive.jpg");
+
+fn bundled_cover_bytes(collection_id: &str) -> Option<&'static [u8]> {
+    match collection_id {
+        "angel" => Some(ANGEL_COVER),
+        "secret-of-us" => Some(SECRET_OF_US_COVER),
+        "found-heaven" => Some(FOUND_HEAVEN_COVER),
+        "guts" => Some(GUTS_COVER),
+        "late-night-drive" => Some(LATE_NIGHT_DRIVE_COVER),
+        _ => None,
+    }
+}
+
+/// Returns the real album cover image for demo collections (falling back to a
+/// smooth tonal image if an unknown collection ID is requested).
+pub fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> Arc<Image> {
+    if let Some(bytes) = bundled_cover_bytes(collection_id) {
+        return Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes.to_vec()));
+    }
+    generate_fallback_backdrop(collection_id, palette, true)
+}
+
+/// Generates a real Gaussian-blurred, darkroom-graded atmospheric backdrop
+/// directly from the actual album cover pixels so the entire listening room
+/// gently breathes with the record's true colors—with subtle film grain to
+/// prevent 8-bit banding.
 pub fn generate_ambient_backdrop(
-    seed_key: &str,
+    collection_id: &str,
     palette: ArtworkPalette,
     dark: bool,
 ) -> Arc<Image> {
-    let width: usize = 192;
-    let height: usize = 120;
+    let Some(bytes) = bundled_cover_bytes(collection_id) else {
+        return generate_fallback_backdrop(collection_id, palette, dark);
+    };
+    let Ok(decoded) = image::load_from_memory(bytes) else {
+        return generate_fallback_backdrop(collection_id, palette, dark);
+    };
+
+    let width: usize = 160;
+    let height: usize = 100;
+    let small = decoded
+        .resize_exact(width as u32, height as u32, FilterType::Triangle)
+        .to_rgb8();
+
+    // Multi-pass separable box blur approximates a deep silky Gaussian blur
+    let mut rgb = vec![[0.0_f32; 3]; width * height];
+    for (i, px) in small.pixels().enumerate() {
+        rgb[i] = [f32::from(px[0]), f32::from(px[1]), f32::from(px[2])];
+    }
+    for _ in 0..4 {
+        rgb = box_blur_h(&rgb, width, height, 18);
+        rgb = box_blur_v(&rgb, width, height, 14);
+    }
+
+    let seed = fnv_hash(collection_id);
+    let base = if dark {
+        [12.0_f32, 12.0, 14.0]
+    } else {
+        [244.0_f32, 242.0, 238.0]
+    };
+
+    let mut rgba = vec![0u8; width * height * 4];
+    for y in 0..height {
+        let ny = y as f32 / (height - 1) as f32;
+        for x in 0..width {
+            let nx = x as f32 / (width - 1) as f32;
+            let mut color = rgb[y * width + x];
+
+            // Slightly enrich natural pigment saturation before darkroom blending
+            let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+            for c in &mut color {
+                *c = (luma + (*c - luma) * 1.24).clamp(0.0, 255.0);
+            }
+
+            // Concentrate warmth softly behind the hero & lyrics, calming toward the bottom
+            let vertical_calm = (1.0 - ny * 0.56).clamp(0.28, 1.0);
+            let hero_boost =
+                1.0 + smooth_falloff(((nx - 0.34) * 1.1).hypot(ny - 0.24), 0.72) * 0.35;
+            let mix = if dark {
+                (0.28 * vertical_calm * hero_boost).clamp(0.08, 0.42)
+            } else {
+                (0.16 * vertical_calm * hero_boost).clamp(0.04, 0.24)
+            };
+
+            let grain = (hash_noise(x as u32, y as u32, seed) - 0.5) * 2.0;
+            let idx = (y * width + x) * 4;
+            for c in 0..3 {
+                let blended = lerp(base[c], color[c], mix);
+                rgba[idx + c] = (blended + grain).clamp(0.0, 255.0) as u8;
+            }
+            rgba[idx + 3] = if dark { 244 } else { 248 };
+        }
+    }
+
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        encode_rgba_png(width as u32, height as u32, &rgba),
+    ))
+}
+
+fn generate_fallback_backdrop(seed_key: &str, palette: ArtworkPalette, dark: bool) -> Arc<Image> {
+    let width: usize = 160;
+    let height: usize = 100;
     let seed = fnv_hash(seed_key);
     let mut pixels = vec![0u8; width * height * 4];
-
     let base = if dark {
         [13.0_f32, 13.0, 15.0]
     } else {
@@ -21,62 +119,22 @@ pub fn generate_ambient_backdrop(
     };
     let dom = palette.dominant_rgb.map(f32::from);
     let sec = palette.secondary_rgb.map(f32::from);
-    let acc = palette.accent_rgb.map(f32::from);
 
     for y in 0..height {
         let ny = y as f32 / (height - 1) as f32;
         for x in 0..width {
             let nx = x as f32 / (width - 1) as f32;
-
-            // Gentle organic warp so color fields never read as geometric circles
-            let warp_x = (fbm(nx * 2.1 + 1.3, ny * 2.1 + 0.7, seed) - 0.5) * 0.16;
-            let warp_y = (fbm(nx * 2.1 + 5.1, ny * 2.1 + 3.4, seed ^ 0x9e37) - 0.5) * 0.16;
-            let wx = nx + warp_x;
-            let wy = ny + warp_y;
-
-            // Primary warmth anchored behind the album hero
-            let d_hero = ((wx - 0.30) * 1.15).hypot((wy - 0.22) * 1.45);
-            let w_hero = smooth_falloff(d_hero, 0.78);
-
-            // Secondary gentle mist bleeding into the right-hand lyrics zone
-            let d_lyrics = ((wx - 0.80) * 1.10).hypot((wy - 0.30) * 1.35);
-            let w_lyrics = smooth_falloff(d_lyrics, 0.82);
-
-            // Subtle warm edge accent behind the cover title area
-            let d_accent = ((wx - 0.44) * 1.45).hypot((wy - 0.16) * 1.75);
-            let w_accent = smooth_falloff(d_accent, 0.52);
-
-            // Quietly settle toward base canvas near the bottom so track rows stay serene
-            let vertical_calm = (1.0 - ny * 0.52).clamp(0.32, 1.0);
-
-            let (hero_k, lyrics_k, accent_k) = if dark {
-                (
-                    w_hero * 0.34 * vertical_calm,
-                    w_lyrics * 0.24 * vertical_calm,
-                    w_accent * 0.11 * vertical_calm,
-                )
-            } else {
-                (
-                    w_hero * 0.18 * vertical_calm,
-                    w_lyrics * 0.12 * vertical_calm,
-                    w_accent * 0.06 * vertical_calm,
-                )
-            };
-
-            let mut rgb = base;
-            for c in 0..3 {
-                rgb[c] = lerp(rgb[c], dom[c], hero_k);
-                rgb[c] = lerp(rgb[c], sec[c], lyrics_k);
-                rgb[c] = lerp(rgb[c], acc[c], accent_k);
-            }
-
-            // Ultra-fine film grain dithering to prevent 8-bit gradient banding
-            let grain = (hash_noise(x as u32, y as u32, seed) - 0.5) * 2.2;
+            let w1 = smooth_falloff(((nx - 0.32) * 1.1).hypot(ny - 0.22), 0.78);
+            let w2 = smooth_falloff(((nx - 0.78) * 1.1).hypot(ny - 0.30), 0.80);
+            let calm = (1.0 - ny * 0.5).clamp(0.3, 1.0);
+            let grain = (hash_noise(x as u32, y as u32, seed) - 0.5) * 2.0;
             let idx = (y * width + x) * 4;
-            pixels[idx] = (rgb[0] + grain).clamp(0.0, 255.0) as u8;
-            pixels[idx + 1] = (rgb[1] + grain).clamp(0.0, 255.0) as u8;
-            pixels[idx + 2] = (rgb[2] + grain).clamp(0.0, 255.0) as u8;
-            pixels[idx + 3] = if dark { 244 } else { 248 };
+            for c in 0..3 {
+                let mut v = lerp(base[c], dom[c], w1 * calm * if dark { 0.30 } else { 0.16 });
+                v = lerp(v, sec[c], w2 * calm * if dark { 0.22 } else { 0.12 });
+                pixels[idx + c] = (v + grain).clamp(0.0, 255.0) as u8;
+            }
+            pixels[idx + 3] = 246;
         }
     }
 
@@ -86,82 +144,43 @@ pub fn generate_ambient_backdrop(
     ))
 }
 
-/// Renders a high-craft painterly / analog-textured album cover from the
-/// collection's palette and identity seed until remote artwork is loaded.
-pub fn generate_cover_image(seed_key: &str, palette: ArtworkPalette) -> Arc<Image> {
-    let size: usize = 224;
-    let seed = fnv_hash(seed_key) ^ 0x51a7_3c9d;
-    let mut pixels = vec![0u8; size * size * 4];
-
-    let dom = palette.dominant_rgb.map(f32::from);
-    let sec = palette.secondary_rgb.map(f32::from);
-    let acc = palette.accent_rgb.map(f32::from);
-    let shadow = [
-        (sec[0] * 0.34).min(48.0),
-        (sec[1] * 0.34).min(48.0),
-        (sec[2] * 0.38).min(56.0),
-    ];
-    let cream = [
-        (acc[0] * 0.55 + 115.0).min(248.0),
-        (acc[1] * 0.52 + 112.0).min(244.0),
-        (acc[2] * 0.45 + 108.0).min(236.0),
-    ];
-
-    for y in 0..size {
-        let ny = y as f32 / (size - 1) as f32;
-        for x in 0..size {
-            let nx = x as f32 / (size - 1) as f32;
-
-            // Domain-warped oil brushstroke flow
-            let qx = fbm(nx * 2.6 + 0.4, ny * 2.6 + 1.1, seed);
-            let qy = fbm(nx * 2.6 + 5.2, ny * 2.6 + 2.8, seed.wrapping_add(17));
-            let rx = fbm(
-                nx * 3.4 + qx * 1.45 + 1.7,
-                ny * 3.4 + qy * 1.45 + 9.2,
-                seed.wrapping_add(43),
-            );
-            let ry = fbm(
-                nx * 4.2 + qx * 1.2 + 8.3,
-                ny * 4.2 + qy * 1.2 + 2.1,
-                seed.wrapping_add(89),
-            );
-
-            // Subtle directional impasto sweep
-            let stroke = fbm(
-                (nx * 1.8 + ny * 0.65) * 3.8 + rx * 0.9,
-                (ny * 2.4 - nx * 0.55) * 2.2 + ry * 0.7,
-                seed.wrapping_add(131),
-            );
-
-            // Layer pigments like an oil painting on linen
-            let mut rgb = [0.0_f32; 3];
-            for c in 0..3 {
-                let base_mix = lerp(shadow[c], sec[c], smoothstep(0.18, 0.78, qy));
-                let mid_mix = lerp(base_mix, dom[c], smoothstep(0.24, 0.76, rx));
-                let warm_mix = lerp(mid_mix, acc[c], smoothstep(0.46, 0.86, stroke) * 0.78);
-                let highlight_k = smoothstep(0.66, 0.94, rx * 0.55 + stroke * 0.45) * 0.52;
-                rgb[c] = lerp(warm_mix, cream[c], highlight_k);
+fn box_blur_h(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
+    let mut dst = vec![[0.0_f32; 3]; w * h];
+    let inv = 1.0 / (2 * radius + 1) as f32;
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let mut sum = [0.0_f32; 3];
+            for dx in -(radius as isize)..=(radius as isize) {
+                let sx = (x as isize + dx).clamp(0, (w - 1) as isize) as usize;
+                let px = src[row + sx];
+                sum[0] += px[0];
+                sum[1] += px[1];
+                sum[2] += px[2];
             }
-
-            // Soft gallery vignette around cover edges
-            let dist = (nx - 0.5).hypot(ny - 0.5);
-            let vignette = (1.0 - smoothstep(0.36, 0.80, dist) * 0.28).clamp(0.70, 1.0);
-
-            // Subtle analog film grain
-            let grain = (hash_noise(x as u32, y as u32, seed ^ 0x7f4a) - 0.5) * 4.2;
-
-            let idx = (y * size + x) * 4;
-            pixels[idx] = (rgb[0] * vignette + grain).clamp(0.0, 255.0) as u8;
-            pixels[idx + 1] = (rgb[1] * vignette + grain).clamp(0.0, 255.0) as u8;
-            pixels[idx + 2] = (rgb[2] * vignette + grain).clamp(0.0, 255.0) as u8;
-            pixels[idx + 3] = 255;
+            dst[row + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
         }
     }
+    dst
+}
 
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(size as u32, size as u32, &pixels),
-    ))
+fn box_blur_v(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
+    let mut dst = vec![[0.0_f32; 3]; w * h];
+    let inv = 1.0 / (2 * radius + 1) as f32;
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0.0_f32; 3];
+            for dy in -(radius as isize)..=(radius as isize) {
+                let sy = (y as isize + dy).clamp(0, (h - 1) as isize) as usize;
+                let px = src[sy * w + x];
+                sum[0] += px[0];
+                sum[1] += px[1];
+                sum[2] += px[2];
+            }
+            dst[y * w + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+        }
+    }
+    dst
 }
 
 fn smooth_falloff(distance: f32, radius: f32) -> f32 {
@@ -169,43 +188,8 @@ fn smooth_falloff(distance: f32, radius: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
-}
-
-fn fbm(mut x: f32, mut y: f32, seed: u64) -> f32 {
-    let mut sum = 0.0;
-    let mut amp = 0.5;
-    let mut norm = 0.0;
-    for octave in 0..4 {
-        sum += amp * value_noise(x, y, seed.wrapping_add(octave * 1013));
-        norm += amp;
-        x *= 2.02;
-        y *= 2.02;
-        amp *= 0.5;
-    }
-    sum / norm
-}
-
-fn value_noise(x: f32, y: f32, seed: u64) -> f32 {
-    let xi = x.floor() as i32;
-    let yi = y.floor() as i32;
-    let xf = x - xi as f32;
-    let yf = y - yi as f32;
-    let u = xf * xf * (3.0 - 2.0 * xf);
-    let v = yf * yf * (3.0 - 2.0 * yf);
-
-    let a = hash_noise(xi as u32, yi as u32, seed);
-    let b = hash_noise((xi + 1) as u32, yi as u32, seed);
-    let c = hash_noise(xi as u32, (yi + 1) as u32, seed);
-    let d = hash_noise((xi + 1) as u32, (yi + 1) as u32, seed);
-
-    lerp(lerp(a, b, u), lerp(c, d, u), v)
 }
 
 fn hash_noise(x: u32, y: u32, seed: u64) -> f32 {
@@ -230,11 +214,10 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let row_len = (width as usize) * 4;
     let mut raw = Vec::with_capacity((row_len + 1) * (height as usize));
     for row in rgba.chunks_exact(row_len) {
-        raw.push(0); // PNG filter type 0 (None)
+        raw.push(0);
         raw.extend_from_slice(row);
     }
 
-    // Stored zlib stream (RFC 1950 + uncompressed DEFLATE blocks)
     let mut zlib = Vec::with_capacity(raw.len() + (raw.len() / 65535 + 1) * 5 + 6);
     zlib.push(0x78);
     zlib.push(0x01);
@@ -259,7 +242,7 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
     write_png_chunk(&mut png, b"IHDR", &ihdr);
     write_png_chunk(&mut png, b"IDAT", &zlib);
     write_png_chunk(&mut png, b"IEND", &[]);
@@ -302,17 +285,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generates_valid_png_cover_and_backdrop() {
+    fn loads_real_jpeg_cover_and_blurred_png_backdrop() {
         let palette = ArtworkPalette::default();
-        let cover = generate_cover_image("angel", palette);
+        let cover = load_cover_image("angel", palette);
         let backdrop = generate_ambient_backdrop("angel", palette, true);
-        assert_eq!(cover.format(), ImageFormat::Png);
+        assert_eq!(cover.format(), ImageFormat::Jpeg);
+        assert!(cover.bytes().starts_with(&[0xff, 0xd8]));
         assert_eq!(backdrop.format(), ImageFormat::Png);
-        assert!(
-            cover
-                .bytes()
-                .starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
-        );
         assert!(
             backdrop
                 .bytes()

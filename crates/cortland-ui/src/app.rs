@@ -1,5 +1,5 @@
 use crate::{
-    artwork::{generate_ambient_backdrop, generate_cover_image},
+    artwork::{generate_ambient_backdrop, load_cover_image},
     components::{
         lyrics_panel::{CompanionTab, render_companion_panel},
         now_playing_dock::render_now_playing_dock,
@@ -12,7 +12,11 @@ use cortland_core::{
     Collection, LyricLine, PlaybackState, RepeatMode, SampleLibrary, Track, sample_library,
 };
 use gpui_kit::{
-    base::slider::{SliderEvent, SliderState, SliderValue},
+    base::{
+        Spring,
+        slider::{SliderEvent, SliderState, SliderValue},
+        spring,
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -22,10 +26,14 @@ use std::{
     time::Duration,
 };
 
+const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
+
 pub struct CortlandApp {
     library: SampleLibrary,
     cover_cache: HashMap<String, Arc<Image>>,
     backdrop_cache: HashMap<(String, AppearanceMode), Arc<Image>>,
+    previous_backdrop: Option<Arc<Image>>,
+    backdrop_epoch: u64,
     active_collection_id: String,
     active_nav: SidebarNav,
     pins_expanded: bool,
@@ -70,7 +78,7 @@ impl CortlandApp {
         for collection in &library.collections {
             cover_cache.insert(
                 collection.id.clone(),
-                generate_cover_image(&collection.id, collection.palette),
+                load_cover_image(&collection.id, collection.palette),
             );
         }
 
@@ -139,6 +147,8 @@ impl CortlandApp {
             library,
             cover_cache,
             backdrop_cache,
+            previous_backdrop: None,
+            backdrop_epoch: 0,
             active_collection_id: default_collection.id,
             active_nav: SidebarNav::Collection,
             pins_expanded: true,
@@ -323,8 +333,16 @@ impl CortlandApp {
     }
 
     pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == self.active_collection_id {
+            self.active_nav = SidebarNav::Collection;
+            cx.notify();
+            return;
+        }
         if let Some(collection) = self.library.collection(id) {
             let palette = collection.palette;
+            let prev = self.ensure_backdrop();
+            self.previous_backdrop = Some(prev);
+            self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
             self.active_collection_id = id.to_owned();
             self.active_nav = SidebarNav::Collection;
             self.notes_expanded = false;
@@ -511,6 +529,9 @@ impl CortlandApp {
     }
 
     pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+        let prev = self.ensure_backdrop();
+        self.previous_backdrop = Some(prev);
+        self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
         let palette = self.active_collection().palette;
         self.theme = self.theme.toggled_mode(palette);
         cx.notify();
@@ -644,8 +665,22 @@ impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_sliders(window, cx);
         let theme = self.theme;
-        let companion_open = self.companion_open;
         let backdrop = self.ensure_backdrop();
+        let prev_backdrop = self.previous_backdrop.clone();
+
+        // Smooth spring crossfade whenever the active album or appearance changes
+        let epoch_val = spring(
+            "ambient-backdrop-epoch",
+            self.backdrop_epoch as f32,
+            BACKDROP_SPRING,
+            window,
+            cx,
+        );
+        let fade_t = if self.backdrop_epoch == 0 {
+            1.0_f32
+        } else {
+            (epoch_val - (self.backdrop_epoch - 1) as f32).clamp(0.0, 1.0)
+        };
 
         div()
             .id("cortland-root")
@@ -656,33 +691,44 @@ impl Render for CortlandApp {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.text_primary)
-            // Seamless organic album-colored raster atmosphere behind the whole window
+            // Previous blurred album cover fading out during crossfade
+            .when(fade_t < 0.995, |parent| {
+                parent.when_some(prev_backdrop, |el, prev| {
+                    el.child(
+                        img(prev)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Fill),
+                    )
+                })
+            })
+            // Current blurred real album cover fading smoothly in
             .child(
                 img(backdrop)
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .object_fit(ObjectFit::Fill),
+                    .object_fit(ObjectFit::Fill)
+                    .opacity(fade_t),
             )
-            // Floating glass sidebar + center stage + unobstructed lyrics companion
+            // Flush sidebar + center stage + spring-animated lyrics companion
             .child(
                 div()
                     .relative()
                     .size_full()
                     .flex()
-                    .child(render_sidebar(self, cx))
+                    .child(render_sidebar(self, window, cx))
                     .child(
                         div()
                             .relative()
                             .flex_1()
                             .h_full()
                             .flex()
-                            .child(render_collection_stage(self, cx))
+                            .child(render_collection_stage(self, window, cx))
                             .child(render_now_playing_dock(self, cx)),
                     )
-                    .when(companion_open, |parent| {
-                        parent.child(render_companion_panel(self, cx))
-                    }),
+                    .child(render_companion_panel(self, window, cx)),
             )
     }
 }

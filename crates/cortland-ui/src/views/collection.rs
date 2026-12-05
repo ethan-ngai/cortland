@@ -1,15 +1,25 @@
 use crate::{
     app::CortlandApp,
-    components::glass::{
-        cover_image, format_duration, glass_capsule, glass_circle_btn, icon, specular_rim,
+    assets::CortlandIcon,
+    components::{
+        glass::{SpringIconButton, cover_image, format_duration, icon, icon_wh},
+        liquid_glass::{GlassKind, LiquidGlass},
     },
     theme::{CortlandTheme, RADIUS_FULL, tabular_sans_font},
 };
 use cortland_core::{AudioQuality, CollectionKind, Track};
-use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    base::{Spring, spring},
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::time::Duration;
+
+const HEART_POP_SPRING: Spring = Spring::new(Duration::from_millis(290)).with_damping(0.42);
 
 pub fn render_collection_stage(
     app: &CortlandApp,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let theme = app.theme();
@@ -61,7 +71,7 @@ pub fn render_collection_stage(
         .flex()
         .flex_col()
         .overflow_hidden()
-        // Ultra-minimal floating Liquid Glass top toolbar
+        // Minimal Liquid Glass top toolbar
         .child(
             div()
                 .px_6()
@@ -71,15 +81,17 @@ pub fn render_collection_stage(
                 .items_center()
                 .justify_between()
                 .child(
-                    glass_circle_btn(
-                        "toolbar-back",
-                        IconName::ChevronLeft,
-                        false,
-                        px(32.),
-                        px(15.),
-                        &theme,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_collection(false, cx))),
+                    LiquidGlass::new("toolbar-back", GlassKind::Pill, theme)
+                        .glass_circle(34.0)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_collection(false, cx)))
+                        .child(icon(
+                            CortlandIcon::ChevronLeft,
+                            px(15.5),
+                            theme.text_primary.alpha(0.92),
+                        )),
                 )
                 .child(
                     div()
@@ -87,49 +99,34 @@ pub fn render_collection_stage(
                         .items_center()
                         .gap_2()
                         .child(
-                            glass_capsule(&theme)
-                                .h(px(32.))
+                            LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
+                                .glass_size(68.0, 34.0)
                                 .px_1()
                                 .flex()
                                 .items_center()
-                                .child(
-                                    div()
-                                        .id("toolbar-share")
-                                        .size(px(28.))
-                                        .rounded(RADIUS_FULL)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(theme.row_hover))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cycle_collection(true, cx)
-                                        }))
-                                        .child(icon(
-                                            IconName::Share,
-                                            px(14.),
-                                            theme.text_primary.alpha(0.88),
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .id("toolbar-more")
-                                        .size(px(28.))
-                                        .rounded(RADIUS_FULL)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(theme.row_hover))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_appearance(cx)
-                                        }))
-                                        .child(icon(
-                                            IconName::Ellipsis,
-                                            px(14.),
-                                            theme.text_primary.alpha(0.88),
-                                        )),
-                                ),
+                                .justify_around()
+                                .child(SpringIconButton::new(
+                                    "toolbar-share",
+                                    CortlandIcon::Share,
+                                    26.0,
+                                    14.0,
+                                    false,
+                                    theme.text_primary.alpha(0.88),
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(|this, _, _, cx| this.cycle_collection(true, cx)),
+                                ))
+                                .child(SpringIconButton::new(
+                                    "toolbar-more",
+                                    CortlandIcon::Ellipsis,
+                                    26.0,
+                                    14.0,
+                                    false,
+                                    theme.text_primary.alpha(0.88),
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
+                                )),
                         )
                         .child(render_search_pill(
                             &search_query,
@@ -183,7 +180,7 @@ pub fn render_collection_stage(
                                         .text_color(theme.accent_text)
                                         .child(collection.subtitle.clone()),
                                 )
-                                // Quiet inline typographic metadata (no boxed SaaS pills)
+                                // Quiet inline typographic metadata with authentic Atmos & Lossless icons
                                 .child(
                                     div()
                                         .pt_0p5()
@@ -242,7 +239,7 @@ pub fn render_collection_stage(
                                             }),
                                     )
                                 })
-                                // Action row: Shuffle, primary Play pill, Save (+)
+                                // Hero Liquid Glass action row: Shuffle, Play pill, Save (+)
                                 .child(
                                     div()
                                         .pt_3()
@@ -250,91 +247,113 @@ pub fn render_collection_stage(
                                         .items_center()
                                         .gap_2p5()
                                         .child(
-                                            glass_circle_btn(
-                                                "hero-shuffle",
-                                                IconName::Shuffle,
-                                                playback.shuffle,
-                                                px(36.),
-                                                px(15.),
-                                                &theme,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_shuffle(cx)
-                                            })),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("hero-play")
-                                                .h(px(36.))
-                                                .px_6()
-                                                .min_w(px(116.))
-                                                .rounded(RADIUS_FULL)
-                                                .bg(theme.primary_button_bg)
-                                                .text_color(theme.primary_button_fg)
+                                            LiquidGlass::new("hero-shuffle", GlassKind::Pill, theme)
+                                                .active(playback.shuffle)
+                                                .glass_circle(38.0)
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .gap_2()
-                                                .cursor_pointer()
-                                                .text_size(px(14.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .hover(|s| s.opacity(0.92))
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.play_or_toggle_collection(cx)
+                                                    this.toggle_shuffle(cx)
                                                 }))
                                                 .child(icon(
-                                                    if is_collection_playing {
-                                                        IconName::Pause
+                                                    CortlandIcon::Shuffle,
+                                                    px(15.5),
+                                                    if playback.shuffle {
+                                                        theme.accent_text
                                                     } else {
-                                                        IconName::Play
+                                                        theme.text_primary.alpha(0.92)
                                                     },
-                                                    px(14.),
-                                                    theme.primary_button_fg,
-                                                ))
-                                                .child(if is_collection_playing {
-                                                    "Pause"
-                                                } else {
-                                                    "Play"
-                                                }),
+                                                )),
                                         )
                                         .child(
-                                            glass_circle_btn(
-                                                "hero-save",
-                                                if is_saved {
-                                                    IconName::Check
-                                                } else {
-                                                    IconName::Plus
-                                                },
-                                                is_saved,
-                                                px(36.),
-                                                px(15.),
-                                                &theme,
+                                            LiquidGlass::new(
+                                                "hero-play",
+                                                GlassKind::PrimaryPill,
+                                                theme,
                                             )
+                                            .glass_size(124.0, 38.0)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap_2()
+                                            .text_color(theme.primary_button_fg)
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_save_collection(cx)
-                                            })),
+                                                this.play_or_toggle_collection(cx)
+                                            }))
+                                            .child(icon(
+                                                if is_collection_playing {
+                                                    CortlandIcon::Pause
+                                                } else {
+                                                    CortlandIcon::Play
+                                                },
+                                                px(14.5),
+                                                theme.primary_button_fg,
+                                            ))
+                                            .child(if is_collection_playing {
+                                                "Pause"
+                                            } else {
+                                                "Play"
+                                            }),
+                                        )
+                                        .child(
+                                            LiquidGlass::new("hero-save", GlassKind::Pill, theme)
+                                                .active(is_saved)
+                                                .glass_circle(38.0)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.toggle_save_collection(cx)
+                                                }))
+                                                .child(icon(
+                                                    if is_saved {
+                                                        CortlandIcon::Check
+                                                    } else {
+                                                        CortlandIcon::Plus
+                                                    },
+                                                    px(15.5),
+                                                    if is_saved {
+                                                        theme.accent_text
+                                                    } else {
+                                                        theme.text_primary.alpha(0.92)
+                                                    },
+                                                )),
                                         ),
                                 ),
                         ),
                 )
-                // Rhythmic tracklist
+                // Tracklist with exact hover-hollow / favorited-filled heart UX
                 .child(render_tracklist(
                     &filtered_tracks,
                     collection.kind,
                     &search_query,
                     app,
                     &theme,
+                    window,
                     cx,
                 )),
         )
 }
 
 fn inline_quality_label(quality: AudioQuality, theme: &CortlandTheme) -> Div {
-    let glyph = match quality {
-        AudioQuality::DolbyAtmos => IconName::Sparkles,
+    let glyph_el = match quality {
+        AudioQuality::DolbyAtmos => icon_wh(
+            CortlandIcon::DolbyAtmos,
+            px(19.),
+            px(11.),
+            theme.text_secondary,
+        ),
         AudioQuality::Lossless { .. }
         | AudioQuality::HiResLossless { .. }
-        | AudioQuality::Aac256 => IconName::AudioLines,
+        | AudioQuality::Aac256 => icon_wh(
+            CortlandIcon::LosslessWave,
+            px(18.),
+            px(11.),
+            theme.text_secondary,
+        ),
     };
 
     div()
@@ -344,7 +363,7 @@ fn inline_quality_label(quality: AudioQuality, theme: &CortlandTheme) -> Div {
         .text_size(px(12.))
         .text_color(theme.text_secondary)
         .child("·")
-        .child(icon(glyph, px(11.5), theme.text_secondary))
+        .child(glyph_el)
         .child(quality.badge_label())
 }
 
@@ -354,12 +373,7 @@ fn render_search_pill(
     focused: bool,
     theme: &CortlandTheme,
     cx: &mut Context<CortlandApp>,
-) -> Stateful<Div> {
-    let border = if focused {
-        theme.accent.alpha(0.55)
-    } else {
-        theme.glass_border
-    };
+) -> impl IntoElement {
     let display_text = if query.is_empty() {
         placeholder.to_owned()
     } else {
@@ -371,24 +385,19 @@ fn render_search_pill(
         theme.text_primary
     };
 
-    div()
-        .id("search-pill")
-        .w(px(192.))
-        .h(px(32.))
+    LiquidGlass::new("search-pill", GlassKind::Pill, *theme)
+        .active(focused)
+        .glass_size(196.0, 34.0)
+        .pull_limit(4.5)
         .px_3()
-        .rounded(RADIUS_FULL)
-        .bg(theme.glass_pill)
-        .border_1()
-        .border_color(border)
-        .shadow(vec![specular_rim(theme.glass_specular)])
         .flex()
         .items_center()
         .gap_2()
         .cursor_text()
         .on_click(cx.listener(|this, _, _, cx| this.focus_search(cx)))
         .child(icon(
-            IconName::Search,
-            px(13.),
+            CortlandIcon::Search,
+            px(13.5),
             if focused {
                 theme.accent_text
             } else {
@@ -422,7 +431,7 @@ fn render_search_pill(
                         cx.stop_propagation();
                         this.clear_search(cx);
                     }))
-                    .child(icon(IconName::X, px(11.), theme.text_muted)),
+                    .child(icon(CortlandIcon::Close, px(11.), theme.text_muted)),
             )
         })
 }
@@ -433,6 +442,7 @@ fn render_tracklist(
     query: &str,
     app: &CortlandApp,
     theme: &CortlandTheme,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let theme = *theme;
@@ -463,21 +473,33 @@ fn render_tracklist(
             );
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .children(tracks.iter().enumerate().map(|(idx, track)| {
+    let rows: Vec<Stateful<Div>> = tracks
+        .iter()
+        .enumerate()
+        .map(|(idx, track)| {
             let is_current = playback.current_track_id.as_deref() == Some(track.id.as_str());
             let is_playing = is_current && playback.is_playing;
             let is_fav = app.is_track_favorited(&track.id);
             let track_id_play = track.id.clone();
             let track_id_fav = track.id.clone();
+            let row_group = SharedString::from(format!("track-row-group-{}", track.id));
             let hover_bg = theme.row_hover;
             let active_bg = theme.row_active;
             let show_divider = idx + 1 < tracks.len() && !is_current;
 
+            // Spring pop when a track transitions into favorited state
+            let fav_pop = spring(
+                ("fav-heart", SharedString::from(track.id.clone())),
+                if is_fav { 1.0_f32 } else { 0.0 },
+                HEART_POP_SPRING,
+                window,
+                cx,
+            );
+            let heart_size = (13.5 + (fav_pop - 0.5).clamp(0.0, 0.8) * 3.0).clamp(13.0, 17.0);
+
             div()
                 .id(SharedString::from(format!("track-row-{}", track.id)))
+                .group(row_group.clone())
                 .h(px(44.))
                 .px_2p5()
                 .rounded(px(10.))
@@ -517,9 +539,10 @@ fn render_tracklist(
                         .items_center()
                         .justify_center()
                         .child(if is_playing {
-                            icon(IconName::AudioLines, px(14.), theme.accent_text).into_any_element()
+                            icon(CortlandIcon::AudioLines, px(14.), theme.accent_text)
+                                .into_any_element()
                         } else if is_current {
-                            icon(IconName::Play, px(12.), theme.accent_text).into_any_element()
+                            icon(CortlandIcon::Play, px(11.5), theme.accent_text).into_any_element()
                         } else {
                             div()
                                 .font(tabular_sans_font())
@@ -592,6 +615,7 @@ fn render_tracklist(
                                     )
                                 }),
                         )
+                        // Favorite heart: filled when favorited, hollow ONLY on row hover, nothing otherwise
                         .child(
                             div()
                                 .id(SharedString::from(format!("fav-{}", track.id)))
@@ -601,18 +625,27 @@ fn render_tracklist(
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(theme.row_hover))
+                                .when(!is_fav, |el| {
+                                    el.opacity(0.0)
+                                        .group_hover(row_group, |s| s.opacity(0.75))
+                                        .hover(|s| s.opacity(1.0))
+                                })
+                                .when(is_fav, |el| el.hover(move |s| s.bg(theme.row_hover)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_favorite_track(&track_id_fav, cx);
                                 }))
                                 .child(icon(
-                                    IconName::Heart,
-                                    px(13.),
+                                    if is_fav {
+                                        CortlandIcon::HeartFilled
+                                    } else {
+                                        CortlandIcon::HeartOutline
+                                    },
+                                    px(heart_size),
                                     if is_fav {
                                         theme.accent_text
                                     } else {
-                                        theme.text_muted.alpha(0.35)
+                                        theme.text_secondary
                                     },
                                 )),
                         )
@@ -627,5 +660,8 @@ fn render_tracklist(
                                 .child(format_duration(track.duration.as_secs())),
                         ),
                 )
-        }))
+        })
+        .collect();
+
+    div().flex().flex_col().children(rows)
 }

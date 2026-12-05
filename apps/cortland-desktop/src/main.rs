@@ -1,8 +1,8 @@
-use cortland_ui::CortlandApp;
+use cortland_ui::{CortlandApp, CortlandAssets};
 use gpui_kit::*;
 
 fn main() {
-    application().with_assets(assets::AllAssets).run(|cx| {
+    application().with_assets(CortlandAssets).run(|cx| {
         init(cx);
 
         let options = WindowOptions {
@@ -10,7 +10,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("Cortland".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(22.), px(22.))),
+                traffic_light_position: Some(point(px(16.), px(16.))),
             }),
             window_background: WindowBackgroundAppearance::Blurred,
             window_min_size: Some(size(px(960.), px(620.))),

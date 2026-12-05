@@ -1,7 +1,5 @@
 use cortland_core::ArtworkPalette;
-use gpui_kit::{
-    BoxShadow, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rgba, font, hsla, px,
-};
+use gpui_kit::{Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rgba, font, hsla, px};
 use std::sync::{Arc, LazyLock};
 
 pub(crate) const HAIRLINE: Pixels = px(1.);
@@ -179,15 +177,6 @@ impl CortlandTheme {
         };
         Self::from_palette(mode, palette)
             .with_accessibility(self.reduce_transparency, self.reduce_motion)
-    }
-
-    pub(crate) fn dock_shadow(self) -> BoxShadow {
-        BoxShadow::new(Pixels::ZERO, px(20.), self.dock_shadow_color).blur_radius(px(48.))
-    }
-
-    pub(crate) fn sidebar_shadow(self) -> BoxShadow {
-        BoxShadow::new(Pixels::ZERO, px(12.), self.dock_shadow_color.alpha(0.32))
-            .blur_radius(px(32.))
     }
 
     pub(crate) fn artwork_rim(self) -> Hsla {

@@ -4,7 +4,15 @@ use crate::{
     theme::{CortlandTheme, tabular_sans_font},
 };
 use cortland_core::{LyricLine, Track};
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    base::{Spring, spring},
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::time::Duration;
+
+const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(340)).with_damping(0.80);
+const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanionTab {
@@ -13,11 +21,25 @@ pub enum CompanionTab {
 }
 
 /// Unobstructed right-hand Lyrics / Queue companion floating directly over the
-/// seamless ambient album-art canvas—zero header bars, boxes, or hard divider walls.
+/// seamless blurred album-art canvas with spring open/close slide & lyric motion.
 pub fn render_companion_panel(
     app: &CortlandApp,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
+    let open_t = spring(
+        "companion-panel-open",
+        if app.companion_open() { 1.0_f32 } else { 0.0 },
+        PANEL_SPRING,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+
+    if open_t < 0.01 {
+        return div().w(px(0.)).h_full().overflow_hidden();
+    }
+
     let theme = app.theme();
     let tab = app.companion_tab();
     let lyrics: Vec<LyricLine> = app.current_lyrics().to_vec();
@@ -25,13 +47,17 @@ pub fn render_companion_panel(
     let queue_tracks: Vec<Track> = app.upcoming_queue();
 
     div()
-        .w(px(344.))
+        .w(px(344.0 * open_t))
         .h_full()
         .flex_none()
+        .overflow_hidden()
+        .opacity(open_t)
         .flex()
         .flex_col()
         .child(match tab {
-            CompanionTab::Lyrics => render_lyrics_body(lyrics, active_lyric_idx, &theme, cx),
+            CompanionTab::Lyrics => {
+                render_lyrics_body(lyrics, active_lyric_idx, &theme, window, cx)
+            }
             CompanionTab::Queue => render_queue_body(queue_tracks, app, &theme, cx),
         })
 }
@@ -40,6 +66,7 @@ fn render_lyrics_body(
     lyrics: Vec<LyricLine>,
     active_idx: Option<usize>,
     theme: &CortlandTheme,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
@@ -67,6 +94,51 @@ fn render_lyrics_body(
             .into_any_element();
     }
 
+    let rendered_lines: Vec<Stateful<Div>> = lyrics
+        .into_iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            let is_active = active_idx == Some(idx);
+            let is_past = active_idx.is_some_and(|active| idx < active);
+            let seek_to = line.start;
+
+            let focus_t = spring(
+                SharedString::from(format!("lyric-focus-{idx}")),
+                if is_active { 1.0_f32 } else { 0.0 },
+                LYRIC_SPRING,
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.05);
+
+            let base_alpha = if is_past {
+                theme.lyrics_past.a
+            } else {
+                theme.lyrics_upcoming.a
+            };
+            let animated_alpha =
+                (base_alpha + (theme.lyrics_active.a - base_alpha) * focus_t).clamp(0.18, 0.98);
+            let color = theme.lyrics_active.alpha(animated_alpha);
+            let hover_color = theme.lyrics_hover;
+
+            div()
+                .id(SharedString::from(format!("lyric-line-{idx}")))
+                .cursor_pointer()
+                .pl(px(focus_t * 4.0))
+                .text_size(px(24.0 + focus_t * 2.0))
+                .line_height(relative(1.24))
+                .font_weight(FontWeight::BOLD)
+                .text_color(color)
+                .when(!is_active, |el| {
+                    el.hover(move |s| s.text_color(hover_color))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.seek_to(seek_to, cx);
+                }))
+                .child(line.text)
+        })
+        .collect();
+
     div()
         .id("lyrics-scroll")
         .flex_1()
@@ -78,34 +150,7 @@ fn render_lyrics_body(
         .flex()
         .flex_col()
         .gap(px(24.))
-        .children(lyrics.into_iter().enumerate().map(|(idx, line)| {
-            let is_active = active_idx == Some(idx);
-            let is_past = active_idx.is_some_and(|active| idx < active);
-            let seek_to = line.start;
-            let color = if is_active {
-                theme.lyrics_active
-            } else if is_past {
-                theme.lyrics_past
-            } else {
-                theme.lyrics_upcoming
-            };
-            let hover_color = theme.lyrics_hover;
-
-            div()
-                .id(SharedString::from(format!("lyric-line-{idx}")))
-                .cursor_pointer()
-                .text_size(px(25.))
-                .line_height(relative(1.24))
-                .font_weight(FontWeight::BOLD)
-                .text_color(color)
-                .when(!is_active, |el| {
-                    el.hover(move |s| s.text_color(hover_color))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.seek_to(seek_to, cx);
-                }))
-                .child(line.text)
-        }))
+        .children(rendered_lines)
         .into_any_element()
 }
 

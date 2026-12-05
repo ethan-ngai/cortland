@@ -1,15 +1,18 @@
 use crate::{
     app::CortlandApp,
+    assets::CortlandIcon,
     components::{
-        glass::{cover_image, glass_dock_shell, hairline_slider, icon},
+        glass::{SpringIconButton, cover_image, hairline_slider},
+        liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::CompanionTab,
     },
-    theme::{CortlandTheme, RADIUS_FULL},
 };
 use cortland_core::RepeatMode;
-use gpui_kit::{assets::IconName, prelude::FluentBuilder as _, *};
+use gpui_kit::*;
 
-/// Compact Alcove / macOS 26 floating Liquid Glass Now Playing capsule.
+/// Floating Liquid Glass Now Playing capsule with elastic cursor-pull gel
+/// deformation, cursor-tracking Fresnel light-bending, sculpted Apple-style
+/// media glyphs, spring press physics, and continuous hairline sliders.
 pub fn render_now_playing_dock(
     app: &CortlandApp,
     cx: &mut Context<CortlandApp>,
@@ -24,15 +27,15 @@ pub fn render_now_playing_dock(
 
     let volume = playback.volume;
     let volume_icon = if volume == 0 {
-        IconName::VolumeX
+        CortlandIcon::VolumeMute
     } else if volume < 50 {
-        IconName::Volume1
+        CortlandIcon::VolumeLow
     } else {
-        IconName::Volume2
+        CortlandIcon::VolumeHigh
     };
     let repeat_icon = match playback.repeat {
-        RepeatMode::One => IconName::Repeat1,
-        RepeatMode::Off | RepeatMode::All => IconName::Repeat,
+        RepeatMode::One => CortlandIcon::RepeatOne,
+        RepeatMode::Off | RepeatMode::All => CortlandIcon::Repeat,
     };
 
     div()
@@ -43,77 +46,89 @@ pub fn render_now_playing_dock(
         .flex()
         .justify_center()
         .child(
-            glass_dock_shell(&theme)
-                .w_full()
-                .max_w(px(690.))
-                .h(px(56.))
+            LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
+                .glass_size(680.0, 56.0)
+                .pull_limit(13.0)
+                .max_w_full()
                 .px_4()
                 .flex()
                 .items_center()
                 .gap_3p5()
-                // Left: Crisp minimal transport glyphs
+                // Left: Sculpted filled transport controls with spring bounce
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(dock_btn(
+                        .child(SpringIconButton::new(
                             "dock-shuffle",
-                            IconName::Shuffle,
-                            px(13.5),
+                            CortlandIcon::Shuffle,
+                            28.0,
+                            13.5,
                             playback.shuffle,
-                            &theme,
+                            if playback.shuffle {
+                                theme.accent_text
+                            } else {
+                                theme.text_secondary
+                            },
+                            theme.accent_soft,
+                            theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_shuffle(cx)),
                         ))
-                        .child(dock_btn(
+                        .child(SpringIconButton::new(
                             "dock-prev",
-                            IconName::SkipBack,
-                            px(16.),
+                            CortlandIcon::SkipBack,
+                            28.0,
+                            15.5,
                             false,
-                            &theme,
+                            theme.text_primary.alpha(0.9),
+                            theme.accent_soft,
+                            theme.row_hover,
                             cx.listener(|this, _, _, cx| this.prev_track(cx)),
                         ))
-                        .child(
-                            div()
-                                .id("dock-play-pause")
-                                .size(px(32.))
-                                .rounded(RADIUS_FULL)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(theme.row_hover))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_play_pause(cx)
-                                }))
-                                .child(icon(
-                                    if playback.is_playing {
-                                        IconName::Pause
-                                    } else {
-                                        IconName::Play
-                                    },
-                                    px(18.),
-                                    theme.text_primary,
-                                )),
-                        )
-                        .child(dock_btn(
-                            "dock-next",
-                            IconName::SkipForward,
-                            px(16.),
+                        .child(SpringIconButton::new(
+                            "dock-play-pause",
+                            if playback.is_playing {
+                                CortlandIcon::Pause
+                            } else {
+                                CortlandIcon::Play
+                            },
+                            32.0,
+                            18.5,
                             false,
-                            &theme,
+                            theme.text_primary,
+                            theme.accent_soft,
+                            theme.row_hover,
+                            cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)),
+                        ))
+                        .child(SpringIconButton::new(
+                            "dock-next",
+                            CortlandIcon::SkipForward,
+                            28.0,
+                            15.5,
+                            false,
+                            theme.text_primary.alpha(0.9),
+                            theme.accent_soft,
+                            theme.row_hover,
                             cx.listener(|this, _, _, cx| this.next_track(cx)),
                         ))
-                        .child(dock_btn(
+                        .child(SpringIconButton::new(
                             "dock-repeat",
                             repeat_icon,
-                            px(13.5),
+                            28.0,
+                            13.5,
                             playback.repeat != RepeatMode::Off,
-                            &theme,
+                            if playback.repeat != RepeatMode::Off {
+                                theme.accent_text
+                            } else {
+                                theme.text_secondary
+                            },
+                            theme.accent_soft,
+                            theme.row_hover,
                             cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
                         )),
                 )
-                // Center: Compact cover + track title/artist + continuous hairline scrub bar
+                // Center: Compact cover + track metadata + continuous draggable hairline scrub bar
                 .child(
                     div()
                         .flex_1()
@@ -132,25 +147,16 @@ pub fn render_now_playing_dock(
                                 .gap(px(2.))
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_baseline()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_size(px(13.))
-                                                .line_height(relative(1.15))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.text_primary)
-                                                .child(track.as_ref().map_or_else(
-                                                    || "Nothing Playing".into(),
-                                                    |t| t.title.clone(),
-                                                )),
-                                        ),
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_size(px(13.))
+                                        .line_height(relative(1.15))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_primary)
+                                        .child(track.as_ref().map_or_else(
+                                            || "Nothing Playing".into(),
+                                            |t| t.title.clone(),
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -175,38 +181,59 @@ pub fn render_now_playing_dock(
                                 )),
                         ),
                 )
-                // Right: Lyrics, Queue, Mute + continuous hairline volume slider
+                // Right: Lyrics, Queue, Volume mute + continuous draggable hairline volume slider
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(dock_btn(
+                        .child(SpringIconButton::new(
                             "dock-lyrics",
-                            IconName::MessageSquareQuote,
-                            px(15.5),
+                            if lyrics_open {
+                                CortlandIcon::LyricsFilled
+                            } else {
+                                CortlandIcon::LyricsOutline
+                            },
+                            28.0,
+                            15.5,
                             lyrics_open,
-                            &theme,
+                            if lyrics_open {
+                                theme.accent_text
+                            } else {
+                                theme.text_secondary
+                            },
+                            theme.accent_soft,
+                            theme.row_hover,
                             cx.listener(|this, _, _, cx| {
                                 this.toggle_companion(CompanionTab::Lyrics, cx)
                             }),
                         ))
-                        .child(dock_btn(
+                        .child(SpringIconButton::new(
                             "dock-queue",
-                            IconName::ListMusic,
-                            px(15.5),
+                            CortlandIcon::QueueList,
+                            28.0,
+                            15.5,
                             queue_open,
-                            &theme,
+                            if queue_open {
+                                theme.accent_text
+                            } else {
+                                theme.text_secondary
+                            },
+                            theme.accent_soft,
+                            theme.row_hover,
                             cx.listener(|this, _, _, cx| {
                                 this.toggle_companion(CompanionTab::Queue, cx)
                             }),
                         ))
-                        .child(dock_btn(
+                        .child(SpringIconButton::new(
                             "dock-mute",
                             volume_icon,
-                            px(15.5),
+                            28.0,
+                            15.5,
                             false,
-                            &theme,
+                            theme.text_secondary,
+                            theme.accent_soft,
+                            theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
                         ))
                         .child(div().w(px(62.)).pr_1().child(hairline_slider(
@@ -220,34 +247,4 @@ pub fn render_now_playing_dock(
                         ))),
                 ),
         )
-}
-
-fn dock_btn(
-    id: impl Into<ElementId>,
-    glyph: IconName,
-    size: Pixels,
-    active: bool,
-    theme: &CortlandTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let fg = if active {
-        theme.accent_text
-    } else {
-        theme.text_secondary
-    };
-    let hover_bg = theme.row_hover;
-    let active_bg = theme.accent_soft;
-
-    div()
-        .id(id)
-        .size(px(28.))
-        .rounded(RADIUS_FULL)
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(active, |el| el.bg(active_bg))
-        .hover(move |s| s.bg(hover_bg))
-        .on_click(on_click)
-        .child(icon(glyph, size, fg))
 }
