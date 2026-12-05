@@ -1,6 +1,6 @@
 use crate::{
+    artwork::{generate_ambient_backdrop, generate_cover_image},
     components::{
-        glass::ambient_backdrop,
         lyrics_panel::{CompanionTab, render_companion_panel},
         now_playing_dock::render_now_playing_dock,
         sidebar::{SidebarNav, render_sidebar},
@@ -9,14 +9,23 @@ use crate::{
     views::collection::render_collection_stage,
 };
 use cortland_core::{
-    ArtworkPalette, Collection, LyricLine, PlaybackState, RepeatMode, SampleLibrary, Track,
-    sample_library,
+    Collection, LyricLine, PlaybackState, RepeatMode, SampleLibrary, Track, sample_library,
 };
-use gpui_kit::{prelude::FluentBuilder as _, *};
-use std::{collections::HashSet, time::Duration};
+use gpui_kit::{
+    base::slider::{SliderEvent, SliderState, SliderValue},
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 pub struct CortlandApp {
     library: SampleLibrary,
+    cover_cache: HashMap<String, Arc<Image>>,
+    backdrop_cache: HashMap<(String, AppearanceMode), Arc<Image>>,
     active_collection_id: String,
     active_nav: SidebarNav,
     pins_expanded: bool,
@@ -29,6 +38,8 @@ pub struct CortlandApp {
     favorite_tracks: HashSet<String>,
     playback: PlaybackState,
     last_nonzero_volume: u8,
+    scrub_slider: Entity<SliderState>,
+    volume_slider: Entity<SliderState>,
     theme: CortlandTheme,
     focus_handle: FocusHandle,
 }
@@ -48,6 +59,26 @@ impl CortlandApp {
             .as_ref()
             .map_or((None, Duration::ZERO), |t| (Some(t.id.clone()), t.duration));
         let initial_quality = default_collection.qualities.first().copied();
+        let initial_position = Duration::from_secs(7);
+        let initial_ratio = if duration.is_zero() {
+            0.0
+        } else {
+            (initial_position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
+        };
+
+        let mut cover_cache = HashMap::with_capacity(library.collections.len());
+        for collection in &library.collections {
+            cover_cache.insert(
+                collection.id.clone(),
+                generate_cover_image(&collection.id, collection.palette),
+            );
+        }
+
+        let mut backdrop_cache = HashMap::new();
+        backdrop_cache.insert(
+            (default_collection.id.clone(), AppearanceMode::Dark),
+            generate_ambient_backdrop(&default_collection.id, default_collection.palette, true),
+        );
 
         let mut saved_collections = HashSet::new();
         saved_collections.insert(default_collection.id.clone());
@@ -56,10 +87,58 @@ impl CortlandApp {
         favorite_tracks.insert("angel-1".into());
         favorite_tracks.insert("angel-9".into());
 
+        let scrub_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.001)
+                .default_value(initial_ratio)
+        });
+        let volume_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(80.0)
+        });
+
+        cx.subscribe(&scrub_slider, |this, _, event: &SliderEvent, cx| {
+            let (SliderEvent::Change(val) | SliderEvent::Release(val)) = event;
+            let ratio = match *val {
+                SliderValue::Single(v) => v,
+                SliderValue::Range(_, end) => end,
+            }
+            .clamp(0.0, 1.0);
+            let total = this.playback.duration.as_secs_f32();
+            if total > 0.0 {
+                this.playback.position = Duration::from_secs_f32(total * ratio);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&volume_slider, |this, _, event: &SliderEvent, cx| {
+            let (SliderEvent::Change(val) | SliderEvent::Release(val)) = event;
+            let level = match *val {
+                SliderValue::Single(v) => v,
+                SliderValue::Range(_, end) => end,
+            }
+            .clamp(0.0, 100.0)
+            .round() as u8;
+            this.playback.volume = level;
+            if level > 0 {
+                this.last_nonzero_volume = level;
+            }
+            cx.notify();
+        })
+        .detach();
+
         let theme = CortlandTheme::from_palette(AppearanceMode::Dark, default_collection.palette);
 
         let app = Self {
             library,
+            cover_cache,
+            backdrop_cache,
             active_collection_id: default_collection.id,
             active_nav: SidebarNav::Collection,
             pins_expanded: true,
@@ -73,7 +152,7 @@ impl CortlandApp {
             playback: PlaybackState {
                 current_track_id: track_id,
                 is_playing: true,
-                position: Duration::from_secs(7),
+                position: initial_position,
                 duration,
                 volume: 80,
                 shuffle: false,
@@ -81,11 +160,12 @@ impl CortlandApp {
                 active_quality: initial_quality,
             },
             last_nonzero_volume: 80,
+            scrub_slider,
+            volume_slider,
             theme,
             focus_handle: cx.focus_handle(),
         };
 
-        // Smooth background playback ticker so scrub bar and synced lyrics advance live
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -121,6 +201,35 @@ impl CortlandApp {
         self.library
             .collection(&self.active_collection_id)
             .unwrap_or_else(|| self.library.default_collection())
+    }
+
+    pub fn cover_for(&self, collection_id: &str) -> Arc<Image> {
+        self.cover_cache
+            .get(collection_id)
+            .or_else(|| self.cover_cache.get(&self.active_collection_id))
+            .cloned()
+            .expect("cover cache initialized for all collections")
+    }
+
+    pub fn playing_cover(&self) -> Arc<Image> {
+        if let Some(current_id) = self.playback.current_track_id.as_deref()
+            && let Some(collection) = self
+                .library
+                .collections
+                .iter()
+                .find(|c| c.tracks.iter().any(|t| t.id == current_id))
+        {
+            return self.cover_for(&collection.id);
+        }
+        self.cover_for(&self.active_collection_id)
+    }
+
+    pub fn scrub_slider(&self) -> &Entity<SliderState> {
+        &self.scrub_slider
+    }
+
+    pub fn volume_slider(&self) -> &Entity<SliderState> {
+        &self.volume_slider
     }
 
     pub fn active_nav(&self) -> SidebarNav {
@@ -163,10 +272,6 @@ impl CortlandApp {
         self.favorite_tracks.contains(id)
     }
 
-    pub fn favorite_count(&self) -> usize {
-        self.favorite_tracks.len()
-    }
-
     pub fn current_track(&self) -> Option<&Track> {
         let current_id = self.playback.current_track_id.as_deref()?;
         self.library
@@ -174,19 +279,6 @@ impl CortlandApp {
             .iter()
             .flat_map(|c| &c.tracks)
             .find(|t| t.id == current_id)
-    }
-
-    pub fn playing_palette(&self) -> ArtworkPalette {
-        if let Some(current_id) = self.playback.current_track_id.as_deref()
-            && let Some(collection) = self
-                .library
-                .collections
-                .iter()
-                .find(|c| c.tracks.iter().any(|t| t.id == current_id))
-        {
-            return collection.palette;
-        }
-        self.active_collection().palette
     }
 
     pub fn current_lyrics(&self) -> &[LyricLine] {
@@ -216,6 +308,18 @@ impl CortlandApp {
             return tracks[idx + 1..].to_vec();
         }
         tracks.clone()
+    }
+
+    fn ensure_backdrop(&mut self) -> Arc<Image> {
+        let key = (self.active_collection_id.clone(), self.theme.mode);
+        if let Some(existing) = self.backdrop_cache.get(&key) {
+            return existing.clone();
+        }
+        let palette = self.active_collection().palette;
+        let dark = self.theme.mode == AppearanceMode::Dark;
+        let generated = generate_ambient_backdrop(&self.active_collection_id, palette, dark);
+        self.backdrop_cache.insert(key, generated.clone());
+        generated
     }
 
     pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -396,15 +500,6 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub fn set_volume(&mut self, level: u8, cx: &mut Context<Self>) {
-        let clamped = level.min(100);
-        self.playback.volume = clamped;
-        if clamped > 0 {
-            self.last_nonzero_volume = clamped;
-        }
-        cx.notify();
-    }
-
     pub fn toggle_companion(&mut self, tab: CompanionTab, cx: &mut Context<Self>) {
         if self.companion_open && self.companion_tab == tab {
             self.companion_open = false;
@@ -415,27 +510,9 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub fn set_companion_tab(&mut self, tab: CompanionTab, cx: &mut Context<Self>) {
-        self.companion_tab = tab;
-        self.companion_open = true;
-        cx.notify();
-    }
-
-    pub fn close_companion(&mut self, cx: &mut Context<Self>) {
-        self.companion_open = false;
-        cx.notify();
-    }
-
     pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
         let palette = self.active_collection().palette;
         self.theme = self.theme.toggled_mode(palette);
-        cx.notify();
-    }
-
-    pub fn toggle_reduce_transparency(&mut self, cx: &mut Context<Self>) {
-        self.theme = self
-            .theme
-            .with_accessibility(!self.theme.reduce_transparency, self.theme.reduce_motion);
         cx.notify();
     }
 
@@ -484,6 +561,33 @@ impl CortlandApp {
             }
         } else {
             self.playback.position = next;
+        }
+    }
+
+    fn sync_sliders(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let target_ratio = if self.playback.duration.is_zero() {
+            0.0
+        } else {
+            (self.playback.position.as_secs_f32() / self.playback.duration.as_secs_f32())
+                .clamp(0.0, 1.0)
+        };
+        let current_ratio = match self.scrub_slider.read(cx).value() {
+            SliderValue::Single(v) => v,
+            SliderValue::Range(_, end) => end,
+        };
+        if (current_ratio - target_ratio).abs() > 0.002 {
+            self.scrub_slider
+                .update(cx, |state, cx| state.set_value(target_ratio, window, cx));
+        }
+
+        let target_vol = f32::from(self.playback.volume);
+        let current_vol = match self.volume_slider.read(cx).value() {
+            SliderValue::Single(v) => v,
+            SliderValue::Range(_, end) => end,
+        };
+        if (current_vol - target_vol).abs() >= 1.0 {
+            self.volume_slider
+                .update(cx, |state, cx| state.set_value(target_vol, window, cx));
         }
     }
 
@@ -537,9 +641,11 @@ impl CortlandApp {
 }
 
 impl Render for CortlandApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_sliders(window, cx);
         let theme = self.theme;
         let companion_open = self.companion_open;
+        let backdrop = self.ensure_backdrop();
 
         div()
             .id("cortland-root")
@@ -548,10 +654,17 @@ impl Render for CortlandApp {
             .relative()
             .size_full()
             .overflow_hidden()
+            .bg(theme.background)
             .text_color(theme.text_primary)
-            // Full-bleed living album-colored ambient canvas behind all three zones
-            .child(ambient_backdrop(&theme))
-            // Three-zone shell
+            // Seamless organic album-colored raster atmosphere behind the whole window
+            .child(
+                img(backdrop)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+            // Floating glass sidebar + center stage + unobstructed lyrics companion
             .child(
                 div()
                     .relative()

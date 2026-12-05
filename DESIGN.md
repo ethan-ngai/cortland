@@ -1,87 +1,87 @@
 ---
-name: Cortland-AtmosphericLiquidGlass
-description: Uniform cross-platform hybrid of Apple Liquid Glass and Alcove's tactile minimalism, warmed by living ambient album-artwork color washes.
+name: Cortland-LiquidGlass
+description: Restrained, cross-platform hybrid of macOS Liquid Glass and Alcove's quiet dark-first precision, warmed by organic blurred album-artwork ambiance.
 
 colors:
   brand:
     primary:
-      light: "oklch(0.56 0.21 15)"
-      dark: "oklch(0.68 0.19 15)"
+      light: "oklch(0.55 0.19 16)"
+      dark: "oklch(0.72 0.16 16)"
     secondary:
-      light: "oklch(0.48 0.12 20)"
-      dark: "oklch(0.58 0.11 20)"
+      light: "oklch(0.46 0.10 20)"
+      dark: "oklch(0.58 0.09 20)"
     accent:
-      light: "oklch(0.58 0.19 18)"
-      dark: "oklch(0.73 0.16 18)"
+      light: "oklch(0.50 0.16 18)"
+      dark: "oklch(0.76 0.13 18)"
   neutral:
     background:
-      light: "oklch(0.965 0.006 60)"
-      dark: "oklch(0.145 0.008 260)"
+      light: "oklch(0.965 0.006 65)"
+      dark: "oklch(0.115 0.006 260)"
     surface:
-      light: "oklch(0.99 0.004 60 / 0.72)"
-      dark: "oklch(0.21 0.010 260 / 0.62)"
+      light: "oklch(0.99 0.004 65 / 0.72)"
+      dark: "oklch(0.18 0.008 260 / 0.56)"
     overlay:
-      light: "oklch(0.985 0.006 60 / 0.80)"
-      dark: "oklch(0.24 0.012 260 / 0.72)"
+      light: "oklch(0.99 0.004 65 / 0.84)"
+      dark: "oklch(0.20 0.008 260 / 0.74)"
     border:
-      light: "oklch(0.20 0.01 260 / 0.10)"
-      dark: "oklch(0.98 0.005 260 / 0.13)"
+      light: "oklch(0.18 0.008 260 / 0.09)"
+      dark: "oklch(1.0 0 0 / 0.10)"
     text:
       primary:
-        light: "oklch(0.18 0.012 260)"
-        dark: "oklch(0.94 0.006 260)"
+        light: "oklch(0.16 0.008 260)"
+        dark: "oklch(0.95 0.004 260)"
       secondary:
-        light: "oklch(0.46 0.012 260)"
-        dark: "oklch(0.68 0.010 260)"
+        light: "oklch(0.45 0.008 260)"
+        dark: "oklch(0.66 0.006 260)"
   semantic:
     info:
-      light: "oklch(0.52 0.03 240)"
-      dark: "oklch(0.72 0.03 240)"
+      light: "oklch(0.50 0.02 240)"
+      dark: "oklch(0.70 0.02 240)"
     success:
-      light: "oklch(0.56 0.15 155)"
-      dark: "oklch(0.72 0.14 155)"
+      light: "oklch(0.55 0.14 155)"
+      dark: "oklch(0.72 0.13 155)"
     warning:
-      light: "oklch(0.64 0.16 75)"
-      dark: "oklch(0.78 0.14 75)"
+      light: "oklch(0.64 0.15 75)"
+      dark: "oklch(0.78 0.13 75)"
     error:
-      light: "oklch(0.56 0.21 25)"
-      dark: "oklch(0.68 0.19 25)"
+      light: "oklch(0.55 0.20 25)"
+      dark: "oklch(0.68 0.18 25)"
 
 typography:
   heading:
-    fontFamily: "'SF Pro Display', 'Inter', system-ui, -apple-system, sans-serif"
+    fontFamily: "'.AppleSystemUIFont', 'SF Pro Display', 'Inter', system-ui, sans-serif"
     h1:
-      fontSize: "2.0rem"
+      fontSize: "1.875rem"
       fontWeight: "700"
       lineHeight: "1.12"
       letterSpacing: "-0.025em"
     h2:
-      fontSize: "1.35rem"
+      fontSize: "1.25rem"
       fontWeight: "600"
       lineHeight: "1.20"
       letterSpacing: "-0.015em"
     h3:
-      fontSize: "1.05rem"
+      fontSize: "0.9375rem"
       fontWeight: "600"
-      lineHeight: "1.28"
+      lineHeight: "1.30"
       letterSpacing: "-0.01em"
   body:
-    fontFamily: "'SF Pro Text', 'Inter', system-ui, -apple-system, sans-serif"
+    fontFamily: "'.AppleSystemUIFont', 'SF Pro Text', 'Inter', system-ui, sans-serif"
     fontSize: "0.875rem"
     fontWeight: "400"
-    lineHeight: "1.50"
+    lineHeight: "1.48"
     letterSpacing: "0em"
   monospace:
-    fontFamily: "'JetBrains Mono', 'SF Mono', ui-monospace, monospace"
-    fontSize: "0.75rem"
-    fontWeight: "500"
+    fontFamily: "'.AppleSystemUIFont', 'SF Pro Text', 'Inter', system-ui, sans-serif"
+    fontSize: "0.8125rem"
+    fontWeight: "400"
     lineHeight: "1.40"
-    letterSpacing: "0.01em"
+    letterSpacing: "0em"
 
 rounded:
-  sm: "8px"
-  md: "14px"
-  lg: "20px"
+  sm: "6px"
+  md: "12px"
+  lg: "18px"
   full: "9999px"
 
 spacing:
@@ -93,70 +93,57 @@ spacing:
   xxl: "48px"
 
 elevation:
-  sm: "0 2px 10px oklch(0 0 0 / 0.16)"
-  md: "0 10px 30px oklch(0 0 0 / 0.28)"
-  lg: "0 20px 52px oklch(0 0 0 / 0.44)"
+  sm: "0 2px 10px oklch(0 0 0 / 0.18)"
+  md: "0 12px 32px oklch(0 0 0 / 0.32)"
+  lg: "0 22px 54px oklch(0 0 0 / 0.48)"
 ---
 
 ## Overview
-Cortland's visual language is **Atmospheric Liquid Glass** — combining Apple Liquid Glass's luminous, curved translucency with Alcove's tight, tactile, dark-first minimalism, while rejecting the flat corporate gray slabs of default desktop music players.
-
-Every album or playlist breathes into the workspace: Cortland extracts a dominant and secondary hue from the active artwork and casts a soft, low-chroma ambient wash across the hero backdrop and synced-lyrics pane. Chrome stays whisper-quiet, uniform across macOS, Windows, and Linux, and lets the artwork and typography carry the emotional tone.
+Cortland is a quiet, intimate listening room: macOS Liquid Glass fused with Alcove's dark-first minimalism. Instead of Apple Music's flat corporate gray panels—or noisy dashboard badges and neon gradients—a single organic, film-grained ambient wash derived from the active album cover flows softly edge-to-edge behind a floating smoked-glass sidebar, an editorial album hero, an uncluttered track list, pure floating lyrics, and one signature Alcove-compact floating Now Playing capsule.
 
 ## Colors
-- **Ambient Album Wash (Dynamic Layer):** Extracted in OKLCH from the current album/playlist artwork (clamped to gentle chroma `<= 0.08` in dark mode and `<= 0.05` in light mode so legibility never degrades). Blended as a soft radial glow behind the hero artwork and a subtle tint into the lyrics pane.
-- **Primary / Accent:** Default Cortland crimson (`brand.primary`) when no artwork is active. When viewing or playing an album/playlist, `brand.accent` shifts harmonically toward the artwork's vibrant tone (with contrast clamping) to tint the artist name, active track marker, scrub progress, and active sidebar highlight—avoiding harsh unharmonized system blue.
-- **Background:** Deep, slightly cool obsidian in dark mode (`neutral.background.dark`) and warm alabaster in light mode (`neutral.background.light`), acting as the quiet canvas beneath the ambient wash.
-- **Surface & Overlay (Liquid Glass Tiers):**
-  - `glass.sidebar`: Soft translucent rail separated by a hairline inner edge rather than a heavy solid divider.
-  - `glass.pill`: Floating glass capsules (top navigation controls, search field, circular Shuffle / `+` controls) using `neutral.surface` with a luminous `1px` specular top-edge rim (`oklch(1 0 0 / 0.22)` in dark, `oklch(1 0 0 / 0.70)` in light).
-  - `glass.dock`: The floating bottom Now Playing pill uses `neutral.overlay` with stronger rim contrast and `elevation.lg` so it hovers decisively above scrolling track lists.
-- **Text:** `text.primary` for album titles, track titles, and active lyric lines; `text.secondary` for editorial notes, durations, metadata badges, and upcoming/past lyric lines.
+- **Ambient Album Canvas:** Rendered as a smooth, grain-dithered raster texture derived from the active album artwork's dominant and secondary tones, tightly restrained in chroma so the room feels warmly colored by the record without ever washing out text contrast or creating hard circular spotlight blobs.
+- **Harmonized Accent:** Artist name, active track state, progress fill, and open-lyrics glow adopt a contrast-clamped hue drawn from the active cover art—warm and cohesive rather than harsh unharmonized system blue.
+- **Floating Liquid Glass:** Smoked translucent surfaces (`neutral.surface` for the floating sidebar rail and top pills; `neutral.overlay` for the floating Now Playing capsule) defined by a `1px` outer hairline (`neutral.border`) and a whisper-sharp top-edge specular rim (`white 18%` dark / `white 72%` light).
+- **Zero Chrome Noise:** No status dots, no bordered metadata pills, no boxed lyric callouts, and no terminal monospace tags.
 
 ## Typography
-- **Display (`h1`):** Tight-tracked bold sans for album and playlist titles; always left-aligned beside the cover artwork.
-- **Artist & Section Headers (`h2`, `h3`):** Semibold, medium tracking; artist link uses the harmonized artwork accent color.
-- **Lyrics Display:** Expressive `1.5rem`–`1.75rem` bold sans with `1.22` line height; active sung line sits at full `text.primary` with a soft glow, inactive lines step down to `0.34` opacity and brighten on hover for click-to-seek.
-- **Technical Metadata (`monospace`):** Used for track durations, sample rates / bit depth (`24-bit / 192 kHz ALAC`), and codec badges (`Lossless`, `Dolby Atmos`) with tabular numerals so columns align cleanly.
+- **Single Humanist Sans System:** Native system sans (`SF Pro` / `Inter` fallback) across the entire interface; numeric durations and track numbers use OpenType tabular numerals (`tnum`) in the same sans face so columns align without looking like a developer tool.
+- **Editorial Hero:** Bold tight-tracked album title (`30px`) paired with a medium-weight artwork-harmonized artist line (`20px`) and a quiet inline metadata line (`Alternative · 2026 · Dolby Atmos · Lossless`).
+- **Floating Lyrics:** Large, confident `24px`–`26px` bold lines (`1.26` line-height) with zero surrounding boxes or headers—active line at crisp `0.96` luminance, surrounding lines at `0.26`–`0.32`, warming to `0.62` on hover.
 
 ## Layout & Spacing
-- **Three-Zone Desktop Shell:**
-  1. **Left Rail (220–248 px):** Floating translucent sidebar with primary destinations (`Home`, `New`, `Radio`), `Pins` (compact rounded thumbnails), `Library`, `Playlists`, and bottom profile pill.
-  2. **Main Stage (Flexible center):** Top floating toolbar (back pill on left; share, overflow, and `Find in Playlist` glass pill on right), album/playlist hero (220–240 px square artwork with ambient drop glow, title, artist, audio quality metadata, editorial blurb, and Play / Shuffle / Add controls), followed by an airy track list.
-  3. **Right Lyrics / Queue Companion (320–380 px, toggleable):** Tinted by the ambient album wash rather than a separate matte gray slab, keeping synced lyrics or Up Next close without feeling boxed in.
-- **Floating Now Playing Dock:** Centered near the bottom edge of the Main Stage (floating `16px` above the window bottom) with artwork thumbnail, track/artist, transport controls, inline scrub bar, and trailing lyrics/queue/audio-quality/volume controls.
-- **Breathing Room:** Pad containers strictly with `spacing` tokens (`lg` / `xl` around the hero, `md` between zones, `sm` inside pills). Keep vertical track rows generous (`44px`–`48px`) using soft rounded hover capsules instead of heavy horizontal rules between every song.
+- **Edge-to-Edge Continuous Atmosphere:** No opaque vertical dividing walls between the main stage and lyrics.
+- **Floating Glass Sidebar (Left, `224px`):** Inset `10px` from the top, left, and bottom window edges (`rounded.lg`) so the album ambiance wraps gently around it. Traffic lights nest cleanly at top-left; no brand banner or SaaS footer pills.
+- **Minimal Floating Toolbar:** Circular `<` back button on the left; compact `Share | ...` capsule and `Find in Album` pill on the right. Nothing else.
+- **Main Stage + Pure Lyrics Companion:** Center hero (`236×236` cover art + details) over `44px` track rows with whisper-faint inset hairlines (`white 5%`) that dissolve into rounded `10px` glass hover pills; unobstructed right-hand Lyrics column (`340px`, toggled from the dock).
+- **Signature Floating Now Playing Dock:** Compact `54px`-tall smoked Liquid Glass capsule (`max-w-[680px]`) hovering `18px` above the bottom edge with crisp minimal transport controls, `36×36` cover + two-line title/artist + continuous `2.5px` draggable scrub bar, and trailing lyrics/queue/continuous-volume controls.
 
 ## Elevation & Depth
-- Establish depth through **luminosity and hairline specular rims**, not heavy black outlines.
-- **Level 0 (Canvas):** `neutral.background` + radial ambient album wash.
-- **Level 1 (Sidebar & Lyrics Panel):** Subtle translucent tint with hairline separator (`neutral.border`).
-- **Level 2 (Artwork Hero & Interactive Pills):** `elevation.sm`–`elevation.md` plus a crisp `1px` top-lit glass rim.
-- **Level 3 (Floating Now Playing Dock & Popovers):** `elevation.lg` + `neutral.overlay` frosted fill + bright inner top highlight so it floats cleanly above scrolling tracks.
+- **Level 0:** Seamless full-bleed ambient album-art canvas.
+- **Level 1:** Floating inset Liquid Glass sidebar (`elevation.md` + `1px` glass rim).
+- **Level 2:** Cover artwork (`elevation.md` + subtle `1px` inner rim) and top floating toolbar pills (`elevation.sm`).
+- **Level 3:** Floating Now Playing dock (`elevation.lg` + brighter top specular highlight) hovering effortlessly over scrolling tracks.
 
 ## Shapes & Corners
-- **Artwork:** `rounded.md` (`14px`) for hero cover art with a subtle `1px` inner glass stroke so dark edges never melt into the canvas; `rounded.sm` (`8px`) for mini-player and pin thumbnails.
-- **Track Rows & Sidebar Items:** `rounded.md` (`12px`–`14px`) pill-like highlight on hover/active state.
-- **Floating Chrome & Action Controls:** `rounded.full` for the Play button, Shuffle/Add icon buttons, search bar, top toolbar pills, and the floating Now Playing dock.
+- **Floating Sidebar:** `rounded.lg` (`18px`).
+- **Hero Artwork:** `rounded.md` (`14px`); pin & dock thumbnails `rounded.sm` (`6px`–`8px`).
+- **Hover Track & Sidebar Rows:** `rounded.md` (`10px`–`12px`).
+- **Floating Dock, Primary Play Pill, Search & Toolbar Controls:** `rounded.full`.
 
 ## Animation
-- **Alcove-Inspired Tactile Motion:** Fast, springy, zero-sluggishness feedback (`140ms`–`220ms` ease-out / spring curve).
-- **Hover & Press:** Glass pills subtly brighten their fill and specular rim on hover and compress gently (`scale(0.98)`) on press.
-- **Ambient Crossfade:** Changing albums or tracks smoothly crossfades the background ambient wash and adaptive accent hue (`350ms`–`500ms`) so transitions feel organic, never jarring.
-- **Lyrics Focus:** Active lyric lines ease smoothly into full opacity and scroll gently to the upper-third focal zone.
-- **Accessibility:** When Reduce Motion is active, replace spring/crossfade motion with instant state transitions. When Reduce Transparency is active, raise `surface` and `overlay` opacity to `>= 0.94` while preserving specular borders and subtle artwork tinting.
+- Restraint over spectacle: crisp Alcove-style hover/press feedback, smooth continuous slider dragging, and calm visual transitions when switching records. Respect Reduce Motion and Reduce Transparency preferences globally.
 
 ## Components
-- **Primary Play Pill:** High-contrast pill (`text.primary` fill with inverted text in dark mode, or harmonized accent fill) with crisp play icon and subtle press scale; flanked by circular `glass.pill` Shuffle and Add buttons.
-- **Track Row:** Borderless by default (subtle alternating or ultra-faint hairline only where needed). Hovering reveals a rounded glass row capsule and swaps the track number for a play glyph; the currently playing row displays a gentle animated equalizer glyph tinted with `brand.accent`.
-- **Quality Badges:** Minimal inline monochrome capsules for `Dolby Atmos` and `Lossless` / `Hi-Res Lossless` with hover tooltips showing exact stream details (e.g. `ALAC · 24-bit / 96 kHz`).
-- **Floating Glass Search / Filter Input:** `rounded.full` translucent pill with subtle border that brightens to `brand.accent` on focus.
-- **Textless Icon Buttons:** Always provide concise tooltips and crisp focus rings.
+- **Primary Play Pill:** Clean high-contrast pill (`36px` tall, white fill with dark glyph/label in dark mode) flanked by two `36px` circular Liquid Glass icon buttons (`Shuffle`, `+`).
+- **Continuous Sliders:** True continuous draggable hairline tracks (`2.5px`–`3px`) built on `gpui_base::Slider`—never segmented block bars.
+- **Inline Audio Metadata:** Unboxed typographic `Dolby Atmos` and `Lossless` indicators sitting inline with genre and release year.
+- **User Profile Row:** Quiet unboxed avatar + name anchored at the bottom of the floating sidebar.
 
 ## Rules
-- Anchor every color, radius, spacing, and typography value in `cortland-ui::theme` to tokens in this document.
-- Keep the visual appearance uniform across macOS, Windows, and Linux; use native backdrop APIs only to enhance translucency without diverging geometry or colors.
-- Harmonize active accents and ambient backgrounds with the active artwork while enforcing WCAG AA text contrast on all readable text.
-- Replace heavy horizontal track-row dividers with airy spacing and rounded hover pills.
-- Provide hover, active, focus, empty, and loading states for every interactive control.
-- Respect Reduce Transparency and Reduce Motion system preferences globally.
+- Anchor every visual value in `cortland-ui::theme` to this document; never hard-code raw colors in views or components.
+- Never use fake circular `BoxShadow` blobs for artwork or backgrounds; render smooth grain-dithered raster textures (`Arc<Image>`) for ambient washes and artwork.
+- Never box active lyric lines or add header chrome to the lyrics column.
+- Never clutter the sidebar or toolbar with demo switches, status dots, or SaaS pill tags.
+- Use continuous draggable sliders for scrubbing and volume.
+- Maintain uniform appearance across macOS, Windows, and Linux while respecting Reduce Transparency and Reduce Motion.

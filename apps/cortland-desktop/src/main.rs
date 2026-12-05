@@ -10,8 +10,9 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("Cortland".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(16.))),
+                traffic_light_position: Some(point(px(22.), px(22.))),
             }),
+            window_background: WindowBackgroundAppearance::Blurred,
             window_min_size: Some(size(px(960.), px(620.))),
             ..WindowOptions::default()
         };
