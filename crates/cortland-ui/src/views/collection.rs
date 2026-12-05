@@ -212,71 +212,55 @@ pub fn render_collection_stage(
                                 )
                                 // Uniform normalized inline metadata row (genre, year, Dolby Atmos, Lossless)
                                 .child(metadata_row)
-                                // Compact editorial snippet; clicking MORE opens the Liquid Glass Editorial Sheet
+                                // Clickable editorial snippet (truncated with "..." when long) opening the Editorial Sheet
                                 .when_some(collection.editorial_notes.as_ref(), |parent, notes| {
                                     let is_long = notes.chars().count() > 142;
                                     let display_notes = if !is_long {
                                         notes.clone()
                                     } else {
                                         let prefix: String = notes.chars().take(142).collect();
-                                        format!("{}…", prefix.trim_end())
+                                        format!("{}...", prefix.trim_end())
                                     };
+                                    let notes_hover_st = window.use_keyed_state(
+                                        "editorial-snippet-hover-st",
+                                        cx,
+                                        |_, _| false,
+                                    );
+                                    let notes_hovered = *notes_hover_st.read(cx);
+                                    let notes_hover_t = spring(
+                                        "editorial-snippet-hover",
+                                        if notes_hovered { 1.0_f32 } else { 0.0 },
+                                        ROW_HOVER_SPRING,
+                                        window,
+                                        cx,
+                                    )
+                                    .clamp(0.0, 1.0);
+                                    let snippet_color = theme
+                                        .text_secondary
+                                        .blend(theme.text_primary.alpha(0.88 * notes_hover_t));
+
                                     parent.child(
                                         div()
+                                            .id("editorial-snippet")
                                             .pt_2()
                                             .max_w(px(460.))
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.5))
-                                                    .line_height(relative(1.48))
-                                                    .text_color(theme.text_secondary)
-                                                    .child(display_notes),
-                                            )
-                                            .when(is_long, |el| {
-                                                let more_hover_st = window.use_keyed_state(
-                                                    "editorial-more-hover-st",
-                                                    cx,
-                                                    |_, _| false,
-                                                );
-                                                let more_hovered = *more_hover_st.read(cx);
-                                                let more_t = spring(
-                                                    "editorial-more-hover",
-                                                    if more_hovered { 1.0_f32 } else { 0.0 },
-                                                    ROW_HOVER_SPRING,
-                                                    window,
-                                                    cx,
-                                                )
-                                                .clamp(0.0, 1.0);
-                                                let more_color = theme
-                                                    .text_primary
-                                                    .alpha(0.85)
-                                                    .blend(theme.accent_text.alpha(more_t));
-
-                                                el.child(
-                                                    div()
-                                                        .id("editorial-more")
-                                                        .cursor_pointer()
-                                                        .text_size(px(11.))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(more_color)
-                                                        .on_hover(move |entered, _, cx| {
-                                                            let entered = *entered;
-                                                            more_hover_st.update(cx, |h, cx| {
-                                                                if *h != entered {
-                                                                    *h = entered;
-                                                                    cx.notify();
-                                                                }
-                                                            });
-                                                        })
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.toggle_notes_expanded(cx)
-                                                        }))
-                                                        .child("MORE"),
-                                                )
-                                            }),
+                                            .cursor_pointer()
+                                            .text_size(px(12.5))
+                                            .line_height(relative(1.48))
+                                            .text_color(snippet_color)
+                                            .on_hover(move |entered, _, cx| {
+                                                let entered = *entered;
+                                                notes_hover_st.update(cx, |h, cx| {
+                                                    if *h != entered {
+                                                        *h = entered;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_notes_expanded(cx)
+                                            }))
+                                            .child(display_notes),
                                     )
                                 })
                                 // Hero Liquid Glass action row: Shuffle, Play pill, Save (+)
