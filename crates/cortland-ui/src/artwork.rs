@@ -214,9 +214,11 @@ pub fn generate_ambient_backdrop(
         }
     }
 
-    // High-resolution smooth bicubic output + fine IGN dithering
-    let out_w: usize = 960;
-    let out_h: usize = 600;
+    // Smooth bicubic output at 320x200 with fine IGN dithering: since the source
+    // is heavily blurred (6x r=24), 320x200 + GPU bilinear upscaling is visually
+    // identical to 960x600 while running 9x faster for instant album switches.
+    let out_w: usize = 320;
+    let out_h: usize = 200;
     let mut rgba = vec![0u8; out_w * out_h * 4];
     let alpha = if dark { 246 } else { 248 };
     for y in 0..out_h {
@@ -569,12 +571,20 @@ fn adler32(data: &[u8]) -> u32 {
 }
 
 fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                let mask = (c & 1).wrapping_neg();
+                c = (c >> 1) ^ (0xedb8_8320 & mask);
+            }
+            c
+        })
+    });
     for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
+        crc = table[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
     }
     crc
 }

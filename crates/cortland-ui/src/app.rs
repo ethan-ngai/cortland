@@ -196,6 +196,36 @@ impl CortlandApp {
         })
         .detach();
 
+        // Pre-warm all other album backdrops on a background thread so even the
+        // very first click on another album is instant with zero main-thread stall.
+        let prewarm_items: Vec<(String, cortland_core::ArtworkPalette)> = app
+            .library
+            .collections
+            .iter()
+            .filter(|c| c.id != app.active_collection_id)
+            .map(|c| (c.id.clone(), c.palette))
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let baked: Vec<((String, AppearanceMode), BackdropAsset)> = cx
+                .background_executor()
+                .spawn(async move {
+                    prewarm_items
+                        .into_iter()
+                        .map(|(id, palette)| {
+                            let asset = generate_ambient_backdrop(&id, palette, true);
+                            ((id, AppearanceMode::Dark), asset)
+                        })
+                        .collect()
+                })
+                .await;
+            let _ = this.update(cx, |app, _| {
+                for (key, asset) in baked {
+                    app.backdrop_cache.entry(key).or_insert(asset);
+                }
+            });
+        })
+        .detach();
+
         app
     }
 
@@ -330,7 +360,10 @@ impl CortlandApp {
                 self.theme.mode == AppearanceMode::Dark,
             )
         });
-        (asset, self.backdrop_epoch)
+        // Stable deterministic ID per (collection, appearance) so returning to an
+        // album reuses cached Liquid Glass lenses instead of re-baking every switch.
+        let stable_id = stable_backdrop_id(&self.active_collection_id, self.theme.mode);
+        (asset, stable_id)
     }
 
     fn ensure_backdrop(&mut self) -> BackdropAsset {
@@ -665,6 +698,17 @@ impl CortlandApp {
             _ => {}
         }
     }
+}
+
+fn stable_backdrop_id(collection_id: &str, mode: AppearanceMode) -> u64 {
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+    };
+    let mut hasher = DefaultHasher::new();
+    collection_id.hash(&mut hasher);
+    mode.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Render for CortlandApp {

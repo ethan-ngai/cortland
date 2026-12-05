@@ -265,8 +265,7 @@ fn render_lyrics_body(
 }
 
 /// Greedily wraps a lyric line at its maximum (active) font size using GPUI's
-/// text shaper so line breaks never change as the lyric scales between inactive
-/// and active sizes.
+/// text shaper (cached by text + width so animations never re-shape every frame).
 fn wrap_lyric_lines(
     text: &str,
     max_width: Pixels,
@@ -274,6 +273,24 @@ fn wrap_lyric_lines(
     font: &Font,
     window: &Window,
 ) -> Vec<String> {
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+    };
+    type WrapCacheMap = HashMap<(String, u32, u32), Vec<String>>;
+    static WRAP_CACHE: OnceLock<Mutex<WrapCacheMap>> = OnceLock::new();
+    let cache = WRAP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (
+        text.to_owned(),
+        (f32::from(max_width) * 2.0).round() as u32,
+        (f32::from(font_size) * 2.0).round() as u32,
+    );
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return hit.clone();
+    }
+
     let mut lines = Vec::new();
     let mut current = String::new();
     let text_system = window.text_system();
@@ -307,6 +324,13 @@ fn wrap_lyric_lines(
     }
     if lines.is_empty() {
         lines.push(String::new());
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 512 {
+            guard.clear();
+        }
+        guard.insert(key, lines.clone());
     }
     lines
 }

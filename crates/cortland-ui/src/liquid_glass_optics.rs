@@ -76,7 +76,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         ],
         region: params
             .uv_rect
-            .map(|v| (v.clamp(0.0, 1.0) * 6.0).round() as u16),
+            .map(|v| (v.clamp(0.0, 1.0) * 2.0).round() as u16),
         backdrop_id: params.backdrop_id,
     };
 
@@ -101,7 +101,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
 /// Uses exact Euclidean rounded-rect SDF and analytical normals so corners match GPUI's
 /// `.rounded(radius)` clip and drop shadow with uniform bezel width and zero seam pinching.
 pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>) -> Arc<Image> {
-    let scale = 2.0_f32;
+    let scale = if params.width > 240 { 1.5_f32 } else { 2.0_f32 };
     let logical_w = (params.width as f32).max(8.0);
     let logical_h = (params.height as f32).max(8.0);
     let w = ((logical_w * scale).round() as usize).max(16);
