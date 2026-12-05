@@ -26,6 +26,12 @@
 - Prefer GPUI `rem`-based spacing helpers over raw `px(...)` except for hairline specular borders and exact chrome dimensions.
 - Respect Reduce Transparency and Reduce Motion preferences.
 
+## Motion & Interaction Invariant
+- **Every user interaction and every visible state change must be animated** via calibrated `gpui_kit::base::spring` transitions (respecting `Reduce Motion`). Never leave interactive controls, list updates, tab switches, panel toggles, or icon state changes as instant hard cuts.
+- **Use shared spring primitives** (`LiquidGlass`, `SpringIconButton`, `PlayPauseButton`, `VolumeIconButton`, `HairlineSlider`, `SpringNavRow`, `SpringTrackRow`, `SpringQueueRow`) rather than raw static `.hover(...)` styling or un-animated conditional swaps.
+- **Key dynamic list springs by stable domain ID** (e.g. `("queue-y", track.id)`), never by list index, so items smoothly glide to their new slots when lists reorder or advance.
+- **Structural enforcement:** `cortland_ui::tests::no_unanimated_raw_hover_styles` runs as part of `cargo test --workspace` and rejects new raw `.hover(` calls in `crates/cortland-ui/src` unless explicitly justified with `// motion-ok:`.
+
 ## Verification Commands
 Run before finishing any code change:
 - `cargo fmt --all -- --check`

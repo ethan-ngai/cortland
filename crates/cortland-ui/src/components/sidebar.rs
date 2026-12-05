@@ -54,6 +54,16 @@ pub fn render_sidebar(
         cx,
     )
     .clamp(0.0, 1.0);
+    let pins_hover_state = window.use_keyed_state("sidebar-pins-hover-st", cx, |_, _| false);
+    let pins_hovered = *pins_hover_state.read(cx);
+    let pins_hover_t = spring(
+        "sidebar-pins-hover",
+        if pins_hovered { 1.0_f32 } else { 0.0 },
+        ITEM_HOVER_SPRING,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
     let playlists: Vec<(String, String)> = app
         .library()
         .collections
@@ -132,7 +142,18 @@ pub fn render_sidebar(
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_primary.alpha(0.9))
-                                .hover(move |s| s.bg(theme.sidebar_item_hover))
+                                .bg(theme
+                                    .sidebar_item_hover
+                                    .alpha(theme.sidebar_item_hover.a * pins_hover_t))
+                                .on_hover(move |entered, _, cx| {
+                                    let entered = *entered;
+                                    pins_hover_state.update(cx, |h, cx| {
+                                        if *h != entered {
+                                            *h = entered;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_pins(cx)))
                                 .child(icon(
                                     if pins_expanded {

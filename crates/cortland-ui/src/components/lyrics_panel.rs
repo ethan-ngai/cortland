@@ -13,6 +13,15 @@ use std::time::Duration;
 
 const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
+const TAB_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.92);
+const QUEUE_REORDER_SPRING: Spring = Spring::new(Duration::from_millis(280)).with_damping(0.82);
+const QUEUE_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
+const QUEUE_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.62);
+
+const QUEUE_ROW_H: f32 = 50.0;
+const QUEUE_ROW_STRIDE: f32 = 54.0;
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanionTab {
@@ -46,6 +55,21 @@ pub fn render_companion_panel(
     let active_lyric_idx = app.active_lyric_index();
     let queue_tracks: Vec<Track> = app.upcoming_queue();
 
+    let tab_t = spring(
+        "companion-tab-queue",
+        if tab == CompanionTab::Queue {
+            1.0_f32
+        } else {
+            0.0
+        },
+        TAB_SPRING,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let lyrics_alpha = (1.0 - tab_t).clamp(0.0, 1.0);
+    let queue_alpha = tab_t;
+
     div()
         .w(px(344.0 * open_t))
         .h_full()
@@ -56,16 +80,37 @@ pub fn render_companion_panel(
             // Fixed 344px inner width so lyrics and queue never reflow or re-wrap
             // while the outer clip container springs open and closed.
             div()
+                .relative()
                 .w(px(344.))
                 .h_full()
                 .flex_none()
-                .flex()
-                .flex_col()
-                .child(match tab {
-                    CompanionTab::Lyrics => {
-                        render_lyrics_body(lyrics, active_lyric_idx, &theme, window, cx)
-                    }
-                    CompanionTab::Queue => render_queue_body(queue_tracks, app, &theme, cx),
+                .when(lyrics_alpha > 0.01, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .opacity(lyrics_alpha)
+                            .child(render_lyrics_body(
+                                lyrics,
+                                active_lyric_idx,
+                                &theme,
+                                window,
+                                cx,
+                            )),
+                    )
+                })
+                .when(queue_alpha > 0.01, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .opacity(queue_alpha)
+                            .child(render_queue_body(queue_tracks, app, &theme, window, cx)),
+                    )
                 }),
         )
 }
@@ -127,18 +172,39 @@ fn render_lyrics_body(
             )
             .clamp(0.0, 1.0);
 
+            let lyric_hover_state = window.use_keyed_state(
+                ElementId::from(SharedString::from(format!("lyric-hover-st-{idx}"))),
+                cx,
+                |_, _| false,
+            );
+            let lyric_hovered = *lyric_hover_state.read(cx);
+            let lyric_hover_t = spring(
+                SharedString::from(format!("lyric-hover-{idx}")),
+                if lyric_hovered && !is_active {
+                    1.0_f32
+                } else {
+                    0.0
+                },
+                QUEUE_HOVER_SPRING,
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.0);
+
             let base_alpha = if is_past {
                 theme.lyrics_past.a
             } else {
                 theme.lyrics_upcoming.a
             };
-            let animated_alpha =
+            let rest_alpha =
                 (base_alpha + (theme.lyrics_active.a - base_alpha) * focus_t).clamp(0.18, 0.98);
+            let animated_alpha = (rest_alpha
+                + (theme.lyrics_hover.a - rest_alpha).max(0.0) * lyric_hover_t)
+                .clamp(0.18, 0.98);
             let color = theme.lyrics_active.alpha(animated_alpha);
-            let hover_color = theme.lyrics_hover;
 
             // Pre-wrap at the active 28px font size and reserve that fixed vertical
-            // slot so non-current lyrics render smaller (23px -> 28px on focus) with
+            // slot so non-current lyrics render smaller (24.5px -> 27px on focus) with
             // zero word re-wrapping and zero vertical shifting of surrounding lines.
             let wrapped = wrap_lyric_lines(
                 &line.text,
@@ -163,8 +229,14 @@ fn render_lyrics_body(
                 .line_height(px(line_h))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
-                .when(!is_active, |el| {
-                    el.hover(move |s| s.text_color(hover_color))
+                .on_hover(move |entered, _, cx| {
+                    let entered = *entered;
+                    lyric_hover_state.update(cx, |h, cx| {
+                        if *h != entered {
+                            *h = entered;
+                            cx.notify();
+                        }
+                    });
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.seek_to(seek_to, cx);
@@ -243,10 +315,46 @@ fn render_queue_body(
     upcoming: Vec<Track>,
     app: &CortlandApp,
     theme: &CortlandTheme,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
     let cover = app.cover_for(&app.active_collection().id);
+    let is_empty = upcoming.is_empty();
+    let target_list_h = (upcoming.len() as f32 * QUEUE_ROW_STRIDE).max(0.0);
+    let list_h = spring(
+        "queue-list-height",
+        target_list_h,
+        QUEUE_REORDER_SPRING,
+        window,
+        cx,
+    )
+    .max(0.0);
+    let empty_alpha = spring(
+        "queue-empty-alpha",
+        if is_empty { 1.0_f32 } else { 0.0 },
+        TAB_SPRING,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+
+    let rows: Vec<SpringQueueRow> = upcoming
+        .into_iter()
+        .enumerate()
+        .map(|(idx, track)| {
+            let track_id = track.id.clone();
+            SpringQueueRow {
+                track,
+                index: idx,
+                cover: cover.clone(),
+                theme,
+                on_play: Box::new(cx.listener(move |this, _, _, cx| {
+                    this.play_track_by_id(&track_id, cx);
+                })),
+            }
+        })
+        .collect();
 
     div()
         .id("queue-scroll")
@@ -258,7 +366,6 @@ fn render_queue_body(
         .pb(px(120.))
         .flex()
         .flex_col()
-        .gap_1()
         .child(
             div()
                 .px_2()
@@ -268,53 +375,170 @@ fn render_queue_body(
                 .text_color(theme.text_primary)
                 .child("Playing Next"),
         )
-        .children(upcoming.into_iter().map(|track| {
-            let track_id = track.id.clone();
-            let hover_bg = theme.row_hover;
-
+        .child(
             div()
-                .id(SharedString::from(format!("queue-{}", track.id)))
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_2()
-                .py(px(7.))
-                .rounded(px(10.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.play_track_by_id(&track_id, cx);
-                }))
-                .child(cover_image(cover.clone(), px(36.), px(6.), &theme, false))
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_primary)
-                                .whitespace_nowrap()
-                                .child(track.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.text_secondary)
-                                .whitespace_nowrap()
-                                .child(track.artist.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .font(tabular_sans_font())
-                        .text_size(px(12.))
-                        .text_color(theme.text_muted)
-                        .child(format_duration(track.duration.as_secs())),
-                )
-        }))
+                .relative()
+                .w_full()
+                .h(px(list_h.max(if is_empty { 44.0 } else { 0.0 })))
+                .when(empty_alpha > 0.01, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .px_2()
+                            .py_2()
+                            .opacity(empty_alpha)
+                            .text_size(px(13.))
+                            .text_color(theme.text_muted)
+                            .child("End of album"),
+                    )
+                })
+                .children(rows),
+        )
         .into_any_element()
+}
+
+#[derive(Default, Clone, Copy)]
+struct QueueRowInteract {
+    hovered: bool,
+    pressed: bool,
+}
+
+/// Spring-animated Playing Next row keyed by stable `track.id`:
+/// - Glides smoothly to its new vertical slot whenever the queue advances or reorders
+/// - Animates hover highlight, subtle horizontal nudge, and tactile press feedback
+#[derive(IntoElement)]
+struct SpringQueueRow {
+    track: Track,
+    index: usize,
+    cover: std::sync::Arc<Image>,
+    theme: CortlandTheme,
+    on_play: ClickHandler,
+}
+
+impl RenderOnce for SpringQueueRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = SharedString::from(self.track.id.clone());
+        let interact = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("qrow-state-{}", self.track.id))),
+            cx,
+            |_, _| QueueRowInteract::default(),
+        );
+        let snap = *interact.read(cx);
+
+        let slot_y = spring(
+            ("queue-y", key.clone()),
+            self.index as f32 * QUEUE_ROW_STRIDE,
+            QUEUE_REORDER_SPRING,
+            window,
+            cx,
+        );
+        let hover_t = spring(
+            ("queue-hover", key.clone()),
+            if snap.hovered { 1.0_f32 } else { 0.0 },
+            QUEUE_HOVER_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let press_t = spring(
+            ("queue-press", key),
+            if snap.pressed { 1.0_f32 } else { 0.0 },
+            QUEUE_PRESS_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        let theme = self.theme;
+        let bg = theme
+            .row_hover
+            .alpha(theme.row_hover.a * (hover_t * 0.85 + press_t * 0.35));
+        let nudge_x = hover_t * 2.0 - press_t * 1.0;
+
+        let hover_st = interact.clone();
+        let down_st = interact.clone();
+        let up_st = interact.clone();
+        let up_out_st = interact;
+
+        div()
+            .id(SharedString::from(format!("queue-{}", self.track.id)))
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(slot_y))
+            .h(px(QUEUE_ROW_H))
+            .px_2()
+            .rounded(px(10.))
+            .bg(bg)
+            .flex()
+            .items_center()
+            .gap_3()
+            .cursor_pointer()
+            .on_hover(move |entered, _, cx| {
+                let entered = *entered;
+                hover_st.update(cx, |s, cx| {
+                    if s.hovered != entered {
+                        s.hovered = entered;
+                        if !entered {
+                            s.pressed = false;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                down_st.update(cx, |s, cx| {
+                    s.pressed = true;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                up_st.update(cx, |s, cx| {
+                    s.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                up_out_st.update(cx, |s, cx| {
+                    s.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_click(self.on_play)
+            .child(cover_image(self.cover, px(36.), px(6.), &theme, false))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(nudge_x.max(0.0)))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_primary.alpha(0.92 + hover_t * 0.08))
+                            .whitespace_nowrap()
+                            .child(self.track.title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.text_secondary)
+                            .whitespace_nowrap()
+                            .child(self.track.artist),
+                    ),
+            )
+            .child(
+                div()
+                    .font(tabular_sans_font())
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .child(format_duration(self.track.duration.as_secs())),
+            )
+    }
 }

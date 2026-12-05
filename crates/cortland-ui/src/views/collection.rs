@@ -26,7 +26,7 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub fn render_collection_stage(
     app: &CortlandApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let theme = app.theme();
@@ -237,15 +237,40 @@ pub fn render_collection_stage(
                                                     .child(display_notes),
                                             )
                                             .when(is_long, |el| {
+                                                let more_hover_st = window.use_keyed_state(
+                                                    "editorial-more-hover-st",
+                                                    cx,
+                                                    |_, _| false,
+                                                );
+                                                let more_hovered = *more_hover_st.read(cx);
+                                                let more_t = spring(
+                                                    "editorial-more-hover",
+                                                    if more_hovered { 1.0_f32 } else { 0.0 },
+                                                    ROW_HOVER_SPRING,
+                                                    window,
+                                                    cx,
+                                                )
+                                                .clamp(0.0, 1.0);
+                                                let more_color = theme
+                                                    .text_primary
+                                                    .alpha(0.85)
+                                                    .blend(theme.accent_text.alpha(more_t));
+
                                                 el.child(
                                                     div()
                                                         .id("editorial-more")
                                                         .cursor_pointer()
                                                         .text_size(px(11.))
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(theme.text_primary.alpha(0.85))
-                                                        .hover(move |s| {
-                                                            s.text_color(theme.accent_text)
+                                                        .text_color(more_color)
+                                                        .on_hover(move |entered, _, cx| {
+                                                            let entered = *entered;
+                                                            more_hover_st.update(cx, |h, cx| {
+                                                                if *h != entered {
+                                                                    *h = entered;
+                                                                    cx.notify();
+                                                                }
+                                                            });
                                                         })
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.toggle_notes_expanded(cx)
