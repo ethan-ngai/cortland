@@ -177,20 +177,22 @@ pub fn render_collection_stage(
                 .flex()
                 .flex_col()
                 .gap_7()
-                // Editorial Album / Playlist Hero
+                // Editorial Album / Playlist Hero: content pushes upward from the bottom
+                // of the 236px artwork as needed, stopping flush with the cover's top edge.
                 .child(
                     div()
                         .flex()
-                        .items_end()
+                        .items_start()
                         .gap_6()
                         .child(cover_image(cover, px(236.), px(14.), &theme, true))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .pb_1()
+                                .min_h(px(236.))
                                 .flex()
                                 .flex_col()
+                                .justify_end()
                                 .gap_1p5()
                                 .child(
                                     div()
