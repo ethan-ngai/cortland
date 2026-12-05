@@ -4,22 +4,33 @@ use gpui_kit::{
 };
 use std::borrow::Cow;
 
-const CAL_SANS_TEXT_UI_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Regular.ttf");
-const CAL_SANS_TEXT_UI_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Medium.ttf");
-const CAL_SANS_TEXT_UI_SEMIBOLD: &[u8] =
-    include_bytes!("../assets/fonts/CalSansTextUI-SemiBold.ttf");
-const CAL_SANS_TEXT_UI_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Bold.ttf");
+const CORTLAND_DISPLAY_REGULAR: &[u8] =
+    include_bytes!("../assets/fonts/CortlandDisplay-Regular.ttf");
+const CORTLAND_DISPLAY_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CortlandDisplay-Medium.ttf");
+const CORTLAND_DISPLAY_SEMIBOLD: &[u8] =
+    include_bytes!("../assets/fonts/CortlandDisplay-SemiBold.ttf");
+const CORTLAND_DISPLAY_BOLD: &[u8] = include_bytes!("../assets/fonts/CortlandDisplay-Bold.ttf");
 
-/// Registers bundled Cal Sans Text UI (v2.020) weights with GPUI.
+const CORTLAND_UI_REGULAR: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Regular.ttf");
+const CORTLAND_UI_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Medium.ttf");
+const CORTLAND_UI_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-SemiBold.ttf");
+const CORTLAND_UI_BOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Bold.ttf");
+
+/// Registers bundled Cortland Sans Display (Cal Sans v2.020 instantiated at opsz=32, GEOM=25,
+/// SHRP=65) and Cortland Sans UI (opsz=16, GEOM=25, SHRP=55) weights with GPUI.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(vec![
-            Cow::Borrowed(CAL_SANS_TEXT_UI_REGULAR),
-            Cow::Borrowed(CAL_SANS_TEXT_UI_MEDIUM),
-            Cow::Borrowed(CAL_SANS_TEXT_UI_SEMIBOLD),
-            Cow::Borrowed(CAL_SANS_TEXT_UI_BOLD),
+            Cow::Borrowed(CORTLAND_DISPLAY_REGULAR),
+            Cow::Borrowed(CORTLAND_DISPLAY_MEDIUM),
+            Cow::Borrowed(CORTLAND_DISPLAY_SEMIBOLD),
+            Cow::Borrowed(CORTLAND_DISPLAY_BOLD),
+            Cow::Borrowed(CORTLAND_UI_REGULAR),
+            Cow::Borrowed(CORTLAND_UI_MEDIUM),
+            Cow::Borrowed(CORTLAND_UI_SEMIBOLD),
+            Cow::Borrowed(CORTLAND_UI_BOLD),
         ])
-        .expect("failed to register bundled Cal Sans Text UI fonts");
+        .expect("failed to register bundled Cortland Sans fonts");
 }
 
 /// Unified asset source serving Cortland's sculpted Apple-style SVG icons first

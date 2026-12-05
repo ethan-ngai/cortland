@@ -213,12 +213,14 @@ fn apple_tuned_features(tabular: bool) -> FontFeatures {
     FontFeatures(Arc::new(feats))
 }
 
-/// Header font (`Cal Sans Text UI` v2.020, SemiBold default) for album titles, artist headers,
-/// and synced lyrics: open, breathing kerning with crisp straight terminals and balanced weight.
+/// Header font (`Cortland Sans Display` — Cal Sans v2.020 instantiated at opsz=32, GEOM=25,
+/// SHRP=65) for album titles, artist headers, and synced lyrics: balanced Apple-like kerning
+/// between tight opsz=45 and wide opsz=10 with crisp straight terminals.
 pub(crate) fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
+                "Cortland Sans UI",
                 ".AppleSystemUIFont",
                 "SF Pro Display",
                 "Inter",
@@ -229,13 +231,13 @@ pub(crate) fn display_font() -> Font {
         ))),
         features: apple_tuned_features(false),
         weight: FontWeight::SEMIBOLD,
-        ..font("Cal Sans Text UI")
+        ..font("Cortland Sans Display")
     });
     FONT.clone()
 }
 
-/// Text optical cut (`Cal Sans Text UI` v2.020) tuned with Apple-aligned stylistic sets
-/// for 11–15px interface chrome, sidebar, and track lists.
+/// Text optical cut (`Cortland Sans UI` — Cal Sans v2.020 instantiated at opsz=16, GEOM=25,
+/// SHRP=55) tuned with crisp straight stylistic sets for 11–15px interface chrome and track lists.
 pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -251,12 +253,12 @@ pub(crate) fn ui_font() -> Font {
         ))),
         features: apple_tuned_features(false),
         weight: FontWeight::NORMAL,
-        ..font("Cal Sans Text UI")
+        ..font("Cortland Sans UI")
     });
     FONT.clone()
 }
 
-/// `Cal Sans Text UI` with Apple-aligned stylistic sets + tabular numerals (`tnum`)
+/// `Cortland Sans UI` with crisp straight stylistic sets + tabular numerals (`tnum`)
 /// for aligned track durations and track indices.
 pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
@@ -273,7 +275,7 @@ pub(crate) fn tabular_sans_font() -> Font {
         ))),
         features: apple_tuned_features(true),
         weight: FontWeight::NORMAL,
-        ..font("Cal Sans Text UI")
+        ..font("Cortland Sans UI")
     });
     FONT.clone()
 }
