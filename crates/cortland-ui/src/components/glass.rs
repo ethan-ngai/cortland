@@ -326,16 +326,15 @@ impl RenderOnce for PlayPauseButton {
     }
 }
 
-/// Alcove-style 6-bar center-aligned symmetric audio waveform tinted across the
-/// album artwork's dominant, accent, and secondary colors. Animates smoothly at
-/// 60 FPS while playback is active and collapses cleanly to centered dots when
-/// paused (with a calm static symmetric fallback under Reduce Motion).
+/// Alcove-style 6-bar center-aligned symmetric audio waveform in a single cohesive
+/// album-artwork-derived tone. Bars animate with wide dot-to-pill dynamic range and
+/// height-linked luminance (short dots dim softly, tall peaks glow brighter).
 #[derive(IntoElement)]
 pub struct AnimatedWaveform {
     id: SharedString,
     playing: bool,
     reduce_motion: bool,
-    bar_colors: [Hsla; 6],
+    color: Hsla,
 }
 
 impl AnimatedWaveform {
@@ -343,13 +342,13 @@ impl AnimatedWaveform {
         id: impl Into<SharedString>,
         playing: bool,
         reduce_motion: bool,
-        bar_colors: [Hsla; 6],
+        color: Hsla,
     ) -> Self {
         Self {
             id: id.into(),
             playing,
             reduce_motion,
-            bar_colors,
+            color,
         }
     }
 }
@@ -375,43 +374,49 @@ impl RenderOnce for AnimatedWaveform {
             window.request_animation_frame();
         }
 
-        // Bell-curve symmetric Alcove profile: taller in center, tapered at outer edges.
-        // Each bar uses distinct incommensurate frequencies so motion feels organic.
+        // Alcove 6-bar symmetric silhouette: crisp 2.3px capsules with 2.0px breathing gaps,
+        // wide dynamic range from circular 2.3px dots up to 15.5px center peaks.
+        const BAR_W: f32 = 2.3;
         const SPECS: [(f32, f32, f32, f32, f32); 6] = [
-            // (phase, f1, f2, max_extra_h, static_h)
-            (0.4, 5.1, 8.3, 5.4, 5.0),
-            (1.7, 6.4, 10.7, 9.6, 8.5),
-            (3.1, 7.2, 11.9, 12.0, 11.5),
-            (0.9, 6.8, 10.1, 11.4, 10.0),
-            (2.5, 5.9, 9.4, 8.8, 7.5),
-            (4.2, 4.7, 7.9, 5.0, 4.8),
+            // (phase, f1, f2, peak_extra_h, static_h)
+            (0.6, 4.8, 7.9, 6.2, 5.8),
+            (2.3, 6.1, 10.3, 9.4, 8.6),
+            (4.1, 6.9, 11.7, 13.2, 13.6),
+            (1.2, 6.4, 9.8, 12.4, 11.2),
+            (3.5, 5.5, 8.9, 8.8, 8.0),
+            (5.1, 4.4, 7.3, 5.8, 5.2),
         ];
 
         let mut container = div()
-            .w(px(20.))
+            .w(px(24.))
             .h(px(16.))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(1.6));
+            .gap(px(2.0));
 
-        for (i, &(phase, f1, f2, max_extra, static_h)) in SPECS.iter().enumerate() {
-            let dot_h = 2.2_f32;
-            let h = if self.reduce_motion || !self.playing {
-                dot_h + (static_h - dot_h) * active_t
+        for &(phase, f1, f2, peak_extra, static_h) in &SPECS {
+            let (h, norm) = if self.reduce_motion || !self.playing {
+                let h = BAR_W + (static_h - BAR_W) * active_t;
+                (h, ((h - BAR_W) / peak_extra.max(1.0)).clamp(0.0, 1.0))
             } else {
-                let wave =
-                    0.5 + 0.34 * (t * f1 + phase).sin() + 0.16 * (t * f2 + phase * 1.63).cos();
-                let live_h = 2.8 + wave.clamp(0.0, 1.0) * max_extra;
-                dot_h + (live_h - dot_h) * active_t
+                // Shaped harmonic pulse so individual bars naturally drop all the way
+                // down to circular dots while neighbors peak tall (Alcove rhythm).
+                let raw =
+                    0.5 + 0.36 * (t * f1 + phase).sin() + 0.14 * (t * f2 + phase * 1.57).cos();
+                let shaped = raw.clamp(0.0, 1.0).powf(1.55);
+                let live_h = BAR_W + shaped * peak_extra;
+                let h = BAR_W + (live_h - BAR_W) * active_t;
+                (h, shaped * active_t)
             };
 
+            let bar_alpha = (0.48 + norm * 0.52).clamp(0.42, 1.0);
             container = container.child(
                 div()
-                    .w(px(1.9))
+                    .w(px(BAR_W))
                     .h(px(h))
                     .rounded(RADIUS_FULL)
-                    .bg(self.bar_colors[i]),
+                    .bg(self.color.alpha(self.color.a * bar_alpha)),
             );
         }
 

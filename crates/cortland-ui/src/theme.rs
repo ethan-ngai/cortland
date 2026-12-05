@@ -47,8 +47,8 @@ pub struct CortlandTheme {
     pub scrubber_fill: Hsla,
     pub cover_shadow: Hsla,
     pub dock_shadow_color: Hsla,
-    /// Six album-artwork-derived bar colors for the symmetric Alcove-style waveform.
-    pub waveform_bars: [Hsla; 6],
+    /// Cohesive muted album-artwork tint for the Alcove-style symmetric waveform.
+    pub waveform_color: Hsla,
 }
 
 impl CortlandTheme {
@@ -57,32 +57,10 @@ impl CortlandTheme {
         let pick = |d, l| if dark { d } else { l };
 
         let dominant = ArtworkTone::from_rgb(palette.dominant_rgb, 16.);
-        let secondary = ArtworkTone::from_rgb(palette.secondary_rgb, 210.);
         let vivid = ArtworkTone::from_rgb(palette.accent_rgb, 18.);
 
-        // Six-stop luminous gradient derived from the album art (dominant -> accent -> secondary)
-        let wf_l = pick(0.78, 0.50);
-        let wf_c = pick(0.16, 0.17);
-        let c_dom = dominant.color(wf_l, wf_c);
-        let c_acc = vivid.color(pick(0.84, 0.48), pick(0.18, 0.19));
-        let c_sec = secondary.color(wf_l, wf_c);
-        let blend_hsla = |a: Hsla, b: Hsla, t: f32| -> Hsla {
-            let ra: Rgba = a.into();
-            let rb: Rgba = b.into();
-            rgba_to_hsla(
-                ra.r + (rb.r - ra.r) * t,
-                ra.g + (rb.g - ra.g) * t,
-                ra.b + (rb.b - ra.b) * t,
-            )
-        };
-        let waveform_bars = [
-            c_dom,
-            blend_hsla(c_dom, c_acc, 0.45),
-            c_acc,
-            blend_hsla(c_acc, c_sec, 0.35),
-            blend_hsla(c_acc, c_sec, 0.72),
-            c_sec,
-        ];
+        // Single cohesive, refined album-art tint for the Alcove waveform (never neon rainbow)
+        let waveform_color = vivid.color(pick(0.73, 0.48), pick(0.085, 0.115));
 
         let white = hsla(0., 0., 1., 1.);
         let ink = oklch(0.18, 0.008, 260.);
@@ -158,7 +136,7 @@ impl CortlandTheme {
             scrubber_fill: text_primary.alpha(0.88),
             cover_shadow: hsla(0., 0., 0., pick(0.46, 0.18)),
             dock_shadow_color: hsla(0., 0., 0., pick(0.52, 0.22)),
-            waveform_bars,
+            waveform_color,
         }
         .with_accessibility(false, false)
     }
@@ -310,16 +288,6 @@ pub(crate) fn tabular_sans_font() -> Font {
         ..font("Cortland Sans UI")
     });
     FONT.clone()
-}
-
-fn rgba_to_hsla(r: f32, g: f32, b: f32) -> Hsla {
-    Rgba {
-        r: r.clamp(0.0, 1.0),
-        g: g.clamp(0.0, 1.0),
-        b: b.clamp(0.0, 1.0),
-        a: 1.0,
-    }
-    .into()
 }
 
 struct ArtworkTone {

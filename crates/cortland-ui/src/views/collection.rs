@@ -744,7 +744,7 @@ impl RenderOnce for SpringTrackRow {
             .child(
                 div()
                     .relative()
-                    .w(px(22.))
+                    .w(px(26.))
                     .h(px(22.))
                     .flex()
                     .items_center()
@@ -799,7 +799,7 @@ impl RenderOnce for SpringTrackRow {
                                     SharedString::from(format!("wave-{}", self.track.id)),
                                     self.is_playing,
                                     theme.reduce_motion,
-                                    theme.waveform_bars,
+                                    theme.waveform_color,
                                 )),
                         )
                     })
