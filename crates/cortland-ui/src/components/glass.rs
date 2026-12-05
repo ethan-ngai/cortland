@@ -374,35 +374,37 @@ impl RenderOnce for AnimatedWaveform {
             window.request_animation_frame();
         }
 
-        // Compact proportionally scaled Alcove geometry for the 22px track-number slot:
-        // 6 bars, 1.5pt width, 1.5pt gap (16.5pt total), 2.0pt dot floor up to 16.5pt peak.
-        const BAR_W: f32 = 1.5;
-        const DOT_H: f32 = 2.0;
+        // Alcove-proportioned 6-bar waveform scaled cleanly for the 22px track-number slot:
+        // 1.75pt bars with 1.6pt gaps (18.5pt total width), 2.5pt dot floor up to 16.5pt peaks.
+        // Every bar swings independently (no rigid pyramid cap) so outer and inner bars alike
+        // jump tall and drop to dots like Alcove's live spectrum.
+        const BAR_W: f32 = 1.75;
+        const DOT_H: f32 = 2.5;
         const SPECS: [(f32, f32, f32, f32, f32); 6] = [
             // (phase, f1, f2, peak_extra_h, static_h)
-            (0.6, 4.8, 7.9, 6.5, 5.5),
-            (2.3, 6.1, 10.3, 10.5, 10.0),
-            (4.1, 6.9, 11.7, 14.5, 14.5),
-            (1.2, 6.4, 9.8, 12.8, 12.0),
-            (3.5, 5.5, 8.9, 9.5, 8.5),
-            (5.1, 4.4, 7.3, 6.0, 5.0),
+            (0.4, 5.1, 8.7, 10.5, 8.5),
+            (2.1, 6.4, 10.9, 13.5, 12.0),
+            (4.3, 5.7, 9.4, 14.0, 9.5),
+            (1.1, 7.1, 11.8, 13.0, 6.5),
+            (3.7, 5.9, 10.1, 14.0, 14.5),
+            (5.4, 4.7, 8.3, 10.0, 7.0),
         ];
 
         let mut container = div()
-            .w(px(17.))
+            .w(px(19.))
             .h(px(17.))
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(1.5));
+            .gap(px(1.6));
 
         for (i, &(phase, f1, f2, peak_extra, static_h)) in SPECS.iter().enumerate() {
             let h = if self.reduce_motion || !self.playing {
                 DOT_H + (static_h - DOT_H) * active_t
             } else {
-                let raw =
-                    0.54 + 0.34 * (t * f1 + phase).sin() + 0.14 * (t * f2 + phase * 1.57).cos();
-                let shaped = raw.clamp(0.0, 1.0).powf(1.08);
+                let wave =
+                    0.5 + 0.34 * (t * f1 + phase).sin() + 0.16 * (t * f2 + phase * 1.73).cos();
+                let shaped = wave.clamp(0.0, 1.0);
                 let live_h = DOT_H + shaped * peak_extra;
                 DOT_H + (live_h - DOT_H) * active_t
             };

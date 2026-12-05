@@ -169,11 +169,21 @@ pub fn generate_ambient_backdrop(
 }
 
 fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsla, Hsla); 6] {
+    // Aspect-fill center crop (24x15, matching the waveform's ~1.6:1 horizontal frame)
+    // just like Alcove's masked artwork layer: naturally crops out top title text
+    // (e.g. Secret of Us) and extreme bottom corner borders (e.g. Angel).
     let gw: usize = 24;
-    let gh: usize = 24;
-    let small = decoded
+    let gh: usize = 15;
+    let (iw, ih) = (decoded.width(), decoded.height());
+    let crop_h = ((iw as f32 * gh as f32) / gw as f32)
+        .round()
+        .clamp(1.0, ih as f32) as u32;
+    let crop_y = (ih.saturating_sub(crop_h)) / 2;
+    let cropped = decoded.crop_imm(0, crop_y, iw, crop_h);
+    let small = cropped
         .resize_exact(gw as u32, gh as u32, FilterType::Triangle)
         .to_rgb8();
+
     let mut grid = vec![[0.0_f32; 3]; gw * gh];
     for (i, px) in small.pixels().enumerate() {
         grid[i] = [
@@ -182,24 +192,23 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
             f32::from(px[2]) / 255.0,
         ];
     }
-    // Moderate cover blur (3 passes of r=4 on 24x24): smooths fine detail while
-    // keeping rich top-to-bottom and left-to-right cover gradients clearly visible.
+    // Smooth cover blur (3 passes of r=4 on 24x15): dissolves fine detail while
+    // keeping rich top-to-bottom and left-to-right cover gradients unmistakably clear.
     for _ in 0..3 {
         grid = box_blur_h(&grid, gw, gh, 4);
         grid = box_blur_v(&grid, gw, gh, 4);
     }
 
-    // Compute ONE album-level exposure gain from the cover's mean luminance instead
-    // of flattening each sample independently, so the cover's natural 2D brightness
-    // and hue gradients remain vivid and uncrushed against the colored glass backdrop.
+    // Single album-level exposure gain from the cropped cover's mean luminance so
+    // spatial contrast across all 6 bars and top-to-bottom is never flattened away.
     let mean_luma = (grid
         .iter()
         .map(|px| 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2])
         .sum::<f32>()
         / grid.len() as f32)
         .max(0.10);
-    let target_mean = if dark { 0.54_f32 } else { 0.42_f32 };
-    let exposure = (target_mean / mean_luma).clamp(0.90, 2.15);
+    let target_mean = if dark { 0.50_f32 } else { 0.40_f32 };
+    let exposure = (target_mean / mean_luma).clamp(0.88, 2.10);
 
     let sample_toned = |u: f32, v: f32| -> Hsla {
         let raw = bicubic_sample(&grid, gw, gh, u, v);
@@ -207,23 +216,23 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
 
         // Hue-preserving soft highlight shoulder so bright covers never clip to white.
         let peak = c[0].max(c[1]).max(c[2]);
-        if peak > 0.86 {
-            let compressed = 0.86 + (peak - 0.86) / (1.0 + (peak - 0.86) * 4.0);
-            let scale = compressed.min(0.96) / peak;
+        if peak > 0.85 {
+            let compressed = 0.85 + (peak - 0.85) / (1.0 + (peak - 0.85) * 4.0);
+            let scale = compressed.min(0.95) / peak;
             for ch in &mut c {
                 *ch *= scale;
             }
         }
 
-        // Gentle vibrancy lift so the 2D gradient reads clearly on slim 1.5pt bars.
+        // Rich vibrancy lift (+28%) matching Alcove's luminous cover glow.
         let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         for ch in &mut c {
-            *ch = (luma + (*ch - luma) * 1.22).clamp(0.0, 1.0);
+            *ch = (luma + (*ch - luma) * 1.28).clamp(0.0, 1.0);
         }
 
-        // Soft shadow floor so dark regions stay legible without flattening peaks.
+        // Gentle dark floor so deep night covers stay legible without erasing gradients.
         let luma2 = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let floor = if dark { 0.30_f32 } else { 0.22_f32 };
+        let floor = if dark { 0.24_f32 } else { 0.18_f32 };
         if luma2 < floor && luma2 > 1e-4 {
             let lift = (floor + (luma2 - floor) * 0.45) / luma2;
             for ch in &mut c {
@@ -231,9 +240,9 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
             }
         } else if luma2 <= 1e-4 {
             c = if dark {
-                [0.44, 0.44, 0.46]
+                [0.42, 0.42, 0.44]
             } else {
-                [0.32, 0.32, 0.34]
+                [0.30, 0.30, 0.32]
             };
         }
 
@@ -247,7 +256,7 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
     };
 
     std::array::from_fn(|i| {
-        let u = 0.12 + (i as f32 / 5.0) * 0.76;
+        let u = 0.18 + (i as f32 / 5.0) * 0.68;
         (sample_toned(u, 0.14), sample_toned(u, 0.86))
     })
 }
