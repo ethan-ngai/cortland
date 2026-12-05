@@ -191,7 +191,6 @@ pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
-                "Cal Sans",
                 ".AppleSystemUIFont",
                 "SF Pro Text",
                 "Inter",
@@ -202,7 +201,7 @@ pub(crate) fn ui_font() -> Font {
             .into(),
         ))),
         weight: FontWeight::NORMAL,
-        ..font("Cal Sans Text")
+        ..font("Cal Sans Text UI")
     });
     FONT.clone()
 }
@@ -212,7 +211,6 @@ pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
-                "Cal Sans",
                 ".AppleSystemUIFont",
                 "SF Pro Text",
                 "Inter",
@@ -224,7 +222,7 @@ pub(crate) fn tabular_sans_font() -> Font {
         ))),
         features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
         weight: FontWeight::NORMAL,
-        ..font("Cal Sans Text")
+        ..font("Cal Sans Text UI")
     });
     FONT.clone()
 }

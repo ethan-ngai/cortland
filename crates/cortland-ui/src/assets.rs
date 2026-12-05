@@ -4,20 +4,22 @@ use gpui_kit::{
 };
 use std::borrow::Cow;
 
-const CAL_SANS_TEXT_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextRegular.otf");
-const CAL_SANS_TEXT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextMedium.otf");
-const CAL_SANS_TEXT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextSemiBold.otf");
-const CAL_SANS_TEXT_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextBold.otf");
+const CAL_SANS_TEXT_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Regular.ttf");
+const CAL_SANS_TEXT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Medium.ttf");
+const CAL_SANS_TEXT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-SemiBold.ttf");
+const CAL_SANS_TEXT_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Bold.ttf");
 
 /// Registers bundled Cal Sans Text UI font weights with GPUI's text system so
 /// typography renders identically across macOS, Windows, and Linux.
 pub fn register_fonts(cx: &App) {
-    let _ = cx.text_system().add_fonts(vec![
-        Cow::Borrowed(CAL_SANS_TEXT_REGULAR),
-        Cow::Borrowed(CAL_SANS_TEXT_MEDIUM),
-        Cow::Borrowed(CAL_SANS_TEXT_SEMIBOLD),
-        Cow::Borrowed(CAL_SANS_TEXT_BOLD),
-    ]);
+    cx.text_system()
+        .add_fonts(vec![
+            Cow::Borrowed(CAL_SANS_TEXT_REGULAR),
+            Cow::Borrowed(CAL_SANS_TEXT_MEDIUM),
+            Cow::Borrowed(CAL_SANS_TEXT_SEMIBOLD),
+            Cow::Borrowed(CAL_SANS_TEXT_BOLD),
+        ])
+        .expect("failed to register bundled Cal Sans Text UI fonts");
 }
 
 /// Unified asset source serving Cortland's sculpted Apple-style SVG icons first
