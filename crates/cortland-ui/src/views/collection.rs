@@ -214,14 +214,24 @@ pub fn render_collection_stage(
                                 )
                                 // Uniform normalized inline metadata row (genre, year, Dolby Atmos, Lossless)
                                 .child(metadata_row)
-                                // Clickable editorial snippet (truncated with "..." when long) opening the Editorial Sheet
+                                // Clickable editorial snippet: fills available vertical room up to the
+                                // top of the 236px cover (~4 lines / 240 chars), truncating cleanly at a
+                                // word boundary with "..." only when longer, and opening the Editorial Sheet.
                                 .when_some(collection.editorial_notes.as_ref(), |parent, notes| {
-                                    let is_long = notes.chars().count() > 142;
-                                    let display_notes = if !is_long {
+                                    const MAX_SNIPPET_CHARS: usize = 240;
+                                    let display_notes = if notes.chars().count() <= MAX_SNIPPET_CHARS
+                                    {
                                         notes.clone()
                                     } else {
-                                        let prefix: String = notes.chars().take(142).collect();
-                                        format!("{}...", prefix.trim_end())
+                                        let prefix: String =
+                                            notes.chars().take(MAX_SNIPPET_CHARS).collect();
+                                        let trimmed = match prefix.rfind(char::is_whitespace) {
+                                            Some(pos) if pos > MAX_SNIPPET_CHARS / 2 => {
+                                                &prefix[..pos]
+                                            }
+                                            _ => prefix.as_str(),
+                                        };
+                                        format!("{}...", trimmed.trim_end_matches([' ', ',', '.']))
                                     };
                                     let notes_hover_st = window.use_keyed_state(
                                         "editorial-snippet-hover-st",
