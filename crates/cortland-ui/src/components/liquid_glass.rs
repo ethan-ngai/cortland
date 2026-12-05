@@ -1,16 +1,16 @@
 //! Faithful Apple Liquid Glass interactive surface for GPUI.
 //!
-//! Combines the mathematically-derived SDF + Snell refraction + two-sided bevel
-//! lens (`liquid_glass_optics`) with Apple's SwiftUI `.glassEffect(.regular.interactive())`
-//! motion model:
-//! - Fixed outer layout slot so neighboring controls never jitter during animation
-//! - Press down scales subtly to `1.04` (`spring(damping = 0.55, stiffness = 900)`)
-//! - Press up settles to `1.00` (`spring(damping = 0.72, stiffness = 700)`)
-//! - Internal Gaussian touch illumination (`sigma = min(w, h)`, calibrated `+0.06` peak
-//!   luminance) tracking the pointer while pressed and freezing while fading out on release
-//! - Subtle velocity-driven gel flexibility (`<= 6%` along drag axis, reciprocal across)
-//!   during active drag gestures (`spring(damping = 0.60, stiffness = 500)`)
-//! - Full Reduce Motion compliance (disables scale/bounce/gel, keeps 50% touch glow)
+//! Combines the mathematically-derived SDF (rounded pill or continuous Apple
+//! squircle) + Snell refraction + two-sided bevel lens (`liquid_glass_optics`)
+//! with Apple's SwiftUI `.glassEffect(.regular.interactive())` motion model:
+//! - Fixed outer layout slot so neighboring controls never jitter
+//! - Press down scales subtly (`1.00 -> 1.04` on pills, `1.015` on dock) with
+//!   `spring(damping = 0.55, stiffness = 900)` and settles with `damping = 0.72`
+//! - Smooth, zero-jitter monotonic displacement elasticity (`tanh`) during active
+//!   drag (never noisy frame-to-frame velocity differentiation), automatically
+//!   yielding whenever a child slider or drag gesture owns the pointer
+//! - Calibrated `+0.06` Gaussian internal touch illumination (`sigma = min(w, h)`)
+//!   that tracks while pressed and freezes while fading out (`260ms`) on release
 
 use crate::{
     artwork::BackdropAsset,
@@ -22,17 +22,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-// Calibrated to Apple's interactive Liquid Glass spring model:
-// response = 2*pi / sqrt(stiffness)
-// stiffness 900 -> 209 ms, damping 0.55 (one subtle ~1.3% overshoot on press)
 const SCALE_DOWN_SPRING: Spring = Spring::new(Duration::from_millis(209)).with_damping(0.55);
-// stiffness 700 -> 237 ms, damping 0.72 (crisp return on release)
 const SCALE_UP_SPRING: Spring = Spring::new(Duration::from_millis(237)).with_damping(0.72);
-// stiffness 500 -> 281 ms, damping 0.60 (subtle gel flexibility during active drag)
-const GEL_SPRING: Spring = Spring::new(Duration::from_millis(281)).with_damping(0.60);
-// Illumination channels: fast 90ms press rise, calm 260ms ease-out decay
+const GEL_SPRING: Spring = Spring::new(Duration::from_millis(270)).with_damping(0.66);
 const TOUCH_IN_SPRING: Spring = Spring::new(Duration::from_millis(90)).with_damping(1.0);
 const TOUCH_OUT_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(1.0);
 
@@ -51,10 +45,9 @@ struct InteractiveGlassState {
     pressed: bool,
     /// Pointer position in local `[0.0 .. 1.0]` space; freezes on release while glow fades.
     touch_uv: (f32, f32),
-    last_pos: Option<Point<Pixels>>,
-    last_move_at: Option<Instant>,
-    /// Pointer velocity in px/sec during active drag for subtle gel flexibility.
-    drag_velocity: (f32, f32),
+    press_origin: Option<Point<Pixels>>,
+    /// Smooth pointer displacement in px from `press_origin` while actively pulling.
+    drag_delta: (f32, f32),
 }
 
 impl Default for InteractiveGlassState {
@@ -65,9 +58,8 @@ impl Default for InteractiveGlassState {
             hovered: false,
             pressed: false,
             touch_uv: (0.5, 0.5),
-            last_pos: None,
-            last_move_at: None,
-            drag_velocity: (0.0, 0.0),
+            press_origin: None,
+            drag_delta: (0.0, 0.0),
         }
     }
 }
@@ -80,6 +72,7 @@ pub struct LiquidGlass {
     theme: CortlandTheme,
     kind: GlassKind,
     active: bool,
+    squircle: bool,
     radius: Pixels,
     width: f32,
     height: f32,
@@ -92,17 +85,18 @@ pub struct LiquidGlass {
 
 impl LiquidGlass {
     pub fn new(id: impl Into<SharedString>, kind: GlassKind, theme: CortlandTheme) -> Self {
-        let (width, height) = match kind {
-            GlassKind::Dock => (680.0, 56.0),
-            GlassKind::PrimaryPill => (124.0, 38.0),
-            GlassKind::Pill => (36.0, 36.0),
+        let (width, height, radius, squircle) = match kind {
+            GlassKind::Dock => (680.0, 56.0, px(18.), true),
+            GlassKind::PrimaryPill => (124.0, 38.0, RADIUS_FULL, false),
+            GlassKind::Pill => (36.0, 36.0, RADIUS_FULL, false),
         };
         Self {
             id: id.into(),
             theme,
             kind,
             active: false,
-            radius: RADIUS_FULL,
+            squircle,
+            radius,
             width,
             height,
             backdrop: None,
@@ -115,6 +109,12 @@ impl LiquidGlass {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub fn squircle(mut self, radius: Pixels) -> Self {
+        self.squircle = true;
+        self.radius = radius;
         self
     }
 
@@ -167,24 +167,24 @@ impl RenderOnce for LiquidGlass {
         let snap = *state.read(cx);
 
         let reduce_motion = self.theme.reduce_motion || cx.reduce_motion();
+        let active_press = snap.pressed && !cx.has_active_drag();
 
-        // Channel 1: Press scale (Apple: 1.00 -> 1.04 on down with damping 0.55, back with 0.72)
-        // Dock scales more subtly (1.015) because large surfaces have smaller angular travel.
+        // Channel 1: Press scale (1.00 -> 1.04 on pills, 1.014 on large squircle dock)
         let max_scale_delta = match self.kind {
-            GlassKind::Dock => 0.015,
+            GlassKind::Dock => 0.014,
             GlassKind::PrimaryPill => 0.04,
             GlassKind::Pill => 0.045,
         };
         let target_scale = if reduce_motion {
             1.0
-        } else if snap.pressed {
+        } else if active_press {
             1.0 + max_scale_delta
         } else if snap.hovered {
-            1.0 + max_scale_delta * 0.25
+            1.0 + max_scale_delta * 0.28
         } else {
             1.0
         };
-        let scale_policy = if snap.pressed {
+        let scale_policy = if active_press {
             SCALE_DOWN_SPRING
         } else {
             SCALE_UP_SPRING
@@ -197,51 +197,50 @@ impl RenderOnce for LiquidGlass {
             cx,
         );
 
-        // Channel 2: Subtle velocity-coupled gel flexibility during active drag (<= 6%)
-        let (target_gel_x, target_gel_y) = if reduce_motion || !snap.pressed {
-            (1.0_f32, 1.0_f32)
+        // Channel 2: Smooth monotonic displacement elasticity (tanh — zero frame-dt spikes!)
+        let (target_norm_x, target_norm_y) = if reduce_motion || !active_press {
+            (0.0_f32, 0.0_f32)
         } else {
-            let vx = snap.drag_velocity.0.abs();
-            let vy = snap.drag_velocity.1.abs();
-            let speed = vx.hypot(vy);
-            if speed > 15.0 {
-                let stretch = 1.0 + 0.06 * (speed / 1200.0).min(1.0);
-                let recip = 1.0 / stretch;
-                let dir_x = vx / speed;
-                let dir_y = vy / speed;
-                (
-                    stretch * dir_x + recip * dir_y,
-                    stretch * dir_y + recip * dir_x,
-                )
-            } else {
-                (1.0, 1.0)
-            }
+            (
+                (snap.drag_delta.0 / 68.0).tanh(),
+                (snap.drag_delta.1 / 52.0).tanh(),
+            )
         };
-        let gel_x = spring(
-            ("lg-gel-x", self.id.clone()),
-            target_gel_x,
+        let norm_x = spring(
+            ("lg-nx", self.id.clone()),
+            target_norm_x,
             GEL_SPRING,
             window,
             cx,
         );
-        let gel_y = spring(
-            ("lg-gel-y", self.id.clone()),
-            target_gel_y,
+        let norm_y = spring(
+            ("lg-ny", self.id.clone()),
+            target_norm_y,
             GEL_SPRING,
             window,
             cx,
         );
 
-        // Channel 3: Internal Gaussian illumination under touch/cursor (uTouchAmt)
-        // Device-measured: +0.06 peak luminance on press (0.5x under Reduce Motion).
-        let target_touch = if snap.pressed {
+        // Subtle volume-conserving gel stretch + gentle magnetic follow shift inside slot
+        let (max_stretch, max_shift) = match self.kind {
+            GlassKind::Dock => (0.022_f32, 3.5_f32),
+            GlassKind::PrimaryPill => (0.045_f32, 2.5_f32),
+            GlassKind::Pill => (0.05_f32, 2.5_f32),
+        };
+        let gel_x = 1.0 + max_stretch * norm_x.abs() - max_stretch * 0.45 * norm_y.abs();
+        let gel_y = 1.0 + max_stretch * norm_y.abs() - max_stretch * 0.45 * norm_x.abs();
+        let shift_x = norm_x * max_shift;
+        let shift_y = norm_y * max_shift * 0.65;
+
+        // Channel 3: Internal Gaussian touch illumination (+0.06 peak luminance)
+        let target_touch = if active_press {
             if reduce_motion { 0.5 } else { 1.0 }
         } else if snap.hovered {
-            0.35
+            0.38
         } else {
             0.0
         };
-        let touch_policy = if snap.pressed {
+        let touch_policy = if active_press {
             TOUCH_IN_SPRING
         } else {
             TOUCH_OUT_SPRING
@@ -255,7 +254,6 @@ impl RenderOnce for LiquidGlass {
         )
         .clamp(0.0, 1.0);
 
-        // Compute normalized window UV rect for real outward Snell refraction sampling
         let win_w = f32::from(snap.window_size.width).max(1.0);
         let win_h = f32::from(snap.window_size.height).max(1.0);
         let uv_rect = if snap.bounds.size.width > px(0.) && snap.bounds.size.height > px(0.) {
@@ -277,6 +275,7 @@ impl RenderOnce for LiquidGlass {
                     width: self.width.round() as u32,
                     height: self.height.round() as u32,
                     radius: effective_radius,
+                    squircle: self.squircle,
                     dark,
                     active: self.active,
                     reduce_transparency: self.theme.reduce_transparency,
@@ -294,35 +293,33 @@ impl RenderOnce for LiquidGlass {
             None
         };
 
-        // Symmetric expansion around the fixed outer slot so neighbors NEVER shift!
-        let sx = (scale * gel_x).clamp(0.95, 1.09);
-        let sy = (scale * gel_y).clamp(0.95, 1.09);
+        let sx = (scale * gel_x).clamp(0.96, 1.08);
+        let sy = (scale * gel_y).clamp(0.96, 1.08);
         let grow_x = self.width * (sx - 1.0) * 0.5;
         let grow_y = self.height * (sy - 1.0) * 0.5;
 
         let white = hsla(0., 0., 1., 1.);
         let drop_shadow = match self.kind {
             GlassKind::Dock => BoxShadow::new(
-                Pixels::ZERO,
-                px(18.0 + (scale - 1.0) * 80.0),
+                px(-shift_x * 0.35),
+                px(18.0 + shift_y * 0.35 + (scale - 1.0) * 60.0),
                 self.theme.dock_shadow_color.alpha(0.42),
             )
-            .blur_radius(px(40.0 + (scale - 1.0) * 120.0)),
+            .blur_radius(px(40.0 + (scale - 1.0) * 90.0)),
             GlassKind::PrimaryPill => BoxShadow::new(
-                Pixels::ZERO,
-                px(8.0 + (scale - 1.0) * 40.0),
+                px(-shift_x * 0.25),
+                px(8.0 + (scale - 1.0) * 35.0),
                 self.theme.dock_shadow_color.alpha(0.28),
             )
             .blur_radius(px(20.0)),
             GlassKind::Pill => BoxShadow::new(
-                Pixels::ZERO,
-                px(4.0 + (scale - 1.0) * 30.0),
+                px(-shift_x * 0.25),
+                px(4.0 + (scale - 1.0) * 26.0),
                 self.theme.dock_shadow_color.alpha(0.22),
             )
             .blur_radius(px(14.0)),
         };
 
-        // Capture element bounds & window pointer interaction cleanly
         let tracker = state.clone();
         let tracker_canvas = canvas(
             {
@@ -350,24 +347,28 @@ impl RenderOnce for LiquidGlass {
                     if b.size.width <= px(0.) || b.size.height <= px(0.) {
                         return;
                     }
+                    // If a child slider claimed a drag, immediately release dock pull cleanly
+                    if cur.pressed && cx.has_active_drag() {
+                        move_st.update(cx, |s, cx| {
+                            s.pressed = false;
+                            s.press_origin = None;
+                            s.drag_delta = (0.0, 0.0);
+                            cx.notify();
+                        });
+                        return;
+                    }
+
                     let inside = b.contains(&event.position);
                     if inside || cur.hovered || cur.pressed {
                         let u = ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
                         let v = ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
-                        let now = Instant::now();
-                        let velocity = if cur.pressed && !cx.has_active_drag() {
-                            match (cur.last_pos, cur.last_move_at) {
-                                (Some(prev), Some(prev_t)) => {
-                                    let dt = now.duration_since(prev_t).as_secs_f32().max(0.008);
-                                    (
-                                        (f32::from(event.position.x - prev.x) / dt)
-                                            .clamp(-1600.0, 1600.0),
-                                        (f32::from(event.position.y - prev.y) / dt)
-                                            .clamp(-1600.0, 1600.0),
-                                    )
-                                }
-                                _ => (0.0, 0.0),
-                            }
+                        let drag_delta = if cur.pressed {
+                            cur.press_origin.map_or((0.0, 0.0), |origin| {
+                                (
+                                    f32::from(event.position.x - origin.x),
+                                    f32::from(event.position.y - origin.y),
+                                )
+                            })
                         } else {
                             (0.0, 0.0)
                         };
@@ -375,16 +376,16 @@ impl RenderOnce for LiquidGlass {
                         move_st.update(cx, |s, cx| {
                             let changed = s.hovered != inside
                                 || (s.pressed
-                                    && ((s.touch_uv.0 - u).abs() > 0.01
-                                        || (s.touch_uv.1 - v).abs() > 0.01))
+                                    && ((s.drag_delta.0 - drag_delta.0).abs() > 0.5
+                                        || (s.drag_delta.1 - drag_delta.1).abs() > 0.5
+                                        || (s.touch_uv.0 - u).abs() > 0.015
+                                        || (s.touch_uv.1 - v).abs() > 0.015))
                                 || (!s.pressed && inside && (s.touch_uv.0 - u).abs() > 0.02);
                             s.hovered = inside;
                             if inside || s.pressed {
                                 s.touch_uv = (u, v);
                             }
-                            s.last_pos = Some(event.position);
-                            s.last_move_at = Some(now);
-                            s.drag_velocity = velocity;
+                            s.drag_delta = drag_delta;
                             if changed {
                                 cx.notify();
                             }
@@ -394,7 +395,8 @@ impl RenderOnce for LiquidGlass {
 
                 let down_st = tracker.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if !phase.bubble() || event.button != MouseButton::Left {
+                    if !phase.bubble() || event.button != MouseButton::Left || cx.has_active_drag()
+                    {
                         return;
                     }
                     let b = down_st.read(cx).bounds;
@@ -404,9 +406,8 @@ impl RenderOnce for LiquidGlass {
                         down_st.update(cx, |s, cx| {
                             s.pressed = true;
                             s.touch_uv = (u, v);
-                            s.last_pos = Some(event.position);
-                            s.last_move_at = Some(Instant::now());
-                            s.drag_velocity = (0.0, 0.0);
+                            s.press_origin = Some(event.position);
+                            s.drag_delta = (0.0, 0.0);
                             cx.notify();
                         });
                     }
@@ -419,9 +420,9 @@ impl RenderOnce for LiquidGlass {
                     }
                     if up_st.read(cx).pressed {
                         up_st.update(cx, |s, cx| {
-                            // Freeze touch_uv at last position while illumination fades out
                             s.pressed = false;
-                            s.drag_velocity = (0.0, 0.0);
+                            s.press_origin = None;
+                            s.drag_delta = (0.0, 0.0);
                             cx.notify();
                         });
                     }
@@ -431,7 +432,6 @@ impl RenderOnce for LiquidGlass {
         .absolute()
         .inset_0();
 
-        // Calibrated Gaussian internal glow: sigma = min(w, h), +0.06 peak luminance
         let sigma = self.width.min(self.height);
         let glow_diameter = px(sigma * 2.0);
         let glow_alpha = if dark {
@@ -440,13 +440,12 @@ impl RenderOnce for LiquidGlass {
             0.10 * touch_amt
         };
 
-        // Visual glass surface expands symmetrically via negative inset inside fixed layout slot
         let visual_surface = div()
             .absolute()
-            .left(px(-grow_x))
-            .right(px(-grow_x))
-            .top(px(-grow_y))
-            .bottom(px(-grow_y))
+            .left(px(shift_x - grow_x))
+            .right(px(-shift_x - grow_x))
+            .top(px(shift_y - grow_y))
+            .bottom(px(-shift_y - grow_y))
             .rounded(self.radius)
             .overflow_hidden()
             .shadow(vec![drop_shadow.clone()])
@@ -462,11 +461,14 @@ impl RenderOnce for LiquidGlass {
             .when(self.kind == GlassKind::PrimaryPill, |el| {
                 el.bg(self.theme.primary_button_bg).shadow(vec![
                     drop_shadow,
-                    BoxShadow::new(Pixels::ZERO, px(1.), white.alpha(if dark { 0.45 } else { 0.2 }))
-                        .inset(),
+                    BoxShadow::new(
+                        Pixels::ZERO,
+                        px(1.),
+                        white.alpha(if dark { 0.45 } else { 0.2 }),
+                    )
+                    .inset(),
                 ])
             })
-            // Calibrated internal illumination under pointer/touch
             .when(touch_amt > 0.005, |el| {
                 el.child(
                     div()
@@ -484,12 +486,14 @@ impl RenderOnce for LiquidGlass {
                 )
             });
 
-        // Content container inside the fixed outer slot
-        let mut content = div().relative().size_full();
+        let mut content = div()
+            .relative()
+            .size_full()
+            .left(px(shift_x * 0.55))
+            .top(px(shift_y * 0.55));
         content.style().refine(&self.style);
         content = content.children(self.children);
 
-        // Fixed-size layout slot guarantees zero sibling layout reflow during scale/gel motion
         div()
             .id(self.id)
             .relative()

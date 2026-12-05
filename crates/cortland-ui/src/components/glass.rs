@@ -14,6 +14,7 @@ use std::{sync::Arc, time::Duration};
 
 const BUTTON_SPRING: Spring = Spring::new(Duration::from_millis(190)).with_damping(0.58);
 const POP_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(0.46);
+const SLIDER_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.80);
 
 pub fn icon(glyph: CortlandIcon, size: Pixels, color: Hsla) -> Svg {
     svg().path(glyph.path()).size(size).text_color(color)
@@ -117,7 +118,7 @@ impl RenderOnce for SpringIconButton {
         );
 
         let animated_icon = (self.icon_size
-            * (1.0 - press_t * 0.16 + (pop_t - 0.5).abs().mul_add(-0.08, 0.06)))
+            * (1.0 + hover_t * 0.06 - press_t * 0.16 + (pop_t - 0.5).abs().mul_add(-0.08, 0.06)))
         .clamp(self.icon_size * 0.72, self.icon_size * 1.24);
         let bg = if self.active {
             self.active_bg
@@ -212,74 +213,137 @@ pub fn cover_image(
         )
 }
 
-/// True continuous draggable Alcove-style hairline slider backed by `gpui_base::Slider`.
-pub fn hairline_slider(
-    state: &Entity<SliderState>,
+/// True continuous draggable Alcove-style hairline slider backed by `gpui_base::Slider`
+/// with spring hover thickening and smooth thumb bloom.
+#[derive(IntoElement)]
+pub struct HairlineSlider {
+    id: SharedString,
+    state: Entity<SliderState>,
     fill_color: Hsla,
     track_color: Hsla,
     thumb_color: Hsla,
-    track_height: Pixels,
+    base_track_height: f32,
     hit_height: Pixels,
-    cx: &App,
-) -> impl IntoElement {
-    let slider = state.read(cx);
-    let min = slider.min_value();
-    let max = slider.max_value();
-    let current = match slider.value() {
-        SliderValue::Single(v) => v,
-        SliderValue::Range(_, end) => end,
-    };
-    let ratio = if max > min {
-        ((current - min) / (max - min)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+}
 
-    BaseSlider::new(state)
-        .axis(Axis::Horizontal)
-        .w_full()
-        .h(hit_height)
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .child(
-            SliderTrack::new(state)
-                .axis(Axis::Horizontal)
-                .w_full()
-                .h(hit_height)
-                .flex()
-                .items_center()
-                .child(
-                    SliderIndicator::new(state)
-                        .relative()
-                        .w_full()
-                        .h(track_height)
-                        .rounded(RADIUS_FULL)
-                        .bg(track_color)
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .w(relative(ratio))
-                                .rounded(RADIUS_FULL)
-                                .bg(fill_color),
-                        )
-                        .child(
-                            SliderThumb::new(state)
-                                .axis(Axis::Horizontal)
-                                .start(false)
-                                .absolute()
-                                .top(px(-3.5))
-                                .left(relative(ratio))
-                                .ml(px(-5.))
-                                .size(px(10.))
-                                .rounded(RADIUS_FULL)
-                                .bg(thumb_color)
-                                .opacity(0.0)
-                                .hover(|s| s.opacity(1.0)),
-                        ),
-                ),
+impl HairlineSlider {
+    pub fn new(
+        id: impl Into<SharedString>,
+        state: &Entity<SliderState>,
+        fill_color: Hsla,
+        track_color: Hsla,
+        thumb_color: Hsla,
+        base_track_height: f32,
+        hit_height: Pixels,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            fill_color,
+            track_color,
+            thumb_color,
+            base_track_height,
+            hit_height,
+        }
+    }
+}
+
+impl RenderOnce for HairlineSlider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover_state = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("slider-hover-{}", self.id))),
+            cx,
+            |_, _| false,
+        );
+        let hovered = *hover_state.read(cx);
+        let hover_t = spring(
+            ("sl-hover", self.id.clone()),
+            if hovered { 1.0_f32 } else { 0.0 },
+            SLIDER_HOVER_SPRING,
+            window,
+            cx,
         )
+        .clamp(0.0, 1.15);
+
+        let slider = self.state.read(cx);
+        let min = slider.min_value();
+        let max = slider.max_value();
+        let current = match slider.value() {
+            SliderValue::Single(v) => v,
+            SliderValue::Range(_, end) => end,
+        };
+        let ratio = if max > min {
+            ((current - min) / (max - min)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let track_h = self.base_track_height + hover_t * 2.0;
+        let thumb_d = (hover_t * 10.0).clamp(0.0, 11.0);
+        let thumb_top = (track_h - thumb_d) * 0.5;
+
+        div()
+            .id(self.id)
+            .w_full()
+            .h(self.hit_height)
+            .flex()
+            .items_center()
+            .on_hover(move |entered, _, cx| {
+                let entered = *entered;
+                hover_state.update(cx, |h, cx| {
+                    if *h != entered {
+                        *h = entered;
+                        cx.notify();
+                    }
+                });
+            })
+            .child(
+                BaseSlider::new(&self.state)
+                    .axis(Axis::Horizontal)
+                    .w_full()
+                    .h(self.hit_height)
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(
+                        SliderTrack::new(&self.state)
+                            .axis(Axis::Horizontal)
+                            .w_full()
+                            .h(self.hit_height)
+                            .flex()
+                            .items_center()
+                            .child(
+                                SliderIndicator::new(&self.state)
+                                    .relative()
+                                    .w_full()
+                                    .h(px(track_h))
+                                    .rounded(RADIUS_FULL)
+                                    .bg(self.track_color)
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .left_0()
+                                            .w(relative(ratio))
+                                            .rounded(RADIUS_FULL)
+                                            .bg(self.fill_color),
+                                    )
+                                    .child(
+                                        SliderThumb::new(&self.state)
+                                            .axis(Axis::Horizontal)
+                                            .start(false)
+                                            .absolute()
+                                            .top(px(thumb_top))
+                                            .left(relative(ratio))
+                                            .ml(px(-thumb_d * 0.5))
+                                            .size(px(thumb_d))
+                                            .rounded(RADIUS_FULL)
+                                            .bg(self.thumb_color)
+                                            .opacity(hover_t.clamp(0.0, 1.0)),
+                                    ),
+                            ),
+                    ),
+            )
+    }
 }

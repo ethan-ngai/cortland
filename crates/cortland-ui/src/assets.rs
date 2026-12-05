@@ -1,8 +1,24 @@
 use gpui_kit::{
-    AssetSource, Result, SharedString,
+    App, AssetSource, Result, SharedString,
     assets::{AllAssets, IconName},
 };
 use std::borrow::Cow;
+
+const CAL_SANS_TEXT_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextRegular.otf");
+const CAL_SANS_TEXT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextMedium.otf");
+const CAL_SANS_TEXT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextSemiBold.otf");
+const CAL_SANS_TEXT_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansUI-TextBold.otf");
+
+/// Registers bundled Cal Sans Text UI font weights with GPUI's text system so
+/// typography renders identically across macOS, Windows, and Linux.
+pub fn register_fonts(cx: &App) {
+    let _ = cx.text_system().add_fonts(vec![
+        Cow::Borrowed(CAL_SANS_TEXT_REGULAR),
+        Cow::Borrowed(CAL_SANS_TEXT_MEDIUM),
+        Cow::Borrowed(CAL_SANS_TEXT_SEMIBOLD),
+        Cow::Borrowed(CAL_SANS_TEXT_BOLD),
+    ]);
+}
 
 /// Unified asset source serving Cortland's sculpted Apple-style SVG icons first
 /// and falling back to `gpui_kit::assets::AllAssets` for standard UI glyphs.

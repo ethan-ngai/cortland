@@ -10,9 +10,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 const PINS_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(0.84);
+const ITEM_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
+const ITEM_ACTIVE_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.84);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarNav {
@@ -29,8 +31,10 @@ pub enum SidebarNav {
     Collection,
 }
 
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// Flush full-height translucent sidebar (no floating card), subtly tinted by
-/// the living album-art canvas and separated by a crisp hairline edge.
+/// the living album-art canvas with spring-animated hover & selection motion.
 pub fn render_sidebar(
     app: &CortlandApp,
     window: &mut Window,
@@ -84,28 +88,28 @@ pub fn render_sidebar(
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-home",
                             "Home",
                             CortlandIcon::Home,
                             active_nav == SidebarNav::Home,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::Home, cx)),
                         ))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-new",
                             "New",
                             CortlandIcon::NewGrid,
                             active_nav == SidebarNav::New,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::New, cx)),
                         ))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-radio",
                             "Radio",
                             CortlandIcon::Radio,
                             active_nav == SidebarNav::Radio,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::Radio, cx)),
                         )),
                 )
@@ -157,96 +161,63 @@ pub fn render_sidebar(
                                             && active_collection_id == pin.collection_id;
                                         let pin_id = pin.collection_id.clone();
                                         let cover = app.cover_for(&pin.collection_id);
-                                        let hover_bg = theme.sidebar_item_hover;
-                                        let active_bg = theme.sidebar_item_active;
 
-                                        div()
-                                            .id(SharedString::from(format!(
+                                        SpringPinRow::new(
+                                            SharedString::from(format!(
                                                 "pin-{}",
                                                 pin.collection_id
-                                            )))
-                                            .h(px(32.))
-                                            .flex()
-                                            .items_center()
-                                            .gap_2p5()
-                                            .px_2()
-                                            .rounded(px(9.))
-                                            .cursor_pointer()
-                                            .when(is_active, |el| el.bg(active_bg))
-                                            .when(!is_active, |el| {
-                                                el.hover(move |s| s.bg(hover_bg))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            )),
+                                            pin.label,
+                                            cover,
+                                            is_active,
+                                            theme,
+                                            cx.listener(move |this, _, _, cx| {
                                                 this.select_collection(&pin_id, cx);
-                                            }))
-                                            .child(cover_image(
-                                                cover,
-                                                px(22.),
-                                                px(5.),
-                                                &theme,
-                                                false,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_size(px(13.))
-                                                    .font_weight(if is_active {
-                                                        FontWeight::MEDIUM
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(if is_active {
-                                                        theme.text_primary
-                                                    } else {
-                                                        theme.text_secondary
-                                                    })
-                                                    .child(pin.label),
-                                            )
+                                            }),
+                                        )
                                     })),
                             )
                         })
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-recent",
                             "Recently Added",
                             CortlandIcon::Clock,
                             active_nav == SidebarNav::RecentlyAdded,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| {
                                 this.select_nav(SidebarNav::RecentlyAdded, cx)
                             }),
                         ))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-artists",
                             "Artists",
                             CortlandIcon::Artists,
                             active_nav == SidebarNav::Artists,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::Artists, cx)),
                         ))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-albums",
                             "Albums",
                             CortlandIcon::Albums,
                             active_nav == SidebarNav::Albums,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::Albums, cx)),
                         ))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-songs",
                             "Songs",
                             CortlandIcon::Songs,
                             active_nav == SidebarNav::Songs,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::Songs, cx)),
                         ))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-made-for-you",
                             "Made for You",
                             CortlandIcon::MadeForYou,
                             active_nav == SidebarNav::MadeForYou,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| {
                                 this.select_nav(SidebarNav::MadeForYou, cx)
                             }),
@@ -258,22 +229,22 @@ pub fn render_sidebar(
                         .flex_col()
                         .gap(px(2.))
                         .child(section_label("Playlists", &theme))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-all-playlists",
                             "All Playlists",
                             CortlandIcon::AllPlaylists,
                             active_nav == SidebarNav::AllPlaylists,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| {
                                 this.select_nav(SidebarNav::AllPlaylists, cx)
                             }),
                         ))
-                        .child(nav_row(
+                        .child(SpringNavRow::new(
                             "nav-favorites",
                             "Favorite Songs",
                             CortlandIcon::StarSquare,
                             active_nav == SidebarNav::FavoriteSongs,
-                            &theme,
+                            theme,
                             cx.listener(|this, _, _, cx| {
                                 this.select_nav(SidebarNav::FavoriteSongs, cx)
                             }),
@@ -282,12 +253,12 @@ pub fn render_sidebar(
                             let is_active =
                                 active_nav == SidebarNav::Collection && active_collection_id == id;
                             let target_id = id.clone();
-                            nav_row(
+                            SpringNavRow::new(
                                 SharedString::from(format!("pl-{id}")),
                                 title,
                                 CortlandIcon::Folder,
                                 is_active,
-                                &theme,
+                                theme,
                                 cx.listener(move |this, _, _, cx| {
                                     this.select_collection(&target_id, cx);
                                 }),
@@ -334,52 +305,237 @@ fn section_label(label: &'static str, theme: &CortlandTheme) -> Div {
         .child(label)
 }
 
-fn nav_row(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+#[derive(IntoElement)]
+struct SpringNavRow {
+    id: SharedString,
+    label: SharedString,
     glyph: CortlandIcon,
     active: bool,
-    theme: &CortlandTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let hover_bg = theme.sidebar_item_hover;
-    let active_bg = theme.sidebar_item_active;
-    let icon_color = if active {
-        theme.accent_text
-    } else {
-        theme.accent_text.alpha(0.78)
-    };
-    let text_color = if active {
-        theme.text_primary
-    } else {
-        theme.text_primary.alpha(0.84)
-    };
+    theme: CortlandTheme,
+    on_click: ClickHandler,
+}
 
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_2p5()
-        .px_2p5()
-        .py(px(6.))
-        .rounded(px(9.))
-        .cursor_pointer()
-        .when(active, |el| el.bg(active_bg))
-        .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
-        .on_click(on_click)
-        .child(icon(glyph, px(15.), icon_color))
-        .child(
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_size(px(13.))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(text_color)
-                .child(label.into()),
+impl SpringNavRow {
+    fn new(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        glyph: CortlandIcon,
+        active: bool,
+        theme: CortlandTheme,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            glyph,
+            active,
+            theme,
+            on_click: Box::new(on_click),
+        }
+    }
+}
+
+impl RenderOnce for SpringNavRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered_state = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("sb-nav-h-{}", self.id))),
+            cx,
+            |_, _| false,
+        );
+        let hovered = *hovered_state.read(cx);
+        let hover_t = spring(
+            ("sb-nav-ht", self.id.clone()),
+            if hovered { 1.0_f32 } else { 0.0 },
+            ITEM_HOVER_SPRING,
+            window,
+            cx,
         )
+        .clamp(0.0, 1.0);
+        let active_t = spring(
+            ("sb-nav-at", self.id.clone()),
+            if self.active { 1.0_f32 } else { 0.0 },
+            ITEM_ACTIVE_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        let bg = self
+            .theme
+            .sidebar_item_hover
+            .alpha(self.theme.sidebar_item_hover.a * hover_t * (1.0 - active_t))
+            .blend(
+                self.theme
+                    .sidebar_item_active
+                    .alpha(self.theme.sidebar_item_active.a * active_t),
+            );
+        let icon_alpha = (0.76 + 0.24 * active_t.max(hover_t * 0.65)).clamp(0.0, 1.0);
+        let text_alpha = (0.82 + 0.18 * active_t.max(hover_t * 0.5)).clamp(0.0, 1.0);
+        let nudge_x = hover_t * (1.0 - active_t * 0.5) * 2.0;
+
+        div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .pl(px(10.0 + nudge_x))
+            .pr_2p5()
+            .py(px(6.))
+            .rounded(px(9.))
+            .bg(bg)
+            .cursor_pointer()
+            .on_hover(move |entered, _, cx| {
+                let entered = *entered;
+                hovered_state.update(cx, |h, cx| {
+                    if *h != entered {
+                        *h = entered;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_click(self.on_click)
+            .child(icon(
+                self.glyph,
+                px(15.),
+                self.theme.accent_text.alpha(icon_alpha),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(13.))
+                    .font_weight(if self.active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(self.theme.text_primary.alpha(text_alpha))
+                    .child(self.label),
+            )
+    }
+}
+
+#[derive(IntoElement)]
+struct SpringPinRow {
+    id: SharedString,
+    label: SharedString,
+    cover: Arc<Image>,
+    active: bool,
+    theme: CortlandTheme,
+    on_click: ClickHandler,
+}
+
+impl SpringPinRow {
+    fn new(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        cover: Arc<Image>,
+        active: bool,
+        theme: CortlandTheme,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            cover,
+            active,
+            theme,
+            on_click: Box::new(on_click),
+        }
+    }
+}
+
+impl RenderOnce for SpringPinRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered_state = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("sb-pin-h-{}", self.id))),
+            cx,
+            |_, _| false,
+        );
+        let hovered = *hovered_state.read(cx);
+        let hover_t = spring(
+            ("sb-pin-ht", self.id.clone()),
+            if hovered { 1.0_f32 } else { 0.0 },
+            ITEM_HOVER_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let active_t = spring(
+            ("sb-pin-at", self.id.clone()),
+            if self.active { 1.0_f32 } else { 0.0 },
+            ITEM_ACTIVE_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        let bg = self
+            .theme
+            .sidebar_item_hover
+            .alpha(self.theme.sidebar_item_hover.a * hover_t * (1.0 - active_t))
+            .blend(
+                self.theme
+                    .sidebar_item_active
+                    .alpha(self.theme.sidebar_item_active.a * active_t),
+            );
+        let cover_size = 22.0 + hover_t * 1.5;
+        let nudge_x = hover_t * (1.0 - active_t * 0.5) * 2.0;
+
+        div()
+            .id(self.id)
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .pl(px(8.0 + nudge_x))
+            .pr_2()
+            .rounded(px(9.))
+            .bg(bg)
+            .cursor_pointer()
+            .on_hover(move |entered, _, cx| {
+                let entered = *entered;
+                hovered_state.update(cx, |h, cx| {
+                    if *h != entered {
+                        *h = entered;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_click(self.on_click)
+            .child(
+                div()
+                    .size(px(24.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(cover_image(
+                        self.cover,
+                        px(cover_size),
+                        px(5.),
+                        &self.theme,
+                        false,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(13.))
+                    .font_weight(if self.active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if self.active || hovered {
+                        self.theme.text_primary
+                    } else {
+                        self.theme.text_secondary
+                    })
+                    .child(self.label),
+            )
+    }
 }

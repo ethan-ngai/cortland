@@ -15,11 +15,18 @@ use gpui_kit::{
 };
 use std::time::Duration;
 
-const HEART_POP_SPRING: Spring = Spring::new(Duration::from_millis(290)).with_damping(0.42);
+const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
+const ROW_ACTIVE_SPRING: Spring = Spring::new(Duration::from_millis(240)).with_damping(0.84);
+const HEART_FADE_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.86);
+const HEART_POP_SPRING: Spring = Spring::new(Duration::from_millis(290)).with_damping(0.40);
+const HEART_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.68);
+const HEART_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(160)).with_damping(0.58);
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 pub fn render_collection_stage(
     app: &CortlandApp,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let theme = app.theme();
@@ -185,7 +192,7 @@ pub fn render_collection_stage(
                                         .text_color(theme.accent_text)
                                         .child(collection.subtitle.clone()),
                                 )
-                                // Quiet inline typographic metadata with authentic Atmos & Lossless icons
+                                // Quiet inline metadata with official Dolby Atmos & Apple Lossless SVGs
                                 .child(
                                     div()
                                         .pt_0p5()
@@ -232,6 +239,9 @@ pub fn render_collection_stage(
                                                         .text_size(px(11.))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(theme.text_primary.alpha(0.85))
+                                                        .hover(move |s| {
+                                                            s.text_color(theme.accent_text)
+                                                        })
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.toggle_notes_expanded(cx)
                                                         }))
@@ -332,46 +342,50 @@ pub fn render_collection_stage(
                                 ),
                         ),
                 )
-                // Tracklist with exact hover-hollow / favorited-filled heart UX
+                // Spring-animated tracklist
                 .child(render_tracklist(
                     &filtered_tracks,
                     collection.kind,
                     &search_query,
                     app,
                     &theme,
-                    window,
                     cx,
                 )),
         )
 }
 
 fn inline_quality_label(quality: AudioQuality, theme: &CortlandTheme) -> Div {
-    let glyph_el = match quality {
-        AudioQuality::DolbyAtmos => icon_wh(
-            CortlandIcon::DolbyAtmos,
-            px(19.),
-            px(11.),
-            theme.text_secondary,
-        ),
+    match quality {
+        AudioQuality::DolbyAtmos => div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(12.))
+            .text_color(theme.text_secondary)
+            .child("·")
+            .child(icon_wh(
+                CortlandIcon::DolbyAtmos,
+                px(74.),
+                px(14.),
+                theme.text_secondary,
+            )),
         AudioQuality::Lossless { .. }
         | AudioQuality::HiResLossless { .. }
-        | AudioQuality::Aac256 => icon_wh(
-            CortlandIcon::LosslessWave,
-            px(18.),
-            px(11.),
-            theme.text_secondary,
-        ),
-    };
-
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_size(px(12.))
-        .text_color(theme.text_secondary)
-        .child("·")
-        .child(glyph_el)
-        .child(quality.badge_label())
+        | AudioQuality::Aac256 => div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(12.))
+            .text_color(theme.text_secondary)
+            .child("·")
+            .child(icon_wh(
+                CortlandIcon::LosslessWave,
+                px(18.),
+                px(12.),
+                theme.text_secondary,
+            ))
+            .child(quality.badge_label()),
+    }
 }
 
 fn render_search_pill(
@@ -451,7 +465,6 @@ fn render_tracklist(
     query: &str,
     app: &CortlandApp,
     theme: &CortlandTheme,
-    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let theme = *theme;
@@ -482,7 +495,7 @@ fn render_tracklist(
             );
     }
 
-    let rows: Vec<Stateful<Div>> = tracks
+    let rows: Vec<SpringTrackRow> = tracks
         .iter()
         .enumerate()
         .map(|(idx, track)| {
@@ -491,186 +504,364 @@ fn render_tracklist(
             let is_fav = app.is_track_favorited(&track.id);
             let track_id_play = track.id.clone();
             let track_id_fav = track.id.clone();
-            let row_group = SharedString::from(format!("track-row-group-{}", track.id));
-            let hover_bg = theme.row_hover;
-            let active_bg = theme.row_active;
-            let show_divider = idx + 1 < tracks.len() && !is_current;
 
-            // Spring pop when a track transitions into favorited state
-            let fav_pop = spring(
-                ("fav-heart", SharedString::from(track.id.clone())),
-                if is_fav { 1.0_f32 } else { 0.0 },
-                HEART_POP_SPRING,
-                window,
-                cx,
-            );
-            let heart_size = (13.5 + (fav_pop - 0.5).clamp(0.0, 0.8) * 3.0).clamp(13.0, 17.0);
-
-            div()
-                .id(SharedString::from(format!("track-row-{}", track.id)))
-                .group(row_group.clone())
-                .h(px(44.))
-                .px_2p5()
-                .rounded(px(10.))
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .cursor_pointer()
-                .when(is_current, |el| el.bg(active_bg))
-                .when(!is_current, |el| el.hover(move |s| s.bg(hover_bg)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            SpringTrackRow {
+                track: track.clone(),
+                kind,
+                is_current,
+                is_playing,
+                is_fav,
+                show_divider: idx + 1 < tracks.len() && !is_current,
+                theme,
+                on_play: Box::new(cx.listener(move |this, _, _, cx| {
                     this.play_or_toggle_track(&track_id_play, cx);
-                }))
-                // Subtle popularity dot
-                .child(
-                    div()
-                        .w(px(8.))
-                        .flex()
-                        .justify_center()
-                        .when(track.is_popular || is_current, |el| {
-                            el.child(
-                                div()
-                                    .size(px(4.))
-                                    .rounded(RADIUS_FULL)
-                                    .bg(if is_current {
-                                        theme.accent
-                                    } else {
-                                        theme.text_muted.alpha(0.6)
-                                    }),
-                            )
-                        }),
-                )
-                // Track number or subtle playing glyph
-                .child(
-                    div()
-                        .w(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(if is_playing {
-                            icon(CortlandIcon::AudioLines, px(14.), theme.accent_text)
-                                .into_any_element()
-                        } else if is_current {
-                            icon(CortlandIcon::Play, px(11.5), theme.accent_text).into_any_element()
-                        } else {
-                            div()
-                                .font(tabular_sans_font())
-                                .text_size(px(13.))
-                                .text_color(theme.text_muted)
-                                .child(track.number.to_string())
-                                .into_any_element()
-                        }),
-                )
-                // Inner content with whisper-faint inset bottom hairline
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .min_w_0()
-                        .when(show_divider, |el| {
-                            el.border_b_1().border_color(theme.row_divider)
-                        })
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .text_size(px(13.5))
-                                                .font_weight(if is_current {
-                                                    FontWeight::MEDIUM
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(if is_current {
-                                                    theme.accent_text
-                                                } else {
-                                                    theme.text_primary.alpha(0.94)
-                                                })
-                                                .whitespace_nowrap()
-                                                .child(track.title.clone()),
-                                        )
-                                        .when(track.explicit, |el| {
-                                            el.child(
-                                                div()
-                                                    .px(px(4.))
-                                                    .py(px(1.))
-                                                    .rounded(px(3.))
-                                                    .bg(theme.row_hover)
-                                                    .text_size(px(9.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.text_muted)
-                                                    .child("E"),
-                                            )
-                                        }),
-                                )
-                                .when(kind == CollectionKind::Playlist, |el| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(theme.text_secondary)
-                                            .whitespace_nowrap()
-                                            .child(format!("{} — {}", track.artist, track.album)),
-                                    )
-                                }),
-                        )
-                        // Favorite heart: filled when favorited, hollow ONLY on row hover, nothing otherwise
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("fav-{}", track.id)))
-                                .size(px(26.))
-                                .rounded(RADIUS_FULL)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .when(!is_fav, |el| {
-                                    el.opacity(0.0)
-                                        .group_hover(row_group, |s| s.opacity(0.75))
-                                        .hover(|s| s.opacity(1.0))
-                                })
-                                .when(is_fav, |el| el.hover(move |s| s.bg(theme.row_hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_favorite_track(&track_id_fav, cx);
-                                }))
-                                .child(icon(
-                                    if is_fav {
-                                        CortlandIcon::HeartFilled
-                                    } else {
-                                        CortlandIcon::HeartOutline
-                                    },
-                                    px(heart_size),
-                                    if is_fav {
-                                        theme.accent_text
-                                    } else {
-                                        theme.text_secondary
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .w(px(38.))
-                                .flex()
-                                .justify_end()
-                                .font(tabular_sans_font())
-                                .text_size(px(12.5))
-                                .text_color(theme.text_secondary)
-                                .child(format_duration(track.duration.as_secs())),
-                        ),
-                )
+                })),
+                on_fav: Box::new(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_favorite_track(&track_id_fav, cx);
+                })),
+            }
         })
         .collect();
 
     div().flex().flex_col().children(rows)
+}
+
+#[derive(Default, Clone, Copy)]
+struct TrackRowInteract {
+    row_hovered: bool,
+    heart_hovered: bool,
+    heart_pressed: bool,
+}
+
+/// Spring-animated track row:
+/// - Smooth spring row hover highlight & selected/active accent surface transition
+/// - Track number smoothly swaps to sculpted Play glyph on row hover
+/// - Favorite heart smoothly fades & scales into hollow outline on row hover,
+///   blooms on direct heart hover, pops with damped overshoot into filled accent
+///   heart on favorite, and remains completely hidden at rest when unfavorited.
+#[derive(IntoElement)]
+struct SpringTrackRow {
+    track: Track,
+    kind: CollectionKind,
+    is_current: bool,
+    is_playing: bool,
+    is_fav: bool,
+    show_divider: bool,
+    theme: CortlandTheme,
+    on_play: ClickHandler,
+    on_fav: ClickHandler,
+}
+
+impl RenderOnce for SpringTrackRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let track_key = SharedString::from(self.track.id.clone());
+        let interact = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("tr-state-{}", self.track.id))),
+            cx,
+            |_, _| TrackRowInteract::default(),
+        );
+        let snap = *interact.read(cx);
+
+        let row_hover_t = spring(
+            ("tr-hover", track_key.clone()),
+            if snap.row_hovered { 1.0_f32 } else { 0.0 },
+            ROW_HOVER_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let active_t = spring(
+            ("tr-active", track_key.clone()),
+            if self.is_current { 1.0_f32 } else { 0.0 },
+            ROW_ACTIVE_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        let heart_vis_t = spring(
+            ("tr-hvis", track_key.clone()),
+            if self.is_fav {
+                1.0_f32
+            } else if snap.row_hovered {
+                0.78
+            } else {
+                0.0
+            },
+            HEART_FADE_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let heart_hover_t = spring(
+            ("tr-hhover", track_key.clone()),
+            if snap.heart_hovered { 1.0_f32 } else { 0.0 },
+            HEART_HOVER_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.2);
+        let heart_press_t = spring(
+            ("tr-hpress", track_key.clone()),
+            if snap.heart_pressed { 1.0_f32 } else { 0.0 },
+            HEART_PRESS_SPRING,
+            window,
+            cx,
+        );
+        let heart_pop_t = spring(
+            ("tr-hpop", track_key),
+            if self.is_fav { 1.0_f32 } else { 0.0 },
+            HEART_POP_SPRING,
+            window,
+            cx,
+        );
+
+        let theme = self.theme;
+        let row_bg = theme
+            .row_hover
+            .alpha(theme.row_hover.a * row_hover_t * (1.0 - active_t * 0.6))
+            .blend(theme.row_active.alpha(theme.row_active.a * active_t));
+
+        // Heart size: springs smoothly in on row hover, blooms on direct hover, dips on press,
+        // and bounces with overshoot when toggled into favorited state.
+        let pop_burst = (heart_pop_t - 1.0).max(0.0) * 6.0;
+        let base_heart = if self.is_fav {
+            14.0 + pop_burst
+        } else {
+            11.5 + heart_vis_t * 2.2
+        };
+        let heart_size = (base_heart + heart_hover_t * 1.8 - heart_press_t * 2.2).clamp(10.0, 18.5);
+        let heart_opacity = if self.is_fav {
+            1.0
+        } else {
+            (heart_vis_t + heart_hover_t * 0.25).clamp(0.0, 1.0)
+        };
+        let heart_color = if self.is_fav {
+            theme.accent_text
+        } else if snap.heart_hovered {
+            theme.accent_text.alpha(0.92)
+        } else {
+            theme.text_secondary
+        };
+
+        let title_nudge = row_hover_t * (1.0 - active_t * 0.5) * 1.5;
+
+        let row_hover_st = interact.clone();
+        let heart_hover_st = interact.clone();
+        let heart_down_st = interact.clone();
+        let heart_up_st = interact.clone();
+        let heart_up_out_st = interact;
+
+        div()
+            .id(SharedString::from(format!("track-row-{}", self.track.id)))
+            .h(px(44.))
+            .px_2p5()
+            .rounded(px(10.))
+            .bg(row_bg)
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .cursor_pointer()
+            .on_hover(move |entered, _, cx| {
+                let entered = *entered;
+                row_hover_st.update(cx, |s, cx| {
+                    if s.row_hovered != entered {
+                        s.row_hovered = entered;
+                        if !entered {
+                            s.heart_hovered = false;
+                            s.heart_pressed = false;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .on_click(self.on_play)
+            // Subtle popularity dot
+            .child(
+                div()
+                    .w(px(8.))
+                    .flex()
+                    .justify_center()
+                    .when(self.track.is_popular || self.is_current, |el| {
+                        el.child(
+                            div()
+                                .size(px(4.0 + active_t * 0.8))
+                                .rounded(RADIUS_FULL)
+                                .bg(if self.is_current {
+                                    theme.accent
+                                } else {
+                                    theme.text_muted.alpha(0.55 + row_hover_t * 0.25)
+                                }),
+                        )
+                    }),
+            )
+            // Track number smoothly swapping to sculpted Play/Pause icon on hover/active
+            .child(
+                div()
+                    .w(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if self.is_playing {
+                        icon(
+                            if snap.row_hovered {
+                                CortlandIcon::Pause
+                            } else {
+                                CortlandIcon::AudioLines
+                            },
+                            px(13.5),
+                            theme.accent_text,
+                        )
+                        .into_any_element()
+                    } else if self.is_current || snap.row_hovered {
+                        icon(
+                            CortlandIcon::Play,
+                            px(11.5 + row_hover_t * 1.0),
+                            if self.is_current {
+                                theme.accent_text
+                            } else {
+                                theme.text_primary.alpha(0.92)
+                            },
+                        )
+                        .into_any_element()
+                    } else {
+                        div()
+                            .font(tabular_sans_font())
+                            .text_size(px(13.))
+                            .text_color(theme.text_muted)
+                            .child(self.track.number.to_string())
+                            .into_any_element()
+                    }),
+            )
+            // Inner content with whisper-faint inset bottom hairline
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .when(self.show_divider, |el| {
+                        el.border_b_1()
+                            .border_color(theme.row_divider.alpha(theme.row_divider.a * (1.0 - row_hover_t)))
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px(title_nudge))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(if self.is_current {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if self.is_current {
+                                                theme.accent_text
+                                            } else {
+                                                theme.text_primary.alpha(0.92 + row_hover_t * 0.08)
+                                            })
+                                            .whitespace_nowrap()
+                                            .child(self.track.title.clone()),
+                                    )
+                                    .when(self.track.explicit, |el| {
+                                        el.child(
+                                            div()
+                                                .px(px(4.))
+                                                .py(px(1.))
+                                                .rounded(px(3.))
+                                                .bg(theme.row_hover)
+                                                .text_size(px(9.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_muted)
+                                                .child("E"),
+                                        )
+                                    }),
+                            )
+                            .when(self.kind == CollectionKind::Playlist, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(theme.text_secondary)
+                                        .whitespace_nowrap()
+                                        .child(format!(
+                                            "{} — {}",
+                                            self.track.artist, self.track.album
+                                        )),
+                                )
+                            }),
+                    )
+                    // Spring-animated Favorite Heart: filled when favorited, hollow on hover, invisible at rest
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("fav-{}", self.track.id)))
+                            .size(px(28.))
+                            .rounded(RADIUS_FULL)
+                            .bg(theme.row_hover.alpha(theme.row_hover.a * heart_hover_t))
+                            .opacity(heart_opacity)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_hover(move |entered, _, cx| {
+                                let entered = *entered;
+                                heart_hover_st.update(cx, |s, cx| {
+                                    if s.heart_hovered != entered {
+                                        s.heart_hovered = entered;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                heart_down_st.update(cx, |s, cx| {
+                                    s.heart_pressed = true;
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                                heart_up_st.update(cx, |s, cx| {
+                                    s.heart_pressed = false;
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                                heart_up_out_st.update(cx, |s, cx| {
+                                    s.heart_pressed = false;
+                                    cx.notify();
+                                });
+                            })
+                            .on_click(self.on_fav)
+                            .child(icon(
+                                if self.is_fav {
+                                    CortlandIcon::HeartFilled
+                                } else {
+                                    CortlandIcon::HeartOutline
+                                },
+                                px(heart_size),
+                                heart_color,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(px(38.))
+                            .flex()
+                            .justify_end()
+                            .font(tabular_sans_font())
+                            .text_size(px(12.5))
+                            .text_color(theme.text_secondary)
+                            .child(format_duration(self.track.duration.as_secs())),
+                    ),
+            )
+    }
 }

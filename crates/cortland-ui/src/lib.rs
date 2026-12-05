@@ -7,5 +7,5 @@ pub mod theme;
 pub mod views;
 
 pub use app::CortlandApp;
-pub use assets::CortlandAssets;
+pub use assets::{CortlandAssets, register_fonts};
 pub use theme::{AppearanceMode, CortlandTheme};

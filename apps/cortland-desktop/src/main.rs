@@ -1,9 +1,10 @@
-use cortland_ui::{CortlandApp, CortlandAssets};
+use cortland_ui::{CortlandApp, CortlandAssets, register_fonts};
 use gpui_kit::*;
 
 fn main() {
     application().with_assets(CortlandAssets).run(|cx| {
         init(cx);
+        register_fonts(cx);
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),

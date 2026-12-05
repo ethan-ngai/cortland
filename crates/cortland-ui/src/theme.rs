@@ -186,18 +186,45 @@ impl CortlandTheme {
     }
 }
 
-/// Clean system humanist sans with tabular numerals (`tnum`) for aligned durations
-/// and track numbers without looking like a terminal/monospace font.
+/// Primary Cal Sans Text UI font applied across the workspace.
+pub(crate) fn ui_font() -> Font {
+    static FONT: LazyLock<Font> = LazyLock::new(|| Font {
+        fallbacks: Some(FontFallbacks(Arc::new(
+            [
+                "Cal Sans",
+                ".AppleSystemUIFont",
+                "SF Pro Text",
+                "Inter",
+                "Segoe UI",
+                "sans-serif",
+            ]
+            .map(str::to_owned)
+            .into(),
+        ))),
+        weight: FontWeight::NORMAL,
+        ..font("Cal Sans Text")
+    });
+    FONT.clone()
+}
+
+/// Cal Sans Text UI with tabular numerals (`tnum`) for aligned durations and track numbers.
 pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
-            ["SF Pro Text", "Inter", "Segoe UI", "sans-serif"]
-                .map(str::to_owned)
-                .into(),
+            [
+                "Cal Sans",
+                ".AppleSystemUIFont",
+                "SF Pro Text",
+                "Inter",
+                "Segoe UI",
+                "sans-serif",
+            ]
+            .map(str::to_owned)
+            .into(),
         ))),
         features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
         weight: FontWeight::NORMAL,
-        ..font(".AppleSystemUIFont")
+        ..font("Cal Sans Text")
     });
     FONT.clone()
 }

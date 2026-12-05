@@ -5,7 +5,7 @@ use crate::{
         now_playing_dock::render_now_playing_dock,
         sidebar::{SidebarNav, render_sidebar},
     },
-    theme::{AppearanceMode, CortlandTheme},
+    theme::{AppearanceMode, CortlandTheme, ui_font},
     views::collection::render_collection_stage,
 };
 use cortland_core::{
@@ -697,6 +697,7 @@ impl Render for CortlandApp {
 
         div()
             .id("cortland-root")
+            .font(ui_font())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .relative()

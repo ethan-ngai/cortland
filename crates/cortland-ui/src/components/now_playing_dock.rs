@@ -2,7 +2,7 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        glass::{SpringIconButton, cover_image, hairline_slider},
+        glass::{HairlineSlider, SpringIconButton, cover_image},
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::CompanionTab,
     },
@@ -10,9 +10,9 @@ use crate::{
 use cortland_core::RepeatMode;
 use gpui_kit::*;
 
-/// Floating Liquid Glass Now Playing capsule with elastic cursor-pull gel
-/// deformation, cursor-tracking Fresnel light-bending, sculpted Apple-style
-/// media glyphs, spring press physics, and continuous hairline sliders.
+/// Floating Liquid Glass squircle Now Playing bar with faithful SDF + Snell
+/// refraction, calibrated interactive spring motion, sculpted media glyphs,
+/// and spring-expanding continuous hairline sliders.
 pub fn render_now_playing_dock(
     app: &CortlandApp,
     cx: &mut Context<CortlandApp>,
@@ -49,6 +49,7 @@ pub fn render_now_playing_dock(
         .child(
             LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
                 .glass_size(680.0, 56.0)
+                .squircle(px(18.))
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
                 .px_4()
@@ -129,7 +130,7 @@ pub fn render_now_playing_dock(
                             cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
                         )),
                 )
-                // Center: Compact cover + track metadata + continuous draggable hairline scrub bar
+                // Center: Compact cover + track metadata + spring-expanding continuous scrub bar
                 .child(
                     div()
                         .flex_1()
@@ -171,18 +172,18 @@ pub fn render_now_playing_dock(
                                             |t| format!("{} — {}", t.artist, t.album),
                                         )),
                                 )
-                                .child(hairline_slider(
+                                .child(HairlineSlider::new(
+                                    "dock-scrub-slider",
                                     app.scrub_slider(),
                                     theme.scrubber_fill,
                                     theme.scrubber_track,
                                     theme.text_primary,
-                                    px(2.5),
-                                    px(10.),
-                                    cx,
+                                    2.5,
+                                    px(12.),
                                 )),
                         ),
                 )
-                // Right: Lyrics, Queue, Volume mute + continuous draggable hairline volume slider
+                // Right: Lyrics, Queue, Mute + spring-expanding continuous volume slider
                 .child(
                     div()
                         .flex()
@@ -237,14 +238,14 @@ pub fn render_now_playing_dock(
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
                         ))
-                        .child(div().w(px(62.)).pr_1().child(hairline_slider(
+                        .child(div().w(px(64.)).pr_1().child(HairlineSlider::new(
+                            "dock-volume-slider",
                             app.volume_slider(),
                             theme.text_primary.alpha(0.86),
                             theme.scrubber_track,
                             theme.text_primary,
-                            px(3.),
+                            3.0,
                             px(16.),
-                            cx,
                         ))),
                 ),
         )

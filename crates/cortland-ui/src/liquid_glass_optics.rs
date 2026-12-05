@@ -30,6 +30,7 @@ pub struct GlassLensKey {
     pub width: u32,
     pub height: u32,
     pub radius_x2: u32,
+    pub squircle: bool,
     pub dark: bool,
     pub active: bool,
     pub reduce_transparency: bool,
@@ -44,6 +45,9 @@ pub struct GlassLensParams {
     pub width: u32,
     pub height: u32,
     pub radius: f32,
+    /// When true, uses continuous Apple squircle corners (`p = 4.6` superellipse)
+    /// instead of circular corner arcs (`p = 2`).
+    pub squircle: bool,
     pub dark: bool,
     pub active: bool,
     pub reduce_transparency: bool,
@@ -61,6 +65,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         width: params.width.max(4),
         height: params.height.max(4),
         radius_x2: (params.radius * 2.0).round() as u32,
+        squircle: params.squircle,
         dark: params.dark,
         active: params.active,
         reduce_transparency: params.reduce_transparency,
@@ -145,8 +150,8 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let px = x as f32 + 0.5;
             let lx = px - half_w;
 
-            // 0 — Signed distance field
-            let d = sd_round_rect(lx, ly, half_w - 0.5, half_h - 0.5, radius);
+            // 0 — Signed distance field (continuous Apple squircle or rounded pill)
+            let d = sd_shape(lx, ly, half_w - 0.5, half_h - 0.5, radius, params.squircle);
             if d > 0.75 {
                 continue;
             }
@@ -155,10 +160,36 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let e = (depth / band).clamp(0.0, 1.0);
 
             // Wide-epsilon central-difference normal + medial-axis confidence fade
-            let gx = sd_round_rect(lx + eps, ly, half_w - 0.5, half_h - 0.5, radius)
-                - sd_round_rect(lx - eps, ly, half_w - 0.5, half_h - 0.5, radius);
-            let gy = sd_round_rect(lx, ly + eps, half_w - 0.5, half_h - 0.5, radius)
-                - sd_round_rect(lx, ly - eps, half_w - 0.5, half_h - 0.5, radius);
+            let gx = sd_shape(
+                lx + eps,
+                ly,
+                half_w - 0.5,
+                half_h - 0.5,
+                radius,
+                params.squircle,
+            ) - sd_shape(
+                lx - eps,
+                ly,
+                half_w - 0.5,
+                half_h - 0.5,
+                radius,
+                params.squircle,
+            );
+            let gy = sd_shape(
+                lx,
+                ly + eps,
+                half_w - 0.5,
+                half_h - 0.5,
+                radius,
+                params.squircle,
+            ) - sd_shape(
+                lx,
+                ly - eps,
+                half_w - 0.5,
+                half_h - 0.5,
+                radius,
+                params.squircle,
+            );
             let g_len = gx.hypot(gy);
             let (nx, ny) = if g_len > 1e-5 {
                 (gx / g_len, gy / g_len)
@@ -298,6 +329,29 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     ))
 }
 
+/// Signed distance to either a circular-arc rounded rect or a continuous-curvature
+/// Apple squircle (`p = 4.6` superellipse corner norm).
+fn sd_shape(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32, squircle: bool) -> f32 {
+    if !squircle || radius <= 0.5 {
+        return sd_round_rect(px, py, half_w, half_h, radius);
+    }
+    const P: f32 = 4.6;
+    // Continuous squircle extends its corner transition zone slightly further along edges
+    let r = (radius * 1.18).min(half_w.min(half_h));
+    let bx = (half_w - r).max(0.0);
+    let by = (half_h - r).max(0.0);
+    let qx = px.abs() - bx;
+    let qy = py.abs() - by;
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    let corner_norm = if ox > 0.0 || oy > 0.0 {
+        (ox.powf(P) + oy.powf(P)).powf(1.0 / P)
+    } else {
+        0.0
+    };
+    corner_norm + qx.max(qy).min(0.0) - r
+}
+
 /// Exact signed distance to a rounded rectangle centered at the origin.
 fn sd_round_rect(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32) -> f32 {
     let bx = (half_w - radius).max(0.0);
@@ -379,7 +433,8 @@ mod tests {
             GlassLensParams {
                 width: 120,
                 height: 40,
-                radius: 20.0,
+                radius: 16.0,
+                squircle: true,
                 dark: true,
                 active: false,
                 reduce_transparency: false,
