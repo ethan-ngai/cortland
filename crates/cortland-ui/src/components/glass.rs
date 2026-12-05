@@ -8,12 +8,17 @@ use gpui_kit::{
         slider::{SliderState, SliderValue},
         spring,
     },
+    prelude::FluentBuilder as _,
     *,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const BUTTON_SPRING: Spring = Spring::new(Duration::from_millis(190)).with_damping(0.58);
 const POP_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(0.46);
+const PLAY_PAUSE_MORPH_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.56);
 const SLIDER_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.80);
 
 pub fn icon(glyph: CortlandIcon, size: Pixels, color: Hsla) -> Svg {
@@ -173,6 +178,247 @@ impl RenderOnce for SpringIconButton {
     }
 }
 
+/// Dedicated Play/Pause button with spring press compress, bouncy release, and
+/// smooth crossfade + elastic scale morph whenever playback toggles.
+#[derive(IntoElement)]
+pub struct PlayPauseButton {
+    id: SharedString,
+    is_playing: bool,
+    size: f32,
+    icon_size: f32,
+    fg: Hsla,
+    hover_bg: Hsla,
+    on_click: ClickHandler,
+}
+
+impl PlayPauseButton {
+    pub fn new(
+        id: impl Into<SharedString>,
+        is_playing: bool,
+        size: f32,
+        icon_size: f32,
+        fg: Hsla,
+        hover_bg: Hsla,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            is_playing,
+            size,
+            icon_size,
+            fg,
+            hover_bg,
+            on_click: Box::new(on_click),
+        }
+    }
+}
+
+impl RenderOnce for PlayPauseButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let press_state = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("pp-btn-{}", self.id))),
+            cx,
+            |_, _| PressState::default(),
+        );
+        let snap = *press_state.read(cx);
+
+        let press_t = spring(
+            ("pp-press", self.id.clone()),
+            if snap.pressed { 1.0_f32 } else { 0.0 },
+            BUTTON_SPRING,
+            window,
+            cx,
+        );
+        let hover_t = spring(
+            ("pp-hover", self.id.clone()),
+            if snap.hovered { 1.0_f32 } else { 0.0 },
+            Spring::new(Duration::from_millis(160)).with_damping(0.88),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let playing_t = spring(
+            ("pp-morph", self.id.clone()),
+            if self.is_playing { 1.0_f32 } else { 0.0 },
+            PLAY_PAUSE_MORPH_SPRING,
+            window,
+            cx,
+        );
+
+        let interaction_scale = (1.0 + hover_t * 0.06 - press_t * 0.16).clamp(0.76, 1.12);
+        let play_alpha = (1.0 - playing_t).clamp(0.0, 1.0);
+        let pause_alpha = playing_t.clamp(0.0, 1.0);
+        let play_size =
+            (self.icon_size * interaction_scale * (0.58 + (1.0 - playing_t).max(0.0) * 0.42))
+                .clamp(6.0, self.icon_size * 1.24);
+        let pause_size = (self.icon_size * interaction_scale * (0.58 + playing_t.max(0.0) * 0.42))
+            .clamp(6.0, self.icon_size * 1.24);
+
+        let hover_state = press_state.clone();
+        let down_state = press_state.clone();
+        let up_state = press_state.clone();
+        let up_out_state = press_state;
+
+        div()
+            .id(self.id)
+            .relative()
+            .size(px(self.size))
+            .flex_none()
+            .rounded(RADIUS_FULL)
+            .bg(self.hover_bg.alpha(self.hover_bg.a * hover_t))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_hover(move |entered, _, cx| {
+                let entered = *entered;
+                hover_state.update(cx, |s, cx| {
+                    if s.hovered != entered {
+                        s.hovered = entered;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                down_state.update(cx, |s, cx| {
+                    s.pressed = true;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                up_state.update(cx, |s, cx| {
+                    s.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                up_out_state.update(cx, |s, cx| {
+                    s.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_click(self.on_click)
+            .when(play_alpha > 0.01, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .pl(px(1.2))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(play_alpha)
+                        .child(icon(CortlandIcon::Play, px(play_size), self.fg)),
+                )
+            })
+            .when(pause_alpha > 0.01, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(pause_alpha)
+                        .child(icon(CortlandIcon::Pause, px(pause_size), self.fg)),
+                )
+            })
+    }
+}
+
+/// Live 3-bar organic equalizer waveform that animates smoothly at 60 FPS while
+/// playback is active (and collapses gracefully with zero CPU cost when paused or
+/// when Reduce Motion is enabled).
+#[derive(IntoElement)]
+pub struct AnimatedWaveform {
+    id: SharedString,
+    playing: bool,
+    reduce_motion: bool,
+    color: Hsla,
+}
+
+impl AnimatedWaveform {
+    pub fn new(
+        id: impl Into<SharedString>,
+        playing: bool,
+        reduce_motion: bool,
+        color: Hsla,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            playing,
+            reduce_motion,
+            color,
+        }
+    }
+}
+
+impl RenderOnce for AnimatedWaveform {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let epoch = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("wave-epoch-{}", self.id))),
+            cx,
+            |_, _| Instant::now(),
+        );
+        let t = epoch.read(cx).elapsed().as_secs_f32();
+        let active_t = spring(
+            ("wave-active", self.id),
+            if self.playing { 1.0_f32 } else { 0.0 },
+            Spring::new(Duration::from_millis(220)).with_damping(0.82),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        if self.playing && !self.reduce_motion {
+            window.request_animation_frame();
+        }
+
+        let bar_height = |phase: f32, f1: f32, f2: f32, rest: f32| -> f32 {
+            if self.reduce_motion || !self.playing {
+                return 3.0 + (rest - 3.0) * active_t;
+            }
+            let wave = 0.5 + 0.34 * (t * f1 + phase).sin() + 0.16 * (t * f2 + phase * 1.7).cos();
+            let live = 3.2 + wave.clamp(0.0, 1.0) * 9.8;
+            3.0 + (live - 3.0) * active_t
+        };
+
+        let h0 = bar_height(0.3, 5.6, 9.1, 7.5);
+        let h1 = bar_height(1.9, 6.8, 11.3, 11.5);
+        let h2 = bar_height(3.4, 4.9, 8.3, 6.0);
+
+        div()
+            .w(px(13.))
+            .h(px(14.))
+            .flex()
+            .items_end()
+            .justify_center()
+            .gap(px(2.))
+            .pb(px(1.))
+            .child(
+                div()
+                    .w(px(2.4))
+                    .h(px(h0))
+                    .rounded(RADIUS_FULL)
+                    .bg(self.color),
+            )
+            .child(
+                div()
+                    .w(px(2.4))
+                    .h(px(h1))
+                    .rounded(RADIUS_FULL)
+                    .bg(self.color),
+            )
+            .child(
+                div()
+                    .w(px(2.4))
+                    .h(px(h2))
+                    .rounded(RADIUS_FULL)
+                    .bg(self.color),
+            )
+    }
+}
+
 pub fn cover_image(
     image: Arc<Image>,
     size: Pixels,
@@ -182,34 +428,40 @@ pub fn cover_image(
 ) -> Div {
     let shadow = if elevated {
         vec![
-            BoxShadow::new(Pixels::ZERO, px(16.), theme.cover_shadow).blur_radius(px(38.)),
-            BoxShadow::new(Pixels::ZERO, px(4.), theme.dock_shadow_color.alpha(0.32))
-                .blur_radius(px(14.)),
+            BoxShadow::new(Pixels::ZERO, px(2.), hsla(0., 0., 0., 0.28)).blur_radius(px(6.)),
+            BoxShadow::new(Pixels::ZERO, px(12.), theme.cover_shadow)
+                .blur_radius(px(22.))
+                .spread_radius(px(-3.)),
         ]
     } else {
         vec![]
     };
 
     div()
-        .relative()
         .size(size)
         .flex_none()
         .rounded(radius)
-        .overflow_hidden()
         .shadow(shadow)
         .child(
-            img(image)
-                .size(size)
-                .object_fit(ObjectFit::Cover)
-                .rounded(radius),
-        )
-        .child(
             div()
-                .absolute()
-                .inset_0()
+                .relative()
+                .size_full()
                 .rounded(radius)
-                .border_1()
-                .border_color(theme.artwork_rim()),
+                .overflow_hidden()
+                .child(
+                    img(image)
+                        .size(size)
+                        .object_fit(ObjectFit::Cover)
+                        .rounded(radius),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(radius)
+                        .border_1()
+                        .border_color(theme.artwork_rim()),
+                ),
         )
 }
 

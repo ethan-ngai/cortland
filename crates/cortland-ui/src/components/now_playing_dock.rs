@@ -2,7 +2,7 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        glass::{HairlineSlider, SpringIconButton, cover_image},
+        glass::{HairlineSlider, PlayPauseButton, SpringIconButton, cover_image},
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::CompanionTab,
     },
@@ -88,18 +88,12 @@ pub fn render_now_playing_dock(
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.prev_track(cx)),
                         ))
-                        .child(SpringIconButton::new(
+                        .child(PlayPauseButton::new(
                             "dock-play-pause",
-                            if playback.is_playing {
-                                CortlandIcon::Pause
-                            } else {
-                                CortlandIcon::Play
-                            },
+                            playback.is_playing,
                             32.0,
                             18.5,
-                            false,
                             theme.text_primary,
-                            theme.accent_soft,
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)),
                         ))

@@ -447,44 +447,53 @@ impl RenderOnce for LiquidGlass {
             .top(px(shift_y - grow_y))
             .bottom(px(-shift_y - grow_y))
             .rounded(self.radius)
-            .overflow_hidden()
             .shadow(vec![drop_shadow.clone()])
-            .when_some(lens_image, |el, lens| {
-                el.child(
-                    img(lens)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Fill),
-                )
-            })
-            .when(self.kind == GlassKind::PrimaryPill, |el| {
-                el.bg(self.theme.primary_button_bg).shadow(vec![
-                    drop_shadow,
-                    BoxShadow::new(
-                        Pixels::ZERO,
-                        px(1.),
-                        white.alpha(if dark { 0.45 } else { 0.2 }),
-                    )
-                    .inset(),
-                ])
-            })
-            .when(touch_amt > 0.005, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(relative(snap.touch_uv.0))
-                        .top(relative(snap.touch_uv.1))
-                        .ml(-glow_diameter * 0.5)
-                        .mt(-glow_diameter * 0.5)
-                        .size(glow_diameter)
-                        .rounded(RADIUS_FULL)
-                        .shadow(vec![
-                            BoxShadow::new(Pixels::ZERO, Pixels::ZERO, white.alpha(glow_alpha))
-                                .blur_radius(px(sigma * 0.65)),
-                        ]),
-                )
-            });
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded(self.radius)
+                    .overflow_hidden()
+                    .when_some(lens_image, |el, lens| {
+                        el.child(
+                            img(lens)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Fill),
+                        )
+                    })
+                    .when(self.kind == GlassKind::PrimaryPill, |el| {
+                        el.bg(self.theme.primary_button_bg).shadow(vec![
+                            BoxShadow::new(
+                                Pixels::ZERO,
+                                px(1.),
+                                white.alpha(if dark { 0.45 } else { 0.2 }),
+                            )
+                            .inset(),
+                        ])
+                    })
+                    .when(touch_amt > 0.005, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(relative(snap.touch_uv.0))
+                                .top(relative(snap.touch_uv.1))
+                                .ml(-glow_diameter * 0.5)
+                                .mt(-glow_diameter * 0.5)
+                                .size(glow_diameter)
+                                .rounded(RADIUS_FULL)
+                                .shadow(vec![
+                                    BoxShadow::new(
+                                        Pixels::ZERO,
+                                        Pixels::ZERO,
+                                        white.alpha(glow_alpha),
+                                    )
+                                    .blur_radius(px(sigma * 0.65)),
+                                ]),
+                        )
+                    }),
+            );
 
         let mut content = div()
             .relative()

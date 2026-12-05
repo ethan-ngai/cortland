@@ -129,7 +129,7 @@ impl CortlandTheme {
             lyrics_hover: text_primary.alpha(0.68),
             scrubber_track: edge.alpha(pick(0.18, 0.14)),
             scrubber_fill: text_primary.alpha(0.88),
-            cover_shadow: dominant.color(0.20, 0.09).alpha(pick(0.55, 0.26)),
+            cover_shadow: hsla(0., 0., 0., pick(0.46, 0.18)),
             dock_shadow_color: hsla(0., 0., 0., pick(0.52, 0.22)),
         }
         .with_accessibility(false, false)

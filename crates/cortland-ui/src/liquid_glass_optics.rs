@@ -97,22 +97,26 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
     baked
 }
 
-/// Evaluates the full Liquid Glass optical model onto an RGBA PNG texture.
+/// Evaluates the full Liquid Glass optical model onto a 2x Retina RGBA PNG texture.
+/// Uses exact Euclidean rounded-rect SDF and analytical normals so corners match GPUI's
+/// `.rounded(radius)` clip and drop shadow with uniform bezel width and zero seam pinching.
 pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>) -> Arc<Image> {
-    let scale = 1.0_f32;
-    let w = (params.width as usize).max(8);
-    let h = (params.height as usize).max(8);
+    let scale = 2.0_f32;
+    let logical_w = (params.width as f32).max(8.0);
+    let logical_h = (params.height as f32).max(8.0);
+    let w = ((logical_w * scale).round() as usize).max(16);
+    let h = ((logical_h * scale).round() as usize).max(16);
     let half_w = w as f32 * 0.5;
     let half_h = h as f32 * 0.5;
     let min_dim = (w as f32).min(h as f32);
     let radius = (params.radius * scale).min(min_dim * 0.5);
 
-    // Optical geometry parameters scaled proportionally to element size
-    let band = (min_dim * 0.42).clamp(6.0, 22.0);
-    let depth_px = (min_dim * 0.24).clamp(5.0, 14.0);
-    let bevel = (min_dim * 0.10).clamp(2.2, 4.5);
-    let eps = (band * 0.30).clamp(1.0, 12.0);
-    let mirror_w = (0.70 * half_w.min(half_h)).max(7.0 * scale);
+    // Optical geometry parameters scaled proportionally to Retina pixel dimensions
+    let band = (min_dim * 0.36).clamp(10.0, 38.0);
+    let depth_px = (min_dim * 0.22).clamp(8.0, 24.0);
+    let bevel = (min_dim * 0.085).clamp(3.6, 7.5);
+    let mirror_w = (0.58 * half_w.min(half_h)).max(12.0);
+    let max_interior_depth = half_w.min(half_h);
 
     // Maximum Snell bend at vertical rim: sqrt(n^2 - 1)
     let max_bend = (IOR * IOR - 1.0).sqrt();
@@ -150,8 +154,10 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let px = x as f32 + 0.5;
             let lx = px - half_w;
 
-            // 0 — Signed distance field (continuous Apple squircle or rounded pill)
-            let d = sd_shape(lx, ly, half_w - 0.5, half_h - 0.5, radius, params.squircle);
+            // 0 — Exact Euclidean rounded-rect SDF + analytical unit normal
+            // Guarantees |∇d| == 1 everywhere (uniform bezel/rim width around all corners)
+            // and exact geometric lock with GPUI's `.rounded(radius)` container clip.
+            let (d, nx, ny) = sd_round_rect_with_normal(lx, ly, half_w, half_h, radius);
             if d > 0.75 {
                 continue;
             }
@@ -159,49 +165,12 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let depth = (-d).max(0.0);
             let e = (depth / band).clamp(0.0, 1.0);
 
-            // Wide-epsilon central-difference normal + medial-axis confidence fade
-            let gx = sd_shape(
-                lx + eps,
-                ly,
-                half_w - 0.5,
-                half_h - 0.5,
-                radius,
-                params.squircle,
-            ) - sd_shape(
-                lx - eps,
-                ly,
-                half_w - 0.5,
-                half_h - 0.5,
-                radius,
-                params.squircle,
-            );
-            let gy = sd_shape(
-                lx,
-                ly + eps,
-                half_w - 0.5,
-                half_h - 0.5,
-                radius,
-                params.squircle,
-            ) - sd_shape(
-                lx,
-                ly - eps,
-                half_w - 0.5,
-                half_h - 0.5,
-                radius,
-                params.squircle,
-            );
-            let g_len = gx.hypot(gy);
-            let (nx, ny) = if g_len > 1e-5 {
-                (gx / g_len, gy / g_len)
-            } else {
-                (0.0, -1.0)
-            };
-            let conf = (g_len / (2.0 * eps)).clamp(0.0, 1.0);
-            let axis_fade = smoothstep(0.15, 0.80, conf);
+            // Smooth medial-axis fade only deep in the center, never at outer corners
+            let axis_fade = smoothstep(max_interior_depth, max_interior_depth * 0.65, depth);
 
             // 1 — Superellipse (p = 4) bevel slope + exact Snell deviation
             let (bend, cos_theta) = superellipse_snell(e, max_bend);
-            let c1_fade = smoothstep(1.0, 0.75, e);
+            let c1_fade = smoothstep(1.0, 0.72, e);
             let disp = bend * c1_fade * axis_fade * depth_px;
 
             // 2 — Outward displacement + calibrated subtle chromatic dispersion (0.018)
@@ -212,7 +181,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let sharp = [r_col, g_col, b_col];
 
             // Soft interior scatter (5-tap local frost weighted toward interior)
-            let blur_r = (3.5 * e * scale).max(0.5);
+            let blur_r = (3.0 * e * scale).max(0.75);
             let soft = average5(
                 sample_bg(px, py),
                 sample_bg(px + blur_r, py),
@@ -227,10 +196,10 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let mirror_mask = (1.0 - (depth / mirror_w).clamp(0.0, 1.0)).powi(2) * axis_fade;
             if mirror_mask > 0.005 {
                 let mirrored = sample_bg(
-                    px - nx * mirror_mask * depth_px * 2.2,
-                    py - ny * mirror_mask * depth_px * 2.2,
+                    px - nx * mirror_mask * depth_px * 1.8,
+                    py - ny * mirror_mask * depth_px * 1.8,
                 );
-                color = mix3(color, mirrored, mirror_mask * 0.16);
+                color = mix3(color, mirrored, mirror_mask * 0.14);
             }
 
             // 4 — Per-pixel adaptive tone-mapped tinting
@@ -268,50 +237,37 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             };
             color = mix3(color, adaptive_tint, base_tint_strength);
 
-            // 5 — Geometric 2D lighting over the narrow lit bevel (uBevel)
+            // 5 — Crisp Retina 2D lighting over the narrow lit bevel
             let bevel_t = (depth / bevel).clamp(0.0, 1.0);
             let bevel_band = 1.0 - smoothstep(0.0, 1.0, bevel_t);
 
-            // Inner dark thickness line at [bevel, 2.2 * bevel], deliberately weak
-            let thickness_in = smoothstep(bevel * 0.85, bevel * 1.4, depth)
-                * (1.0 - smoothstep(bevel * 1.6, bevel * 2.4, depth));
-            let dark_dip = thickness_in * if params.dark { 0.08 } else { 0.045 };
-            color = [
-                (color[0] * (1.0 - dark_dip)).clamp(0.0, 1.0),
-                (color[1] * (1.0 - dark_dip)).clamp(0.0, 1.0),
-                (color[2] * (1.0 - dark_dip)).clamp(0.0, 1.0),
-            ];
-
             // Key specular lobe + opposite counter-lobe (two-sided glass rim)
             let ndotl = nx * LIGHT_X + ny * LIGHT_Y;
-            let key_lobe = ndotl.max(0.0).powf(6.0);
-            let counter_lobe = (-ndotl).max(0.0).powf(9.6) * 0.35;
+            let key_lobe = ndotl.max(0.0).powf(5.0);
+            let counter_lobe = (-ndotl).max(0.0).powf(8.0) * 0.32;
 
-            // Outermost 2px directional edge line + 0.07 omnidirectional floor
-            let edge_px = (1.0 - smoothstep(0.0, 2.0 * scale.max(0.75), depth)).clamp(0.0, 1.0);
-            let dir_edge = edge_px * (0.07 + 0.58 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0));
+            // Crisp 1.25-logical-px outer specular hairline + omnidirectional floor
+            let edge_px = (1.0 - smoothstep(0.0, 1.35 * scale, depth)).clamp(0.0, 1.0);
+            let dir_edge = edge_px * (0.10 + 0.56 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0));
 
             // Schlick Fresnel F0 + (1 - F0) * (1 - cosθ)^5
             let fresnel = (F0 + (1.0 - F0) * (1.0 - cos_theta).powi(5)) * bevel_band;
 
-            let spec_gain = if params.dark { 0.54 } else { 0.72 };
+            let spec_gain = if params.dark { 0.46 } else { 0.68 };
             let specular =
-                ((key_lobe + counter_lobe) * bevel_band * 0.55 + dir_edge * 0.62 + fresnel * 0.42)
-                    * spec_gain
-                    * axis_fade.max(0.35);
+                ((key_lobe + counter_lobe) * bevel_band * 0.42 + dir_edge * 0.68 + fresnel * 0.32)
+                    * spec_gain;
 
             // Screen-like luminous highlight blend so glass rims feel like light, not grey paint
             for c in &mut color {
-                *c = (1.0 - (1.0 - *c) * (1.0 - specular.clamp(0.0, 0.88))).clamp(0.0, 1.0);
+                *c = (1.0 - (1.0 - *c) * (1.0 - specular.clamp(0.0, 0.85))).clamp(0.0, 1.0);
             }
 
             let out_alpha = if params.reduce_transparency {
                 aa_alpha * 0.96
             } else {
-                // Keep outer glass bevel opaque-crisp and interior semi-translucent
-                // so real scrolling track content subtly shines through the glass!
                 let base_a = if params.dark { 0.72 } else { 0.78 };
-                let rim_a = (base_a + bevel_band * 0.18 + specular * 0.22).min(0.95);
+                let rim_a = (base_a + bevel_band * 0.16 + specular * 0.22).min(0.95);
                 aa_alpha * rim_a
             };
 
@@ -329,36 +285,31 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     ))
 }
 
-/// Signed distance to either a circular-arc rounded rect or a continuous-curvature
-/// Apple squircle (`p = 4.6` superellipse corner norm).
-fn sd_shape(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32, squircle: bool) -> f32 {
-    if !squircle || radius <= 0.5 {
-        return sd_round_rect(px, py, half_w, half_h, radius);
-    }
-    const P: f32 = 4.6;
-    // Continuous squircle extends its corner transition zone slightly further along edges
-    let r = (radius * 1.18).min(half_w.min(half_h));
-    let bx = (half_w - r).max(0.0);
-    let by = (half_h - r).max(0.0);
-    let qx = px.abs() - bx;
-    let qy = py.abs() - by;
-    let ox = qx.max(0.0);
-    let oy = qy.max(0.0);
-    let corner_norm = if ox > 0.0 || oy > 0.0 {
-        (ox.powf(P) + oy.powf(P)).powf(1.0 / P)
-    } else {
-        0.0
-    };
-    corner_norm + qx.max(qy).min(0.0) - r
-}
-
-/// Exact signed distance to a rounded rectangle centered at the origin.
-fn sd_round_rect(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32) -> f32 {
+/// Exact Euclidean signed distance and outward unit normal `(d, nx, ny)` for a
+/// rounded rectangle centered at the origin. Guaranteed `|∇d| == 1` everywhere,
+/// with C¹-continuous unit normals across every straight-to-corner tangent.
+fn sd_round_rect_with_normal(
+    px: f32,
+    py: f32,
+    half_w: f32,
+    half_h: f32,
+    radius: f32,
+) -> (f32, f32, f32) {
     let bx = (half_w - radius).max(0.0);
     let by = (half_h - radius).max(0.0);
+    let sx = if px < 0.0 { -1.0 } else { 1.0 };
+    let sy = if py < 0.0 { -1.0 } else { 1.0 };
     let qx = px.abs() - bx;
     let qy = py.abs() - by;
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+
+    if qx > 0.0 && qy > 0.0 {
+        let len = qx.hypot(qy).max(1e-6);
+        (len - radius, sx * (qx / len), sy * (qy / len))
+    } else if qx > qy {
+        (qx - radius, sx, 0.0)
+    } else {
+        (qy - radius, 0.0, sy)
+    }
 }
 
 /// Evaluates the superellipse (`p = 4`) squircle bevel slope and exact Snell deviation

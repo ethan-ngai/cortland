@@ -2,7 +2,7 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        glass::{SpringIconButton, cover_image, format_duration, icon, icon_wh},
+        glass::{AnimatedWaveform, SpringIconButton, cover_image, format_duration, icon, icon_wh},
         liquid_glass::{GlassKind, LiquidGlass},
     },
     theme::{CortlandTheme, RADIUS_FULL, display_font, tabular_sans_font},
@@ -38,11 +38,6 @@ pub fn render_collection_stage(
     let notes_expanded = app.notes_expanded();
     let is_saved = app.is_collection_saved(&collection.id);
     let playback = app.playback_state();
-    let is_collection_playing = playback.is_playing
-        && playback
-            .current_track_id
-            .as_ref()
-            .is_some_and(|id| collection.tracks.iter().any(|t| &t.id == id));
 
     let search_placeholder = match collection.kind {
         CollectionKind::Album => "Find in Album",
@@ -307,22 +302,14 @@ pub fn render_collection_stage(
                                             .text_size(px(14.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.play_or_toggle_collection(cx)
+                                                this.play_collection(cx)
                                             }))
                                             .child(icon(
-                                                if is_collection_playing {
-                                                    CortlandIcon::Pause
-                                                } else {
-                                                    CortlandIcon::Play
-                                                },
+                                                CortlandIcon::Play,
                                                 px(14.5),
                                                 theme.primary_button_fg,
                                             ))
-                                            .child(if is_collection_playing {
-                                                "Pause"
-                                            } else {
-                                                "Play"
-                                            }),
+                                            .child("Play"),
                                         )
                                         .child(
                                             LiquidGlass::new("hero-save", GlassKind::Pill, theme)
@@ -635,10 +622,50 @@ impl RenderOnce for SpringTrackRow {
         );
 
         let theme = self.theme;
-        let row_bg = theme
+        // Whisper-subtle luminous hover breath instead of a heavy grey row bar;
+        // active track keeps its soft album-accent tint.
+        let subtle_hover = theme
             .row_hover
-            .alpha(theme.row_hover.a * row_hover_t * (1.0 - active_t * 0.6))
-            .blend(theme.row_active.alpha(theme.row_active.a * active_t));
+            .alpha(theme.row_hover.a * 0.32 * row_hover_t * (1.0 - active_t * 0.7));
+        let row_bg = subtle_hover.blend(theme.row_active.alpha(theme.row_active.a * active_t));
+
+        // Spring-animated icon transitions inside the 22px status slot:
+        // Track number ↔ Play ↔ Live Animated Waveform ↔ Pause
+        let show_pause = self.is_playing && snap.row_hovered;
+        let show_wave = self.is_playing && !snap.row_hovered;
+        let show_play = !self.is_playing && (self.is_current || snap.row_hovered);
+        let show_num = !self.is_playing && !self.is_current && !snap.row_hovered;
+
+        let morph_spring = Spring::new(Duration::from_millis(220)).with_damping(0.64);
+        let pause_t = spring(
+            ("tr-pause", self.track.id.clone()),
+            if show_pause { 1.0_f32 } else { 0.0 },
+            morph_spring,
+            window,
+            cx,
+        );
+        let wave_t = spring(
+            ("tr-wave", self.track.id.clone()),
+            if show_wave { 1.0_f32 } else { 0.0 },
+            morph_spring,
+            window,
+            cx,
+        );
+        let play_t = spring(
+            ("tr-play", self.track.id.clone()),
+            if show_play { 1.0_f32 } else { 0.0 },
+            morph_spring,
+            window,
+            cx,
+        );
+        let num_t = spring(
+            ("tr-num", self.track.id.clone()),
+            if show_num { 1.0_f32 } else { 0.0 },
+            Spring::new(Duration::from_millis(160)).with_damping(0.88),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
 
         // Heart size: springs smoothly in on row hover, blooms on direct hover, dips on press,
         // and bounces with overshoot when toggled into favorited state.
@@ -713,53 +740,91 @@ impl RenderOnce for SpringTrackRow {
                         )
                     }),
             )
-            // Track number smoothly swapping to sculpted Play/Pause icon on hover/active
+            // Track number smoothly morphing into sculpted Play, live Animated Waveform, or Pause
             .child(
                 div()
+                    .relative()
                     .w(px(22.))
+                    .h(px(22.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(if self.is_playing {
-                        icon(
-                            if snap.row_hovered {
-                                CortlandIcon::Pause
-                            } else {
-                                CortlandIcon::AudioLines
-                            },
-                            px(13.5),
-                            theme.accent_text,
+                    .when(num_t > 0.02, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(num_t)
+                                .font(tabular_sans_font())
+                                .text_size(px(13.))
+                                .text_color(theme.text_muted)
+                                .child(self.track.number.to_string()),
                         )
-                        .into_any_element()
-                    } else if self.is_current || snap.row_hovered {
-                        icon(
-                            CortlandIcon::Play,
-                            px(11.5 + row_hover_t * 1.0),
-                            if self.is_current {
-                                theme.accent_text
-                            } else {
-                                theme.text_primary.alpha(0.92)
-                            },
+                    })
+                    .when(play_t > 0.02, |el| {
+                        let sz = (12.2 * (0.62 + play_t.max(0.0) * 0.38)).clamp(7.0, 15.0);
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .pl(px(1.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(play_t.clamp(0.0, 1.0))
+                                .child(icon(
+                                    CortlandIcon::Play,
+                                    px(sz),
+                                    if self.is_current {
+                                        theme.accent_text
+                                    } else {
+                                        theme.text_primary.alpha(0.92)
+                                    },
+                                )),
                         )
-                        .into_any_element()
-                    } else {
-                        div()
-                            .font(tabular_sans_font())
-                            .text_size(px(13.))
-                            .text_color(theme.text_muted)
-                            .child(self.track.number.to_string())
-                            .into_any_element()
+                    })
+                    .when(wave_t > 0.02, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(wave_t.clamp(0.0, 1.0))
+                                .child(AnimatedWaveform::new(
+                                    SharedString::from(format!("wave-{}", self.track.id)),
+                                    self.is_playing,
+                                    theme.reduce_motion,
+                                    theme.accent_text,
+                                )),
+                        )
+                    })
+                    .when(pause_t > 0.02, |el| {
+                        let sz = (13.0 * (0.62 + pause_t.max(0.0) * 0.38)).clamp(7.0, 16.0);
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(pause_t.clamp(0.0, 1.0))
+                                .child(icon(CortlandIcon::Pause, px(sz), theme.accent_text)),
+                        )
                     }),
             )
-            // Inner content with whisper-faint inset bottom hairline
+            // Inner content with whisper-faint inset bottom hairline (kept intact on hover)
             .child(
                 div()
                     .flex_1()
                     .h_full()
                     .min_w_0()
                     .when(self.show_divider, |el| {
-                        el.border_b_1()
-                            .border_color(theme.row_divider.alpha(theme.row_divider.a * (1.0 - row_hover_t)))
+                        el.border_b_1().border_color(theme.row_divider)
                     })
                     .flex()
                     .items_center()

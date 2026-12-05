@@ -417,20 +417,13 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub fn play_or_toggle_collection(&mut self, cx: &mut Context<Self>) {
-        let collection = self.active_collection().clone();
-        let playing_in_collection = self
-            .playback
-            .current_track_id
-            .as_ref()
-            .is_some_and(|id| collection.tracks.iter().any(|t| &t.id == id));
-
-        if playing_in_collection {
-            self.playback.is_playing = !self.playback.is_playing;
-        } else if let Some(first) = collection.tracks.first() {
-            self.start_track(first);
+    /// Starts playing the active collection from its first track (hero Play pill is
+    /// intentionally decoupled from current play/pause status, matching Apple Music).
+    pub fn play_collection(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.active_collection().tracks.first().cloned() {
+            self.start_track(&first);
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub fn play_or_toggle_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
