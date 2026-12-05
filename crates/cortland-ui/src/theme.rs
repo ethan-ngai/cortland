@@ -186,13 +186,13 @@ impl CortlandTheme {
     }
 }
 
-/// Optical display cut (`Cal Sans` v2.020) for titles, artist headers, and synced lyrics
-/// (>= 18px), mirroring Apple's tighter SF Pro Display optical metrics and kerning.
+/// Optical display geometric cut (`Cal Sans Geo` v2.020) for titles, artist headers,
+/// and synced lyrics (>= 18px): sharp, architectural geometry with Apple-grade display widths.
 pub(crate) fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
-                "Cal Sans Text UI",
+                "Cal Sans Text Geo",
                 ".AppleSystemUIFont",
                 "SF Pro Display",
                 "Inter",
@@ -205,14 +205,18 @@ pub(crate) fn display_font() -> Font {
             ("kern".into(), 1),
             ("calt".into(), 1),
             ("liga".into(), 1),
+            ("ss05".into(), 1), // Clean single-story Gothic g
+            ("ss13".into(), 1), // Straight vertical-stem M
+            ("ss16".into(), 1), // Crisp Grotesk 6 and 9
+            ("ss20".into(), 1), // Sharp horizontal terminals on Z/z/5
         ])),
         weight: FontWeight::BOLD,
-        ..font("Cal Sans")
+        ..font("Cal Sans Geo")
     });
     FONT.clone()
 }
 
-/// Primary Cal Sans Text UI (v2.020) font for 11–15px interface chrome and track lists.
+/// Primary `Cal Sans Text Geo` (v2.020) font for 11–15px interface chrome and track lists.
 pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -230,14 +234,18 @@ pub(crate) fn ui_font() -> Font {
             ("kern".into(), 1),
             ("calt".into(), 1),
             ("liga".into(), 1),
+            ("ss05".into(), 1),
+            ("ss13".into(), 1),
+            ("ss16".into(), 1),
+            ("ss20".into(), 1),
         ])),
         weight: FontWeight::NORMAL,
-        ..font("Cal Sans Text UI")
+        ..font("Cal Sans Text Geo")
     });
     FONT.clone()
 }
 
-/// Cal Sans Text UI with tabular numerals (`tnum`) for aligned durations and track numbers.
+/// `Cal Sans Text Geo` with tabular numerals (`tnum`) for aligned durations and track numbers.
 pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -251,9 +259,14 @@ pub(crate) fn tabular_sans_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: FontFeatures(Arc::new(vec![("kern".into(), 1), ("tnum".into(), 1)])),
+        features: FontFeatures(Arc::new(vec![
+            ("kern".into(), 1),
+            ("tnum".into(), 1),
+            ("ss16".into(), 1),
+            ("ss20".into(), 1),
+        ])),
         weight: FontWeight::NORMAL,
-        ..font("Cal Sans Text UI")
+        ..font("Cal Sans Text Geo")
     });
     FONT.clone()
 }
