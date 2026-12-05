@@ -72,14 +72,12 @@ pub fn render_collection_stage(
         |row, (idx, item)| {
             if idx > 0 {
                 row.child(
-                    div()
-                        .h(px(15.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(11.5))
-                        .line_height(px(15.))
-                        .text_color(theme.text_muted)
-                        .child("·"),
+                    div().h(px(15.)).flex().items_center().child(
+                        div()
+                            .size(px(3.0))
+                            .rounded(RADIUS_FULL)
+                            .bg(theme.text_muted),
+                    ),
                 )
                 .child(item)
             } else {
