@@ -64,99 +64,131 @@ pub fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> Arc<Ima
     if let Some(bytes) = bundled_cover_bytes(collection_id) {
         return Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes.to_vec()));
     }
-    generate_fallback_backdrop(collection_id, palette, true).image
+    generate_fallback_backdrop(palette, true).image
+}
+
+/// Interleaved Gradient Noise (Jorge Jimenez) normalized to [-0.45, +0.45] LSB.
+/// Eliminates 8-bit dark-mode gradient banding without regular Bayer moire under
+/// Retina scaling or low-resolution random blotches.
+#[inline]
+fn ign_dither(x: usize, y: usize) -> f32 {
+    let v = (52.982_918 * ((x as f32 * 0.067_110_56 + y as f32 * 0.005_837_15).fract())).fract();
+    (v - 0.5) * 0.9
 }
 
 /// Generates a real Gaussian-blurred, darkroom-graded atmospheric backdrop
-/// directly from the actual album cover pixels.
+/// directly from the actual album cover pixels at high resolution with fine
+/// interleaved gradient dithering (zero blotchiness, zero 8-bit banding).
 pub fn generate_ambient_backdrop(
     collection_id: &str,
     palette: ArtworkPalette,
     dark: bool,
 ) -> BackdropAsset {
     let Some(bytes) = bundled_cover_bytes(collection_id) else {
-        return generate_fallback_backdrop(collection_id, palette, dark);
+        return generate_fallback_backdrop(palette, dark);
     };
     let Ok(decoded) = image::load_from_memory(bytes) else {
-        return generate_fallback_backdrop(collection_id, palette, dark);
+        return generate_fallback_backdrop(palette, dark);
     };
 
-    let width: usize = 160;
-    let height: usize = 100;
+    // Blur heavily in full floating-point at compact optical resolution so
+    // high-contrast cover details dissolve into a broad, cohesive color wash
+    // rather than patchy blobs, then bicubic-upsample to 960x600 with fine IGN
+    // dithering so GPU scaling never blows up grain or shows 8-bit banding.
+    let blur_w: usize = 96;
+    let blur_h: usize = 60;
     let small = decoded
-        .resize_exact(width as u32, height as u32, FilterType::Triangle)
+        .resize_exact(blur_w as u32, blur_h as u32, FilterType::Triangle)
         .to_rgb8();
 
-    let mut rgb = vec![[0.0_f32; 3]; width * height];
+    let mut rgb = vec![[0.0_f32; 3]; blur_w * blur_h];
     for (i, px) in small.pixels().enumerate() {
         rgb[i] = [f32::from(px[0]), f32::from(px[1]), f32::from(px[2])];
     }
-    for _ in 0..4 {
-        rgb = box_blur_h(&rgb, width, height, 18);
-        rgb = box_blur_v(&rgb, width, height, 14);
+    for _ in 0..6 {
+        rgb = box_blur_h(&rgb, blur_w, blur_h, 24);
+        rgb = box_blur_v(&rgb, blur_w, blur_h, 16);
     }
 
-    let seed = fnv_hash(collection_id);
     let base = if dark {
         [12.0_f32, 12.0, 14.0]
     } else {
         [244.0_f32, 242.0, 238.0]
     };
 
-    let mut graded_rgb = vec![[0.0_f32; 3]; width * height];
-    let mut rgba = vec![0u8; width * height * 4];
-    for y in 0..height {
-        let ny = y as f32 / (height - 1) as f32;
-        for x in 0..width {
-            let nx = x as f32 / (width - 1) as f32;
-            let mut color = rgb[y * width + x];
+    // Keep compact graded RGB field for Liquid Glass Snell backdrop sampling
+    let mut graded_rgb = vec![[0.0_f32; 3]; blur_w * blur_h];
+    for y in 0..blur_h {
+        let ny = y as f32 / (blur_h - 1) as f32;
+        for x in 0..blur_w {
+            let nx = x as f32 / (blur_w - 1) as f32;
+            let blended = grade_backdrop_pixel(rgb[y * blur_w + x], nx, ny, base, dark);
+            graded_rgb[y * blur_w + x] = [
+                (blended[0] / 255.0).clamp(0.0, 1.0),
+                (blended[1] / 255.0).clamp(0.0, 1.0),
+                (blended[2] / 255.0).clamp(0.0, 1.0),
+            ];
+        }
+    }
 
-            let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
-            for c in &mut color {
-                *c = (luma + (*c - luma) * 1.24).clamp(0.0, 255.0);
-            }
-
-            let vertical_calm = (1.0 - ny * 0.56).clamp(0.28, 1.0);
-            let hero_boost =
-                1.0 + smooth_falloff(((nx - 0.34) * 1.1).hypot(ny - 0.24), 0.72) * 0.35;
-            let mix = if dark {
-                (0.28 * vertical_calm * hero_boost).clamp(0.08, 0.42)
-            } else {
-                (0.16 * vertical_calm * hero_boost).clamp(0.04, 0.24)
-            };
-
-            let grain = (hash_noise(x as u32, y as u32, seed) - 0.5) * 2.0;
-            let idx = (y * width + x) * 4;
-            let mut out = [0.0_f32; 3];
+    // High-resolution smooth bicubic output + fine IGN dithering
+    let out_w: usize = 960;
+    let out_h: usize = 600;
+    let mut rgba = vec![0u8; out_w * out_h * 4];
+    let alpha = if dark { 246 } else { 248 };
+    for y in 0..out_h {
+        let v = y as f32 / (out_h - 1) as f32;
+        for x in 0..out_w {
+            let u = x as f32 / (out_w - 1) as f32;
+            let sampled = bicubic_sample(&graded_rgb, blur_w, blur_h, u, v);
+            let dither = ign_dither(x, y);
+            let idx = (y * out_w + x) * 4;
             for c in 0..3 {
-                let blended = lerp(base[c], color[c], mix);
-                out[c] = (blended / 255.0).clamp(0.0, 1.0);
-                rgba[idx + c] = (blended + grain).clamp(0.0, 255.0) as u8;
+                rgba[idx + c] = (sampled[c] * 255.0 + dither).round().clamp(0.0, 255.0) as u8;
             }
-            graded_rgb[y * width + x] = out;
-            rgba[idx + 3] = if dark { 244 } else { 248 };
+            rgba[idx + 3] = alpha;
         }
     }
 
     BackdropAsset {
         image: Arc::new(Image::from_bytes(
             ImageFormat::Png,
-            encode_rgba_png(width as u32, height as u32, &rgba),
+            encode_rgba_png(out_w as u32, out_h as u32, &rgba),
         )),
-        width,
-        height,
+        width: blur_w,
+        height: blur_h,
         rgb: Arc::new(graded_rgb),
     }
 }
 
-fn generate_fallback_backdrop(
-    seed_key: &str,
-    palette: ArtworkPalette,
+fn grade_backdrop_pixel(
+    mut color: [f32; 3],
+    nx: f32,
+    ny: f32,
+    base: [f32; 3],
     dark: bool,
-) -> BackdropAsset {
-    let width: usize = 160;
-    let height: usize = 100;
-    let seed = fnv_hash(seed_key);
+) -> [f32; 3] {
+    let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+    for c in &mut color {
+        *c = (luma + (*c - luma) * 1.22).clamp(0.0, 255.0);
+    }
+    let vertical_calm = (1.0 - ny * 0.56).clamp(0.28, 1.0);
+    let hero_boost = 1.0 + smooth_falloff(((nx - 0.34) * 1.1).hypot(ny - 0.24), 0.72) * 0.35;
+    let mix = if dark {
+        (0.28 * vertical_calm * hero_boost).clamp(0.08, 0.42)
+    } else {
+        (0.16 * vertical_calm * hero_boost).clamp(0.04, 0.24)
+    };
+    [
+        lerp(base[0], color[0], mix),
+        lerp(base[1], color[1], mix),
+        lerp(base[2], color[2], mix),
+    ]
+}
+
+fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAsset {
+    let width: usize = 320;
+    let height: usize = 200;
     let mut graded_rgb = vec![[0.0_f32; 3]; width * height];
     let mut pixels = vec![0u8; width * height * 4];
     let base = if dark {
@@ -174,14 +206,14 @@ fn generate_fallback_backdrop(
             let w1 = smooth_falloff(((nx - 0.32) * 1.1).hypot(ny - 0.22), 0.78);
             let w2 = smooth_falloff(((nx - 0.78) * 1.1).hypot(ny - 0.30), 0.80);
             let calm = (1.0 - ny * 0.5).clamp(0.3, 1.0);
-            let grain = (hash_noise(x as u32, y as u32, seed) - 0.5) * 2.0;
+            let dither = ign_dither(x, y);
             let idx = (y * width + x) * 4;
             let mut out = [0.0_f32; 3];
             for c in 0..3 {
                 let mut v = lerp(base[c], dom[c], w1 * calm * if dark { 0.30 } else { 0.16 });
                 v = lerp(v, sec[c], w2 * calm * if dark { 0.22 } else { 0.12 });
                 out[c] = (v / 255.0).clamp(0.0, 1.0);
-                pixels[idx + c] = (v + grain).clamp(0.0, 255.0) as u8;
+                pixels[idx + c] = (v + dither).round().clamp(0.0, 255.0) as u8;
             }
             graded_rgb[y * width + x] = out;
             pixels[idx + 3] = 246;
@@ -197,6 +229,42 @@ fn generate_fallback_backdrop(
         height,
         rgb: Arc::new(graded_rgb),
     }
+}
+
+fn bicubic_sample(src: &[[f32; 3]], w: usize, h: usize, u: f32, v: f32) -> [f32; 3] {
+    let fx = u.clamp(0.0, 1.0) * (w - 1) as f32;
+    let fy = v.clamp(0.0, 1.0) * (h - 1) as f32;
+    let ix = fx.floor() as isize;
+    let iy = fy.floor() as isize;
+    let tx = fx - ix as f32;
+    let ty = fy - iy as f32;
+
+    let mut rows = [[0.0_f32; 3]; 4];
+    for (r_idx, dy) in (-1..=2).enumerate() {
+        let sy = (iy + dy).clamp(0, (h - 1) as isize) as usize;
+        let p0 = src[sy * w + (ix - 1).clamp(0, (w - 1) as isize) as usize];
+        let p1 = src[sy * w + ix.clamp(0, (w - 1) as isize) as usize];
+        let p2 = src[sy * w + (ix + 1).clamp(0, (w - 1) as isize) as usize];
+        let p3 = src[sy * w + (ix + 2).clamp(0, (w - 1) as isize) as usize];
+        for c in 0..3 {
+            rows[r_idx][c] = catmull_rom(p0[c], p1[c], p2[c], p3[c], tx);
+        }
+    }
+
+    let mut out = [0.0_f32; 3];
+    for c in 0..3 {
+        out[c] = catmull_rom(rows[0][c], rows[1][c], rows[2][c], rows[3][c], ty).clamp(0.0, 1.0);
+    }
+    out
+}
+
+fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
 }
 
 fn box_blur_h(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
@@ -245,24 +313,6 @@ fn smooth_falloff(distance: f32, radius: f32) -> f32 {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
-}
-
-fn hash_noise(x: u32, y: u32, seed: u64) -> f32 {
-    let mut h = seed ^ (u64::from(x).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    h ^= u64::from(y).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    h ^= h >> 31;
-    (h & 0x00ff_ffff) as f32 / 16_777_215.0
-}
-
-fn fnv_hash(text: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {

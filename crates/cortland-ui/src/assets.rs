@@ -11,13 +11,13 @@ const CORTLAND_DISPLAY_SEMIBOLD: &[u8] =
     include_bytes!("../assets/fonts/CortlandDisplay-SemiBold.ttf");
 const CORTLAND_DISPLAY_BOLD: &[u8] = include_bytes!("../assets/fonts/CortlandDisplay-Bold.ttf");
 
-const CORTLAND_UI_REGULAR: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Regular.ttf");
-const CORTLAND_UI_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Medium.ttf");
-const CORTLAND_UI_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-SemiBold.ttf");
-const CORTLAND_UI_BOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Bold.ttf");
+const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const INTER_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
 
 /// Registers bundled Cortland Sans Display (Cal Sans v2.020 instantiated at opsz=32, GEOM=25,
-/// SHRP=65) and Cortland Sans UI (opsz=16, GEOM=25, SHRP=55) weights with GPUI.
+/// SHRP=65) for display headers/lyrics and Inter v4.1 for clean, calm UI body text.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(vec![
@@ -25,12 +25,12 @@ pub fn register_fonts(cx: &App) {
             Cow::Borrowed(CORTLAND_DISPLAY_MEDIUM),
             Cow::Borrowed(CORTLAND_DISPLAY_SEMIBOLD),
             Cow::Borrowed(CORTLAND_DISPLAY_BOLD),
-            Cow::Borrowed(CORTLAND_UI_REGULAR),
-            Cow::Borrowed(CORTLAND_UI_MEDIUM),
-            Cow::Borrowed(CORTLAND_UI_SEMIBOLD),
-            Cow::Borrowed(CORTLAND_UI_BOLD),
+            Cow::Borrowed(INTER_REGULAR),
+            Cow::Borrowed(INTER_MEDIUM),
+            Cow::Borrowed(INTER_SEMIBOLD),
+            Cow::Borrowed(INTER_BOLD),
         ])
-        .expect("failed to register bundled Cortland Sans fonts");
+        .expect("failed to register bundled fonts");
 }
 
 /// Unified asset source serving Cortland's sculpted Apple-style SVG icons first

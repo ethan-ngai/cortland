@@ -213,6 +213,14 @@ fn apple_tuned_features(tabular: bool) -> FontFeatures {
     FontFeatures(Arc::new(feats))
 }
 
+fn inter_ui_features(tabular: bool) -> FontFeatures {
+    let mut feats = vec![("kern".into(), 1), ("calt".into(), 1), ("liga".into(), 1)];
+    if tabular {
+        feats.push(("tnum".into(), 1));
+    }
+    FontFeatures(Arc::new(feats))
+}
+
 /// Header font (`Cortland Sans Display` — Cal Sans v2.020 instantiated at opsz=32, GEOM=25,
 /// SHRP=65) for album titles, artist headers, and synced lyrics: balanced Apple-like kerning
 /// between tight opsz=45 and wide opsz=10 with crisp straight terminals.
@@ -220,10 +228,9 @@ pub(crate) fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
-                "Cortland Sans UI",
+                "Inter",
                 ".AppleSystemUIFont",
                 "SF Pro Display",
-                "Inter",
                 "sans-serif",
             ]
             .map(str::to_owned)
@@ -236,46 +243,43 @@ pub(crate) fn display_font() -> Font {
     FONT.clone()
 }
 
-/// Text optical cut (`Cortland Sans UI` — Cal Sans v2.020 instantiated at opsz=16, GEOM=25,
-/// SHRP=55) tuned with crisp straight stylistic sets for 11–15px interface chrome and track lists.
+/// Clean neutral UI body font (`Inter` v4.1) for 11–15px interface chrome, metadata,
+/// sidebar, and track lists: refined strokes, zero quirky roundness, crisp dark-mode legibility.
 pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
                 ".AppleSystemUIFont",
                 "SF Pro Text",
-                "Inter",
                 "Segoe UI",
                 "sans-serif",
             ]
             .map(str::to_owned)
             .into(),
         ))),
-        features: apple_tuned_features(false),
+        features: inter_ui_features(false),
         weight: FontWeight::NORMAL,
-        ..font("Cortland Sans UI")
+        ..font("Inter")
     });
     FONT.clone()
 }
 
-/// `Cortland Sans UI` with crisp straight stylistic sets + tabular numerals (`tnum`)
-/// for aligned track durations and track indices.
+/// `Inter` v4.1 with tabular numerals (`tnum`) for aligned track durations and track indices.
 pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
                 ".AppleSystemUIFont",
                 "SF Pro Text",
-                "Inter",
                 "Segoe UI",
                 "sans-serif",
             ]
             .map(str::to_owned)
             .into(),
         ))),
-        features: apple_tuned_features(true),
+        features: inter_ui_features(true),
         weight: FontWeight::NORMAL,
-        ..font("Cortland Sans UI")
+        ..font("Inter")
     });
     FONT.clone()
 }

@@ -66,13 +66,13 @@ typography:
       lineHeight: "1.30"
       letterSpacing: "0em"
   body:
-    fontFamily: "'Cortland Sans UI', '.AppleSystemUIFont', 'SF Pro Text', 'Inter', system-ui, sans-serif"
+    fontFamily: "'Inter', '.AppleSystemUIFont', 'SF Pro Text', system-ui, sans-serif"
     fontSize: "0.84375rem"
     fontWeight: "400"
     lineHeight: "1.48"
     letterSpacing: "0em"
   monospace:
-    fontFamily: "'Cortland Sans UI', '.AppleSystemUIFont', 'SF Pro Text', 'Inter', system-ui, sans-serif"
+    fontFamily: "'Inter', '.AppleSystemUIFont', 'SF Pro Text', system-ui, sans-serif"
     fontSize: "0.78125rem"
     fontWeight: "400"
     lineHeight: "1.40"
