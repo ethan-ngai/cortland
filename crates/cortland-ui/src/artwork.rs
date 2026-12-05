@@ -182,37 +182,45 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
             f32::from(px[2]) / 255.0,
         ];
     }
-    // Heavy cover blur (matching Alcove's soft masked artwork layer) so dark
-    // silhouettes dissolve into cohesive cover tones while preserving broad
-    // left-to-right and top-to-bottom spatial gradients.
-    for _ in 0..4 {
-        grid = box_blur_h(&grid, gw, gh, 8);
-        grid = box_blur_v(&grid, gw, gh, 8);
+    // Broad cover blur (3 passes of r=6 on 24x24) so dark silhouettes dissolve
+    // cleanly while preserving top-to-bottom and left-to-right cover color shifts.
+    for _ in 0..3 {
+        grid = box_blur_h(&grid, gw, gh, 6);
+        grid = box_blur_v(&grid, gw, gh, 6);
     }
 
     let sample_toned = |u: f32, v: f32| -> Hsla {
-        let mut c = bicubic_sample(&grid, gw, gh, u, v);
-        // Alcove's muted atmospheric vibrancy: slightly restrained saturation,
-        // calm luminance window (dark ~0.26..0.58, light ~0.24..0.52), zero neon boost.
-        let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        for ch in &mut c {
-            *ch = (luma + (*ch - luma) * 0.94).clamp(0.0, 1.0);
-        }
-        let scaled_luma = luma * if dark { 0.76 } else { 0.68 };
-        let target_luma = if dark {
-            scaled_luma.clamp(0.26, 0.58)
+        let raw = bicubic_sample(&grid, gw, gh, u, v);
+        let (h, s, val) = rgb_to_hsb(raw);
+        // Pull chromatic saturation softly toward Alcove's atmospheric sweet spot (~0.54):
+        // lifts muted midtone covers (like Angel) into warm terracotta while calming
+        // hyper-saturated covers (like Found Heaven), preserving near-neutral grays.
+        let toned_s = if s < 0.06 {
+            s
         } else {
-            scaled_luma.clamp(0.24, 0.52)
+            (s + (0.54 - s) * 0.52).clamp(0.14, 0.66)
         };
+        let mut c = hsb_to_rgb(h, toned_s, val.max(0.05));
+
+        // Soft-normalize luminance around Alcove's target band (dark ~0.43, light ~0.37)
+        // instead of linearly darkening, so mid-dark and bright covers alike stay vivid
+        // and cohesive against glass surfaces.
+        let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let (anchor, min_l, max_l) = if dark {
+            (0.43_f32, 0.35_f32, 0.52_f32)
+        } else {
+            (0.37_f32, 0.29_f32, 0.46_f32)
+        };
+        let target_luma = (anchor + (luma - anchor) * 0.32).clamp(min_l, max_l);
         if luma > 1e-4 {
             let gain = target_luma / luma;
             for ch in &mut c {
                 *ch = (*ch * gain).clamp(0.0, 1.0);
             }
         } else if dark {
-            c = [0.34, 0.34, 0.36];
+            c = [0.38, 0.38, 0.40];
         } else {
-            c = [0.28, 0.28, 0.30];
+            c = [0.30, 0.30, 0.32];
         }
         Rgba {
             r: c[0],
@@ -225,8 +233,45 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
 
     std::array::from_fn(|i| {
         let u = 0.14 + (i as f32 / 5.0) * 0.72;
-        (sample_toned(u, 0.22), sample_toned(u, 0.78))
+        (sample_toned(u, 0.20), sample_toned(u, 0.80))
     })
+}
+
+fn rgb_to_hsb(c: [f32; 3]) -> (f32, f32, f32) {
+    let max_c = c[0].max(c[1]).max(c[2]);
+    let min_c = c[0].min(c[1]).min(c[2]);
+    let delta = max_c - min_c;
+    let h = if delta <= 1e-6 {
+        0.0
+    } else {
+        let raw_h = if (max_c - c[0]).abs() <= 1e-6 {
+            ((c[1] - c[2]) / delta).rem_euclid(6.0)
+        } else if (max_c - c[1]).abs() <= 1e-6 {
+            (c[2] - c[0]) / delta + 2.0
+        } else {
+            (c[0] - c[1]) / delta + 4.0
+        };
+        (raw_h / 6.0).rem_euclid(1.0)
+    };
+    let s = if max_c > 1e-6 { delta / max_c } else { 0.0 };
+    (h, s, max_c)
+}
+
+fn hsb_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let h6 = h.rem_euclid(1.0) * 6.0;
+    let sector = (h6.floor() as u32) % 6;
+    let f = h6 - h6.floor();
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match sector {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
 }
 
 fn grade_backdrop_pixel(
