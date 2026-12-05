@@ -608,12 +608,12 @@ pub fn render_editorial_sheet(
     let collection = app.active_collection().clone();
     let cover = app.cover_for(&collection.id);
     let notes = collection.editorial_notes.clone().unwrap_or_default();
-    let meta = match (&collection.genre, collection.release_year) {
-        (Some(g), Some(y)) => Some(format!("{g} · {y}")),
-        (Some(g), None) => Some(g.clone()),
-        (None, Some(y)) => Some(y.to_string()),
-        (None, None) => None,
-    };
+    let total_secs: u64 = collection.tracks.iter().map(|t| t.duration.as_secs()).sum();
+    let summary = format_collection_summary(collection.tracks.len(), total_secs);
+    let release_label = collection
+        .release_date
+        .clone()
+        .or_else(|| collection.release_year.map(|y| y.to_string()));
 
     let slide_y = (1.0 - open_t) * 20.0;
     let sheet_bg = theme.glass_dock.alpha(0.92);
@@ -622,7 +622,7 @@ pub fn render_editorial_sheet(
         .id("editorial-sheet-scrim")
         .absolute()
         .inset_0()
-        .bg(hsla(0., 0., 0., 0.50 * open_t))
+        .bg(hsla(0., 0., 0., 0.52 * open_t))
         .flex()
         .items_center()
         .justify_center()
@@ -631,33 +631,34 @@ pub fn render_editorial_sheet(
         .child(
             div()
                 .id("editorial-sheet-card")
-                .w(px(520.))
+                .w(px(660.))
                 .max_w_full()
                 .mt(px(slide_y))
                 .opacity(open_t)
-                .rounded(px(22.))
+                .rounded(px(24.))
                 .bg(sheet_bg)
                 .border_1()
                 .border_color(theme.glass_dock_border)
                 .shadow(vec![
-                    BoxShadow::new(Pixels::ZERO, px(24.), hsla(0., 0., 0., 0.48))
-                        .blur_radius(px(56.)),
+                    BoxShadow::new(Pixels::ZERO, px(24.), hsla(0., 0., 0., 0.50))
+                        .blur_radius(px(58.)),
                 ])
-                .p_6()
+                .p_7()
                 .flex()
-                .flex_col()
-                .gap_4()
+                .items_stretch()
+                .gap_6()
                 .on_click(|_, _, cx| cx.stop_propagation())
+                // Left column: large squircle cover + album title, artist, genre, full release date & runtime
                 .child(
                     div()
+                        .w(px(204.))
+                        .flex_none()
                         .flex()
-                        .items_start()
+                        .flex_col()
                         .gap_3p5()
-                        .child(cover_image(cover, px(56.), px(10.), &theme, false))
+                        .child(cover_image(cover, px(196.), px(14.), &theme, true))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
@@ -676,35 +677,79 @@ pub fn render_editorial_sheet(
                                         .text_color(theme.text_secondary)
                                         .child(collection.subtitle),
                                 )
-                                .when_some(meta, |el, text| {
-                                    el.child(
-                                        div()
-                                            .pt(px(2.))
-                                            .text_size(px(11.5))
-                                            .text_color(theme.text_muted)
-                                            .child(text),
-                                    )
-                                }),
-                        )
-                        .child(SpringIconButton::new(
-                            "editorial-sheet-close",
-                            CortlandIcon::Close,
-                            30.0,
-                            14.0,
-                            false,
-                            theme.text_secondary,
-                            theme.accent_soft,
-                            theme.row_hover,
-                            cx.listener(|this, _, _, cx| this.close_notes(cx)),
-                        )),
+                                .child(
+                                    div()
+                                        .pt_2()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .when_some(collection.genre, |el, genre| {
+                                            el.child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.text_muted)
+                                                    .child(genre),
+                                            )
+                                        })
+                                        .when_some(release_label, |el, date| {
+                                            el.child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(theme.text_muted)
+                                                    .child(date),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(theme.text_muted)
+                                                .child(summary),
+                                        ),
+                                ),
+                        ),
                 )
-                .child(div().h(px(1.)).w_full().bg(theme.row_divider))
+                // Vertical hairline separator
+                .child(div().w(px(1.)).bg(theme.row_divider))
+                // Right column: Editors' Notes header + Close button + full description
                 .child(
                     div()
-                        .text_size(px(14.5))
-                        .line_height(relative(1.62))
-                        .text_color(theme.text_primary.alpha(0.88))
-                        .child(notes),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_muted)
+                                        .child("EDITORS’ NOTES"),
+                                )
+                                .child(SpringIconButton::new(
+                                    "editorial-sheet-close",
+                                    CortlandIcon::Close,
+                                    30.0,
+                                    14.0,
+                                    false,
+                                    theme.text_secondary,
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(|this, _, _, cx| this.close_notes(cx)),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.5))
+                                .line_height(relative(1.68))
+                                .text_color(theme.text_primary.alpha(0.88))
+                                .child(notes),
+                        ),
                 ),
         )
         .into_any_element()

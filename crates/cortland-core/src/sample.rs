@@ -122,6 +122,7 @@ fn angel() -> Collection {
             subtitle: "Lizzy McAlpine".into(),
             genre: Some("Alternative".into()),
             release_year: Some(2026),
+            release_date: Some("April 3, 2026".into()),
             editorial_notes: Some(
                 "Fingerpicked guitar and close harmonies leave room for the creak of a chair. \
                  Small scenes around kitchen tables and on long drives give the songs the \
@@ -166,6 +167,7 @@ fn secret_of_us() -> Collection {
             subtitle: "Gracie Abrams".into(),
             genre: Some("Pop".into()),
             release_year: Some(2024),
+            release_date: Some("June 21, 2024".into()),
             editorial_notes: Some(
                 "Bare guitar sketches gather momentum as the stories get messier, \
                  with harmonies that make private doubts feel ready to sing aloud."
@@ -202,6 +204,7 @@ fn found_heaven() -> Collection {
             subtitle: "Conan Gray".into(),
             genre: Some("Synth-Pop".into()),
             release_year: Some(2024),
+            release_date: Some("April 5, 2024".into()),
             editorial_notes: Some(
                 "Bright analog synths and stacked vocals meet the bruised drama of a power ballad."
                     .into(),
@@ -234,6 +237,7 @@ fn guts() -> Collection {
             subtitle: "Olivia Rodrigo".into(),
             genre: Some("Alternative Rock".into()),
             release_year: Some(2023),
+            release_date: Some("September 8, 2023".into()),
             editorial_notes: Some(
                 "Quiet verses give way to ragged guitars and punch lines delivered with a grin."
                     .into(),
@@ -266,6 +270,7 @@ fn late_night_drive() -> Collection {
             subtitle: "Cortland Curated".into(),
             genre: Some("Atmospheric".into()),
             release_year: Some(2026),
+            release_date: Some("Updated December 2026".into()),
             editorial_notes: Some(
                 "Dream pop, soft percussion, and long synth tones for the quiet miles after midnight."
                     .into(),

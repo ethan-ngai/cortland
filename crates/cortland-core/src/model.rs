@@ -82,6 +82,8 @@ pub struct Collection {
     pub subtitle: String,
     pub genre: Option<String>,
     pub release_year: Option<u16>,
+    #[serde(default)]
+    pub release_date: Option<String>,
     pub editorial_notes: Option<String>,
     pub artwork_url: Option<String>,
     pub palette: ArtworkPalette,
