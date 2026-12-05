@@ -126,9 +126,9 @@ fn render_lyrics_body(
                 .font(display_font())
                 .cursor_pointer()
                 .pl(px(focus_t * 3.5))
-                .text_size(px(23.5 + focus_t * 2.0))
-                .line_height(relative(1.20))
-                .font_weight(FontWeight::BOLD)
+                .text_size(px(26.0 + focus_t * 2.0))
+                .line_height(relative(1.24))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
                 .when(!is_active, |el| {
                     el.hover(move |s| s.text_color(hover_color))

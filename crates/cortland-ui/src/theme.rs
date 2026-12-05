@@ -186,14 +186,14 @@ impl CortlandTheme {
     }
 }
 
-/// OpenType features that tune Cal Sans UI into Apple SF Pro-like clean geometry:
-/// - `ss02`: humanist double-story `a`
+/// OpenType features that tune Cal Sans Text UI into crisp, straight, Apple-like geometry:
+/// - `ss02`: clean double-story `a`
 /// - `ss05`: clean single-story Gothic `g`
-/// - `ss09`: humanist curved `j` and `y` (removes straight diagonal stick `y`)
 /// - `ss13`: straight vertical-stem `M`
-/// - `ss15`: clean curved humanist `f` and `t`
+/// - `ss14`: crisp straight constructed `f` and `t` (removes curvy humanist hooks)
 /// - `ss16`: clean Grotesk `6` and `9`
 /// - `ss19`: straight vertical `l`
+/// - `ss20`: sharp horizontal terminals on `Z`/`z`/`5`
 fn apple_tuned_features(tabular: bool) -> FontFeatures {
     let mut feats = vec![
         ("kern".into(), 1),
@@ -201,11 +201,11 @@ fn apple_tuned_features(tabular: bool) -> FontFeatures {
         ("liga".into(), 1),
         ("ss02".into(), 1),
         ("ss05".into(), 1),
-        ("ss09".into(), 1),
         ("ss13".into(), 1),
-        ("ss15".into(), 1),
+        ("ss14".into(), 1),
         ("ss16".into(), 1),
         ("ss19".into(), 1),
+        ("ss20".into(), 1),
     ];
     if tabular {
         feats.push(("tnum".into(), 1));
@@ -213,13 +213,12 @@ fn apple_tuned_features(tabular: bool) -> FontFeatures {
     FontFeatures(Arc::new(feats))
 }
 
-/// Display optical cut (`Cal Sans UI` v2.020) tuned with Apple-aligned stylistic sets
-/// for album titles, artist headers, and synced lyrics (>= 18px).
+/// Header font (`Cal Sans Text UI` v2.020, SemiBold default) for album titles, artist headers,
+/// and synced lyrics: open, breathing kerning with crisp straight terminals and balanced weight.
 pub(crate) fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
-                "Cal Sans Text UI",
                 ".AppleSystemUIFont",
                 "SF Pro Display",
                 "Inter",
@@ -229,8 +228,8 @@ pub(crate) fn display_font() -> Font {
             .into(),
         ))),
         features: apple_tuned_features(false),
-        weight: FontWeight::BOLD,
-        ..font("Cal Sans UI")
+        weight: FontWeight::SEMIBOLD,
+        ..font("Cal Sans Text UI")
     });
     FONT.clone()
 }

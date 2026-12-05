@@ -179,18 +179,18 @@ pub fn render_collection_stage(
                                 .child(
                                     div()
                                         .font(display_font())
-                                        .text_size(px(28.))
+                                        .text_size(px(34.))
                                         .line_height(relative(1.12))
-                                        .font_weight(FontWeight::BOLD)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text_primary)
                                         .child(collection.title.clone()),
                                 )
                                 .child(
                                     div()
                                         .font(display_font())
-                                        .text_size(px(19.5))
-                                        .line_height(relative(1.2))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(22.))
+                                        .line_height(relative(1.22))
+                                        .font_weight(FontWeight::NORMAL)
                                         .text_color(theme.accent_text)
                                         .child(collection.subtitle.clone()),
                                 )

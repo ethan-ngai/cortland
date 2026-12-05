@@ -4,32 +4,22 @@ use gpui_kit::{
 };
 use std::borrow::Cow;
 
-const CAL_SANS_UI_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansUI-Regular.ttf");
-const CAL_SANS_UI_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansUI-Medium.ttf");
-const CAL_SANS_UI_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CalSansUI-SemiBold.ttf");
-const CAL_SANS_UI_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansUI-Bold.ttf");
-
 const CAL_SANS_TEXT_UI_REGULAR: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Regular.ttf");
 const CAL_SANS_TEXT_UI_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Medium.ttf");
 const CAL_SANS_TEXT_UI_SEMIBOLD: &[u8] =
     include_bytes!("../assets/fonts/CalSansTextUI-SemiBold.ttf");
 const CAL_SANS_TEXT_UI_BOLD: &[u8] = include_bytes!("../assets/fonts/CalSansTextUI-Bold.ttf");
 
-/// Registers bundled Cal Sans UI (display optical cut >= 18px) and Cal Sans Text UI
-/// (11–15px UI optical cut) weights with GPUI.
+/// Registers bundled Cal Sans Text UI (v2.020) weights with GPUI.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(vec![
-            Cow::Borrowed(CAL_SANS_UI_REGULAR),
-            Cow::Borrowed(CAL_SANS_UI_MEDIUM),
-            Cow::Borrowed(CAL_SANS_UI_SEMIBOLD),
-            Cow::Borrowed(CAL_SANS_UI_BOLD),
             Cow::Borrowed(CAL_SANS_TEXT_UI_REGULAR),
             Cow::Borrowed(CAL_SANS_TEXT_UI_MEDIUM),
             Cow::Borrowed(CAL_SANS_TEXT_UI_SEMIBOLD),
             Cow::Borrowed(CAL_SANS_TEXT_UI_BOLD),
         ])
-        .expect("failed to register bundled Cal Sans UI fonts");
+        .expect("failed to register bundled Cal Sans Text UI fonts");
 }
 
 /// Unified asset source serving Cortland's sculpted Apple-style SVG icons first
