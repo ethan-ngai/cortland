@@ -5,7 +5,7 @@ fn main() {
     application().with_assets(CortlandAssets).run(|cx| {
         init(cx);
         register_fonts(cx);
-        gpui_kit::component::Theme::global_mut(cx).font_family = "Host Grotesk".into();
+        gpui_kit::component::Theme::global_mut(cx).font_family = "Cortland Sans UI".into();
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),

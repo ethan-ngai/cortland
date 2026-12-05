@@ -189,11 +189,14 @@ impl CortlandTheme {
 /// OpenType features that tune Cal Sans Text UI into crisp, straight, Apple-like geometry:
 /// - `ss02`: clean double-story `a`
 /// - `ss05`: clean single-story Gothic `g`
+/// - `ss07`: straight-spurred Humanist `G`
+/// - `ss08`: straight constructed `j` and `y` (removes curvy hooks)
 /// - `ss13`: straight vertical-stem `M`
-/// - `ss14`: crisp straight constructed `f` and `t` (removes curvy humanist hooks)
+/// - `ss14`: crisp straight constructed `f` and `t` (removes curvy hooks)
 /// - `ss16`: clean Grotesk `6` and `9`
 /// - `ss19`: straight vertical `l`
 /// - `ss20`: sharp horizontal terminals on `Z`/`z`/`5`
+/// - `cv20`: straight-stemmed `u` (removes trailing curl)
 fn apple_tuned_features(tabular: bool) -> FontFeatures {
     let mut feats = vec![
         ("kern".into(), 1),
@@ -201,11 +204,14 @@ fn apple_tuned_features(tabular: bool) -> FontFeatures {
         ("liga".into(), 1),
         ("ss02".into(), 1),
         ("ss05".into(), 1),
+        ("ss07".into(), 1),
+        ("ss08".into(), 1),
         ("ss13".into(), 1),
         ("ss14".into(), 1),
         ("ss16".into(), 1),
         ("ss19".into(), 1),
         ("ss20".into(), 1),
+        ("cv20".into(), 1),
     ];
     if tabular {
         feats.push(("tnum".into(), 1));
@@ -213,22 +219,14 @@ fn apple_tuned_features(tabular: bool) -> FontFeatures {
     FontFeatures(Arc::new(feats))
 }
 
-fn ui_text_features(tabular: bool) -> FontFeatures {
-    let mut feats = vec![("kern".into(), 1), ("calt".into(), 1), ("liga".into(), 1)];
-    if tabular {
-        feats.push(("tnum".into(), 1));
-    }
-    FontFeatures(Arc::new(feats))
-}
-
 /// Header font (`Cortland Sans Display` — Cal Sans v2.020 instantiated at opsz=32, GEOM=25,
-/// SHRP=65) for album titles, artist headers, and synced lyrics: balanced Apple-like kerning
-/// between tight opsz=45 and wide opsz=10 with crisp straight terminals.
+/// SHRP=100) for album titles, artist headers, and synced lyrics: balanced Apple-like kerning
+/// with maximum corner sharpness and straight non-curvy terminals.
 pub(crate) fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
-                "Host Grotesk",
+                "Cortland Sans UI",
                 ".AppleSystemUIFont",
                 "SF Pro Display",
                 "sans-serif",
@@ -243,8 +241,9 @@ pub(crate) fn display_font() -> Font {
     FONT.clone()
 }
 
-/// Modern architectural neo-grotesque body font (`Host Grotesk`, dark-mode tuned weights
-/// 385/490/590/700) for 11–15px interface chrome, metadata, sidebar, and track lists.
+/// UI body font (`Cortland Sans UI` — Cal Sans v2.020 instantiated at opsz=24, GEOM=25,
+/// SHRP=100, refined dark-mode weights 400/485/585/680) with straight non-curvy stylistic sets
+/// for 11–15px interface chrome, metadata, sidebar, and track lists.
 pub(crate) fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -257,14 +256,15 @@ pub(crate) fn ui_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: ui_text_features(false),
+        features: apple_tuned_features(false),
         weight: FontWeight::NORMAL,
-        ..font("Host Grotesk")
+        ..font("Cortland Sans UI")
     });
     FONT.clone()
 }
 
-/// `Host Grotesk` with tabular numerals (`tnum`) for aligned track durations and track indices.
+/// `Cortland Sans UI` with straight stylistic sets + tabular numerals (`tnum`)
+/// for aligned track durations and track indices.
 pub(crate) fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
@@ -277,9 +277,9 @@ pub(crate) fn tabular_sans_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: ui_text_features(true),
+        features: apple_tuned_features(true),
         weight: FontWeight::NORMAL,
-        ..font("Host Grotesk")
+        ..font("Cortland Sans UI")
     });
     FONT.clone()
 }

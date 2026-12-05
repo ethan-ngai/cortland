@@ -371,7 +371,7 @@ fn metadata_text_item(label: String, theme: &CortlandTheme) -> Div {
         .h(px(15.))
         .text_size(px(11.5))
         .line_height(px(15.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme.text_secondary)
         .child(label)
 }
@@ -393,7 +393,7 @@ fn metadata_quality_item(quality: AudioQuality, theme: &CortlandTheme) -> Div {
             .gap_1()
             .text_size(px(11.5))
             .line_height(px(15.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::NORMAL)
             .text_color(theme.text_secondary)
             .child(icon_wh(
                 CortlandIcon::LosslessWave,

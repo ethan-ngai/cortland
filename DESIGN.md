@@ -49,7 +49,7 @@ colors:
 
 typography:
   heading:
-    fontFamily: "'Cortland Sans Display', 'Host Grotesk', '.AppleSystemUIFont', 'SF Pro Display', system-ui, sans-serif"
+    fontFamily: "'Cortland Sans Display', 'Cortland Sans UI', '.AppleSystemUIFont', 'SF Pro Display', system-ui, sans-serif"
     h1:
       fontSize: "2.125rem"
       fontWeight: "600"
@@ -66,13 +66,13 @@ typography:
       lineHeight: "1.30"
       letterSpacing: "0em"
   body:
-    fontFamily: "'Host Grotesk', '.AppleSystemUIFont', 'SF Pro Text', system-ui, sans-serif"
+    fontFamily: "'Cortland Sans UI', '.AppleSystemUIFont', 'SF Pro Text', system-ui, sans-serif"
     fontSize: "0.84375rem"
     fontWeight: "400"
     lineHeight: "1.48"
     letterSpacing: "0em"
   monospace:
-    fontFamily: "'Host Grotesk', '.AppleSystemUIFont', 'SF Pro Text', system-ui, sans-serif"
+    fontFamily: "'Cortland Sans UI', '.AppleSystemUIFont', 'SF Pro Text', system-ui, sans-serif"
     fontSize: "0.78125rem"
     fontWeight: "400"
     lineHeight: "1.40"
