@@ -141,7 +141,7 @@ pub fn render_now_playing_dock(
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .pt(px(9.))
+                        .pt(px(8.))
                         .pb(px(4.))
                         .flex()
                         .flex_col()
@@ -151,21 +151,21 @@ pub fn render_now_playing_dock(
                                 .flex()
                                 .items_center()
                                 .gap_2p5()
-                                .child(cover_image(cover, px(34.), px(7.), &theme, false))
+                                .child(cover_image(cover, px(40.), px(8.), &theme, false))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(1.))
+                                        .gap(px(1.5))
                                         .child(
                                             div()
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
-                                                .text_size(px(13.))
-                                                .line_height(px(16.))
-                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_size(px(14.5))
+                                                .line_height(px(18.))
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme.text_primary)
                                                 .child(track.as_ref().map_or_else(
                                                     || "Nothing Playing".into(),
@@ -176,8 +176,8 @@ pub fn render_now_playing_dock(
                                             div()
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
-                                                .text_size(px(11.5))
-                                                .line_height(px(14.))
+                                                .text_size(px(12.5))
+                                                .line_height(px(15.5))
                                                 .text_color(theme.text_secondary)
                                                 .child(track.as_ref().map_or_else(
                                                     || "Select a song".into(),
