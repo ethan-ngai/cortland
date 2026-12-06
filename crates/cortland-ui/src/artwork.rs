@@ -18,6 +18,8 @@ pub struct BackdropAsset {
     pub width: usize,
     pub height: usize,
     pub rgb: Arc<Vec<[f32; 3]>>,
+    pub gradient_top: Hsla,
+    pub gradient_bottom: Hsla,
     pub waveform_gradient: [(Hsla, Hsla); 6],
 }
 
@@ -239,6 +241,21 @@ pub fn generate_ambient_backdrop(
     // (preserving left-to-right and top-to-bottom cover color geography like Alcove).
     let waveform_gradient = extract_waveform_gradient(&decoded, dark);
 
+    // Derive clean top & bottom stops for a native GPU linear_gradient background
+    // (full Retina resolution, native shader dithering, zero PNG stretch artifacts).
+    let sample_stop = |u: f32, v: f32| -> Hsla {
+        let c = bicubic_sample(&graded_rgb, blur_w, blur_h, u, v);
+        Rgba {
+            r: c[0],
+            g: c[1],
+            b: c[2],
+            a: 1.0,
+        }
+        .into()
+    };
+    let gradient_top = sample_stop(0.32, 0.16);
+    let gradient_bottom = sample_stop(0.68, 0.88);
+
     BackdropAsset {
         image: Arc::new(Image::from_bytes(
             ImageFormat::Png,
@@ -247,6 +264,8 @@ pub fn generate_ambient_backdrop(
         width: blur_w,
         height: blur_h,
         rgb: Arc::new(graded_rgb),
+        gradient_top,
+        gradient_bottom,
         waveform_gradient,
     }
 }
@@ -414,6 +433,19 @@ fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAs
     };
     let top_fb = fallback_stop(dom);
     let bot_fb = fallback_stop(sec);
+    let sample_fb = |u: f32, v: f32| -> Hsla {
+        let c = bicubic_sample(&graded_rgb, width, height, u, v);
+        Rgba {
+            r: c[0],
+            g: c[1],
+            b: c[2],
+            a: 1.0,
+        }
+        .into()
+    };
+
+    let gradient_top = sample_fb(0.32, 0.16);
+    let gradient_bottom = sample_fb(0.68, 0.88);
 
     BackdropAsset {
         image: Arc::new(Image::from_bytes(
@@ -423,6 +455,8 @@ fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAs
         width,
         height,
         rgb: Arc::new(graded_rgb),
+        gradient_top,
+        gradient_bottom,
         waveform_gradient: [(top_fb, bot_fb); 6],
     }
 }

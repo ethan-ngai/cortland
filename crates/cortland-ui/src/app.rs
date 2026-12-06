@@ -32,7 +32,7 @@ pub struct CortlandApp {
     library: SampleLibrary,
     cover_cache: HashMap<String, Arc<Image>>,
     backdrop_cache: HashMap<(String, AppearanceMode), BackdropAsset>,
-    previous_backdrop: Option<Arc<Image>>,
+    previous_backdrop: Option<(Hsla, Hsla)>,
     backdrop_epoch: u64,
     active_collection_id: String,
     active_nav: SidebarNav,
@@ -386,8 +386,8 @@ impl CortlandApp {
         }
         if let Some(collection) = self.library.collection(id) {
             let palette = collection.palette;
-            let prev = self.ensure_backdrop().image;
-            self.previous_backdrop = Some(prev);
+            let prev = self.ensure_backdrop();
+            self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
             self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
             self.active_collection_id = id.to_owned();
             self.active_nav = SidebarNav::Collection;
@@ -575,8 +575,8 @@ impl CortlandApp {
     }
 
     pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        let prev = self.ensure_backdrop().image;
-        self.previous_backdrop = Some(prev);
+        let prev = self.ensure_backdrop();
+        self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
         self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
         let palette = self.active_collection().palette;
         self.theme = self.theme.toggled_mode(palette);
@@ -727,7 +727,7 @@ impl Render for CortlandApp {
         self.sync_sliders(window, cx);
         let theme = self.theme;
         let backdrop = self.ensure_backdrop();
-        let prev_backdrop = self.previous_backdrop.clone();
+        let prev_backdrop = self.previous_backdrop;
 
         // Smooth spring crossfade whenever the active album or appearance changes
         let epoch_val = spring(
@@ -753,26 +753,34 @@ impl Render for CortlandApp {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.text_primary)
-            // Previous blurred album cover fading out during crossfade
+            // Previous native GPU ambient gradient fading out during crossfade
             .when(fade_t < 0.995, |parent| {
-                parent.when_some(prev_backdrop, |el, prev| {
+                parent.when_some(prev_backdrop, |el, (prev_top, prev_bot)| {
                     el.child(
-                        img(prev)
+                        div()
                             .absolute()
                             .inset_0()
                             .size_full()
-                            .object_fit(ObjectFit::Fill),
+                            .bg(linear_gradient(
+                                155.,
+                                linear_color_stop(prev_top, 0.),
+                                linear_color_stop(prev_bot, 1.),
+                            )),
                     )
                 })
             })
-            // Current blurred real album cover fading smoothly in
+            // Current native GPU ambient gradient (full Retina precision, zero PNG artifacts)
             .child(
-                img(backdrop.image)
+                div()
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .object_fit(ObjectFit::Fill)
-                    .opacity(fade_t),
+                    .opacity(fade_t)
+                    .bg(linear_gradient(
+                        155.,
+                        linear_color_stop(backdrop.gradient_top, 0.),
+                        linear_color_stop(backdrop.gradient_bottom, 1.),
+                    )),
             )
             // Flush sidebar + center stage + spring-animated lyrics companion
             .child(

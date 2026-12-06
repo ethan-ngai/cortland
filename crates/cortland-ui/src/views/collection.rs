@@ -65,7 +65,7 @@ pub fn render_collection_stage(
         22.0_f32
     };
     let search_w = if stage_w < 560.0 {
-        148.0_f32
+        164.0_f32
     } else {
         196.0_f32
     };
@@ -194,83 +194,15 @@ pub fn render_collection_stage(
         .flex()
         .flex_col()
         .overflow_hidden()
-        // Minimal Liquid Glass top toolbar
-        .child(
-            div()
-                .px_6()
-                .pt(px(16.))
-                .pb_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    LiquidGlass::new("toolbar-back", GlassKind::Pill, theme)
-                        .glass_circle(34.0)
-                        .backdrop(backdrop.clone(), backdrop_id)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(cx.listener(|this, _, _, cx| this.cycle_collection(false, cx)))
-                        .child(icon(
-                            CortlandIcon::ChevronLeft,
-                            px(15.5),
-                            theme.text_primary.alpha(0.92),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
-                                .glass_size(68.0, 34.0)
-                                .backdrop(backdrop.clone(), backdrop_id)
-                                .px_1()
-                                .flex()
-                                .items_center()
-                                .justify_around()
-                                .child(SpringIconButton::new(
-                                    "toolbar-share",
-                                    CortlandIcon::Share,
-                                    26.0,
-                                    14.0,
-                                    false,
-                                    theme.text_primary.alpha(0.88),
-                                    theme.accent_soft,
-                                    theme.row_hover,
-                                    cx.listener(|this, _, _, cx| this.cycle_collection(true, cx)),
-                                ))
-                                .child(SpringIconButton::new(
-                                    "toolbar-more",
-                                    CortlandIcon::Ellipsis,
-                                    26.0,
-                                    14.0,
-                                    false,
-                                    theme.text_primary.alpha(0.88),
-                                    theme.accent_soft,
-                                    theme.row_hover,
-                                    cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
-                                )),
-                        )
-                        .child(render_search_pill(
-                            app,
-                            search_placeholder,
-                            search_w,
-                            backdrop.clone(),
-                            backdrop_id,
-                            cx,
-                        )),
-                ),
-        )
-        // Scrollable editorial stage: Hero + Tracklist
+        // Full-height scrollable editorial stage: Hero + Tracklist scroll seamlessly
+        // underneath the floating Liquid Glass top toolbar (no horizontal cutoff line).
         .child(
             div()
                 .id("collection-scroll")
                 .flex_1()
                 .overflow_y_scroll()
                 .px(px(stage_px))
-                .pt_3()
+                .pt(px(62.))
                 .pb(px(110.))
                 .flex()
                 .flex_col()
@@ -420,6 +352,78 @@ pub fn render_collection_stage(
                     &theme,
                     cx,
                 )),
+        )
+        // Floating Liquid Glass top toolbar overlaid seamlessly above the scroll stage
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .px(px(stage_px))
+                .pt(px(16.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    LiquidGlass::new("toolbar-back", GlassKind::Pill, theme)
+                        .glass_circle(34.0)
+                        .backdrop(backdrop.clone(), backdrop_id)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_collection(false, cx)))
+                        .child(icon(
+                            CortlandIcon::ChevronLeft,
+                            px(15.5),
+                            theme.text_primary.alpha(0.92),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
+                                .glass_size(68.0, 34.0)
+                                .backdrop(backdrop.clone(), backdrop_id)
+                                .px_1()
+                                .flex()
+                                .items_center()
+                                .justify_around()
+                                .child(SpringIconButton::new(
+                                    "toolbar-share",
+                                    CortlandIcon::Share,
+                                    26.0,
+                                    14.0,
+                                    false,
+                                    theme.text_primary.alpha(0.88),
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(|this, _, _, cx| this.cycle_collection(true, cx)),
+                                ))
+                                .child(SpringIconButton::new(
+                                    "toolbar-more",
+                                    CortlandIcon::Ellipsis,
+                                    26.0,
+                                    14.0,
+                                    false,
+                                    theme.text_primary.alpha(0.88),
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
+                                )),
+                        )
+                        .child(render_search_pill(
+                            app,
+                            search_placeholder,
+                            search_w,
+                            backdrop,
+                            backdrop_id,
+                            cx,
+                        )),
+                ),
         )
 }
 
