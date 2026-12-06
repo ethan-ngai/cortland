@@ -91,6 +91,44 @@ pub struct Collection {
     pub tracks: Vec<Track>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistTopSong {
+    pub id: String,
+    pub title: String,
+    pub album_title: String,
+    pub album_id: String,
+    pub release_year: u16,
+    pub duration: Duration,
+    pub explicit: bool,
+    pub track_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistReleaseSummary {
+    pub id: String,
+    pub title: String,
+    pub release_year: u16,
+    pub release_date: Option<String>,
+    pub track_count: u32,
+    pub explicit: bool,
+    pub collection_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Artist {
+    pub id: String,
+    pub name: String,
+    pub genre: Option<String>,
+    pub origin: Option<String>,
+    pub bio: Option<String>,
+    pub has_upcoming_concerts: bool,
+    pub portrait_id: String,
+    pub palette: ArtworkPalette,
+    pub latest_release: Option<ArtistReleaseSummary>,
+    pub top_songs: Vec<ArtistTopSong>,
+    pub albums: Vec<ArtistReleaseSummary>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RepeatMode {
     #[default]

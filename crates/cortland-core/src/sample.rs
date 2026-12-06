@@ -1,8 +1,8 @@
 //! Offline catalog fixtures with original placeholder lyrics.
 
 use crate::{
-    ArtworkPalette, AudioQuality, CatalogProvider, Collection, CollectionKind, CoreError,
-    CoreResult, LyricLine, Track,
+    Artist, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality, CatalogProvider,
+    Collection, CollectionKind, CoreError, CoreResult, LyricLine, Track,
 };
 use std::{collections::HashMap, time::Duration};
 
@@ -16,6 +16,7 @@ pub struct SidebarPin {
 #[derive(Debug, Clone)]
 pub struct SampleLibrary {
     pub collections: Vec<Collection>,
+    pub artists: Vec<Artist>,
     pub pins: Vec<SidebarPin>,
     pub lyrics_by_track: HashMap<String, Vec<LyricLine>>,
 }
@@ -25,6 +26,21 @@ impl SampleLibrary {
         self.collections
             .iter()
             .find(|collection| collection.id == id)
+    }
+
+    pub fn artist(&self, id: &str) -> Option<&Artist> {
+        self.artists.iter().find(|artist| artist.id == id)
+    }
+
+    pub fn artist_by_name(&self, name: &str) -> Option<&Artist> {
+        self.artists
+            .iter()
+            .find(|artist| artist.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Returns the first artist. The library must contain at least one.
+    pub fn default_artist(&self) -> &Artist {
+        &self.artists[0]
     }
 
     pub fn lyrics_for(&self, track_id: &str) -> &[LyricLine] {
@@ -99,8 +115,205 @@ pub fn sample_library() -> SampleLibrary {
 
     SampleLibrary {
         collections,
+        artists: vec![lizzy_mcalpine()],
         pins,
         lyrics_by_track: sample_lyrics(),
+    }
+}
+
+fn lizzy_mcalpine() -> Artist {
+    let angel_release = ArtistReleaseSummary {
+        id: "angel".into(),
+        title: "Angel".into(),
+        release_year: 2026,
+        release_date: Some("Sep 18, 2026".into()),
+        track_count: 14,
+        explicit: false,
+        collection_id: Some("angel".into()),
+    };
+
+    Artist {
+        id: "lizzy-mcalpine".into(),
+        name: "Lizzy McAlpine".into(),
+        genre: Some("Alternative".into()),
+        origin: Some("Philadelphia, Pennsylvania".into()),
+        bio: Some(
+            "Raised outside Philadelphia, Lizzy McAlpine writes intimate folk-inflected \
+             alternative songs built around close-mic guitar, unhurried strings, and sharp \
+             emotional storytelling. From her breakout debut Give Me A Minute and viral \
+             breakthrough five seconds flat through Older (and Wiser) and 2026's Angel, \
+             her records favor lived-in acoustic rooms and luminous vocal restraint."
+                .into(),
+        ),
+        has_upcoming_concerts: true,
+        portrait_id: "lizzy-mcalpine-portrait".into(),
+        palette: ArtworkPalette {
+            dominant_rgb: [122, 86, 68],
+            secondary_rgb: [64, 46, 38],
+            accent_rgb: [236, 128, 122],
+        },
+        latest_release: Some(angel_release.clone()),
+        top_songs: vec![
+            ArtistTopSong {
+                id: "lm-top-ceilings".into(),
+                title: "ceilings".into(),
+                album_title: "five seconds flat".into(),
+                album_id: "five-seconds-flat".into(),
+                release_year: 2022,
+                duration: Duration::from_secs(183),
+                explicit: false,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-pushing-it-down".into(),
+                title: "Pushing It Down and Praying".into(),
+                album_title: "Older (and Wiser)".into(),
+                album_id: "older-and-wiser".into(),
+                release_year: 2024,
+                duration: Duration::from_secs(214),
+                explicit: false,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-spring-into-summer".into(),
+                title: "Spring Into Summer".into(),
+                album_title: "Older (and Wiser)".into(),
+                album_id: "older-and-wiser".into(),
+                release_year: 2024,
+                duration: Duration::from_secs(196),
+                explicit: false,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-staying".into(),
+                title: "Staying".into(),
+                album_title: "Older".into(),
+                album_id: "older".into(),
+                release_year: 2024,
+                duration: Duration::from_secs(171),
+                explicit: false,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-doomsday".into(),
+                title: "doomsday".into(),
+                album_title: "five seconds flat".into(),
+                album_id: "five-seconds-flat".into(),
+                release_year: 2021,
+                duration: Duration::from_secs(268),
+                explicit: false,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-over-country".into(),
+                title: "Over country".into(),
+                album_title: "Angel".into(),
+                album_id: "angel".into(),
+                release_year: 2026,
+                duration: Duration::from_secs(305),
+                explicit: false,
+                track_id: Some("angel-9".into()),
+            },
+            ArtistTopSong {
+                id: "lm-top-light-in-the-painting".into(),
+                title: "The light in the painting".into(),
+                album_title: "Angel".into(),
+                album_id: "angel".into(),
+                release_year: 2026,
+                duration: Duration::from_secs(224),
+                explicit: false,
+                track_id: Some("angel-1".into()),
+            },
+            ArtistTopSong {
+                id: "lm-top-all-my-ghosts".into(),
+                title: "all my ghosts".into(),
+                album_title: "five seconds flat".into(),
+                album_id: "five-seconds-flat".into(),
+                release_year: 2022,
+                duration: Duration::from_secs(199),
+                explicit: false,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-apple-pie".into(),
+                title: "Apple Pie".into(),
+                album_title: "Give Me A Minute".into(),
+                album_id: "give-me-a-minute".into(),
+                release_year: 2020,
+                duration: Duration::from_secs(230),
+                explicit: false,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-ugly-things".into(),
+                title: "Ugly things".into(),
+                album_title: "Angel".into(),
+                album_id: "angel".into(),
+                release_year: 2026,
+                duration: Duration::from_secs(209),
+                explicit: false,
+                track_id: Some("angel-6".into()),
+            },
+            ArtistTopSong {
+                id: "lm-top-erase-me".into(),
+                title: "erase me (feat. Jacob Collier)".into(),
+                album_title: "five seconds flat".into(),
+                album_id: "five-seconds-flat".into(),
+                release_year: 2021,
+                duration: Duration::from_secs(211),
+                explicit: true,
+                track_id: None,
+            },
+            ArtistTopSong {
+                id: "lm-top-angel".into(),
+                title: "Angel".into(),
+                album_title: "Angel".into(),
+                album_id: "angel".into(),
+                release_year: 2026,
+                duration: Duration::from_secs(198),
+                explicit: false,
+                track_id: Some("angel-14".into()),
+            },
+        ],
+        albums: vec![
+            angel_release,
+            ArtistReleaseSummary {
+                id: "older-and-wiser".into(),
+                title: "Older (and Wiser)".into(),
+                release_year: 2024,
+                release_date: Some("Oct 4, 2024".into()),
+                track_count: 19,
+                explicit: false,
+                collection_id: None,
+            },
+            ArtistReleaseSummary {
+                id: "five-seconds-flat".into(),
+                title: "five seconds flat".into(),
+                release_year: 2022,
+                release_date: Some("Apr 8, 2022".into()),
+                track_count: 14,
+                explicit: true,
+                collection_id: None,
+            },
+            ArtistReleaseSummary {
+                id: "when-the-world-stopped-moving".into(),
+                title: "When the World Stopped Moving: The Live EP".into(),
+                release_year: 2021,
+                release_date: Some("Apr 21, 2021".into()),
+                track_count: 8,
+                explicit: false,
+                collection_id: None,
+            },
+            ArtistReleaseSummary {
+                id: "give-me-a-minute".into(),
+                title: "Give Me A Minute".into(),
+                release_year: 2020,
+                release_date: Some("Aug 13, 2020".into()),
+                track_count: 13,
+                explicit: true,
+                collection_id: None,
+            },
+        ],
     }
 }
 
@@ -736,5 +949,17 @@ mod tests {
             provider.fetch_lyrics("unknown"),
             Err(CoreError::NotFound(id)) if id == "unknown"
         ));
+    }
+
+    #[test]
+    fn sample_library_includes_lizzy_mcalpine_artist_profile() {
+        let library = sample_library();
+        let artist = library
+            .artist_by_name("Lizzy McAlpine")
+            .expect("Lizzy McAlpine artist fixture");
+        assert_eq!(artist.id, "lizzy-mcalpine");
+        assert_eq!(artist.latest_release.as_ref().unwrap().title, "Angel");
+        assert!(artist.top_songs.len() >= 6);
+        assert_eq!(artist.albums.len(), 5);
     }
 }

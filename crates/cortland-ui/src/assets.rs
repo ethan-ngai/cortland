@@ -185,6 +185,10 @@ pub enum CortlandIcon {
     Check,
     Close,
     AudioLines,
+    Info,
+    Star,
+    StarFilled,
+    Calendar,
 }
 
 impl CortlandIcon {
@@ -234,6 +238,10 @@ impl CortlandIcon {
             Self::Check => IconName::Check.path(),
             Self::Close => IconName::X.path(),
             Self::AudioLines => IconName::AudioLines.path(),
+            Self::Info => IconName::Info.path(),
+            Self::Star => IconName::Star.path(),
+            Self::StarFilled => IconName::StarFill.path(),
+            Self::Calendar => IconName::Calendar.path(),
         }
     }
 }
@@ -289,6 +297,10 @@ mod tests {
             CortlandIcon::Check,
             CortlandIcon::Close,
             CortlandIcon::AudioLines,
+            CortlandIcon::Info,
+            CortlandIcon::Star,
+            CortlandIcon::StarFilled,
+            CortlandIcon::Calendar,
         ];
         for glyph in all {
             let path = glyph.path();

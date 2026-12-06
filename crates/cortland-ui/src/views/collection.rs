@@ -239,15 +239,80 @@ pub fn render_collection_stage(
                                                 .text_color(theme.text_primary)
                                                 .child(collection.title.clone()),
                                         )
-                                        .child(
+                                        .child({
+                                            let subtitle = collection.subtitle.clone();
+                                            let has_artist_page =
+                                                app.library().artist_by_name(&subtitle).is_some();
+                                            let artist_hover_st = window.use_keyed_state(
+                                                "hero-artist-hover-st",
+                                                cx,
+                                                |_, _| false,
+                                            );
+                                            let artist_hovered = *artist_hover_st.read(cx);
+                                            let artist_hover_t = spring(
+                                                "hero-artist-hover",
+                                                if artist_hovered && has_artist_page {
+                                                    1.0_f32
+                                                } else {
+                                                    0.0
+                                                },
+                                                ROW_HOVER_SPRING,
+                                                window,
+                                                cx,
+                                            )
+                                            .clamp(0.0, 1.0);
+                                            let artist_color = theme
+                                                .accent_text
+                                                .blend(theme.text_primary.alpha(0.28 * artist_hover_t));
+                                            let click_name = subtitle.clone();
+
                                             div()
-                                                .font(display_font())
-                                                .text_size(px(artist_size))
-                                                .line_height(relative(1.22))
-                                                .font_weight(FontWeight::NORMAL)
-                                                .text_color(theme.accent_text)
-                                                .child(collection.subtitle.clone()),
-                                        )
+                                                .id("hero-artist-link")
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .when(has_artist_page, |el| {
+                                                    el.cursor_pointer()
+                                                        .on_hover(move |entered, _, cx| {
+                                                            let entered = *entered;
+                                                            artist_hover_st.update(cx, |h, cx| {
+                                                                if *h != entered {
+                                                                    *h = entered;
+                                                                    cx.notify();
+                                                                }
+                                                            });
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.open_artist_by_name(
+                                                                    &click_name,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .font(display_font())
+                                                        .text_size(px(artist_size))
+                                                        .line_height(relative(1.22))
+                                                        .font_weight(FontWeight::NORMAL)
+                                                        .text_color(artist_color)
+                                                        .child(subtitle),
+                                                )
+                                                .when(has_artist_page && artist_hover_t > 0.02, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .ml(px(artist_hover_t * 2.0))
+                                                            .opacity(artist_hover_t * 0.85)
+                                                            .child(icon(
+                                                                CortlandIcon::ChevronRight,
+                                                                px(15.),
+                                                                artist_color,
+                                                            )),
+                                                    )
+                                                })
+                                        })
                                         // Uniform normalized inline metadata row (genre, year, Dolby Atmos, Lossless)
                                         .child(metadata_row)
                                         .when_some(inline_snippet, |parent, snippet| {

@@ -1,15 +1,21 @@
 use crate::{
-    artwork::{BackdropAsset, generate_ambient_backdrop, load_cover_image},
+    artwork::{
+        BackdropAsset, generate_ambient_backdrop, load_artist_portrait_hero, load_cover_image,
+    },
     components::{
         lyrics_panel::{CompanionTab, render_companion_panel},
         now_playing_dock::render_now_playing_dock,
         sidebar::{SidebarNav, render_sidebar},
     },
     theme::{AppearanceMode, CortlandTheme, ui_font},
-    views::collection::{render_collection_stage, render_editorial_sheet},
+    views::{
+        artist::{render_artist_bio_sheet, render_artist_stage},
+        collection::{render_collection_stage, render_editorial_sheet},
+    },
 };
 use cortland_core::{
-    Collection, LyricLine, PlaybackState, RepeatMode, SampleLibrary, Track, sample_library,
+    Artist, ArtistTopSong, ArtworkPalette, AudioQuality, Collection, LyricLine, PlaybackState,
+    RepeatMode, SampleLibrary, Track, sample_library,
 };
 use gpui_kit::{
     base::{
@@ -28,22 +34,36 @@ use std::{
 
 const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageView {
+    Collection,
+    Artist,
+}
+
 pub struct CortlandApp {
     library: SampleLibrary,
     cover_cache: HashMap<String, Arc<Image>>,
+    artist_portrait_cache: HashMap<String, Arc<Image>>,
     backdrop_cache: HashMap<(String, AppearanceMode), BackdropAsset>,
     previous_backdrop: Option<(Hsla, Hsla)>,
     backdrop_epoch: u64,
+    stage_view: StageView,
     active_collection_id: String,
+    active_artist_id: String,
     active_nav: SidebarNav,
     pins_expanded: bool,
     companion_open: bool,
     companion_tab: CompanionTab,
     notes_expanded: bool,
+    artist_bio_open: bool,
+    artist_top_songs_page: usize,
     search_query: String,
     search_focused: bool,
     saved_collections: HashSet<String>,
     favorite_tracks: HashSet<String>,
+    favorite_artists: HashSet<String>,
+    ad_hoc_playing_track: Option<Track>,
+    ad_hoc_playing_cover_id: Option<String>,
     playback: PlaybackState,
     last_nonzero_volume: u8,
     scrub_slider: Entity<SliderState>,
@@ -74,13 +94,33 @@ impl CortlandApp {
             (initial_position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
         };
 
-        let mut cover_cache = HashMap::with_capacity(library.collections.len());
+        let mut cover_cache = HashMap::with_capacity(library.collections.len() + 8);
         for collection in &library.collections {
             cover_cache.insert(
                 collection.id.clone(),
                 load_cover_image(&collection.id, collection.palette),
             );
         }
+        let mut artist_portrait_cache = HashMap::with_capacity(library.artists.len());
+        for artist in &library.artists {
+            cover_cache
+                .entry(artist.portrait_id.clone())
+                .or_insert_with(|| load_cover_image(&artist.portrait_id, artist.palette));
+            if let Some(hero) = load_artist_portrait_hero(&artist.portrait_id) {
+                artist_portrait_cache.insert(artist.portrait_id.clone(), hero);
+            }
+            for album in &artist.albums {
+                cover_cache
+                    .entry(album.id.clone())
+                    .or_insert_with(|| load_cover_image(&album.id, artist.palette));
+            }
+            for song in &artist.top_songs {
+                cover_cache
+                    .entry(song.album_id.clone())
+                    .or_insert_with(|| load_cover_image(&song.album_id, artist.palette));
+            }
+        }
+        let default_artist_id = library.default_artist().id.clone();
 
         let mut backdrop_cache = HashMap::new();
         backdrop_cache.insert(
@@ -146,19 +186,27 @@ impl CortlandApp {
         let app = Self {
             library,
             cover_cache,
+            artist_portrait_cache,
             backdrop_cache,
             previous_backdrop: None,
             backdrop_epoch: 0,
+            stage_view: StageView::Collection,
             active_collection_id: default_collection.id,
+            active_artist_id: default_artist_id,
             active_nav: SidebarNav::Collection,
             pins_expanded: true,
             companion_open: true,
             companion_tab: CompanionTab::Lyrics,
             notes_expanded: false,
+            artist_bio_open: false,
+            artist_top_songs_page: 0,
             search_query: String::new(),
             search_focused: false,
             saved_collections,
             favorite_tracks,
+            favorite_artists: HashSet::new(),
+            ad_hoc_playing_track: None,
+            ad_hoc_playing_cover_id: None,
             playback: PlaybackState {
                 current_track_id: track_id,
                 is_playing: true,
@@ -196,15 +244,18 @@ impl CortlandApp {
         })
         .detach();
 
-        // Pre-warm all other album backdrops on a background thread so even the
-        // very first click on another album is instant with zero main-thread stall.
-        let prewarm_items: Vec<(String, cortland_core::ArtworkPalette)> = app
+        // Pre-warm all other album & artist backdrops on a background thread so even the
+        // very first click on another album or artist is instant with zero main-thread stall.
+        let mut prewarm_items: Vec<(String, ArtworkPalette)> = app
             .library
             .collections
             .iter()
             .filter(|c| c.id != app.active_collection_id)
             .map(|c| (c.id.clone(), c.palette))
             .collect();
+        for artist in &app.library.artists {
+            prewarm_items.push((artist.portrait_id.clone(), artist.palette));
+        }
         cx.spawn(async move |this, cx| {
             let baked: Vec<((String, AppearanceMode), BackdropAsset)> = cx
                 .background_executor()
@@ -243,6 +294,28 @@ impl CortlandApp {
             .unwrap_or_else(|| self.library.default_collection())
     }
 
+    pub fn active_artist(&self) -> &Artist {
+        self.library
+            .artist(&self.active_artist_id)
+            .unwrap_or_else(|| self.library.default_artist())
+    }
+
+    pub fn artist_portrait(&self, portrait_id: &str) -> Option<Arc<Image>> {
+        self.artist_portrait_cache.get(portrait_id).cloned()
+    }
+
+    pub fn artist_bio_open(&self) -> bool {
+        self.artist_bio_open
+    }
+
+    pub fn artist_top_songs_page(&self) -> usize {
+        self.artist_top_songs_page
+    }
+
+    pub fn is_artist_favorited(&self, id: &str) -> bool {
+        self.favorite_artists.contains(id)
+    }
+
     pub fn cover_for(&self, collection_id: &str) -> Arc<Image> {
         self.cover_cache
             .get(collection_id)
@@ -252,14 +325,21 @@ impl CortlandApp {
     }
 
     pub fn playing_cover(&self) -> Arc<Image> {
-        if let Some(current_id) = self.playback.current_track_id.as_deref()
-            && let Some(collection) = self
+        if let Some(current_id) = self.playback.current_track_id.as_deref() {
+            if let Some(track) = &self.ad_hoc_playing_track
+                && track.id == current_id
+                && let Some(cover_id) = &self.ad_hoc_playing_cover_id
+            {
+                return self.cover_for(cover_id);
+            }
+            if let Some(collection) = self
                 .library
                 .collections
                 .iter()
                 .find(|c| c.tracks.iter().any(|t| t.id == current_id))
-        {
-            return self.cover_for(&collection.id);
+            {
+                return self.cover_for(&collection.id);
+            }
         }
         self.cover_for(&self.active_collection_id)
     }
@@ -314,6 +394,11 @@ impl CortlandApp {
 
     pub fn current_track(&self) -> Option<&Track> {
         let current_id = self.playback.current_track_id.as_deref()?;
+        if let Some(track) = &self.ad_hoc_playing_track
+            && track.id == current_id
+        {
+            return Some(track);
+        }
         self.library
             .collections
             .iter()
@@ -350,36 +435,45 @@ impl CortlandApp {
         tracks.clone()
     }
 
+    fn active_backdrop_source(&self) -> (String, ArtworkPalette) {
+        match self.stage_view {
+            StageView::Collection => {
+                let c = self.active_collection();
+                (c.id.clone(), c.palette)
+            }
+            StageView::Artist => {
+                let a = self.active_artist();
+                (a.portrait_id.clone(), a.palette)
+            }
+        }
+    }
+
     pub fn active_backdrop(&self) -> (BackdropAsset, u64) {
-        let key = (self.active_collection_id.clone(), self.theme.mode);
+        let (source_id, palette) = self.active_backdrop_source();
+        let key = (source_id.clone(), self.theme.mode);
         let asset = self.backdrop_cache.get(&key).cloned().unwrap_or_else(|| {
-            let palette = self.active_collection().palette;
-            generate_ambient_backdrop(
-                &self.active_collection_id,
-                palette,
-                self.theme.mode == AppearanceMode::Dark,
-            )
+            generate_ambient_backdrop(&source_id, palette, self.theme.mode == AppearanceMode::Dark)
         });
-        // Stable deterministic ID per (collection, appearance) so returning to an
-        // album reuses cached Liquid Glass lenses instead of re-baking every switch.
-        let stable_id = stable_backdrop_id(&self.active_collection_id, self.theme.mode);
+        // Stable deterministic ID per (source, appearance) so returning to an
+        // album or artist reuses cached Liquid Glass lenses instead of re-baking.
+        let stable_id = stable_backdrop_id(&source_id, self.theme.mode);
         (asset, stable_id)
     }
 
     fn ensure_backdrop(&mut self) -> BackdropAsset {
-        let key = (self.active_collection_id.clone(), self.theme.mode);
+        let (source_id, palette) = self.active_backdrop_source();
+        let key = (source_id.clone(), self.theme.mode);
         if let Some(existing) = self.backdrop_cache.get(&key) {
             return existing.clone();
         }
-        let palette = self.active_collection().palette;
         let dark = self.theme.mode == AppearanceMode::Dark;
-        let generated = generate_ambient_backdrop(&self.active_collection_id, palette, dark);
+        let generated = generate_ambient_backdrop(&source_id, palette, dark);
         self.backdrop_cache.insert(key, generated.clone());
         generated
     }
 
     pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
-        if id == self.active_collection_id {
+        if id == self.active_collection_id && self.stage_view == StageView::Collection {
             self.active_nav = SidebarNav::Collection;
             cx.notify();
             return;
@@ -390,13 +484,131 @@ impl CortlandApp {
             self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
             self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
             self.active_collection_id = id.to_owned();
+            self.stage_view = StageView::Collection;
             self.active_nav = SidebarNav::Collection;
             self.notes_expanded = false;
+            self.artist_bio_open = false;
             self.search_query.clear();
             self.search_focused = false;
             self.theme = self.theme.with_palette(palette);
             cx.notify();
         }
+    }
+
+    pub fn select_artist(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == self.active_artist_id && self.stage_view == StageView::Artist {
+            self.active_nav = SidebarNav::Artists;
+            cx.notify();
+            return;
+        }
+        if let Some(artist) = self.library.artist(id) {
+            let palette = artist.palette;
+            let prev = self.ensure_backdrop();
+            self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
+            self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
+            self.active_artist_id = id.to_owned();
+            self.stage_view = StageView::Artist;
+            self.active_nav = SidebarNav::Artists;
+            self.notes_expanded = false;
+            self.artist_bio_open = false;
+            self.artist_top_songs_page = 0;
+            self.search_focused = false;
+            self.theme = self.theme.with_palette(palette);
+            cx.notify();
+        }
+    }
+
+    pub fn open_artist_by_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(artist_id) = self.library.artist_by_name(name).map(|a| a.id.clone()) {
+            self.select_artist(&artist_id, cx);
+        }
+    }
+
+    pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
+        if self.stage_view == StageView::Artist {
+            let cid = self.active_collection_id.clone();
+            self.select_collection(&cid, cx);
+        } else {
+            self.cycle_collection(false, cx);
+        }
+    }
+
+    pub fn toggle_artist_bio(&mut self, cx: &mut Context<Self>) {
+        self.artist_bio_open = !self.artist_bio_open;
+        cx.notify();
+    }
+
+    pub fn close_artist_bio(&mut self, cx: &mut Context<Self>) {
+        if self.artist_bio_open {
+            self.artist_bio_open = false;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_favorite_artist(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_artist_id.clone();
+        if !self.favorite_artists.remove(&id) {
+            self.favorite_artists.insert(id);
+        }
+        cx.notify();
+    }
+
+    pub fn step_artist_top_songs(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let total = self.active_artist().top_songs.len();
+        let max_page = total.div_ceil(6).saturating_sub(1);
+        let next =
+            (self.artist_top_songs_page as isize + delta).clamp(0, max_page as isize) as usize;
+        if next != self.artist_top_songs_page {
+            self.artist_top_songs_page = next;
+            cx.notify();
+        }
+    }
+
+    pub fn play_artist_top_songs(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.active_artist().top_songs.first().cloned() {
+            self.play_artist_top_song(&first, cx);
+        }
+    }
+
+    pub fn play_artist_top_song(&mut self, song: &ArtistTopSong, cx: &mut Context<Self>) {
+        if let Some(track_id) = &song.track_id {
+            self.ad_hoc_playing_track = None;
+            self.ad_hoc_playing_cover_id = None;
+            self.play_or_toggle_track(track_id, cx);
+            return;
+        }
+        if self.playback.current_track_id.as_deref() == Some(song.id.as_str()) {
+            self.playback.is_playing = !self.playback.is_playing;
+            cx.notify();
+            return;
+        }
+        let artist_name = self.active_artist().name.clone();
+        let track = Track {
+            id: song.id.clone(),
+            number: 1,
+            title: song.title.clone(),
+            artist: artist_name,
+            album: song.album_title.clone(),
+            duration: song.duration,
+            explicit: song.explicit,
+            is_popular: true,
+            qualities: vec![AudioQuality::Lossless {
+                sample_rate_hz: 48_000,
+                bit_depth: 24,
+            }],
+            writers: Vec::new(),
+        };
+        self.start_track(&track);
+        self.ad_hoc_playing_cover_id = Some(song.album_id.clone());
+        self.ad_hoc_playing_track = Some(track);
+        cx.notify();
+    }
+
+    pub fn toggle_save_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.saved_collections.remove(id) {
+            self.saved_collections.insert(id.to_owned());
+        }
+        cx.notify();
     }
 
     pub fn cycle_collection(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -420,6 +632,15 @@ impl CortlandApp {
     }
 
     pub fn select_nav(&mut self, nav: SidebarNav, cx: &mut Context<Self>) {
+        if nav == SidebarNav::Artists {
+            let artist_id = self.active_artist_id.clone();
+            self.select_artist(&artist_id, cx);
+            return;
+        }
+        if self.stage_view == StageView::Artist {
+            let cid = self.active_collection_id.clone();
+            self.select_collection(&cid, cx);
+        }
         self.active_nav = nav;
         self.search_focused = false;
         cx.notify();
@@ -578,7 +799,7 @@ impl CortlandApp {
         let prev = self.ensure_backdrop();
         self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
         self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
-        let palette = self.active_collection().palette;
+        let (_, palette) = self.active_backdrop_source();
         self.theme = self.theme.toggled_mode(palette);
         cx.notify();
     }
@@ -595,6 +816,8 @@ impl CortlandApp {
     }
 
     fn start_track(&mut self, track: &Track) {
+        self.ad_hoc_playing_track = None;
+        self.ad_hoc_playing_cover_id = None;
         self.playback.current_track_id = Some(track.id.clone());
         self.playback.is_playing = true;
         self.playback.position = Duration::ZERO;
@@ -673,7 +896,9 @@ impl CortlandApp {
         }
 
         if key == "escape" {
-            if self.notes_expanded {
+            if self.artist_bio_open {
+                self.close_artist_bio(cx);
+            } else if self.notes_expanded {
                 self.close_notes(cx);
             } else {
                 self.clear_search(cx);
@@ -797,12 +1022,20 @@ impl Render for CortlandApp {
                             .h_full()
                             .overflow_hidden()
                             .flex()
-                            .child(render_collection_stage(self, window, cx))
+                            .child(match self.stage_view {
+                                StageView::Collection => {
+                                    render_collection_stage(self, window, cx).into_any_element()
+                                }
+                                StageView::Artist => {
+                                    render_artist_stage(self, window, cx).into_any_element()
+                                }
+                            })
                             .child(render_now_playing_dock(self, window, cx)),
                     )
                     .child(render_companion_panel(self, window, cx)),
             )
-            // Floating Liquid Glass editorial notes sheet overlay
+            // Floating Liquid Glass editorial notes & artist bio sheet overlays
             .child(render_editorial_sheet(self, window, cx))
+            .child(render_artist_bio_sheet(self, window, cx))
     }
 }

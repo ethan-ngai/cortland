@@ -8,6 +8,14 @@ const SECRET_OF_US_COVER: &[u8] = include_bytes!("../assets/artwork/secret-of-us
 const FOUND_HEAVEN_COVER: &[u8] = include_bytes!("../assets/artwork/found-heaven.jpg");
 const GUTS_COVER: &[u8] = include_bytes!("../assets/artwork/guts.jpg");
 const LATE_NIGHT_DRIVE_COVER: &[u8] = include_bytes!("../assets/artwork/late-night-drive.jpg");
+const OLDER_AND_WISER_COVER: &[u8] = include_bytes!("../assets/artwork/older-and-wiser.jpg");
+const OLDER_COVER: &[u8] = include_bytes!("../assets/artwork/older.jpg");
+const FIVE_SECONDS_FLAT_COVER: &[u8] = include_bytes!("../assets/artwork/five-seconds-flat.jpg");
+const WHEN_THE_WORLD_STOPPED_MOVING_COVER: &[u8] =
+    include_bytes!("../assets/artwork/when-the-world-stopped-moving.jpg");
+const GIVE_ME_A_MINUTE_COVER: &[u8] = include_bytes!("../assets/artwork/give-me-a-minute.jpg");
+const LIZZY_MCALPINE_PORTRAIT: &[u8] =
+    include_bytes!("../assets/artwork/lizzy-mcalpine-portrait.jpg");
 
 /// Stores the GPU-ready backdrop image, its raw RGB field (for Liquid Glass
 /// Snell refraction), and a 6-column 2D blurred cover color field (top, bottom)
@@ -59,8 +67,78 @@ fn bundled_cover_bytes(collection_id: &str) -> Option<&'static [u8]> {
         "found-heaven" => Some(FOUND_HEAVEN_COVER),
         "guts" => Some(GUTS_COVER),
         "late-night-drive" => Some(LATE_NIGHT_DRIVE_COVER),
+        "older-and-wiser" => Some(OLDER_AND_WISER_COVER),
+        "older" => Some(OLDER_COVER),
+        "five-seconds-flat" => Some(FIVE_SECONDS_FLAT_COVER),
+        "when-the-world-stopped-moving" => Some(WHEN_THE_WORLD_STOPPED_MOVING_COVER),
+        "give-me-a-minute" => Some(GIVE_ME_A_MINUTE_COVER),
+        "lizzy-mcalpine-portrait" => Some(LIZZY_MCALPINE_PORTRAIT),
         _ => None,
     }
+}
+
+/// Returns an atmospheric, edge-feathered editorial portrait for an artist page:
+/// frames head and upper torso cleanly and dissolves its left, bottom, and far-right
+/// perimeter into the ambient canvas so it integrates organically with zero circular
+/// cutout or hard rectangular box border.
+pub fn load_artist_portrait_hero(portrait_id: &str) -> Option<Arc<Image>> {
+    let bytes = bundled_cover_bytes(portrait_id)?;
+    let decoded = image::load_from_memory(bytes).ok()?;
+    Some(bake_feathered_portrait(&decoded))
+}
+
+fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
+    const OUT_W: u32 = 680;
+    const OUT_H: u32 = 560;
+
+    let (iw, ih) = (decoded.width(), decoded.height());
+    // Frame the top ~84% of a square studio portrait so the artist's head, hair,
+    // and shoulders sit with editorial breathing room.
+    let crop_h = ((ih as f32) * 0.84).round().clamp(1.0, ih as f32) as u32;
+    let cropped = decoded.crop_imm(0, 0, iw, crop_h);
+    let rgb = cropped
+        .resize_exact(OUT_W, OUT_H, FilterType::Lanczos3)
+        .to_rgb8();
+
+    let smoothstep = |edge0: f32, edge1: f32, x: f32| -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
+    let mut rgba = vec![0u8; (OUT_W * OUT_H * 4) as usize];
+    for y in 0..OUT_H {
+        let ny = y as f32 / (OUT_H - 1) as f32;
+        // Wide bottom atmospheric dissolve (60% -> 100%)
+        let bot_fade = 1.0 - smoothstep(0.58, 1.0, ny);
+        for x in 0..OUT_W {
+            let nx = x as f32 / (OUT_W - 1) as f32;
+            // Diagonal-biased left dissolve (0% -> 38%..48%) so the portrait melts
+            // organically behind the left-aligned artist name and action bar.
+            let left_end = 0.36 + ny * 0.14;
+            let left_fade = smoothstep(0.0, left_end, nx);
+            // Gentle right-edge soften (88% -> 100%) so wide viewports never show a hard cut
+            let right_fade = 1.0 - smoothstep(0.86, 1.0, nx) * 0.82;
+
+            let alpha = (left_fade * bot_fade * right_fade).clamp(0.0, 1.0);
+            let idx = ((y * OUT_W + x) * 4) as usize;
+            if alpha <= 0.002 {
+                continue;
+            }
+
+            let src = rgb.get_pixel(x, y);
+            // Subtle warm studio grading toward the feathered edges to prevent bright halos
+            let edge_grade = 0.82 + 0.18 * alpha;
+            rgba[idx] = (f32::from(src[0]) * edge_grade).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = (f32::from(src[1]) * edge_grade).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = (f32::from(src[2]) * edge_grade).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        encode_rgba_png(OUT_W, OUT_H, &rgba),
+    ))
 }
 
 /// Returns the real album cover image pre-masked into a true continuous Apple
