@@ -754,13 +754,17 @@ impl RenderOnce for SpringLatestReleaseCard {
                 });
             })
             .on_click(self.on_open)
-            .child(div().mt(px(-hover_t * 2.0)).child(cover_image(
-                self.cover,
-                px(136.),
-                px(12.),
-                &theme,
-                true,
-            )))
+            .child(
+                // Fixed stationary layout slot so hover lift never shifts the card's
+                // hit-box (prevents edge-hover lift/drop oscillation).
+                div().relative().size(px(136.)).flex_none().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(-hover_t * 2.5))
+                        .child(cover_image(self.cover, px(136.), px(12.), &theme, true)),
+                ),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1099,35 +1103,44 @@ impl RenderOnce for SpringAlbumCard {
             })
             .on_click(self.on_open)
             .child(
-                div()
-                    .relative()
-                    .mt(px(-hover_t * 3.0))
-                    .mb(px(hover_t * 3.0))
-                    .child(cover_image(
-                        self.cover,
-                        px(self.width),
-                        px(12.),
-                        &theme,
-                        true,
-                    ))
-                    .when(hover_t > 0.02, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .right_2p5()
-                                .bottom_2p5()
-                                .size(px(30.))
-                                .rounded(RADIUS_FULL)
-                                .bg(hsla(0., 0., 0., 0.56 * hover_t))
-                                .border_1()
-                                .border_color(hsla(0., 0., 1., 0.22 * hover_t))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(hover_t)
-                                .child(icon(CortlandIcon::Play, px(13.), hsla(0., 0., 1., 0.95))),
-                        )
-                    }),
+                // Fixed stationary layout slot so the hover lift never mutates the
+                // card's outer hit-box (prevents edge-hover jitter oscillation).
+                div().relative().size(px(self.width)).flex_none().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(-hover_t * 3.0))
+                        .size(px(self.width))
+                        .child(cover_image(
+                            self.cover,
+                            px(self.width),
+                            px(12.),
+                            &theme,
+                            true,
+                        ))
+                        .when(hover_t > 0.02, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .right_2p5()
+                                    .bottom_2p5()
+                                    .size(px(30.))
+                                    .rounded(RADIUS_FULL)
+                                    .bg(hsla(0., 0., 0., 0.56 * hover_t))
+                                    .border_1()
+                                    .border_color(hsla(0., 0., 1., 0.22 * hover_t))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .opacity(hover_t)
+                                    .child(icon(
+                                        CortlandIcon::Play,
+                                        px(13.),
+                                        hsla(0., 0., 1., 0.95),
+                                    )),
+                            )
+                        }),
+                ),
             )
             .child(
                 div()
