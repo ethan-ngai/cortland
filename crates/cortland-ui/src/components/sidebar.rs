@@ -2,7 +2,7 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::glass::{cover_image, icon},
-    theme::{CortlandTheme, RADIUS_FULL},
+    theme::{CortlandTheme, RADIUS_FULL, ViewportMetrics},
 };
 use cortland_core::{CollectionKind, SidebarPin};
 use gpui_kit::{
@@ -72,8 +72,10 @@ pub fn render_sidebar(
         .map(|c| (c.id.clone(), c.title.clone()))
         .collect();
 
+    let metrics = ViewportMetrics::from_window(window, app.companion_open());
+
     div()
-        .w(px(224.))
+        .w(px(metrics.sidebar_w))
         .h_full()
         .flex_none()
         .bg(theme.sidebar_surface)

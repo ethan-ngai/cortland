@@ -9,7 +9,7 @@ use crate::{
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::CompanionTab,
     },
-    theme::tabular_sans_font,
+    theme::{ViewportMetrics, tabular_sans_font},
 };
 use cortland_core::RepeatMode;
 use gpui_kit::*;
@@ -19,6 +19,7 @@ use gpui_kit::*;
 /// and spring-expanding continuous hairline sliders.
 pub fn render_now_playing_dock(
     app: &CortlandApp,
+    window: &Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let theme = app.theme();
@@ -26,6 +27,19 @@ pub fn render_now_playing_dock(
     let playback = app.playback_state();
     let track = app.current_track().cloned();
     let cover = app.playing_cover();
+
+    let metrics = ViewportMetrics::from_window(window, app.companion_open());
+    // Quantize dock width to 24px steps so resizing stays snappy with cached Liquid Glass lenses
+    // and the dock never overflows the center stage even at 960px with the companion panel open.
+    let raw_dock_w = (metrics.stage_w - 28.0).clamp(420.0, 700.0);
+    let dock_w = ((raw_dock_w / 24.0).floor() * 24.0).clamp(420.0, 700.0);
+    let compact = dock_w < 580.0;
+    let skip_btn = if compact { 30.0 } else { 34.0 };
+    let skip_icon = if compact { 17.5 } else { 19.5 };
+    let play_btn = if compact { 36.0 } else { 40.0 };
+    let play_icon = if compact { 21.5 } else { 24.0 };
+    let util_btn = if compact { 26.0 } else { 30.0 };
+    let vol_w = if compact { 44.0 } else { 64.0 };
 
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
@@ -38,32 +52,32 @@ pub fn render_now_playing_dock(
 
     div()
         .absolute()
-        .left_6()
-        .right_6()
+        .left_3()
+        .right_3()
         .bottom(px(18.))
         .flex()
         .justify_center()
         .child(
             LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
-                .glass_size(700.0, 68.0)
+                .glass_size(dock_w, 68.0)
                 .squircle(px(20.))
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
-                .px_4()
+                .px(px(if compact { 12.0 } else { 16.0 }))
                 .flex()
                 .items_center()
-                .gap_3p5()
+                .gap(px(if compact { 8.0 } else { 14.0 }))
                 // Left: Sculpted filled transport controls with spring bounce
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(if compact { 1.0 } else { 4.0 }))
                         .child(SpringIconButton::new(
                             "dock-shuffle",
                             CortlandIcon::Shuffle,
-                            30.0,
-                            14.5,
+                            util_btn,
+                            14.0,
                             playback.shuffle,
                             if playback.shuffle {
                                 theme.accent_text
@@ -77,8 +91,8 @@ pub fn render_now_playing_dock(
                         .child(SpringIconButton::new(
                             "dock-prev",
                             CortlandIcon::SkipBack,
-                            34.0,
-                            19.5,
+                            skip_btn,
+                            skip_icon,
                             false,
                             theme.text_primary.alpha(0.92),
                             theme.accent_soft,
@@ -88,8 +102,8 @@ pub fn render_now_playing_dock(
                         .child(PlayPauseButton::new(
                             "dock-play-pause",
                             playback.is_playing,
-                            40.0,
-                            24.0,
+                            play_btn,
+                            play_icon,
                             theme.text_primary,
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)),
@@ -97,8 +111,8 @@ pub fn render_now_playing_dock(
                         .child(SpringIconButton::new(
                             "dock-next",
                             CortlandIcon::SkipForward,
-                            34.0,
-                            19.5,
+                            skip_btn,
+                            skip_icon,
                             false,
                             theme.text_primary.alpha(0.92),
                             theme.accent_soft,
@@ -108,8 +122,8 @@ pub fn render_now_playing_dock(
                         .child(SpringIconButton::new(
                             "dock-repeat",
                             repeat_icon,
-                            30.0,
-                            14.5,
+                            util_btn,
+                            14.0,
                             playback.repeat != RepeatMode::Off,
                             if playback.repeat != RepeatMode::Off {
                                 theme.accent_text
@@ -259,7 +273,7 @@ pub fn render_now_playing_dock(
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
                         ))
-                        .child(div().w(px(64.)).pr_1().child(HairlineSlider::new(
+                        .child(div().w(px(vol_w)).pr_1().child(HairlineSlider::new(
                             "dock-volume-slider",
                             app.volume_slider(),
                             theme.text_primary.alpha(0.86),

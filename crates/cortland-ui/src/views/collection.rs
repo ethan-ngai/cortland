@@ -5,7 +5,7 @@ use crate::{
         glass::{AnimatedWaveform, SpringIconButton, cover_image, format_duration, icon, icon_wh},
         liquid_glass::{GlassKind, LiquidGlass},
     },
-    theme::{CortlandTheme, RADIUS_FULL, display_font, tabular_sans_font},
+    theme::{CortlandTheme, RADIUS_FULL, ViewportMetrics, display_font, tabular_sans_font},
 };
 use cortland_core::{AudioQuality, CollectionKind, Track};
 use gpui_kit::{
@@ -34,9 +34,35 @@ pub fn render_collection_stage(
     let collection = app.active_collection().clone();
     let cover = app.cover_for(&collection.id);
     let search_query = app.search_query().to_owned();
-    let search_focused = app.search_focused();
     let is_saved = app.is_collection_saved(&collection.id);
     let playback = app.playback_state();
+    let metrics = ViewportMetrics::from_window(window, app.companion_open());
+    let stage_w = metrics.stage_w;
+    let stacked_hero = stage_w < 540.0;
+    let medium_hero = !stacked_hero && stage_w < 680.0;
+    let cover_size = if stacked_hero {
+        176.0_f32
+    } else if medium_hero {
+        184.0_f32
+    } else {
+        236.0_f32
+    };
+    let title_size = if stacked_hero || medium_hero {
+        28.0_f32
+    } else {
+        34.0_f32
+    };
+    let artist_size = if stacked_hero || medium_hero {
+        18.5_f32
+    } else {
+        22.0_f32
+    };
+    let search_w = if stage_w < 560.0 {
+        148.0_f32
+    } else {
+        196.0_f32
+    };
+    let stage_px = if stage_w < 600.0 { 18.0_f32 } else { 28.0_f32 };
 
     let search_placeholder = match collection.kind {
         CollectionKind::Album => "Find in Album",
@@ -153,10 +179,9 @@ pub fn render_collection_stage(
                                 )),
                         )
                         .child(render_search_pill(
-                            &search_query,
+                            app,
                             search_placeholder,
-                            search_focused,
-                            &theme,
+                            search_w,
                             backdrop.clone(),
                             backdrop_id,
                             cx,
@@ -169,33 +194,32 @@ pub fn render_collection_stage(
                 .id("collection-scroll")
                 .flex_1()
                 .overflow_y_scroll()
-                .px_7()
+                .px(px(stage_px))
                 .pt_3()
                 .pb(px(110.))
                 .flex()
                 .flex_col()
                 .gap_7()
-                // Editorial Album / Playlist Hero: content pushes upward from the bottom
-                // of the 236px artwork as needed, stopping flush with the cover's top edge.
+                // Editorial Album / Playlist Hero: scales cover & switches to stacked layout
+                // cleanly on compact viewports so title/metadata never crush into a sliver.
                 .child(
                     div()
                         .flex()
-                        .items_start()
-                        .gap_6()
-                        .child(cover_image(cover, px(236.), px(14.), &theme, true))
+                        .when(stacked_hero, |el| el.flex_col().gap_4())
+                        .when(!stacked_hero, |el| el.items_start().gap(px(if medium_hero { 18.0 } else { 24.0 })))
+                        .child(cover_image(cover, px(cover_size), px(14.), &theme, true))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .min_h(px(236.))
+                                .when(!stacked_hero, |el| el.min_h(px(cover_size)).justify_end())
                                 .flex()
                                 .flex_col()
-                                .justify_end()
                                 .gap_1p5()
                                 .child(
                                     div()
                                         .font(display_font())
-                                        .text_size(px(34.))
+                                        .text_size(px(title_size))
                                         .line_height(relative(1.12))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text_primary)
@@ -204,7 +228,7 @@ pub fn render_collection_stage(
                                 .child(
                                     div()
                                         .font(display_font())
-                                        .text_size(px(22.))
+                                        .text_size(px(artist_size))
                                         .line_height(relative(1.22))
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(theme.accent_text)
@@ -407,14 +431,16 @@ fn metadata_quality_item(quality: AudioQuality, theme: &CortlandTheme) -> Div {
 }
 
 fn render_search_pill(
-    query: &str,
+    app: &CortlandApp,
     placeholder: &'static str,
-    focused: bool,
-    theme: &CortlandTheme,
+    width: f32,
     backdrop: crate::artwork::BackdropAsset,
     backdrop_id: u64,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
+    let query = app.search_query();
+    let focused = app.search_focused();
+    let theme = app.theme();
     let display_text = if query.is_empty() {
         placeholder.to_owned()
     } else {
@@ -426,9 +452,9 @@ fn render_search_pill(
         theme.text_primary
     };
 
-    LiquidGlass::new("search-pill", GlassKind::Pill, *theme)
+    LiquidGlass::new("search-pill", GlassKind::Pill, theme)
         .active(focused)
-        .glass_size(196.0, 34.0)
+        .glass_size(width, 34.0)
         .backdrop(backdrop, backdrop_id)
         .px_3()
         .flex()
@@ -1045,6 +1071,8 @@ impl RenderOnce for SpringTrackRow {
                                     .gap_1p5()
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .overflow_hidden()
                                             .text_size(px(13.5))
                                             .font_weight(if self.is_current {
                                                 FontWeight::SEMIBOLD

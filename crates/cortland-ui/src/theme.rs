@@ -4,6 +4,30 @@ use std::sync::{Arc, LazyLock};
 
 pub(crate) const RADIUS_FULL: Pixels = px(9999.);
 
+/// Shared responsive layout metrics derived from the current window width so
+/// sidebar, companion panel, center hero, and Now Playing dock scale cleanly
+/// together down to the 960px minimum viewport without overflowing or crushing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ViewportMetrics {
+    pub sidebar_w: f32,
+    pub companion_w: f32,
+    pub stage_w: f32,
+}
+
+impl ViewportMetrics {
+    pub fn from_window(window: &gpui_kit::Window, companion_open: bool) -> Self {
+        let vw = f32::from(window.viewport_size().width).max(760.0);
+        let sidebar_w = (vw * 0.17).clamp(184.0, 224.0).round();
+        let companion_w = (vw * 0.27).clamp(256.0, 344.0).round();
+        let stage_w = (vw - sidebar_w - if companion_open { companion_w } else { 0.0 }).max(320.0);
+        Self {
+            sidebar_w,
+            companion_w,
+            stage_w,
+        }
+    }
+}
+
 /// Fixed default Cortland icon/UI accent derived from the "Angel" warm coral-rose palette.
 /// Kept uniform across all albums so interactive icons stay visually consistent while
 /// ambient backdrops and the Alcove waveform still adapt to each album's artwork.

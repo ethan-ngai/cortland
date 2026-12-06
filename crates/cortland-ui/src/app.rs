@@ -785,10 +785,12 @@ impl Render for CortlandApp {
                         div()
                             .relative()
                             .flex_1()
+                            .min_w_0()
                             .h_full()
+                            .overflow_hidden()
                             .flex()
                             .child(render_collection_stage(self, window, cx))
-                            .child(render_now_playing_dock(self, cx)),
+                            .child(render_now_playing_dock(self, window, cx)),
                     )
                     .child(render_companion_panel(self, window, cx)),
             )

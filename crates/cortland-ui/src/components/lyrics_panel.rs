@@ -1,7 +1,7 @@
 use crate::{
     app::CortlandApp,
     components::glass::{cover_image, format_duration},
-    theme::{CortlandTheme, display_font, tabular_sans_font},
+    theme::{CortlandTheme, ViewportMetrics, display_font, tabular_sans_font},
 };
 use cortland_core::{LyricLine, Track};
 use gpui_kit::{
@@ -74,18 +74,21 @@ pub fn render_companion_panel(
     let lyrics_alpha = (1.0 - tab_t).clamp(0.0, 1.0);
     let queue_alpha = tab_t;
 
+    let metrics = ViewportMetrics::from_window(window, app.companion_open());
+    let panel_w = metrics.companion_w;
+
     div()
-        .w(px(344.0 * open_t))
+        .w(px(panel_w * open_t))
         .h_full()
         .flex_none()
         .overflow_hidden()
         .opacity(open_t)
         .child(
-            // Fixed 344px inner width so lyrics and queue never reflow or re-wrap
-            // while the outer clip container springs open and closed.
+            // Fixed inner width matching current viewport breakpoint so lyrics and queue
+            // never reflow or re-wrap while the outer clip container springs open and closed.
             div()
                 .relative()
-                .w(px(344.))
+                .w(px(panel_w))
                 .h_full()
                 .flex_none()
                 .when(lyrics_alpha > 0.01, |el| {
@@ -100,6 +103,7 @@ pub fn render_companion_panel(
                                 lyrics,
                                 active_lyric_idx,
                                 writers,
+                                panel_w,
                                 &theme,
                                 window,
                                 cx,
@@ -124,6 +128,7 @@ fn render_lyrics_body(
     lyrics: Vec<LyricLine>,
     active_idx: Option<usize>,
     writers: Vec<String>,
+    panel_w: f32,
     theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
@@ -132,14 +137,14 @@ fn render_lyrics_body(
     if lyrics.is_empty() {
         return div()
             .flex_1()
-            .px_8()
+            .px_6()
             .flex()
             .flex_col()
             .justify_center()
             .gap_2()
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(px(20.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme.lyrics_upcoming)
                     .child("No synced lyrics"),
@@ -153,12 +158,14 @@ fn render_lyrics_body(
             .into_any_element();
     }
 
-    const INACTIVE_SIZE: f32 = 24.5;
-    const ACTIVE_SIZE: f32 = 27.0;
-    const INACTIVE_LINE_H: f32 = 31.0;
-    const ACTIVE_LINE_H: f32 = 33.5;
-    // Inner text width inside the fixed 344px companion column (pl_6 = 24px, pr_8 = 32px)
-    const LYRIC_TEXT_W: Pixels = px(288.0);
+    let compact = panel_w < 300.0;
+    let inactive_size = if compact { 21.0_f32 } else { 24.5_f32 };
+    let active_size = if compact { 23.5_f32 } else { 27.0_f32 };
+    let inactive_line_h = if compact { 27.0_f32 } else { 31.0_f32 };
+    let active_line_h = if compact { 29.5_f32 } else { 33.5_f32 };
+    let pad_l = if compact { 18.0_f32 } else { 24.0_f32 };
+    let pad_r = if compact { 22.0_f32 } else { 32.0_f32 };
+    let lyric_text_w = px((panel_w - pad_l - pad_r).max(160.0));
     let lyric_font = display_font();
 
     let rendered_lines: Vec<Stateful<Div>> = lyrics
@@ -214,14 +221,14 @@ fn render_lyrics_body(
             // zero word re-wrapping and zero vertical shifting of surrounding lines.
             let wrapped = wrap_lyric_lines(
                 &line.text,
-                LYRIC_TEXT_W,
-                px(ACTIVE_SIZE),
+                lyric_text_w,
+                px(active_size),
                 &lyric_font,
                 window,
             );
-            let slot_h = wrapped.len().max(1) as f32 * ACTIVE_LINE_H;
-            let font_size = INACTIVE_SIZE + (ACTIVE_SIZE - INACTIVE_SIZE) * focus_t;
-            let line_h = INACTIVE_LINE_H + (ACTIVE_LINE_H - INACTIVE_LINE_H) * focus_t;
+            let slot_h = wrapped.len().max(1) as f32 * active_line_h;
+            let font_size = inactive_size + (active_size - inactive_size) * focus_t;
+            let line_h = inactive_line_h + (active_line_h - inactive_line_h) * focus_t;
 
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
@@ -259,13 +266,13 @@ fn render_lyrics_body(
         .id("lyrics-scroll")
         .flex_1()
         .overflow_y_scroll()
-        .pl_6()
-        .pr_8()
+        .pl(px(pad_l))
+        .pr(px(pad_r))
         .pt(px(56.))
         .pb(px(120.))
         .flex()
         .flex_col()
-        .gap(px(20.))
+        .gap(px(if compact { 16.0 } else { 20.0 }))
         .children(rendered_lines)
         .when(!writers.is_empty(), |el| {
             el.child(
