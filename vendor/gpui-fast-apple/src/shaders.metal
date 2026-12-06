@@ -1563,8 +1563,10 @@ fragment float4 lg_glass_fragment(
     float lift = dark ? 0.10 : 0.0;
     adaptive_tint = clamp(tint_rgba.rgb * (0.86 + 0.24 * luma) + lift, 0.0, 1.0);
   } else if (dark) {
-    float lifted = 0.08 + luma * 0.14;
-    adaptive_tint = mix(float3(lifted), tint_rgba.rgb, 0.14);
+    // Clear, untinted crystal glass: a whisper of luminous white haze so the glass
+    // catches light naturally instead of darkening or muddying the background.
+    float clear_sheen = 0.86 + luma * 0.12;
+    adaptive_tint = float3(clear_sheen);
   } else {
     float bright = 0.95 + luma * 0.04;
     adaptive_tint = float3(bright);

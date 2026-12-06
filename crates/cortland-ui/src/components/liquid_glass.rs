@@ -309,11 +309,11 @@ impl RenderOnce for LiquidGlass {
                 let tint_strength = if self.theme.reduce_transparency {
                     if dark { 0.80 } else { 0.84 }
                 } else if self.active {
-                    if dark { 0.28 } else { 0.22 }
+                    if dark { 0.26 } else { 0.22 }
                 } else if dark {
-                    0.12
+                    0.055
                 } else {
-                    0.26
+                    0.22
                 };
                 let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
                 Some(linear_gradient(
