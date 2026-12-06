@@ -41,18 +41,22 @@ pub fn render_collection_stage(
     let stacked_hero = stage_w < 540.0;
     let medium_hero = !stacked_hero && stage_w < 680.0;
     let cover_size = if stacked_hero {
-        176.0_f32
+        148.0_f32
     } else if medium_hero {
         184.0_f32
     } else {
         236.0_f32
     };
-    let title_size = if stacked_hero || medium_hero {
+    let title_size = if stacked_hero {
+        26.0_f32
+    } else if medium_hero {
         28.0_f32
     } else {
         34.0_f32
     };
-    let artist_size = if stacked_hero || medium_hero {
+    let artist_size = if stacked_hero {
+        17.5_f32
+    } else if medium_hero {
         18.5_f32
     } else {
         22.0_f32
@@ -111,6 +115,60 @@ pub fn render_collection_stage(
             }
         },
     );
+
+    let editorial_snippet: Option<Stateful<Div>> =
+        collection.editorial_notes.as_ref().map(|notes| {
+            const MAX_SNIPPET_CHARS: usize = 240;
+            let display_notes = if notes.chars().count() <= MAX_SNIPPET_CHARS {
+                notes.clone()
+            } else {
+                let prefix: String = notes.chars().take(MAX_SNIPPET_CHARS).collect();
+                let trimmed = match prefix.rfind(char::is_whitespace) {
+                    Some(pos) if pos > MAX_SNIPPET_CHARS / 2 => &prefix[..pos],
+                    _ => prefix.as_str(),
+                };
+                format!("{}...", trimmed.trim_end_matches([' ', ',', '.']))
+            };
+            let notes_hover_st =
+                window.use_keyed_state("editorial-snippet-hover-st", cx, |_, _| false);
+            let notes_hovered = *notes_hover_st.read(cx);
+            let notes_hover_t = spring(
+                "editorial-snippet-hover",
+                if notes_hovered { 1.0_f32 } else { 0.0 },
+                ROW_HOVER_SPRING,
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.0);
+            let snippet_color = theme
+                .text_secondary
+                .blend(theme.text_primary.alpha(0.88 * notes_hover_t));
+
+            div()
+                .id("editorial-snippet")
+                .when(!stacked_hero, |el| el.pt_2().max_w(px(460.)))
+                .when(stacked_hero, |el| el.w_full())
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .line_height(relative(1.48))
+                .text_color(snippet_color)
+                .on_hover(move |entered, _, cx| {
+                    let entered = *entered;
+                    notes_hover_st.update(cx, |h, cx| {
+                        if *h != entered {
+                            *h = entered;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_notes_expanded(cx)))
+                .child(display_notes)
+        });
+    let (inline_snippet, below_snippet) = if stacked_hero {
+        (None, editorial_snippet)
+    } else {
+        (editorial_snippet, None)
+    };
 
     div()
         .flex_1()
@@ -200,182 +258,147 @@ pub fn render_collection_stage(
                 .flex()
                 .flex_col()
                 .gap_7()
-                // Editorial Album / Playlist Hero: scales cover & switches to stacked layout
-                // cleanly on compact viewports so title/metadata never crush into a sliver.
+                // Editorial Album / Playlist Hero: always keeps album details to the
+                // right of the cover; on compact stages (<540px) places the description
+                // full-width below the cover + details row.
                 .child(
                     div()
                         .flex()
-                        .when(stacked_hero, |el| el.flex_col().gap_4())
-                        .when(!stacked_hero, |el| el.items_start().gap(px(if medium_hero { 18.0 } else { 24.0 })))
-                        .child(cover_image(cover, px(cover_size), px(14.), &theme, true))
+                        .flex_col()
+                        .gap_3p5()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(!stacked_hero, |el| el.min_h(px(cover_size)).justify_end())
                                 .flex()
-                                .flex_col()
-                                .gap_1p5()
+                                .items_start()
+                                .gap(px(if stacked_hero {
+                                    16.0
+                                } else if medium_hero {
+                                    18.0
+                                } else {
+                                    24.0
+                                }))
+                                .child(cover_image(cover, px(cover_size), px(14.), &theme, true))
                                 .child(
                                     div()
-                                        .font(display_font())
-                                        .text_size(px(title_size))
-                                        .line_height(relative(1.12))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text_primary)
-                                        .child(collection.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .font(display_font())
-                                        .text_size(px(artist_size))
-                                        .line_height(relative(1.22))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(theme.accent_text)
-                                        .child(collection.subtitle.clone()),
-                                )
-                                // Uniform normalized inline metadata row (genre, year, Dolby Atmos, Lossless)
-                                .child(metadata_row)
-                                // Clickable editorial snippet: fills available vertical room up to the
-                                // top of the 236px cover (~4 lines / 240 chars), truncating cleanly at a
-                                // word boundary with "..." only when longer, and opening the Editorial Sheet.
-                                .when_some(collection.editorial_notes.as_ref(), |parent, notes| {
-                                    const MAX_SNIPPET_CHARS: usize = 240;
-                                    let display_notes = if notes.chars().count() <= MAX_SNIPPET_CHARS
-                                    {
-                                        notes.clone()
-                                    } else {
-                                        let prefix: String =
-                                            notes.chars().take(MAX_SNIPPET_CHARS).collect();
-                                        let trimmed = match prefix.rfind(char::is_whitespace) {
-                                            Some(pos) if pos > MAX_SNIPPET_CHARS / 2 => {
-                                                &prefix[..pos]
-                                            }
-                                            _ => prefix.as_str(),
-                                        };
-                                        format!("{}...", trimmed.trim_end_matches([' ', ',', '.']))
-                                    };
-                                    let notes_hover_st = window.use_keyed_state(
-                                        "editorial-snippet-hover-st",
-                                        cx,
-                                        |_, _| false,
-                                    );
-                                    let notes_hovered = *notes_hover_st.read(cx);
-                                    let notes_hover_t = spring(
-                                        "editorial-snippet-hover",
-                                        if notes_hovered { 1.0_f32 } else { 0.0 },
-                                        ROW_HOVER_SPRING,
-                                        window,
-                                        cx,
-                                    )
-                                    .clamp(0.0, 1.0);
-                                    let snippet_color = theme
-                                        .text_secondary
-                                        .blend(theme.text_primary.alpha(0.88 * notes_hover_t));
-
-                                    parent.child(
-                                        div()
-                                            .id("editorial-snippet")
-                                            .pt_2()
-                                            .max_w(px(460.))
-                                            .cursor_pointer()
-                                            .text_size(px(12.5))
-                                            .line_height(relative(1.48))
-                                            .text_color(snippet_color)
-                                            .on_hover(move |entered, _, cx| {
-                                                let entered = *entered;
-                                                notes_hover_st.update(cx, |h, cx| {
-                                                    if *h != entered {
-                                                        *h = entered;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_notes_expanded(cx)
-                                            }))
-                                            .child(display_notes),
-                                    )
-                                })
-                                // Hero Liquid Glass action row: Shuffle, Play pill, Save (+)
-                                .child(
-                                    div()
-                                        .pt_3()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h(px(cover_size))
                                         .flex()
-                                        .items_center()
-                                        .gap_2p5()
+                                        .flex_col()
+                                        .justify_end()
+                                        .gap_1p5()
                                         .child(
-                                            LiquidGlass::new("hero-shuffle", GlassKind::Pill, theme)
-                                                .active(playback.shuffle)
-                                                .glass_circle(38.0)
-                                                .backdrop(backdrop.clone(), backdrop_id)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toggle_shuffle(cx)
-                                                }))
-                                                .child(icon(
-                                                    CortlandIcon::Shuffle,
-                                                    px(15.5),
-                                                    if playback.shuffle {
-                                                        theme.accent_text
-                                                    } else {
-                                                        theme.text_primary.alpha(0.92)
-                                                    },
-                                                )),
+                                            div()
+                                                .font(display_font())
+                                                .text_size(px(title_size))
+                                                .line_height(relative(1.12))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_primary)
+                                                .child(collection.title.clone()),
                                         )
                                         .child(
-                                            LiquidGlass::new(
-                                                "hero-play",
-                                                GlassKind::PrimaryPill,
-                                                theme,
-                                            )
-                                            .glass_size(124.0, 38.0)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_2()
-                                            .text_color(theme.primary_button_fg)
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.play_collection(cx)
-                                            }))
-                                            .child(icon(
-                                                CortlandIcon::Play,
-                                                px(14.5),
-                                                theme.primary_button_fg,
-                                            ))
-                                            .child("Play"),
+                                            div()
+                                                .font(display_font())
+                                                .text_size(px(artist_size))
+                                                .line_height(relative(1.22))
+                                                .font_weight(FontWeight::NORMAL)
+                                                .text_color(theme.accent_text)
+                                                .child(collection.subtitle.clone()),
                                         )
+                                        // Uniform normalized inline metadata row (genre, year, Dolby Atmos, Lossless)
+                                        .child(metadata_row)
+                                        .when_some(inline_snippet, |parent, snippet| {
+                                            parent.child(snippet)
+                                        })
+                                        // Hero Liquid Glass action row: Shuffle, Play pill, Save (+)
                                         .child(
-                                            LiquidGlass::new("hero-save", GlassKind::Pill, theme)
-                                                .active(is_saved)
-                                                .glass_circle(38.0)
-                                                .backdrop(backdrop.clone(), backdrop_id)
+                                            div()
+                                                .pt_3()
                                                 .flex()
                                                 .items_center()
-                                                .justify_center()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toggle_save_collection(cx)
-                                                }))
-                                                .child(icon(
-                                                    if is_saved {
-                                                        CortlandIcon::Check
-                                                    } else {
-                                                        CortlandIcon::Plus
-                                                    },
-                                                    px(15.5),
-                                                    if is_saved {
-                                                        theme.accent_text
-                                                    } else {
-                                                        theme.text_primary.alpha(0.92)
-                                                    },
-                                                )),
+                                                .gap_2p5()
+                                                .child(
+                                                    LiquidGlass::new(
+                                                        "hero-shuffle",
+                                                        GlassKind::Pill,
+                                                        theme,
+                                                    )
+                                                    .active(playback.shuffle)
+                                                    .glass_circle(38.0)
+                                                    .backdrop(backdrop.clone(), backdrop_id)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_shuffle(cx)
+                                                    }))
+                                                    .child(icon(
+                                                        CortlandIcon::Shuffle,
+                                                        px(15.5),
+                                                        if playback.shuffle {
+                                                            theme.accent_text
+                                                        } else {
+                                                            theme.text_primary.alpha(0.92)
+                                                        },
+                                                    )),
+                                                )
+                                                .child(
+                                                    LiquidGlass::new(
+                                                        "hero-play",
+                                                        GlassKind::PrimaryPill,
+                                                        theme,
+                                                    )
+                                                    .glass_size(124.0, 38.0)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .gap_2()
+                                                    .text_color(theme.primary_button_fg)
+                                                    .text_size(px(14.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.play_collection(cx)
+                                                    }))
+                                                    .child(icon(
+                                                        CortlandIcon::Play,
+                                                        px(14.5),
+                                                        theme.primary_button_fg,
+                                                    ))
+                                                    .child("Play"),
+                                                )
+                                                .child(
+                                                    LiquidGlass::new(
+                                                        "hero-save",
+                                                        GlassKind::Pill,
+                                                        theme,
+                                                    )
+                                                    .active(is_saved)
+                                                    .glass_circle(38.0)
+                                                    .backdrop(backdrop.clone(), backdrop_id)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_save_collection(cx)
+                                                    }))
+                                                    .child(icon(
+                                                        if is_saved {
+                                                            CortlandIcon::Check
+                                                        } else {
+                                                            CortlandIcon::Plus
+                                                        },
+                                                        px(15.5),
+                                                        if is_saved {
+                                                            theme.accent_text
+                                                        } else {
+                                                            theme.text_primary.alpha(0.92)
+                                                        },
+                                                    )),
+                                                ),
                                         ),
                                 ),
-                        ),
+                        )
+                        .when_some(below_snippet, |parent, snippet| parent.child(snippet)),
                 )
                 // Spring-animated tracklist
                 .child(render_tracklist(
@@ -385,6 +408,21 @@ pub fn render_collection_stage(
                     app,
                     &theme,
                     cx,
+                )),
+        )
+        // Soft bottom fade scrim beneath the floating Now Playing dock so scrolled
+        // tracklist rows dissolve smoothly behind the glass bar.
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(96.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(theme.background.alpha(0.0), 0.),
+                    linear_color_stop(theme.background.alpha(0.72), 1.),
                 )),
         )
 }

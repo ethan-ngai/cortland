@@ -20,7 +20,7 @@ use std::{
 
 const IOR: f32 = 1.5;
 const F0: f32 = 0.04;
-const DISPERSION: f32 = 0.018;
+const DISPERSION: f32 = 0.032;
 // Fixed simulated studio key light direction, normalized (-0.35, -0.94).
 const LIGHT_X: f32 = -0.348_96;
 const LIGHT_Y: f32 = -0.937_14;
@@ -237,37 +237,52 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             };
             color = mix3(color, adaptive_tint, base_tint_strength);
 
-            // 5 — Crisp Retina 2D lighting over the narrow lit bevel
+            // 5 — Crisp Retina 2D lighting over the narrow lit bevel + inner glass thickness
             let bevel_t = (depth / bevel).clamp(0.0, 1.0);
             let bevel_band = 1.0 - smoothstep(0.0, 1.0, bevel_t);
 
-            // Key specular lobe + opposite counter-lobe (two-sided glass rim)
+            // Key specular lobe + opposite counter-lobe (two-sided Apple Liquid Glass rim)
             let ndotl = nx * LIGHT_X + ny * LIGHT_Y;
-            let key_lobe = ndotl.max(0.0).powf(5.0);
-            let counter_lobe = (-ndotl).max(0.0).powf(8.0) * 0.32;
+            let key_lobe = ndotl.max(0.0).powf(4.2);
+            let counter_lobe = (-ndotl).max(0.0).powf(6.5) * 0.44;
 
-            // Crisp 1.25-logical-px outer specular hairline + omnidirectional floor
+            // Subtle vertical dome sheen (brighter upper meniscus catching overhead light)
+            let vertical_sheen = (1.0 - (py / h as f32)).clamp(0.0, 1.0).powf(2.2)
+                * if params.dark { 0.075 } else { 0.14 };
+
+            // Crisp 1.35-logical-px outer specular hairline + omnidirectional crystal floor
             let edge_px = (1.0 - smoothstep(0.0, 1.35 * scale, depth)).clamp(0.0, 1.0);
-            let dir_edge = edge_px * (0.10 + 0.56 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0));
+            let dir_edge = edge_px * (0.16 + 0.64 * ndotl.max(0.0) + 0.34 * (-ndotl).max(0.0));
+
+            // Inner thickness refraction ring (~2..4 logical px inside the rim)
+            let inner_ring = smoothstep(1.2 * scale, 2.2 * scale, depth)
+                * (1.0 - smoothstep(2.4 * scale, 4.4 * scale, depth))
+                * (0.08 + 0.14 * ndotl.max(0.0));
 
             // Schlick Fresnel F0 + (1 - F0) * (1 - cosθ)^5
             let fresnel = (F0 + (1.0 - F0) * (1.0 - cos_theta).powi(5)) * bevel_band;
 
-            let spec_gain = if params.dark { 0.46 } else { 0.68 };
-            let specular =
-                ((key_lobe + counter_lobe) * bevel_band * 0.42 + dir_edge * 0.68 + fresnel * 0.32)
-                    * spec_gain;
+            let spec_gain = if params.dark { 0.70 } else { 0.86 };
+            let specular = ((key_lobe + counter_lobe) * bevel_band * 0.48
+                + dir_edge * 0.78
+                + fresnel * 0.36
+                + inner_ring)
+                * spec_gain
+                + vertical_sheen;
 
             // Screen-like luminous highlight blend so glass rims feel like light, not grey paint
             for c in &mut color {
-                *c = (1.0 - (1.0 - *c) * (1.0 - specular.clamp(0.0, 0.85))).clamp(0.0, 1.0);
+                *c = (1.0 - (1.0 - *c) * (1.0 - specular.clamp(0.0, 0.90))).clamp(0.0, 1.0);
             }
 
+            // High frosted opacity (0.91 dark / 0.90 light) over the refracted/blurred
+            // album backdrop so unblurred underlying tracklist text never bleeds through
+            // sharply (GPUI lacks a live sibling backdrop-blur pass).
             let out_alpha = if params.reduce_transparency {
-                aa_alpha * 0.96
+                aa_alpha * 0.98
             } else {
-                let base_a = if params.dark { 0.72 } else { 0.78 };
-                let rim_a = (base_a + bevel_band * 0.16 + specular * 0.22).min(0.95);
+                let base_a = if params.dark { 0.91 } else { 0.90 };
+                let rim_a = (base_a + bevel_band * 0.06 + specular * 0.08).min(0.98);
                 aa_alpha * rim_a
             };
 
