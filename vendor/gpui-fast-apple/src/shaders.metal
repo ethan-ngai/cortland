@@ -1431,19 +1431,15 @@ float3 lg_sd_round_rect_with_normal(float2 p, float2 half_size, float r) {
   }
 }
 
-float2 lg_superellipse_snell(float e, float max_bend) {
-  float x = clamp(1.0 - e, 0.0, 0.9999);
-  float x4 = x * x * x * x;
-  float h = pow(max(1.0 - x4, 1e-6), 0.25);
-  float dh_dx = -(x * x * x) / max(h * h * h, 1e-6);
-  float abs_slope = abs(dh_dx);
-  float cos_theta = 1.0 / sqrt(1.0 + abs_slope * abs_slope);
-  float sin_theta = abs_slope * cos_theta;
-  float sin_t = min(sin_theta / 1.5, 0.999);
-  float cos_t = sqrt(max(1.0 - sin_t * sin_t, 1e-6));
-  float tan_t = sin_t / cos_t;
-  float bend = clamp((abs_slope - tan_t) / max(1.0 + abs_slope * tan_t, 1e-6), 0.0, max_bend);
-  return float2(bend, cos_theta);
+// Exact 1D convex-squircle Snell displacement (kube.io / Apple Liquid Glass physics):
+// Profile h(t) = (1 - (1 - t)^4)^(1/4) rises steeply from the rim (t=0) and flattens
+// at the interior (t=1). A straight-down view ray refracts INWARD toward the pill
+// center by angle (theta_i - theta_t) across the slab height (h * bezel_h + thickness).
+float lg_snell_displacement(float abs_slope, float ior, float remaining_h) {
+  float theta_i = atan(abs_slope);
+  float sin_t = min(sin(theta_i) / ior, 0.999);
+  float theta_t = asin(sin_t);
+  return remaining_h * tan(max(theta_i - theta_t, 0.0));
 }
 
 fragment float4 lg_glass_fragment(
@@ -1484,7 +1480,7 @@ fragment float4 lg_glass_fragment(
 
   float3 sdf = lg_sd_round_rect_with_normal(local_p, half_size, radius);
   float d = sdf.x;
-  float2 n = sdf.yz;
+  float2 n = sdf.yz; // outward unit normal
   if (d > 0.75) {
     discard_fragment();
   }
@@ -1496,31 +1492,36 @@ fragment float4 lg_glass_fragment(
   bool active = quad.background.colors[1].percentage > 0.5;
   float4 tint_rgba = hsla_to_rgba(quad.background.colors[0].color);
 
-  // Optical lens geometry in device pixels — wide curved bevel for unmistakable
-  // Apple Liquid Glass bending/warping around the edges and rounded endcaps.
-  float band = clamp(min_dim * 0.36, 18.0, 52.0);
-  float depth_px = clamp(min_dim * 0.44, 18.0, 52.0);
-  float bevel = clamp(min_dim * 0.085, 3.5, 8.0);
+  // Convex squircle lens geometry in device pixels (kube.io / Apple Liquid Glass model)
+  float bezel_w = clamp(min_dim * 0.34, 16.0, 44.0);
+  float bezel_h = bezel_w * 0.52;
+  float glass_thickness = bezel_w * 0.62;
   float max_interior = min(half_size.x, half_size.y);
-  float e = clamp(depth / band, 0.0, 1.0);
-  float axis_fade = smoothstep(max_interior, max_interior * 0.52, depth);
+  float t = clamp(depth / bezel_w, 0.0, 1.0);
+  float axis_fade = smoothstep(max_interior, max_interior * 0.45, depth);
 
-  // Exact Snell refraction across superellipse bevel (strong edge stretch & bend)
-  float max_bend = sqrt(1.5 * 1.5 - 1.0);
-  float2 snell = lg_superellipse_snell(e, max_bend);
-  float bend = snell.x;
-  float cos_theta = snell.y;
-  float c1_fade = smoothstep(1.0, 0.55, e);
-  float disp = bend * c1_fade * axis_fade * depth_px;
+  // Convex squircle height h(t) = (1 - (1 - t)^4)^(1/4) and analytical slope dh/dt
+  float x = clamp(1.0 - t, 0.0, 0.9995);
+  float x4 = x * x * x * x;
+  float h = pow(max(1.0 - x4, 1e-5), 0.25);
+  float dh_dt = (x * x * x) / max(h * h * h, 1e-4);
+  float abs_slope = dh_dt * (bezel_h / bezel_w);
+  float cos_theta = 1.0 / sqrt(1.0 + abs_slope * abs_slope);
+  float remaining_h = (h * bezel_h + glass_thickness) * axis_fade;
 
-  // Noticeable prismatic RGB color decomposition along the curved glass rim
-  float disp_chroma = 0.14 * bend * c1_fade;
-  float2 uv_r = clamp(base_uv + n * (disp * (1.0 - disp_chroma)) * inv_vp, float2(0.001), float2(0.999));
-  float2 uv_g = clamp(base_uv + n * disp * inv_vp, float2(0.001), float2(0.999));
-  float2 uv_b = clamp(base_uv + n * (disp * (1.0 + disp_chroma)) * inv_vp, float2(0.001), float2(0.999));
+  // Physical 3-channel Cauchy dispersion (R bends less, B bends more) sampled
+  // INWARD (-n) so the convex glass edge magnifies & stretches background shapes
+  // outward around the curved rim, matching Apple's Liquid Glass refraction.
+  float disp_r = lg_snell_displacement(abs_slope, 1.44, remaining_h);
+  float disp_g = lg_snell_displacement(abs_slope, 1.50, remaining_h);
+  float disp_b = lg_snell_displacement(abs_slope, 1.58, remaining_h);
 
-  // Sample BOTH the sharp live framebuffer (for crisp warped edge lines/text) AND
-  // the lightly-frosted GPU blur (for recognizable soft-frosted interior)
+  float2 uv_r = clamp(base_uv - n * disp_r * inv_vp, float2(0.001), float2(0.999));
+  float2 uv_g = clamp(base_uv - n * disp_g * inv_vp, float2(0.001), float2(0.999));
+  float2 uv_b = clamp(base_uv - n * disp_b * inv_vp, float2(0.001), float2(0.999));
+
+  // Sample BOTH sharp live framebuffer (crisp warped bevel) and light ~2.5pt frost
+  // (softly frosted interior where underlying text remains subtly recognizable).
   float3 sharp_col = float3(
     backdrop_sharp.sample(linear_clamp, uv_r).r,
     backdrop_sharp.sample(linear_clamp, uv_g).g,
@@ -1532,20 +1533,10 @@ fragment float4 lg_glass_fragment(
     backdrop_blur.sample(linear_clamp, uv_b).b
   );
 
-  // Slight frosting in interior transitioning to crisp refracted bending at the rim
-  float rim_crispness = pow(1.0 - e, 1.4) * 0.78;
+  float rim_crispness = pow(1.0 - t, 1.5) * 0.80;
   float3 color = mix(blur_col, sharp_col, rim_crispness);
 
-  // Subtle inward edge reflection band (like curved glass wall catching surroundings)
-  float mirror_w = max(0.45 * max_interior, 12.0);
-  float mirror_mask = pow(1.0 - clamp(depth / mirror_w, 0.0, 1.0), 2.2) * axis_fade;
-  if (mirror_mask > 0.005) {
-    float2 mirror_uv = clamp(base_uv - n * (mirror_mask * depth_px * 0.9) * inv_vp, float2(0.001), float2(0.999));
-    float3 mirrored = backdrop_blur.sample(linear_clamp, mirror_uv).rgb;
-    color = mix(color, mirrored, mirror_mask * 0.12);
-  }
-
-  // Light, crystal-clear adaptive tint (lets the live warped/frosted scene shine through)
+  // Light, crystal-clear adaptive glass tint
   float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
   float3 adaptive_tint;
   if (active) {
@@ -1560,9 +1551,10 @@ fragment float4 lg_glass_fragment(
   }
   color = mix(color, adaptive_tint, tint_strength);
 
-  // Crisp, thin two-sided Apple Liquid Glass specular rim + Schlick Fresnel
+  // Crisp two-sided Apple Liquid Glass specular rim + Schlick Fresnel
   float2 light_dir = float2(-0.34896, -0.93714);
   float ndotl = dot(n, light_dir);
+  float bevel = clamp(min_dim * 0.08, 3.5, 7.5);
   float bevel_band = 1.0 - smoothstep(0.0, 1.0, clamp(depth / bevel, 0.0, 1.0));
   float key_lobe = pow(max(ndotl, 0.0), 5.0);
   float counter_lobe = pow(max(-ndotl, 0.0), 7.0) * 0.42;
@@ -1570,8 +1562,8 @@ fragment float4 lg_glass_fragment(
   float dir_edge = edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
   float fresnel = (0.04 + 0.96 * pow(1.0 - cos_theta, 5.0)) * bevel_band;
 
-  float spec_gain = dark ? 0.62 : 0.78;
-  float specular = ((key_lobe + counter_lobe) * bevel_band * 0.38 + dir_edge * 0.78 + fresnel * 0.32) * spec_gain;
+  float spec_gain = dark ? 0.60 : 0.78;
+  float specular = ((key_lobe + counter_lobe) * bevel_band * 0.36 + dir_edge * 0.78 + fresnel * 0.30) * spec_gain;
   color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.90)), 0.0, 1.0);
 
   return float4(color, aa_alpha);
