@@ -40,20 +40,20 @@ pub fn render_artist_stage(
     let narrow_stage = stage_w < 560.0;
 
     let hero_h = if narrow_stage {
-        260.0_f32
+        268.0_f32
     } else if compact_stage {
-        292.0_f32
+        304.0_f32
     } else {
-        336.0_f32
+        352.0_f32
     };
     let portrait_w = if narrow_stage {
-        280.0_f32
+        320.0_f32
     } else if compact_stage {
-        340.0_f32
+        400.0_f32
     } else {
-        430.0_f32
+        500.0_f32
     };
-    let portrait_h = (portrait_w * (560.0 / 680.0)).min(hero_h + 16.0);
+    let portrait_h = (portrait_w * (640.0 / 800.0)).min(hero_h);
     let name_size = if narrow_stage {
         34.0_f32
     } else if compact_stage {

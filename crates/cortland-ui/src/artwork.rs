@@ -88,8 +88,8 @@ pub fn load_artist_portrait_hero(portrait_id: &str) -> Option<Arc<Image>> {
 }
 
 fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
-    const OUT_W: u32 = 680;
-    const OUT_H: u32 = 560;
+    const OUT_W: u32 = 800;
+    const OUT_H: u32 = 640;
 
     let (iw, ih) = (decoded.width(), decoded.height());
     // Frame the top ~84% of a square studio portrait so the artist's head, hair,
@@ -100,38 +100,56 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
         .resize_exact(OUT_W, OUT_H, FilterType::Lanczos3)
         .to_rgb8();
 
-    let smoothstep = |edge0: f32, edge1: f32, x: f32| -> f32 {
+    // C2 quintic smootherstep (zero 1st and 2nd derivative at endpoints so there
+    // are never visible Mach bands or rectangular feather creases).
+    let smootherstep = |edge0: f32, edge1: f32, x: f32| -> f32 {
         let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
     };
 
     let mut rgba = vec![0u8; (OUT_W * OUT_H * 4) as usize];
     for y in 0..OUT_H {
         let ny = y as f32 / (OUT_H - 1) as f32;
-        // Wide bottom atmospheric dissolve (60% -> 100%)
-        let bot_fade = 1.0 - smoothstep(0.58, 1.0, ny);
+        // Soft top dissolve so the bright studio backdrop never hits the window edge
+        let top_fade = smootherstep(0.02, 0.22, ny);
+        // Wide bottom dissolve well before the bottom edge of the image
+        let bot_fade = 1.0 - smootherstep(0.56, 0.96, ny);
+
         for x in 0..OUT_W {
             let nx = x as f32 / (OUT_W - 1) as f32;
-            // Diagonal-biased left dissolve (0% -> 38%..48%) so the portrait melts
-            // organically behind the left-aligned artist name and action bar.
-            let left_end = 0.36 + ny * 0.14;
-            let left_fade = smoothstep(0.0, left_end, nx);
-            // Gentle right-edge soften (88% -> 100%) so wide viewports never show a hard cut
-            let right_fade = 1.0 - smoothstep(0.86, 1.0, nx) * 0.82;
 
-            let alpha = (left_fade * bot_fade * right_fade).clamp(0.0, 1.0);
+            // Organic elliptical distance field centered on the portrait subject
+            // (reaches strict 0.0 alpha well inside all 4 image edges — zero box seams).
+            let dx = (nx - 0.54) / 0.45;
+            let dy = (ny - 0.43) / 0.48;
+            let radial = 1.0 - smootherstep(0.46, 0.97, dx.hypot(dy));
+
+            // Extra gentle left-side mist toward the editorial title lockup and strict
+            // 0.0 fade before the right border so it melts cleanly beside the companion panel.
+            let left_fade = smootherstep(0.06, 0.42 + ny * 0.10, nx);
+            let right_fade = 1.0 - smootherstep(0.76, 0.97, nx);
+
+            let alpha = (radial * top_fade * bot_fade * left_fade * right_fade).clamp(0.0, 1.0);
             let idx = ((y * OUT_W + x) * 4) as usize;
             if alpha <= 0.002 {
                 continue;
             }
 
             let src = rgb.get_pixel(x, y);
-            // Subtle warm studio grading toward the feathered edges to prevent bright halos
-            let edge_grade = 0.82 + 0.18 * alpha;
-            rgba[idx] = (f32::from(src[0]) * edge_grade).round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = (f32::from(src[1]) * edge_grade).round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = (f32::from(src[2]) * edge_grade).round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            // Darkroom perimeter exposure roll-off so bright studio walls dim gracefully
+            // into the warm ambient backdrop without creating a bright outer halo.
+            let edge_grade = 0.58 + 0.42 * alpha.powf(0.65);
+            let dither = ign_dither(x as usize, y as usize);
+            rgba[idx] = (f32::from(src[0]) * edge_grade + dither)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = (f32::from(src[1]) * edge_grade + dither)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = (f32::from(src[2]) * edge_grade + dither)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = (alpha * 255.0 + dither).round().clamp(0.0, 255.0) as u8;
         }
     }
 
