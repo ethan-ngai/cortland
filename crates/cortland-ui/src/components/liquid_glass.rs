@@ -155,8 +155,8 @@ pub fn scroll_edge_blur(top: bool, edge_tint: Hsla, height: Pixels) -> Div {
     #[cfg(target_os = "macos")]
     let bg = linear_gradient(
         if top { -7335.0 } else { -7336.0 },
-        linear_color_stop(edge_tint, 0.),
-        linear_color_stop(edge_tint, 1.),
+        linear_color_stop(edge_tint.alpha(1.0), 0.),
+        linear_color_stop(edge_tint.alpha(1.0), edge_tint.a),
     );
     #[cfg(not(target_os = "macos"))]
     let bg = linear_gradient(
@@ -175,8 +175,10 @@ pub fn scroll_edge_blur_x(left: bool, edge_tint: Hsla, width: Pixels) -> Div {
     #[cfg(target_os = "macos")]
     let bg = linear_gradient(
         if left { -7337.0 } else { -7338.0 },
-        linear_color_stop(edge_tint, 0.),
-        linear_color_stop(edge_tint, 1.),
+        // Keep stop alpha opaque so GPUI never culls the quad; pass desired tint
+        // strength (including 0.0 for pure blur) via stop 1's percentage.
+        linear_color_stop(edge_tint.alpha(1.0), 0.),
+        linear_color_stop(edge_tint.alpha(1.0), edge_tint.a),
     );
     #[cfg(not(target_os = "macos"))]
     let bg = linear_gradient(
