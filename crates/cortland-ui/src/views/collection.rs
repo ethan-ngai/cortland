@@ -421,21 +421,6 @@ pub fn render_collection_stage(
                     cx,
                 )),
         )
-        // Soft bottom fade scrim beneath the floating Now Playing dock so scrolled
-        // tracklist rows dissolve smoothly behind the glass bar.
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(96.))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(theme.background.alpha(0.0), 0.),
-                    linear_color_stop(theme.background.alpha(0.72), 1.),
-                )),
-        )
 }
 
 fn metadata_text_item(label: String, theme: &CortlandTheme) -> Div {
