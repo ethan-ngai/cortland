@@ -596,6 +596,7 @@ impl RenderOnce for LiquidGlass {
             .flex_none()
             .w(px(self.width))
             .h(px(self.height))
+            .occlude()
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)
             })

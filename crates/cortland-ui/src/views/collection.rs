@@ -757,6 +757,7 @@ pub fn render_editorial_sheet(
         .id("editorial-sheet-scrim")
         .absolute()
         .inset_0()
+        .occlude()
         .bg(hsla(0., 0., 0., 0.52 * open_t))
         .flex()
         .items_center()

@@ -808,6 +808,7 @@ pub fn render_artist_bio_sheet(
         .id("artist-bio-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
