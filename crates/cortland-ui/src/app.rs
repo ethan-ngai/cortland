@@ -93,7 +93,7 @@ impl CortlandApp {
 
         let mut favorite_tracks = HashSet::new();
         favorite_tracks.insert("angel-1".into());
-        favorite_tracks.insert("angel-9".into());
+        favorite_tracks.insert("angel-12".into());
 
         let scrub_slider = cx.new(|_| {
             SliderState::new()

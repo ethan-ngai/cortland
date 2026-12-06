@@ -122,7 +122,7 @@ fn angel() -> Collection {
             subtitle: "Lizzy McAlpine".into(),
             genre: Some("Alternative".into()),
             release_year: Some(2026),
-            release_date: Some("April 3, 2026".into()),
+            release_date: Some("September 18, 2026".into()),
             editorial_notes: Some(
                 "Fingerpicked guitar and close harmonies leave room for the creak of a chair. \
                  Small scenes around kitchen tables and on long drives give the songs the \
@@ -145,15 +145,35 @@ fn angel() -> Collection {
             tracks: Vec::new(),
         },
         &[
-            TrackSeed::new("The light in the painting", 225).popular(),
-            TrackSeed::new("Anybody's fool", 229),
-            TrackSeed::new("A car wash and a new pair of pants", 235),
-            TrackSeed::new("I have a friend", 242),
-            TrackSeed::new("The moon", 274),
-            TrackSeed::new("Ugly things", 210).popular(),
-            TrackSeed::new("Soldier of the road (feat. Fleet Foxes)", 258),
-            TrackSeed::new("Peach", 197),
-            TrackSeed::new("Mason's song", 246).popular(),
+            TrackSeed::new("The light in the painting", 224)
+                .popular()
+                .written_by(&["Lizzy McAlpine"]),
+            TrackSeed::new("Anybody's fool", 229).written_by(&["Lizzy McAlpine"]),
+            TrackSeed::new("A car wash and a new pair of pants", 235)
+                .written_by(&["Lizzy McAlpine", "Nick Drake"]),
+            TrackSeed::new("I have a friend", 242)
+                .written_by(&["Lizzy McAlpine", "Taylor Mackall"]),
+            TrackSeed::new("The moon", 273).written_by(&["Lizzy McAlpine"]),
+            TrackSeed::new("Ugly things", 209).popular().written_by(&[
+                "Lizzy McAlpine",
+                "Taylor Mackall",
+                "Mason Stoops",
+            ]),
+            TrackSeed::new("Soldier of the road (feat. Fleet Foxes)", 258)
+                .written_by(&["Lizzy McAlpine"]),
+            TrackSeed::new("Peach", 196).written_by(&["Lizzy McAlpine", "Taylor Mackall"]),
+            TrackSeed::new("Over country", 305).written_by(&["Lizzy McAlpine", "Taylor Mackall"]),
+            TrackSeed::new("Two elevens", 235).written_by(&["Lizzy McAlpine"]),
+            TrackSeed::new("Our strange ways", 443).written_by(&["Lizzy McAlpine"]),
+            TrackSeed::new("Mason's song", 320).popular().written_by(&[
+                "Lizzy McAlpine",
+                "Taylor Mackall",
+                "Mason Stoops",
+            ]),
+            TrackSeed::new("The crowd", 256).written_by(&["Lizzy McAlpine", "Taylor Mackall"]),
+            TrackSeed::new("Angel", 198)
+                .popular()
+                .written_by(&["Lizzy McAlpine", "Taylor Mackall"]),
         ],
     )
 }
@@ -301,6 +321,7 @@ struct TrackSeed<'a> {
     title: &'a str,
     seconds: u64,
     credits: Option<(&'a str, &'a str)>,
+    writers: Option<&'a [&'a str]>,
     explicit: bool,
     popular: bool,
 }
@@ -311,6 +332,7 @@ impl<'a> TrackSeed<'a> {
             title,
             seconds,
             credits: None,
+            writers: None,
             explicit: false,
             popular: false,
         }
@@ -318,6 +340,11 @@ impl<'a> TrackSeed<'a> {
 
     fn credited_to(mut self, artist: &'a str, album: &'a str) -> Self {
         self.credits = Some((artist, album));
+        self
+    }
+
+    fn written_by(mut self, writers: &'a [&'a str]) -> Self {
+        self.writers = Some(writers);
         self
     }
 
@@ -334,7 +361,7 @@ impl<'a> TrackSeed<'a> {
 
 fn default_writers_for(collection_id: &str, artist: &str) -> Vec<String> {
     match collection_id {
-        "angel" => vec!["Lizzy McAlpine".into(), "Mason Stoops".into()],
+        "angel" => vec!["Lizzy McAlpine".into()],
         "secret-of-us" => vec![
             "Gracie Abrams".into(),
             "Aaron Dessner".into(),
@@ -353,7 +380,10 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
             let (artist, album) = seed
                 .credits
                 .unwrap_or((&collection.subtitle, &collection.title));
-            let writers = default_writers_for(&collection.id, artist);
+            let writers = seed.writers.map_or_else(
+                || default_writers_for(&collection.id, artist),
+                |list| list.iter().map(|w| (*w).into()).collect(),
+            );
             Track {
                 id: format!("{}-{number}", collection.id),
                 number,
@@ -372,7 +402,7 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
 }
 
 fn sample_lyrics() -> HashMap<String, Vec<LyricLine>> {
-    let excerpts: [(&str, &[(u64, &str)]); 6] = [
+    let excerpts: &[(&str, &[(u64, &str)])] = &[
         (
             "angel-1",
             &[
@@ -389,7 +419,139 @@ fn sample_lyrics() -> HashMap<String, Vec<LyricLine>> {
             ],
         ),
         (
+            "angel-2",
+            &[
+                (0, "You left your coat across the kitchen chair"),
+                (5_100, "And promised you were only passing through"),
+                (10_600, "I brewed a second pot before you asked"),
+                (16_400, "The kind of habit I keep losing to"),
+                (22_200, "Anybody's fool could read the room"),
+                (28_100, "See the keys still resting in your hand"),
+                (34_500, "I laughed as if the joke were mine to tell"),
+                (41_000, "And walked you out before the rain began"),
+            ],
+        ),
+        (
+            "angel-3",
+            &[
+                (0, "Quarters rattling inside the console tray"),
+                (5_400, "Soap sliding down the windshield in the sun"),
+                (11_200, "The radio went quiet through the foam"),
+                (17_100, "A tiny dark room made for only one"),
+                (23_300, "You said a fresh start never asks for much"),
+                (29_400, "Clean glass and denim folded on the seat"),
+                (35_800, "I pulled out onto thirty-second street"),
+                (42_100, "And felt the summer loosening its grip"),
+            ],
+        ),
+        (
+            "angel-4",
+            &[
+                (0, "I have a friend who keeps the porch light on"),
+                (5_200, "Even when she's driving out of state"),
+                (10_800, "She writes the names of rivers on her arm"),
+                (16_500, "So nothing good can slip away too late"),
+                (22_400, "We sat on folded blankets in the yard"),
+                (28_700, "And traded all the versions we outgrew"),
+                (35_000, "She never asked me when I'd be alright"),
+                (41_600, "She only asked which road I'd rather choose"),
+            ],
+        ),
+        (
+            "angel-5",
+            &[
+                (0, "The moon came up behind the water tower"),
+                (5_800, "Pale as a saucer left beside the sink"),
+                (12_100, "I watched it cross the skylight in the hall"),
+                (18_400, "Too wide awake to settle down and think"),
+                (25_000, "Every shadow lengthened on the rug"),
+                (31_500, "A quiet tide that never made a sound"),
+                (38_200, "By four o'clock the silver turned to gray"),
+                (45_000, "And left a softer morning on the ground"),
+            ],
+        ),
+        (
+            "angel-6",
+            &[
+                (0, "I kept the chipped mug at the very back"),
+                (4_900, "And all the drafts I never meant to sing"),
+                (10_300, "It takes a while to look them in the eye"),
+                (15_900, "And call the ugly things by their own names"),
+                (21_800, "A crooked seam, a sentence said too fast"),
+                (27_600, "The heavy silence sitting in the car"),
+                (33_900, "I laid them out across the wooden floor"),
+                (40_100, "And wondered how they brought me this far"),
+            ],
+        ),
+        (
+            "angel-7",
+            &[
+                (0, "Two hundred miles of cedar and wet stone"),
+                (5_600, "The highway narrows where the valley bends"),
+                (11_400, "A second voice comes drifting through the hum"),
+                (17_500, "Like lanterns burning at the county's edge"),
+                (23_800, "Soldier of the road, put down your pack"),
+                (30_100, "The bridge is clear before the weather turns"),
+                (36_700, "We'll keep a fire going by the gate"),
+                (43_200, "Until the last white mile marker returns"),
+            ],
+        ),
+        (
+            "angel-8",
+            &[
+                (0, "Paper bag still warm from the roadside stand"),
+                (4_800, "Late August bruising softly in the bowl"),
+                (9_900, "We split the last one leaning on the rail"),
+                (15_200, "While crickets tuned the dark along the road"),
+                (20_900, "You said the sweetest things are brief by rule"),
+                (26_400, "They only stay a week before they're gone"),
+                (32_100, "I washed my hands beneath the garden tap"),
+                (38_000, "And hummed the tune until the porch went cold"),
+            ],
+        ),
+        (
             "angel-9",
+            &[
+                (0, "From thirty thousand feet the patchwork fades"),
+                (5_700, "Green squares and rivers braided into thread"),
+                (11_800, "I pressed my forehead up against the pane"),
+                (18_100, "And traced the quiet towns we never saw"),
+                (24_600, "Over country, over amber fields"),
+                (31_000, "The cabin lights dim down into the blue"),
+                (37_400, "Everything I carried in my bag"),
+                (43_900, "Feels lighter when the coast comes into view"),
+            ],
+        ),
+        (
+            "angel-10",
+            &[
+                (0, "The dashboard clock blinked twice at eleven-eleven"),
+                (5_300, "Before the tunnel took the signal out"),
+                (11_000, "I didn't make a wish, I kept my eyes"),
+                (16_800, "Fixed on the yellow lines ahead of us"),
+                (22_600, "Two elevens on a quiet Tuesday night"),
+                (28_500, "A small coincidence that felt like grace"),
+                (34_600, "We surfaced to the harbour and the fog"),
+                (40_900, "And drove the final mile without a word"),
+            ],
+        ),
+        (
+            "angel-11",
+            &[
+                (0, "We leave the cupboard open by an inch"),
+                (6_100, "And talk in shorthand nobody else hears"),
+                (12_400, "A stack of unread books beside the bed"),
+                (18_900, "The gentle clutter of a couple years"),
+                (25_600, "Our strange ways make a map of where we've been"),
+                (32_200, "The detours and the dinners after ten"),
+                (39_000, "I wouldn't trade the oddness of the house"),
+                (45_800, "For any cleaner version of the plan"),
+                (52_600, "The kettle whistles softly down the hall"),
+                (59_400, "And brings the evening back to where we are"),
+            ],
+        ),
+        (
+            "angel-12",
             &[
                 (0, "Mason left a penny on the sill"),
                 (5_200, "Said the house could keep it for the rain"),
@@ -401,6 +563,32 @@ fn sample_lyrics() -> HashMap<String, Vec<LyricLine>> {
                 (41_100, "And left it where the next kid ought to look"),
                 (47_800, "The movers asked if anything was left"),
                 (54_800, "I told them just the dust along the books"),
+            ],
+        ),
+        (
+            "angel-13",
+            &[
+                (0, "Every coat shoulder-to-shoulder in the hall"),
+                (5_400, "A hundred voices warming up the air"),
+                (11_100, "I stood behind the curtain counting four"),
+                (16_900, "And heard the quiet settle row by row"),
+                (22_800, "The crowd becomes a single steady breath"),
+                (28_900, "When the first chord rings out across the floor"),
+                (35_200, "Strange how a room of strangers holds you up"),
+                (41_600, "And sends you back out lighter than before"),
+            ],
+        ),
+        (
+            "angel-14",
+            &[
+                (0, "No wings, just patience sitting by the door"),
+                (5_200, "A hand that steadies mine without a sound"),
+                (10_700, "The house goes still once everyone's asleep"),
+                (16_300, "And leaves a softer circle on the ground"),
+                (22_100, "If there's an angel watching from the stairs"),
+                (28_000, "She knows the quiet way to let me be"),
+                (34_200, "I turn the lamp down low beside the wall"),
+                (40_400, "And let the last note fade into the dark"),
             ],
         ),
         (
@@ -458,7 +646,7 @@ fn sample_lyrics() -> HashMap<String, Vec<LyricLine>> {
     ];
 
     excerpts
-        .into_iter()
+        .iter()
         .map(|(track_id, lines)| {
             let lyrics = lines
                 .iter()
@@ -472,7 +660,7 @@ fn sample_lyrics() -> HashMap<String, Vec<LyricLine>> {
                     }
                 })
                 .collect();
-            (track_id.into(), lyrics)
+            ((*track_id).into(), lyrics)
         })
         .collect()
 }
@@ -485,7 +673,7 @@ mod tests {
     fn sample_collections_and_pins_match() {
         let library = sample_library();
         let expected = [
-            ("angel", 9),
+            ("angel", 14),
             ("secret-of-us", 6),
             ("found-heaven", 5),
             ("guts", 5),
@@ -539,7 +727,7 @@ mod tests {
             provider.fetch_lyrics("angel-9").unwrap(),
             library.lyrics_for("angel-9")
         );
-        assert!(provider.fetch_lyrics("angel-2").unwrap().is_empty());
+        assert!(provider.fetch_lyrics("secret-of-us-2").unwrap().is_empty());
         assert!(matches!(
             provider.fetch_collection("unknown"),
             Err(CoreError::NotFound(id)) if id == "unknown"
