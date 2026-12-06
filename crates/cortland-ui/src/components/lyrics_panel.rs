@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
@@ -23,6 +23,15 @@ const QUEUE_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_
 
 const QUEUE_ROW_H: f32 = 50.0;
 const QUEUE_ROW_STRIDE: f32 = 54.0;
+const LYRICS_STAGGER_STEP_SECS: f32 = 0.032;
+const LYRICS_LINE_ENTER_SECS: f32 = 0.30;
+const LYRICS_TOTAL_ENTER_SECS: f32 = 0.62;
+
+#[derive(Default, Clone)]
+struct LyricsTrackTransition {
+    last_track_id: Option<String>,
+    started_at: Option<Instant>,
+}
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -55,6 +64,7 @@ pub fn render_companion_panel(
     let theme = app.theme();
     let tab = app.companion_tab();
     let lyrics: Vec<LyricLine> = app.current_lyrics().to_vec();
+    let current_track_id = app.playback_state().current_track_id.clone();
     let active_lyric_idx = app.active_lyric_index();
     let writers: Vec<String> = app
         .current_track()
@@ -104,6 +114,7 @@ pub fn render_companion_panel(
                             .flex_col()
                             .opacity(lyrics_alpha)
                             .child(render_lyrics_body(
+                                current_track_id,
                                 lyrics,
                                 active_lyric_idx,
                                 writers,
@@ -138,7 +149,9 @@ pub fn render_companion_panel(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_lyrics_body(
+    track_id: Option<String>,
     lyrics: Vec<LyricLine>,
     active_idx: Option<usize>,
     writers: Vec<String>,
@@ -148,10 +161,59 @@ fn render_lyrics_body(
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
+    let reduce_motion = theme.reduce_motion || cx.reduce_motion();
+    let lyrics_scroll = window
+        .use_keyed_state("lyrics-scroll-handle", cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
+    let transition_state = window.use_keyed_state("lyrics-track-transition", cx, |_, _| {
+        LyricsTrackTransition::default()
+    });
+    let changed = transition_state.read(cx).last_track_id != track_id;
+    if changed {
+        let had_prev = transition_state.read(cx).last_track_id.is_some();
+        transition_state.update(cx, |st, _| {
+            st.last_track_id = track_id.clone();
+            st.started_at = if had_prev { Some(Instant::now()) } else { None };
+        });
+        if had_prev {
+            lyrics_scroll.set_offset(point(px(0.), px(0.)));
+        }
+    }
+
+    let transition_elapsed = transition_state
+        .read(cx)
+        .started_at
+        .map(|started| started.elapsed().as_secs_f32());
+    if let Some(elapsed) = transition_elapsed {
+        if elapsed < LYRICS_TOTAL_ENTER_SECS {
+            window.request_animation_frame();
+        } else {
+            transition_state.update(cx, |st, _| st.started_at = None);
+        }
+    }
+
+    let line_enter = |delay_secs: f32, duration_secs: f32| -> (f32, f32) {
+        let Some(elapsed) = transition_elapsed else {
+            return (1.0, 0.0);
+        };
+        let raw = ((elapsed - delay_secs) / duration_secs).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - raw).powi(4);
+        let y = if reduce_motion {
+            0.0
+        } else {
+            (1.0 - eased) * 14.0
+        };
+        (eased, y)
+    };
+
     if lyrics.is_empty() {
+        let (empty_alpha, empty_y) = line_enter(0.0, 0.26);
         return div()
             .flex_1()
             .px_6()
+            .pt(px(empty_y))
+            .opacity(empty_alpha)
             .flex()
             .flex_col()
             .justify_center()
@@ -244,9 +306,16 @@ fn render_lyrics_body(
             let font_size = inactive_size + (active_size - inactive_size) * focus_t;
             let line_h = inactive_line_h + (active_line_h - inactive_line_h) * focus_t;
 
+            let (enter_alpha, enter_y) = line_enter(
+                (idx.min(8) as f32) * LYRICS_STAGGER_STEP_SECS,
+                LYRICS_LINE_ENTER_SECS,
+            );
+
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
+                .relative()
                 .h(px(slot_h))
+                .opacity(enter_alpha)
                 .flex()
                 .flex_col()
                 .justify_center()
@@ -268,18 +337,29 @@ fn render_lyrics_body(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.seek_to(seek_to, cx);
                 }))
-                .children(
-                    wrapped
-                        .into_iter()
-                        .map(|segment| div().whitespace_nowrap().child(segment)),
+                .child(
+                    div()
+                        .relative()
+                        .top(px(enter_y))
+                        .flex()
+                        .flex_col()
+                        .children(
+                            wrapped
+                                .into_iter()
+                                .map(|segment| div().whitespace_nowrap().child(segment)),
+                        ),
                 )
         })
         .collect();
+
+    let (writers_alpha, writers_y) = line_enter(0.24, LYRICS_LINE_ENTER_SECS);
 
     div()
         .id("lyrics-scroll")
         .flex_1()
         .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .track_scroll(&lyrics_scroll)
         .pl(px(pad_l))
         .pr(px(pad_r))
         .pt(px(56.))
@@ -291,6 +371,9 @@ fn render_lyrics_body(
         .when(!writers.is_empty(), |el| {
             el.child(
                 div()
+                    .relative()
+                    .top(px(writers_y))
+                    .opacity(writers_alpha)
                     .pt_4()
                     .text_size(px(12.5))
                     .line_height(relative(1.45))

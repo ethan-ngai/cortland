@@ -101,7 +101,6 @@ pub fn render_artist_stage(
     let artist = app.active_artist().clone();
     let portrait = app.artist_portrait(&artist.portrait_id);
     let is_fav_artist = app.is_artist_favorited(&artist.id);
-    let playback = app.playback_state();
     let metrics = ViewportMetrics::from_window(window, app.companion_open());
     let stage_w = metrics.stage_w;
 
@@ -674,17 +673,10 @@ pub fn render_artist_stage(
                                         .children(artist.albums.into_iter().map(|album| {
                                             let cover = app.cover_for(&album.id);
                                             let target_collection = album.collection_id.clone();
-                                            let is_active_playing = playback
-                                                .current_track_id
-                                                .as_deref()
-                                                .is_some_and(|tid| {
-                                                    tid.starts_with(&format!("{}-", album.id))
-                                                });
                                             SpringAlbumCard::new(
                                                 album,
                                                 cover,
                                                 album_card_w,
-                                                is_active_playing,
                                                 theme,
                                                 cx.listener(move |this, _, _, cx| {
                                                     if let Some(cid) = &target_collection {
@@ -1315,7 +1307,6 @@ struct SpringAlbumCard {
     album: ArtistReleaseSummary,
     cover: Arc<Image>,
     width: f32,
-    is_playing_album: bool,
     theme: CortlandTheme,
     on_open: ClickHandler,
 }
@@ -1325,7 +1316,6 @@ impl SpringAlbumCard {
         album: ArtistReleaseSummary,
         cover: Arc<Image>,
         width: f32,
-        is_playing_album: bool,
         theme: CortlandTheme,
         on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
@@ -1333,7 +1323,6 @@ impl SpringAlbumCard {
             album,
             cover,
             width,
-            is_playing_album,
             theme,
             on_open: Box::new(on_open),
         }
@@ -1440,11 +1429,7 @@ impl RenderOnce for SpringAlbumCard {
                                     .text_ellipsis()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if self.is_playing_album {
-                                        theme.accent_text
-                                    } else {
-                                        theme.text_primary
-                                    })
+                                    .text_color(theme.text_primary)
                                     .child(self.album.title),
                             )
                             .when(self.album.explicit, |el| {
