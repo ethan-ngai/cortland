@@ -137,11 +137,11 @@ pub fn render_artist_stage(
     let top_edge_tint = backdrop
         .gradient_top
         .blend(backdrop.gradient_bottom.alpha(0.56))
-        .alpha(0.58);
+        .alpha(0.92);
     let albums_edge_tint = backdrop
         .gradient_top
         .blend(backdrop.gradient_bottom.alpha(0.78))
-        .alpha(0.58);
+        .alpha(0.92);
 
     let top_songs_section = div()
         .flex_1()

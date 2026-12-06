@@ -1469,9 +1469,11 @@ fragment float4 lg_glass_fragment(
   if (sentinel < -7334.5) {
     // Progressive ScrollEdgeEffect: smooth ramp from 0 at inner edge to 1 at viewport border
     float edge_t;
-    if (sentinel < -7336.5) {
+    bool horizontal = sentinel < -7336.5;
+    bool left_edge = horizontal && sentinel > -7337.5;
+    if (horizontal) {
       float local_u = clamp((input.position.x - q_origin.x) / max(q_size.x, 1.0), 0.0, 1.0);
-      edge_t = (sentinel > -7337.5) ? (1.0 - local_u) : local_u;
+      edge_t = left_edge ? (1.0 - local_u) : local_u;
     } else {
       float local_v = clamp((input.position.y - q_origin.y) / max(q_size.y, 1.0), 0.0, 1.0);
       edge_t = (sentinel > -7335.5) ? (1.0 - local_v) : local_v;
@@ -1482,8 +1484,16 @@ fragment float4 lg_glass_fragment(
     float4 edge_tint = hsla_to_rgba(quad.background.colors[0].color);
     float tint_amt = quad.background.colors[1].percentage;
     float3 blended = mix(sharp_bg, blur_bg, frost_t);
-    if (tint_amt > 0.001) {
-      blended = mix(blended, edge_tint.rgb, frost_t * frost_t * tint_amt);
+    if (left_edge && q_origin.x > 12.0) {
+      // Sample the exact live ambient background just outside the left clip boundary
+      // and dissolve 100% into it so clipped artwork/text has zero sharp vertical edge.
+      float2 outside_uv = clamp(float2(q_origin.x - 6.0, input.position.y) * inv_vp, float2(0.001), float2(0.999));
+      float3 local_bg = backdrop_blur.sample(linear_clamp, outside_uv).rgb;
+      float dissolve = smoothstep(0.0, 1.0, pow(edge_t, 1.35));
+      blended = mix(blended, local_bg, dissolve);
+    } else if (tint_amt > 0.001) {
+      float dissolve = horizontal ? pow(frost_t, 1.5) * tint_amt : frost_t * frost_t * tint_amt;
+      blended = mix(blended, edge_tint.rgb, dissolve);
     }
     return float4(blended, frost_t);
   }
