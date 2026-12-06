@@ -1481,19 +1481,35 @@ fragment float4 lg_glass_fragment(
     float frost_t = smoothstep(0.0, 1.0, edge_t);
     float3 sharp_bg = backdrop_sharp.sample(linear_clamp, base_uv).rgb;
     float3 blur_bg = backdrop_blur.sample(linear_clamp, base_uv).rgb;
-    float4 edge_tint = hsla_to_rgba(quad.background.colors[0].color);
-    float tint_amt = quad.background.colors[1].percentage;
     float3 blended = mix(sharp_bg, blur_bg, frost_t);
-    if (left_edge && q_origin.x > 12.0) {
-      // Sample the exact live ambient background just outside the left clip boundary
-      // and dissolve 100% into it so clipped artwork/text has zero sharp vertical edge.
-      float2 outside_uv = clamp(float2(q_origin.x - 6.0, input.position.y) * inv_vp, float2(0.001), float2(0.999));
-      float3 local_bg = backdrop_blur.sample(linear_clamp, outside_uv).rgb;
+
+    if (horizontal) {
+      // Evaluate the EXACT same 155° viewport ambient gradient as GPUI's background pass
+      // so both left and right horizontal shelf edges dissolve 100% into the exact pixel
+      // behind them at any vertical scroll offset with zero visible box or seam.
+      float2 vp_size = max(float2(float(viewport_size->width), float(viewport_size->height)), float2(1.0));
+      float radians = (155.0 - 90.0) * (M_PI_F / 180.0);
+      float2 direction = float2(cos(radians), sin(radians));
+      if (vp_size.x > vp_size.y) {
+        direction.y *= vp_size.y / vp_size.x;
+      } else {
+        direction.x *= vp_size.x / vp_size.y;
+      }
+      float extent = abs(direction.x) > abs(direction.y) ? vp_size.x : vp_size.y;
+      float dir_len = max(length(direction), 1e-5);
+      float2 grad_xy = direction / (dir_len * extent);
+      float grad_t = saturate(dot(input.position.xy - vp_size * 0.5, grad_xy) + 0.5);
+      float3 g_top = hsla_to_rgba(quad.background.colors[0].color).rgb;
+      float3 g_bot = hsla_to_rgba(quad.background.colors[1].color).rgb;
+      float3 exact_bg = mix(g_top, g_bot, grad_t) + dither_offset(input.position.xy) * (1.0 / 255.0);
       float dissolve = smoothstep(0.0, 1.0, pow(edge_t, 1.35));
-      blended = mix(blended, local_bg, dissolve);
-    } else if (tint_amt > 0.001) {
-      float dissolve = horizontal ? pow(frost_t, 1.5) * tint_amt : frost_t * frost_t * tint_amt;
-      blended = mix(blended, edge_tint.rgb, dissolve);
+      blended = mix(blended, exact_bg, dissolve);
+    } else {
+      float4 edge_tint = hsla_to_rgba(quad.background.colors[0].color);
+      float tint_amt = quad.background.colors[1].percentage;
+      if (tint_amt > 0.001) {
+        blended = mix(blended, edge_tint.rgb, frost_t * frost_t * tint_amt);
+      }
     }
     return float4(blended, frost_t);
   }

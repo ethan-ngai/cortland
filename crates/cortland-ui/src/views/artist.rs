@@ -134,15 +134,6 @@ pub fn render_artist_stage(
     let top_next_handle = top_songs_scroll.clone();
     let top_step = top_col_w + top_col_gap;
 
-    let top_edge_tint = backdrop
-        .gradient_top
-        .blend(backdrop.gradient_bottom.alpha(0.56))
-        .alpha(0.92);
-    let albums_edge_tint = backdrop
-        .gradient_top
-        .blend(backdrop.gradient_bottom.alpha(0.78))
-        .alpha(0.92);
-
     let top_songs_section = div()
         .flex_1()
         .min_w_0()
@@ -245,10 +236,20 @@ pub fn render_artist_stage(
                         .child(div().flex_none().w(px(stage_px - top_col_gap).max(px(1.)))),
                 )
                 .when(top_can_prev, |el| {
-                    el.child(scroll_edge_blur_x(true, top_edge_tint, px(36.)))
+                    el.child(scroll_edge_blur_x(
+                        true,
+                        backdrop.gradient_top,
+                        backdrop.gradient_bottom,
+                        px(36.),
+                    ))
                 })
                 .when(top_can_next, |el| {
-                    el.child(scroll_edge_blur_x(false, top_edge_tint, px(48.)))
+                    el.child(scroll_edge_blur_x(
+                        false,
+                        backdrop.gradient_top,
+                        backdrop.gradient_bottom,
+                        px(48.),
+                    ))
                 }),
         );
 
@@ -581,10 +582,20 @@ pub fn render_artist_stage(
                                         ),
                                 )
                                 .when(albums_can_prev, |el| {
-                                    el.child(scroll_edge_blur_x(true, albums_edge_tint, px(38.)))
+                                    el.child(scroll_edge_blur_x(
+                                        true,
+                                        backdrop.gradient_top,
+                                        backdrop.gradient_bottom,
+                                        px(38.),
+                                    ))
                                 })
                                 .when(albums_can_next, |el| {
-                                    el.child(scroll_edge_blur_x(false, albums_edge_tint, px(52.)))
+                                    el.child(scroll_edge_blur_x(
+                                        false,
+                                        backdrop.gradient_top,
+                                        backdrop.gradient_bottom,
+                                        px(52.),
+                                    ))
                                 }),
                         ),
                 ),
