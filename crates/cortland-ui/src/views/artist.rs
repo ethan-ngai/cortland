@@ -62,23 +62,26 @@ pub fn render_artist_stage(
         50.0_f32
     };
 
-    let page_size = if narrow_stage { 3usize } else { 6usize };
-    let total_pages = artist.top_songs.len().div_ceil(page_size).max(1);
-    let page = app.artist_top_songs_page().min(total_pages - 1);
-    let page_start = page * page_size;
-    let page_end = (page_start + page_size).min(artist.top_songs.len());
-    let visible_top_songs: Vec<ArtistTopSong> = artist.top_songs[page_start..page_end].to_vec();
+    let top_songs_scroll = window
+        .use_keyed_state("artist-top-songs-scroll-handle", cx, |_, _| {
+            ScrollHandle::new()
+        })
+        .read(cx)
+        .clone();
+    let albums_scroll = window
+        .use_keyed_state("artist-albums-scroll-handle", cx, |_, _| {
+            ScrollHandle::new()
+        })
+        .read(cx)
+        .clone();
 
-    // Split visible songs into two balanced columns (3 rows per column) on wider viewports.
-    let (col_left, col_right) = if narrow_stage {
-        (visible_top_songs, Vec::new())
-    } else {
-        let mid = visible_top_songs.len().min(3);
-        (
-            visible_top_songs[..mid].to_vec(),
-            visible_top_songs[mid..].to_vec(),
-        )
-    };
+    let top_col_w = if narrow_stage { 268.0_f32 } else { 304.0_f32 };
+    let top_col_gap = 20.0_f32;
+    let top_columns: Vec<Vec<ArtistTopSong>> = artist
+        .top_songs
+        .chunks(3)
+        .map(<[ArtistTopSong]>::to_vec)
+        .collect();
 
     let meta_line = match (&artist.genre, &artist.origin) {
         (Some(genre), Some(origin)) => format!("{genre} · {origin}"),
@@ -87,20 +90,10 @@ pub fn render_artist_stage(
         (None, None) => String::new(),
     };
 
-    // Album card sizing adapts smoothly to viewport width so 4–5 cards fit comfortably.
-    let content_w = (stage_w - stage_px * 2.0).max(280.0);
+    // Consistent natural editorial album card size so cards never squish or wrap;
+    // extra albums peek cleanly off the right edge and side-scroll smoothly.
     let card_gap = 18.0_f32;
-    let cards_per_row = if content_w >= 860.0 {
-        5.0
-    } else if content_w >= 640.0 {
-        4.0
-    } else if content_w >= 460.0 {
-        3.0
-    } else {
-        2.0
-    };
-    let album_card_w =
-        ((content_w - card_gap * (cards_per_row - 1.0)) / cards_per_row).clamp(124.0, 176.0);
+    let album_card_w = if narrow_stage { 148.0_f32 } else { 174.0_f32 };
 
     let latest_section = artist.latest_release.clone().map(|latest| {
         let cover = app.cover_for(&latest.id);
@@ -133,6 +126,14 @@ pub fn render_artist_stage(
             ))
     });
 
+    let top_off_x = f32::from(top_songs_scroll.offset().x);
+    let top_max_x = f32::from(top_songs_scroll.max_offset().x).max(0.0);
+    let top_can_prev = top_off_x < -1.0;
+    let top_can_next = top_max_x <= 0.5 || top_off_x > -(top_max_x - 1.0);
+    let top_prev_handle = top_songs_scroll.clone();
+    let top_next_handle = top_songs_scroll.clone();
+    let top_step = top_col_w + top_col_gap;
+
     let top_songs_section = div()
         .flex_1()
         .min_w_0()
@@ -141,6 +142,7 @@ pub fn render_artist_stage(
         .gap_3p5()
         .child(
             div()
+                .pr(px(stage_px))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -152,7 +154,7 @@ pub fn render_artist_stage(
                         .child(section_heading("Top Songs", &theme))
                         .child(icon(CortlandIcon::ChevronRight, px(16.), theme.text_muted)),
                 )
-                .when(total_pages > 1, |el| {
+                .when(top_columns.len() > 1, |el| {
                     el.child(
                         div()
                             .flex()
@@ -164,14 +166,17 @@ pub fn render_artist_stage(
                                 28.0,
                                 14.0,
                                 false,
-                                if page > 0 {
+                                if top_can_prev {
                                     theme.text_primary.alpha(0.90)
                                 } else {
                                     theme.text_muted.alpha(0.45)
                                 },
                                 theme.accent_soft,
                                 theme.row_hover,
-                                cx.listener(|this, _, _, cx| this.step_artist_top_songs(-1, cx)),
+                                move |_, _, cx| {
+                                    scroll_horizontal_by(&top_prev_handle, -top_step);
+                                    cx.refresh_windows();
+                                },
                             ))
                             .child(SpringIconButton::new(
                                 "artist-top-next",
@@ -179,36 +184,61 @@ pub fn render_artist_stage(
                                 28.0,
                                 14.0,
                                 false,
-                                if page + 1 < total_pages {
+                                if top_can_next {
                                     theme.text_primary.alpha(0.90)
                                 } else {
                                     theme.text_muted.alpha(0.45)
                                 },
                                 theme.accent_soft,
                                 theme.row_hover,
-                                cx.listener(|this, _, _, cx| this.step_artist_top_songs(1, cx)),
+                                move |_, _, cx| {
+                                    scroll_horizontal_by(&top_next_handle, top_step);
+                                    cx.refresh_windows();
+                                },
                             )),
                     )
                 }),
         )
         .child(
             div()
-                .flex()
-                .gap_5()
-                .child(div().flex_1().min_w_0().flex().flex_col().children(
-                    col_left.into_iter().enumerate().map(|(idx, song)| {
-                        render_top_song_row(song, idx < 2, app, &theme, &backdrop, cx)
-                    }),
-                ))
-                .when(!col_right.is_empty(), |parent| {
-                    let count = col_right.len();
-                    parent.child(div().flex_1().min_w_0().flex().flex_col().children(
-                        col_right.into_iter().enumerate().map(|(idx, song)| {
-                            render_top_song_row(song, idx + 1 < count, app, &theme, &backdrop, cx)
-                        }),
-                    ))
-                }),
+                .id("artist-top-songs-scroll")
+                .w_full()
+                .overflow_x_scroll()
+                .track_scroll(&top_songs_scroll)
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(top_col_gap))
+                        .pr(px(stage_px))
+                        .children(top_columns.into_iter().map(|col| {
+                            let count = col.len();
+                            div()
+                                .w(px(top_col_w))
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .children(col.into_iter().enumerate().map(|(idx, song)| {
+                                    render_top_song_row(
+                                        song,
+                                        idx + 1 < count,
+                                        app,
+                                        &theme,
+                                        &backdrop,
+                                        cx,
+                                    )
+                                }))
+                        })),
+                ),
         );
+
+    let albums_off_x = f32::from(albums_scroll.offset().x);
+    let albums_max_x = f32::from(albums_scroll.max_offset().x).max(0.0);
+    let albums_can_prev = albums_off_x < -1.0;
+    let albums_can_next = albums_max_x <= 0.5 || albums_off_x > -(albums_max_x - 1.0);
+    let albums_prev_handle = albums_scroll.clone();
+    let albums_next_handle = albums_scroll.clone();
+    let albums_step = (album_card_w + card_gap) * 2.0;
 
     div()
         .flex_1()
@@ -396,46 +426,126 @@ pub fn render_artist_stage(
                                 ),
                         ),
                 )
-                // Latest Release + Top Songs two-column band
+                // Latest Release + horizontally scrollable Top Songs band
+                // (Top Songs bleeds cleanly to the right edge so extra columns peek in)
                 .child(
                     div()
-                        .px(px(stage_px))
+                        .pl(px(stage_px))
                         .flex()
                         .when(compact_stage, |el| el.flex_col().gap_7())
                         .when(!compact_stage, |el| el.items_start().gap_8())
-                        .when_some(latest_section, |parent, latest| parent.child(latest))
+                        .when_some(latest_section, |parent, latest| {
+                            parent.child(
+                                div()
+                                    .when(compact_stage, |el| el.pr(px(stage_px)))
+                                    .child(latest),
+                            )
+                        })
                         .child(top_songs_section),
                 )
-                // Albums horizontal shelf
+                // Albums horizontal side-scroll shelf (bleeds cleanly to right edge)
                 .child(
                     div()
-                        .px(px(stage_px))
                         .flex()
                         .flex_col()
-                        .gap_3p5()
-                        .child(section_heading("Albums", &theme))
-                        .child(div().flex().flex_wrap().gap(px(card_gap)).children(
-                            artist.albums.into_iter().map(|album| {
-                                let cover = app.cover_for(&album.id);
-                                let target_collection = album.collection_id.clone();
-                                let is_active_playing = playback
-                                    .current_track_id
-                                    .as_deref()
-                                    .is_some_and(|tid| tid.starts_with(&format!("{}-", album.id)));
-                                SpringAlbumCard::new(
-                                    album,
-                                    cover,
-                                    album_card_w,
-                                    is_active_playing,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(cid) = &target_collection {
-                                            this.select_collection(cid, cx);
-                                        }
-                                    }),
-                                )
-                            }),
-                        )),
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .px(px(stage_px))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(section_heading("Albums", &theme))
+                                .when(artist.albums.len() > 2, |el| {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(SpringIconButton::new(
+                                                "artist-albums-prev",
+                                                CortlandIcon::ChevronLeft,
+                                                28.0,
+                                                14.0,
+                                                false,
+                                                if albums_can_prev {
+                                                    theme.text_primary.alpha(0.90)
+                                                } else {
+                                                    theme.text_muted.alpha(0.45)
+                                                },
+                                                theme.accent_soft,
+                                                theme.row_hover,
+                                                move |_, _, cx| {
+                                                    scroll_horizontal_by(
+                                                        &albums_prev_handle,
+                                                        -albums_step,
+                                                    );
+                                                    cx.refresh_windows();
+                                                },
+                                            ))
+                                            .child(SpringIconButton::new(
+                                                "artist-albums-next",
+                                                CortlandIcon::ChevronRight,
+                                                28.0,
+                                                14.0,
+                                                false,
+                                                if albums_can_next {
+                                                    theme.text_primary.alpha(0.90)
+                                                } else {
+                                                    theme.text_muted.alpha(0.45)
+                                                },
+                                                theme.accent_soft,
+                                                theme.row_hover,
+                                                move |_, _, cx| {
+                                                    scroll_horizontal_by(
+                                                        &albums_next_handle,
+                                                        albums_step,
+                                                    );
+                                                    cx.refresh_windows();
+                                                },
+                                            )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("artist-albums-scroll")
+                                .w_full()
+                                .overflow_x_scroll()
+                                .track_scroll(&albums_scroll)
+                                .child(
+                                    div()
+                                        .pl(px(stage_px))
+                                        .pr(px(stage_px))
+                                        .pt(px(6.))
+                                        .pb(px(4.))
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(card_gap))
+                                        .children(artist.albums.into_iter().map(|album| {
+                                            let cover = app.cover_for(&album.id);
+                                            let target_collection = album.collection_id.clone();
+                                            let is_active_playing = playback
+                                                .current_track_id
+                                                .as_deref()
+                                                .is_some_and(|tid| {
+                                                    tid.starts_with(&format!("{}-", album.id))
+                                                });
+                                            SpringAlbumCard::new(
+                                                album,
+                                                cover,
+                                                album_card_w,
+                                                is_active_playing,
+                                                theme,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if let Some(cid) = &target_collection {
+                                                        this.select_collection(cid, cx);
+                                                    }
+                                                }),
+                                            )
+                                        })),
+                                ),
+                        ),
                 ),
         )
         // Progressive GPU scroll-edge blur + dissolve at top and bottom borders
@@ -632,6 +742,13 @@ pub fn render_artist_bio_sheet(
                 ),
         )
         .into_any_element()
+}
+
+fn scroll_horizontal_by(handle: &ScrollHandle, delta_px: f32) {
+    let cur = handle.offset();
+    let max_x = f32::from(handle.max_offset().x).max(0.0);
+    let next_x = (f32::from(cur.x) - delta_px).clamp(-max_x, 0.0);
+    handle.set_offset(point(px(next_x), cur.y));
 }
 
 fn section_heading(title: &'static str, theme: &CortlandTheme) -> Div {
@@ -1088,6 +1205,7 @@ impl RenderOnce for SpringAlbumCard {
         div()
             .id(SharedString::from(format!("album-card-{}", self.album.id)))
             .w(px(self.width))
+            .flex_none()
             .flex()
             .flex_col()
             .gap_2()

@@ -56,7 +56,6 @@ pub struct CortlandApp {
     companion_tab: CompanionTab,
     notes_expanded: bool,
     artist_bio_open: bool,
-    artist_top_songs_page: usize,
     search_query: String,
     search_focused: bool,
     saved_collections: HashSet<String>,
@@ -199,7 +198,6 @@ impl CortlandApp {
             companion_tab: CompanionTab::Lyrics,
             notes_expanded: false,
             artist_bio_open: false,
-            artist_top_songs_page: 0,
             search_query: String::new(),
             search_focused: false,
             saved_collections,
@@ -306,10 +304,6 @@ impl CortlandApp {
 
     pub fn artist_bio_open(&self) -> bool {
         self.artist_bio_open
-    }
-
-    pub fn artist_top_songs_page(&self) -> usize {
-        self.artist_top_songs_page
     }
 
     pub fn is_artist_favorited(&self, id: &str) -> bool {
@@ -511,7 +505,6 @@ impl CortlandApp {
             self.active_nav = SidebarNav::Artists;
             self.notes_expanded = false;
             self.artist_bio_open = false;
-            self.artist_top_songs_page = 0;
             self.search_focused = false;
             self.theme = self.theme.with_palette(palette);
             cx.notify();
@@ -551,17 +544,6 @@ impl CortlandApp {
             self.favorite_artists.insert(id);
         }
         cx.notify();
-    }
-
-    pub fn step_artist_top_songs(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let total = self.active_artist().top_songs.len();
-        let max_page = total.div_ceil(6).saturating_sub(1);
-        let next =
-            (self.artist_top_songs_page as isize + delta).clamp(0, max_page as isize) as usize;
-        if next != self.artist_top_songs_page {
-            self.artist_top_songs_page = next;
-            cx.notify();
-        }
     }
 
     pub fn play_artist_top_songs(&mut self, cx: &mut Context<Self>) {
