@@ -1469,8 +1469,7 @@ fragment float4 lg_glass_fragment(
   if (sentinel < -7334.5) {
     // Progressive ScrollEdgeEffect: smooth ramp from 0 at inner edge to 1 at viewport border
     float edge_t;
-    bool horizontal = sentinel < -7336.5;
-    if (horizontal) {
+    if (sentinel < -7336.5) {
       float local_u = clamp((input.position.x - q_origin.x) / max(q_size.x, 1.0), 0.0, 1.0);
       edge_t = (sentinel > -7337.5) ? (1.0 - local_u) : local_u;
     } else {
@@ -1479,21 +1478,7 @@ fragment float4 lg_glass_fragment(
     }
     float frost_t = smoothstep(0.0, 1.0, edge_t);
     float3 sharp_bg = backdrop_sharp.sample(linear_clamp, base_uv).rgb;
-    float3 blur_bg;
-    if (horizontal) {
-      // Wide progressive blur along the shelf edge with zero tint mismatch so
-      // empty background stays invisible while clipped text/art melts smoothly.
-      float spread = (4.0 + 14.0 * frost_t);
-      float2 step_x = float2(spread * inv_vp.x, 0.0);
-      float2 step_y = float2(0.0, spread * 0.65 * inv_vp.y);
-      blur_bg = backdrop_blur.sample(linear_clamp, base_uv).rgb * 0.28
-        + backdrop_blur.sample(linear_clamp, clamp(base_uv - step_x, float2(0.001), float2(0.999))).rgb * 0.20
-        + backdrop_blur.sample(linear_clamp, clamp(base_uv + step_x, float2(0.001), float2(0.999))).rgb * 0.20
-        + backdrop_blur.sample(linear_clamp, clamp(base_uv - step_y, float2(0.001), float2(0.999))).rgb * 0.16
-        + backdrop_blur.sample(linear_clamp, clamp(base_uv + step_y, float2(0.001), float2(0.999))).rgb * 0.16;
-    } else {
-      blur_bg = backdrop_blur.sample(linear_clamp, base_uv).rgb;
-    }
+    float3 blur_bg = backdrop_blur.sample(linear_clamp, base_uv).rgb;
     float4 edge_tint = hsla_to_rgba(quad.background.colors[0].color);
     float tint_amt = quad.background.colors[1].percentage;
     float3 blended = mix(sharp_bg, blur_bg, frost_t);
