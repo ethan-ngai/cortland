@@ -1563,15 +1563,37 @@ fragment float4 lg_glass_fragment(
     float lift = dark ? 0.10 : 0.0;
     adaptive_tint = clamp(tint_rgba.rgb * (0.86 + 0.24 * luma) + lift, 0.0, 1.0);
   } else if (dark) {
-    // Clear, untinted crystal glass: a whisper of luminous white haze so the glass
-    // catches light naturally instead of darkening or muddying the background.
-    float clear_sheen = 0.86 + luma * 0.12;
+    // Clear, untinted crystal glass over dark regions: a whisper of luminous sheen
+    // that fades out over bright regions so highlights never wash out white text.
+    float bright_fade = 1.0 - smoothstep(0.35, 0.85, luma);
+    float clear_sheen = 0.82 * bright_fade + 0.42 * (1.0 - bright_fade);
     adaptive_tint = float3(clear_sheen);
   } else {
     float bright = 0.95 + luma * 0.04;
     adaptive_tint = float3(bright);
   }
   color = mix(color, adaptive_tint, beer_tint);
+
+  // 4b. Luminance-adaptive readability shoulder (matching native Apple Liquid Glass):
+  //     Leaves dark backdrops crystal clear (zero dark smoked tint!) while smoothly
+  //     compressing bright highlights underneath (e.g. white album art or studio walls)
+  //     into a translucent mid-tone ceiling (~0.51 luma) so white foreground text and
+  //     icons remain effortlessly readable everywhere with zero extra texture taps.
+  float cur_luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+  if (dark && !active && cur_luma > 0.34) {
+    float excess = cur_luma - 0.34;
+    float target_luma = 0.34 + (excess / (1.0 + excess * 3.6)) * 0.88;
+    float scale = target_luma / max(cur_luma, 1e-4);
+    float3 compressed = color * scale;
+    float desat = smoothstep(0.45, 0.95, cur_luma) * 0.20;
+    color = mix(compressed, float3(target_luma), desat);
+    luma = target_luma;
+  } else if (!dark && !active && cur_luma < 0.62) {
+    float deficit = 0.62 - cur_luma;
+    float target_luma = 0.62 - (deficit / (1.0 + deficit * 3.2)) * 0.78;
+    color = clamp(color + float3(target_luma - cur_luma), 0.0, 1.0);
+    luma = target_luma;
+  }
 
   // 5. Caustic light concentration: convex rim subtly focuses bright backdrop energy
   //    along the inner shoulder of the bevel (zero extra texture taps)
@@ -1580,6 +1602,7 @@ fragment float4 lg_glass_fragment(
   color = clamp(color + color * caustic_gain + float3(caustic_gain * 0.35), 0.0, 1.0);
 
   // 6. Crisp two-sided Apple Liquid Glass specular rim + Schlick Fresnel
+  //    (with subtle outer micro-contrast hair over bright backdrops so pill edges stay defined)
   float2 light_dir = float2(-0.34896, -0.93714);
   float ndotl = dot(n, light_dir);
   float bevel = clamp(min_dim * 0.08, 3.5, 7.5);
@@ -1587,6 +1610,10 @@ fragment float4 lg_glass_fragment(
   float key_lobe = pow(max(ndotl, 0.0), 5.0);
   float counter_lobe = pow(max(-ndotl, 0.0), 7.0) * 0.42;
   float edge_px = 1.0 - smoothstep(0.0, 2.2, depth);
+  if (dark && cur_luma > 0.48) {
+    float outer_hair = (1.0 - smoothstep(0.0, 1.3, depth)) * smoothstep(0.48, 0.85, cur_luma) * 0.22;
+    color *= (1.0 - outer_hair);
+  }
   float dir_edge = edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
   float fresnel = fresnel_raw * bevel_band;
 
