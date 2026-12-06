@@ -38,26 +38,29 @@ pub fn render_collection_stage(
     let playback = app.playback_state();
     let metrics = ViewportMetrics::from_window(window, app.companion_open());
     let stage_w = metrics.stage_w;
-    let stacked_hero = stage_w < 540.0;
-    let medium_hero = !stacked_hero && stage_w < 680.0;
-    let cover_size = if stacked_hero {
+    // Whenever the stage is too narrow for the full 236px cover + inline description
+    // to keep the action buttons flush with the bottom of the cover, move the
+    // description full-width below the cover + details row.
+    let compact_hero = stage_w < 680.0;
+    let narrow_hero = stage_w < 540.0;
+    let cover_size = if narrow_hero {
         148.0_f32
-    } else if medium_hero {
-        184.0_f32
+    } else if compact_hero {
+        164.0_f32
     } else {
         236.0_f32
     };
-    let title_size = if stacked_hero {
+    let title_size = if narrow_hero {
         26.0_f32
-    } else if medium_hero {
+    } else if compact_hero {
         28.0_f32
     } else {
         34.0_f32
     };
-    let artist_size = if stacked_hero {
+    let artist_size = if narrow_hero {
         17.5_f32
-    } else if medium_hero {
-        18.5_f32
+    } else if compact_hero {
+        19.0_f32
     } else {
         22.0_f32
     };
@@ -67,6 +70,13 @@ pub fn render_collection_stage(
         196.0_f32
     };
     let stage_px = if stage_w < 600.0 { 18.0_f32 } else { 28.0_f32 };
+    let hero_gap = if narrow_hero {
+        16.0_f32
+    } else if compact_hero {
+        18.0_f32
+    } else {
+        24.0_f32
+    };
 
     let search_placeholder = match collection.kind {
         CollectionKind::Album => "Find in Album",
@@ -116,15 +126,22 @@ pub fn render_collection_stage(
         },
     );
 
+    // Cap inline snippet length proportionally to the available text width so
+    // it never wraps past 4 lines and pushes the action buttons below the 236px cover.
+    let avail_inline_w = (stage_w - stage_px * 2.0 - cover_size - hero_gap).clamp(240.0, 460.0);
+    let max_snippet_chars = if compact_hero {
+        260usize
+    } else {
+        ((avail_inline_w / 7.0) * 3.7).clamp(140.0, 240.0) as usize
+    };
     let editorial_snippet: Option<Stateful<Div>> =
         collection.editorial_notes.as_ref().map(|notes| {
-            const MAX_SNIPPET_CHARS: usize = 240;
-            let display_notes = if notes.chars().count() <= MAX_SNIPPET_CHARS {
+            let display_notes = if notes.chars().count() <= max_snippet_chars {
                 notes.clone()
             } else {
-                let prefix: String = notes.chars().take(MAX_SNIPPET_CHARS).collect();
+                let prefix: String = notes.chars().take(max_snippet_chars).collect();
                 let trimmed = match prefix.rfind(char::is_whitespace) {
-                    Some(pos) if pos > MAX_SNIPPET_CHARS / 2 => &prefix[..pos],
+                    Some(pos) if pos > max_snippet_chars / 2 => &prefix[..pos],
                     _ => prefix.as_str(),
                 };
                 format!("{}...", trimmed.trim_end_matches([' ', ',', '.']))
@@ -146,8 +163,8 @@ pub fn render_collection_stage(
 
             div()
                 .id("editorial-snippet")
-                .when(!stacked_hero, |el| el.pt_2().max_w(px(460.)))
-                .when(stacked_hero, |el| el.w_full())
+                .when(!compact_hero, |el| el.pt_2().max_w(px(460.)))
+                .when(compact_hero, |el| el.w_full())
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .line_height(relative(1.48))
@@ -164,7 +181,7 @@ pub fn render_collection_stage(
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_notes_expanded(cx)))
                 .child(display_notes)
         });
-    let (inline_snippet, below_snippet) = if stacked_hero {
+    let (inline_snippet, below_snippet) = if compact_hero {
         (None, editorial_snippet)
     } else {
         (editorial_snippet, None)
@@ -258,9 +275,9 @@ pub fn render_collection_stage(
                 .flex()
                 .flex_col()
                 .gap_7()
-                // Editorial Album / Playlist Hero: always keeps album details to the
-                // right of the cover; on compact stages (<540px) places the description
-                // full-width below the cover + details row.
+                // Editorial Album / Playlist Hero: always keeps album details and action
+                // buttons flush with the bottom of the cover; moves the description below
+                // whenever stage_w < 680px so buttons never extend past the artwork.
                 .child(
                     div()
                         .flex()
@@ -270,13 +287,7 @@ pub fn render_collection_stage(
                             div()
                                 .flex()
                                 .items_start()
-                                .gap(px(if stacked_hero {
-                                    16.0
-                                } else if medium_hero {
-                                    18.0
-                                } else {
-                                    24.0
-                                }))
+                                .gap(px(hero_gap))
                                 .child(cover_image(cover, px(cover_size), px(14.), &theme, true))
                                 .child(
                                     div()
