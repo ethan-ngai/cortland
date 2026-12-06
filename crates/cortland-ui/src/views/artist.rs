@@ -236,18 +236,10 @@ pub fn render_artist_stage(
                         .child(div().flex_none().w(px(stage_px - top_col_gap).max(px(1.)))),
                 )
                 .when(top_can_prev, |el| {
-                    el.child(scroll_edge_blur_x(
-                        true,
-                        backdrop.gradient_bottom.alpha(0.68),
-                        px(34.),
-                    ))
+                    el.child(scroll_edge_blur_x(true, hsla(0., 0., 0., 0.), px(28.)))
                 })
                 .when(top_can_next, |el| {
-                    el.child(scroll_edge_blur_x(
-                        false,
-                        backdrop.gradient_bottom.alpha(0.68),
-                        px(46.),
-                    ))
+                    el.child(scroll_edge_blur_x(false, hsla(0., 0., 0., 0.), px(44.)))
                 }),
         );
 
@@ -582,15 +574,15 @@ pub fn render_artist_stage(
                                 .when(albums_can_prev, |el| {
                                     el.child(scroll_edge_blur_x(
                                         true,
-                                        backdrop.gradient_bottom.alpha(0.72),
-                                        px(38.),
+                                        hsla(0., 0., 0., 0.),
+                                        px(32.),
                                     ))
                                 })
                                 .when(albums_can_next, |el| {
                                     el.child(scroll_edge_blur_x(
                                         false,
-                                        backdrop.gradient_bottom.alpha(0.72),
-                                        px(52.),
+                                        hsla(0., 0., 0., 0.),
+                                        px(48.),
                                     ))
                                 }),
                         ),
