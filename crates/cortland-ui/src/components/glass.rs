@@ -5,7 +5,7 @@ use crate::{
 use gpui_kit::{
     base::{
         Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, Spring,
-        slider::{SliderState, SliderValue},
+        slider::{SliderEvent, SliderState, SliderValue},
         spring,
     },
     prelude::FluentBuilder as _,
@@ -707,11 +707,16 @@ impl RenderOnce for HairlineSlider {
         const THUMB_D: f32 = 10.0;
         let track_color = self
             .track_color
-            .alpha((self.track_color.a + hover_t * 0.08).min(1.0));
+            .alpha((self.track_color.a + hover_t * 0.08).min(0.99));
+        // Keep alpha strictly < 1.0 so gpui-fast never routes slider fills/thumbs
+        // into the opaque depth-prepass before the Liquid Glass dock snapshot
+        // (which caused inner square/rect punch-outs on hover).
         let fill_color = self
             .fill_color
-            .alpha((self.fill_color.a + hover_t * 0.12).min(1.0));
-        let thumb_color = self.thumb_color.alpha(self.thumb_color.a * hover_t);
+            .alpha((self.fill_color.a + hover_t * 0.12).min(0.99));
+        let thumb_color = self
+            .thumb_color
+            .alpha((self.thumb_color.a * hover_t).min(0.99));
 
         let bar_canvas = canvas(
             |bounds, _, _| bounds,
@@ -764,6 +769,8 @@ impl RenderOnce for HairlineSlider {
         )
         .size_full();
 
+        let scroll_state = self.state.clone();
+
         div()
             .id(self.id)
             .w_full()
@@ -776,6 +783,34 @@ impl RenderOnce for HairlineSlider {
                     if *h != entered {
                         *h = entered;
                         cx.notify();
+                    }
+                });
+            })
+            .on_scroll(move |event: &ScrollEvent, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                let dx = f32::from(delta.x);
+                let dy = f32::from(delta.y);
+                let dominant = if dx.abs() > dy.abs() { dx } else { dy };
+                if dominant.abs() < 0.01 {
+                    return;
+                }
+                cx.stop_propagation();
+                scroll_state.update(cx, |s, cx| {
+                    let min_v = s.min_value();
+                    let max_v = s.max_value();
+                    let span = (max_v - min_v).max(0.0);
+                    if span <= 0.0 {
+                        return;
+                    }
+                    let cur_v = match s.value() {
+                        SliderValue::Single(v) => v,
+                        SliderValue::Range(_, end) => end,
+                    };
+                    // Up / Right (positive delta) -> move right; Down / Left (negative) -> move left.
+                    let next_v = (cur_v + (dominant / 240.0) * span).clamp(min_v, max_v);
+                    if (next_v - cur_v).abs() > 1e-4 {
+                        s.set_value(next_v, window, cx);
+                        cx.emit(SliderEvent::Change(SliderValue::Single(next_v)));
                     }
                 });
             })
