@@ -135,23 +135,23 @@ pub fn render_now_playing_dock(
                             cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
                         )),
                 )
-                // Center: Squircle cover + song/artist row above full-width scrub bar with timestamps
+                // Center: Squircle cover + song/artist row above compact bottom scrub bar with timestamps
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .pt(px(10.))
-                        .pb(px(8.))
+                        .pt(px(9.))
+                        .pb(px(4.))
                         .flex()
                         .flex_col()
                         .justify_between()
                         .child(
                             div()
                                 .flex()
-                                .items_start()
+                                .items_center()
                                 .gap_2p5()
-                                .child(cover_image(cover, px(32.), px(7.), &theme, false))
+                                .child(cover_image(cover, px(34.), px(7.), &theme, false))
                                 .child(
                                     div()
                                         .flex_1()
@@ -190,13 +190,13 @@ pub fn render_now_playing_dock(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
                                         .flex_none()
                                         .font(tabular_sans_font())
-                                        .text_size(px(10.5))
-                                        .line_height(px(12.))
+                                        .text_size(px(9.))
+                                        .line_height(px(10.))
                                         .text_color(theme.text_muted)
                                         .child(format_duration(playback.position.as_secs())),
                                 )
@@ -206,15 +206,15 @@ pub fn render_now_playing_dock(
                                     theme.scrubber_fill,
                                     theme.scrubber_track,
                                     theme.text_primary,
-                                    4.0,
-                                    px(12.),
+                                    3.0,
+                                    px(10.),
                                 )))
                                 .child(
                                     div()
                                         .flex_none()
                                         .font(tabular_sans_font())
-                                        .text_size(px(10.5))
-                                        .line_height(px(12.))
+                                        .text_size(px(9.))
+                                        .line_height(px(10.))
                                         .text_color(theme.text_muted)
                                         .child(format_duration(playback.duration.as_secs())),
                                 ),
