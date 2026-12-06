@@ -203,33 +203,24 @@ pub fn render_artist_stage(
             div()
                 .id("artist-top-songs-scroll")
                 .w_full()
+                .min_w_0()
                 .overflow_x_scroll()
                 .track_scroll(&top_songs_scroll)
-                .child(
+                .flex()
+                .items_start()
+                .gap(px(top_col_gap))
+                .children(top_columns.into_iter().map(|col| {
+                    let count = col.len();
                     div()
+                        .w(px(top_col_w))
+                        .flex_none()
                         .flex()
-                        .items_start()
-                        .gap(px(top_col_gap))
-                        .pr(px(stage_px))
-                        .children(top_columns.into_iter().map(|col| {
-                            let count = col.len();
-                            div()
-                                .w(px(top_col_w))
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .children(col.into_iter().enumerate().map(|(idx, song)| {
-                                    render_top_song_row(
-                                        song,
-                                        idx + 1 < count,
-                                        app,
-                                        &theme,
-                                        &backdrop,
-                                        cx,
-                                    )
-                                }))
-                        })),
-                ),
+                        .flex_col()
+                        .children(col.into_iter().enumerate().map(|(idx, song)| {
+                            render_top_song_row(song, idx + 1 < count, app, &theme, &backdrop, cx)
+                        }))
+                }))
+                .child(div().flex_none().w(px(stage_px - top_col_gap).max(px(1.)))),
         );
 
     let albums_off_x = f32::from(albums_scroll.offset().x);
@@ -242,6 +233,7 @@ pub fn render_artist_stage(
 
     div()
         .flex_1()
+        .min_w_0()
         .h_full()
         .relative()
         .flex()
@@ -251,6 +243,8 @@ pub fn render_artist_stage(
             div()
                 .id("artist-scroll")
                 .flex_1()
+                .w_full()
+                .min_w_0()
                 .overflow_y_scroll()
                 .pb(px(112.))
                 .flex()
@@ -430,6 +424,8 @@ pub fn render_artist_stage(
                 // (Top Songs bleeds cleanly to the right edge so extra columns peek in)
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .pl(px(stage_px))
                         .flex()
                         .when(compact_stage, |el| el.flex_col().gap_7())
@@ -446,6 +442,8 @@ pub fn render_artist_stage(
                 // Albums horizontal side-scroll shelf (bleeds cleanly to right edge)
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_2p5()
@@ -511,40 +509,38 @@ pub fn render_artist_stage(
                             div()
                                 .id("artist-albums-scroll")
                                 .w_full()
+                                .min_w_0()
                                 .overflow_x_scroll()
                                 .track_scroll(&albums_scroll)
-                                .child(
-                                    div()
-                                        .pl(px(stage_px))
-                                        .pr(px(stage_px))
-                                        .pt(px(6.))
-                                        .pb(px(4.))
-                                        .flex()
-                                        .items_start()
-                                        .gap(px(card_gap))
-                                        .children(artist.albums.into_iter().map(|album| {
-                                            let cover = app.cover_for(&album.id);
-                                            let target_collection = album.collection_id.clone();
-                                            let is_active_playing = playback
-                                                .current_track_id
-                                                .as_deref()
-                                                .is_some_and(|tid| {
-                                                    tid.starts_with(&format!("{}-", album.id))
-                                                });
-                                            SpringAlbumCard::new(
-                                                album,
-                                                cover,
-                                                album_card_w,
-                                                is_active_playing,
-                                                theme,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if let Some(cid) = &target_collection {
-                                                        this.select_collection(cid, cx);
-                                                    }
-                                                }),
-                                            )
-                                        })),
-                                ),
+                                .pl(px(stage_px))
+                                .pt(px(6.))
+                                .pb(px(4.))
+                                .flex()
+                                .items_start()
+                                .gap(px(card_gap))
+                                .children(artist.albums.into_iter().map(|album| {
+                                    let cover = app.cover_for(&album.id);
+                                    let target_collection = album.collection_id.clone();
+                                    let is_active_playing = playback
+                                        .current_track_id
+                                        .as_deref()
+                                        .is_some_and(|tid| {
+                                            tid.starts_with(&format!("{}-", album.id))
+                                        });
+                                    SpringAlbumCard::new(
+                                        album,
+                                        cover,
+                                        album_card_w,
+                                        is_active_playing,
+                                        theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(cid) = &target_collection {
+                                                this.select_collection(cid, cx);
+                                            }
+                                        }),
+                                    )
+                                }))
+                                .child(div().flex_none().w(px(stage_px - card_gap).max(px(1.)))),
                         ),
                 ),
         )
