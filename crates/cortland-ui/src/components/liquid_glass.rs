@@ -169,6 +169,26 @@ pub fn scroll_edge_blur(top: bool, edge_tint: Hsla, height: Pixels) -> Div {
     if top { base.top_0() } else { base.bottom_0() }
 }
 
+/// Progressive GPU backdrop-blur + subtle tint fade for the left or right border
+/// of a horizontal side-scroll shelf.
+pub fn scroll_edge_blur_x(left: bool, edge_tint: Hsla, width: Pixels) -> Div {
+    #[cfg(target_os = "macos")]
+    let bg = linear_gradient(
+        if left { -7337.0 } else { -7338.0 },
+        linear_color_stop(edge_tint, 0.),
+        linear_color_stop(edge_tint, 1.),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let bg = linear_gradient(
+        if left { 270. } else { 90. },
+        linear_color_stop(edge_tint.alpha(0.0), 0.),
+        linear_color_stop(edge_tint, 1.),
+    );
+
+    let base = div().absolute().top_0().bottom_0().w(width).bg(bg);
+    if left { base.left_0() } else { base.right_0() }
+}
+
 impl ParentElement for LiquidGlass {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);

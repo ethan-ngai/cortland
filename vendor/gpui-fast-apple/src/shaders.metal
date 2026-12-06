@@ -1460,15 +1460,22 @@ fragment float4 lg_glass_fragment(
 
   // Decode sentinel mode:
   // -7331.0 = dark Liquid Glass, -7332.0 = light Liquid Glass,
-  // -7335.0 = progressive top scroll-edge blur, -7336.0 = progressive bottom scroll-edge blur
+  // -7335.0 = progressive top scroll-edge blur, -7336.0 = progressive bottom scroll-edge blur,
+  // -7337.0 = progressive left scroll-edge blur, -7338.0 = progressive right scroll-edge blur
   float sentinel = quad.background.gradient_angle_or_pattern_height;
   float2 inv_vp = 1.0 / max(float2(float(viewport_size->width), float(viewport_size->height)), float2(1.0));
   float2 base_uv = input.position.xy * inv_vp;
 
   if (sentinel < -7334.5) {
     // Progressive ScrollEdgeEffect: smooth ramp from 0 at inner edge to 1 at viewport border
-    float local_v = clamp((input.position.y - q_origin.y) / max(q_size.y, 1.0), 0.0, 1.0);
-    float edge_t = (sentinel > -7335.5) ? (1.0 - local_v) : local_v;
+    float edge_t;
+    if (sentinel < -7336.5) {
+      float local_u = clamp((input.position.x - q_origin.x) / max(q_size.x, 1.0), 0.0, 1.0);
+      edge_t = (sentinel > -7337.5) ? (1.0 - local_u) : local_u;
+    } else {
+      float local_v = clamp((input.position.y - q_origin.y) / max(q_size.y, 1.0), 0.0, 1.0);
+      edge_t = (sentinel > -7335.5) ? (1.0 - local_v) : local_v;
+    }
     float frost_t = smoothstep(0.0, 1.0, edge_t);
     float3 sharp_bg = backdrop_sharp.sample(linear_clamp, base_uv).rgb;
     float3 blur_bg = backdrop_blur.sample(linear_clamp, base_uv).rgb;

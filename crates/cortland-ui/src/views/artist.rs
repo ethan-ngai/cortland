@@ -3,7 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{AnimatedWaveform, SpringIconButton, cover_image, icon},
-        liquid_glass::{GlassKind, LiquidGlass, scroll_edge_blur},
+        liquid_glass::{GlassKind, LiquidGlass, scroll_edge_blur, scroll_edge_blur_x},
     },
     theme::{CortlandTheme, RADIUS_FULL, ViewportMetrics, display_font, tabular_sans_font},
 };
@@ -201,26 +201,54 @@ pub fn render_artist_stage(
         )
         .child(
             div()
-                .id("artist-top-songs-scroll")
+                .relative()
                 .w_full()
                 .min_w_0()
-                .overflow_x_scroll()
-                .track_scroll(&top_songs_scroll)
-                .flex()
-                .items_start()
-                .gap(px(top_col_gap))
-                .children(top_columns.into_iter().map(|col| {
-                    let count = col.len();
+                .child(
                     div()
-                        .w(px(top_col_w))
-                        .flex_none()
+                        .id("artist-top-songs-scroll")
+                        .w_full()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&top_songs_scroll)
                         .flex()
-                        .flex_col()
-                        .children(col.into_iter().enumerate().map(|(idx, song)| {
-                            render_top_song_row(song, idx + 1 < count, app, &theme, &backdrop, cx)
+                        .items_start()
+                        .gap(px(top_col_gap))
+                        .children(top_columns.into_iter().map(|col| {
+                            let count = col.len();
+                            div()
+                                .w(px(top_col_w))
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .children(col.into_iter().enumerate().map(|(idx, song)| {
+                                    render_top_song_row(
+                                        song,
+                                        idx + 1 < count,
+                                        app,
+                                        &theme,
+                                        &backdrop,
+                                        cx,
+                                    )
+                                }))
                         }))
-                }))
-                .child(div().flex_none().w(px(stage_px - top_col_gap).max(px(1.)))),
+                        .child(div().flex_none().w(px(stage_px - top_col_gap).max(px(1.)))),
+                )
+                .when(top_can_prev, |el| {
+                    el.child(scroll_edge_blur_x(
+                        true,
+                        backdrop.gradient_bottom.alpha(0.68),
+                        px(34.),
+                    ))
+                })
+                .when(top_can_next, |el| {
+                    el.child(scroll_edge_blur_x(
+                        false,
+                        backdrop.gradient_bottom.alpha(0.68),
+                        px(46.),
+                    ))
+                }),
         );
 
     let albums_off_x = f32::from(albums_scroll.offset().x);
@@ -246,6 +274,7 @@ pub fn render_artist_stage(
                 .w_full()
                 .min_w_0()
                 .overflow_y_scroll()
+                .restrict_scroll_to_axis()
                 .pb(px(112.))
                 .flex()
                 .flex_col()
@@ -507,40 +536,63 @@ pub fn render_artist_stage(
                         )
                         .child(
                             div()
-                                .id("artist-albums-scroll")
+                                .relative()
                                 .w_full()
                                 .min_w_0()
-                                .overflow_x_scroll()
-                                .track_scroll(&albums_scroll)
-                                .pl(px(stage_px))
-                                .pt(px(6.))
-                                .pb(px(4.))
-                                .flex()
-                                .items_start()
-                                .gap(px(card_gap))
-                                .children(artist.albums.into_iter().map(|album| {
-                                    let cover = app.cover_for(&album.id);
-                                    let target_collection = album.collection_id.clone();
-                                    let is_active_playing = playback
-                                        .current_track_id
-                                        .as_deref()
-                                        .is_some_and(|tid| {
-                                            tid.starts_with(&format!("{}-", album.id))
-                                        });
-                                    SpringAlbumCard::new(
-                                        album,
-                                        cover,
-                                        album_card_w,
-                                        is_active_playing,
-                                        theme,
-                                        cx.listener(move |this, _, _, cx| {
-                                            if let Some(cid) = &target_collection {
-                                                this.select_collection(cid, cx);
-                                            }
-                                        }),
-                                    )
-                                }))
-                                .child(div().flex_none().w(px(stage_px - card_gap).max(px(1.)))),
+                                .child(
+                                    div()
+                                        .id("artist-albums-scroll")
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_x_scroll()
+                                        .restrict_scroll_to_axis()
+                                        .track_scroll(&albums_scroll)
+                                        .pl(px(stage_px))
+                                        .pt(px(6.))
+                                        .pb(px(4.))
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(card_gap))
+                                        .children(artist.albums.into_iter().map(|album| {
+                                            let cover = app.cover_for(&album.id);
+                                            let target_collection = album.collection_id.clone();
+                                            let is_active_playing = playback
+                                                .current_track_id
+                                                .as_deref()
+                                                .is_some_and(|tid| {
+                                                    tid.starts_with(&format!("{}-", album.id))
+                                                });
+                                            SpringAlbumCard::new(
+                                                album,
+                                                cover,
+                                                album_card_w,
+                                                is_active_playing,
+                                                theme,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if let Some(cid) = &target_collection {
+                                                        this.select_collection(cid, cx);
+                                                    }
+                                                }),
+                                            )
+                                        }))
+                                        .child(
+                                            div().flex_none().w(px(stage_px - card_gap).max(px(1.))),
+                                        ),
+                                )
+                                .when(albums_can_prev, |el| {
+                                    el.child(scroll_edge_blur_x(
+                                        true,
+                                        backdrop.gradient_bottom.alpha(0.72),
+                                        px(38.),
+                                    ))
+                                })
+                                .when(albums_can_next, |el| {
+                                    el.child(scroll_edge_blur_x(
+                                        false,
+                                        backdrop.gradient_bottom.alpha(0.72),
+                                        px(52.),
+                                    ))
+                                }),
                         ),
                 ),
         )

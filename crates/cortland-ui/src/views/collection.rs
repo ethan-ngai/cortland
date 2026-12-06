@@ -201,6 +201,7 @@ pub fn render_collection_stage(
                 .id("collection-scroll")
                 .flex_1()
                 .overflow_y_scroll()
+                .restrict_scroll_to_axis()
                 .px(px(stage_px))
                 .pt(px(62.))
                 .pb(px(110.))
