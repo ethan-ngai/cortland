@@ -1,0 +1,383 @@
+//! Real-time GPU Liquid Glass backdrop blur & Snell refraction pass for Metal.
+//!
+//! Any `Quad` tagged with `BackgroundTag::LinearGradient` and sentinel angle
+//! `<= -7330.0` triggers a lightweight GPU framebuffer blit + half-res separable
+//! 13-tap Gaussian blur, then draws the glass surface with exact rounded-rect
+//! SDF Snell refraction, chromatic dispersion, and two-sided specular rim over
+//! the live blurred + sharp scene behind it.
+
+use crate::metal_renderer::{
+    GlobalInputIndex, InstanceBindings, MetalRenderer, QuadInputIndex, build_pipeline_state,
+};
+use anyhow::{Context as _, Result};
+use gpui::{DevicePixels, Quad, Scene, Size};
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_foundation::NSString;
+use objc2_metal::{
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLDevice, MTLLibrary,
+    MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSize,
+    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
+};
+use std::{mem, ops::Range, ptr};
+
+pub(crate) const LIQUID_GLASS_SENTINEL_MAX: f32 = -7330.0;
+
+#[inline]
+pub(crate) fn is_liquid_glass_quad(quad: &Quad) -> bool {
+    // BackgroundTag::LinearGradient == 1u in GPUI's Background layout; we check via
+    // raw repr bytes so we don't depend on private Background fields.
+    // SAFETY: Quad.background is repr(C) with tag: u32 at offset 0 and
+    // gradient_angle_or_pattern_height: f32 at offset 24 (after tag:4, color_space:4, solid:16).
+    let (tag, angle) = unsafe {
+        let base = (&raw const quad.background).cast::<u8>();
+        let tag = base.cast::<u32>().read();
+        let angle = base.add(24).cast::<f32>().read();
+        (tag, angle)
+    };
+    tag == 1 && angle <= LIQUID_GLASS_SENTINEL_MAX
+}
+
+pub(crate) struct LiquidGlassState {
+    blur_h_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    blur_v_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    glass_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    snapshot_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    blur_a_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    blur_b_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+}
+
+impl LiquidGlassState {
+    pub(crate) fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        library: &ProtocolObject<dyn MTLLibrary>,
+    ) -> Result<Self> {
+        let blur_h_pipeline = build_post_pipeline(
+            device,
+            library,
+            "lg_blur_h",
+            "lg_fullscreen_vertex",
+            "lg_blur_h_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        )?;
+        let blur_v_pipeline = build_post_pipeline(
+            device,
+            library,
+            "lg_blur_v",
+            "lg_fullscreen_vertex",
+            "lg_blur_v_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        )?;
+        let glass_pipeline = build_pipeline_state(
+            device,
+            library,
+            "liquid_glass",
+            "quad_vertex",
+            "lg_glass_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+
+        Ok(Self {
+            blur_h_pipeline,
+            blur_v_pipeline,
+            glass_pipeline,
+            snapshot_tex: None,
+            blur_a_tex: None,
+            blur_b_tex: None,
+        })
+    }
+
+    fn ensure_textures(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        w: usize,
+        h: usize,
+        format: MTLPixelFormat,
+    ) -> Result<()> {
+        let half_w = (w / 2).max(1);
+        let half_h = (h / 2).max(1);
+
+        let needs_snap = self
+            .snapshot_tex
+            .as_ref()
+            .is_none_or(|t| t.width() != w || t.height() != h || t.pixelFormat() != format);
+        if needs_snap {
+            self.snapshot_tex = Some(create_private_texture(device, w, h, format)?);
+            self.blur_a_tex = Some(create_private_texture(device, half_w, half_h, format)?);
+            self.blur_b_tex = Some(create_private_texture(device, half_w, half_h, format)?);
+        }
+        Ok(())
+    }
+}
+
+fn create_private_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    w: usize,
+    h: usize,
+    format: MTLPixelFormat,
+) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
+    let desc = MTLTextureDescriptor::new();
+    // SAFETY: width/height are >= 1 and BGRA8Unorm supports ShaderRead | RenderTarget.
+    unsafe {
+        desc.setWidth(w);
+        desc.setHeight(h);
+    }
+    desc.setPixelFormat(format);
+    desc.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget);
+    device
+        .newTextureWithDescriptor(&desc)
+        .context("allocating Liquid Glass backdrop texture")
+}
+
+fn build_post_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    label: &str,
+    vertex_fn_name: &str,
+    fragment_fn_name: &str,
+    pixel_format: MTLPixelFormat,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
+    let vertex_fn = library
+        .newFunctionWithName(&NSString::from_str(vertex_fn_name))
+        .with_context(|| format!("locating vertex function {vertex_fn_name}"))?;
+    let fragment_fn = library
+        .newFunctionWithName(&NSString::from_str(fragment_fn_name))
+        .with_context(|| format!("locating fragment function {fragment_fn_name}"))?;
+
+    let descriptor = MTLRenderPipelineDescriptor::new();
+    descriptor.setLabel(Some(&NSString::from_str(label)));
+    descriptor.setVertexFunction(Some(vertex_fn.as_ref()));
+    descriptor.setFragmentFunction(Some(fragment_fn.as_ref()));
+    // SAFETY: Index zero is within the pipeline's color attachment array.
+    let color_attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
+    color_attachment.setPixelFormat(pixel_format);
+    color_attachment.setBlendingEnabled(false);
+
+    device
+        .newRenderPipelineStateWithDescriptor_error(&descriptor)
+        .with_context(|| format!("creating {label} render pipeline"))
+}
+
+fn encode_blur_pass(
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    pipeline: &ProtocolObject<dyn MTLRenderPipelineState>,
+    src: &ProtocolObject<dyn MTLTexture>,
+    dst: &ProtocolObject<dyn MTLTexture>,
+) -> Result<()> {
+    let desc = MTLRenderPassDescriptor::new();
+    // SAFETY: Index zero is within the render pass color attachment array.
+    let color = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+    color.setTexture(Some(dst));
+    color.setLoadAction(MTLLoadAction::DontCare);
+    color.setStoreAction(MTLStoreAction::Store);
+
+    let enc = command_buffer
+        .renderCommandEncoderWithDescriptor(&desc)
+        .context("creating Liquid Glass blur encoder")?;
+    enc.setViewport(MTLViewport {
+        originX: 0.0,
+        originY: 0.0,
+        width: dst.width() as f64,
+        height: dst.height() as f64,
+        znear: 0.0,
+        zfar: 1.0,
+    });
+    enc.setRenderPipelineState(pipeline);
+    // SAFETY: Texture slot 0 matches `src_tex [[texture(0)]]` in the blur shader.
+    unsafe {
+        enc.setFragmentTexture_atIndex(Some(src), 0);
+        enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+    }
+    enc.endEncoding();
+    Ok(())
+}
+
+fn reopen_main_encoder(
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    depth_texture: &ProtocolObject<dyn MTLTexture>,
+    viewport_size: Size<DevicePixels>,
+    depth_scale: f32,
+    depth_test_state: &ProtocolObject<dyn objc2_metal::MTLDepthStencilState>,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
+    let desc = MTLRenderPassDescriptor::new();
+    // SAFETY: Index zero is within the render pass color attachment array.
+    let color = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+    color.setTexture(Some(texture));
+    color.setLoadAction(MTLLoadAction::Load);
+    color.setStoreAction(MTLStoreAction::Store);
+
+    let depth = desc.depthAttachment();
+    depth.setTexture(Some(depth_texture));
+    depth.setLoadAction(MTLLoadAction::Load);
+    depth.setStoreAction(MTLStoreAction::Store);
+
+    let encoder = command_buffer
+        .renderCommandEncoderWithDescriptor(&desc)
+        .context("reopening main render encoder after Liquid Glass snapshot")?;
+    crate::fast::rounded_clip::default_mask(&encoder);
+    // SAFETY: Metal copies both values matching GlobalInputIndex slots.
+    unsafe {
+        encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&viewport_size).cast(),
+            mem::size_of_val(&viewport_size),
+            GlobalInputIndex::ViewportSize as usize,
+        );
+        encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&depth_scale).cast(),
+            mem::size_of_val(&depth_scale),
+            GlobalInputIndex::DepthScale as usize,
+        );
+    }
+    encoder.setDepthStencilState(Some(depth_test_state));
+    encoder.setViewport(MTLViewport {
+        originX: 0.0,
+        originY: 0.0,
+        width: i32::from(viewport_size.width) as f64,
+        height: i32::from(viewport_size.height) as f64,
+        znear: 0.0,
+        zfar: 1.0,
+    });
+    Ok(encoder)
+}
+
+/// Draws a quad batch, splitting out any Liquid Glass sentinel quads to run
+/// a real-time GPU framebuffer snapshot + separable Gaussian blur + Snell
+/// refraction pass before drawing them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_quads_or_glass(
+    renderer: &mut MetalRenderer,
+    scene: &Scene,
+    range: Range<usize>,
+    instance_bindings: &InstanceBindings,
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    depth_texture: &ProtocolObject<dyn MTLTexture>,
+    viewport_size: Size<DevicePixels>,
+    depth_scale: f32,
+    encoder: &mut Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
+) -> Result<()> {
+    let slice = &scene.quads[range.clone()];
+    if !slice.iter().any(is_liquid_glass_quad) {
+        renderer.draw_quads(range, instance_bindings, encoder);
+        return Ok(());
+    }
+
+    let mut i = range.start;
+    while i < range.end {
+        let is_glass = is_liquid_glass_quad(&scene.quads[i]);
+        let mut j = i + 1;
+        while j < range.end && is_liquid_glass_quad(&scene.quads[j]) == is_glass {
+            j += 1;
+        }
+
+        if !is_glass {
+            renderer.draw_quads(i..j, instance_bindings, encoder);
+        } else {
+            // 1. End current render pass so all background primitives are flushed to `texture`.
+            encoder.endEncoding();
+
+            // 2. Ensure private snapshot & half-res blur textures match `texture`.
+            let w = texture.width();
+            let h = texture.height();
+            let fmt = texture.pixelFormat();
+            renderer
+                .liquid_glass
+                .ensure_textures(&renderer.device, w, h, fmt)?;
+
+            let snap = renderer
+                .liquid_glass
+                .snapshot_tex
+                .as_ref()
+                .expect("snapshot texture initialized")
+                .clone();
+            let blur_a = renderer
+                .liquid_glass
+                .blur_a_tex
+                .as_ref()
+                .expect("blur_a texture initialized")
+                .clone();
+            let blur_b = renderer
+                .liquid_glass
+                .blur_b_tex
+                .as_ref()
+                .expect("blur_b texture initialized")
+                .clone();
+
+            // 3. GPU blit current framebuffer -> snapshot_tex.
+            let blit = command_buffer
+                .blitCommandEncoder()
+                .context("creating Liquid Glass blit encoder")?;
+            let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+            let copy_size = MTLSize {
+                width: w,
+                height: h,
+                depth: 1,
+            };
+            // SAFETY: Both textures share identical dimensions and BGRA8Unorm pixel format.
+            unsafe {
+                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    texture, 0, 0, origin, copy_size, &snap, 0, 0, origin,
+                );
+            }
+            blit.endEncoding();
+
+            // 4. Two-pass separable GPU Gaussian blur (half-res).
+            encode_blur_pass(
+                command_buffer,
+                &renderer.liquid_glass.blur_h_pipeline,
+                &snap,
+                &blur_a,
+            )?;
+            encode_blur_pass(
+                command_buffer,
+                &renderer.liquid_glass.blur_v_pipeline,
+                &blur_a,
+                &blur_b,
+            )?;
+
+            // 5. Reopen main render encoder preserving color & depth, then draw glass quads.
+            *encoder = reopen_main_encoder(
+                command_buffer,
+                texture,
+                depth_texture,
+                viewport_size,
+                depth_scale,
+                &renderer.depth_test_state,
+            )?;
+            encoder.setRenderPipelineState(&renderer.liquid_glass.glass_pipeline);
+            // SAFETY: Buffer & texture bindings match `quad_vertex` and `lg_glass_fragment`.
+            unsafe {
+                encoder.setVertexBuffer_offset_atIndex(
+                    Some(&instance_bindings.quads.buffer),
+                    instance_bindings.quads.offset,
+                    QuadInputIndex::Quads as usize,
+                );
+                encoder.setFragmentBuffer_offset_atIndex(
+                    Some(&instance_bindings.quads.buffer),
+                    instance_bindings.quads.offset,
+                    QuadInputIndex::Quads as usize,
+                );
+                encoder.setFragmentBytes_length_atIndex(
+                    ptr::NonNull::from(&viewport_size).cast(),
+                    mem::size_of_val(&viewport_size),
+                    1,
+                );
+                encoder.setFragmentTexture_atIndex(Some(&snap), 0);
+                encoder.setFragmentTexture_atIndex(Some(&blur_b), 1);
+                encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    MTLPrimitiveType::TriangleStrip,
+                    0,
+                    4,
+                    j - i,
+                    i,
+                );
+            }
+        }
+
+        i = j;
+    }
+
+    Ok(())
+}

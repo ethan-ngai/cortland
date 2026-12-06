@@ -24,3 +24,6 @@ thiserror = "2.0.12"
 
 cortland-core = { path = "crates/cortland-core" }
 cortland-ui = { path = "crates/cortland-ui" }
+
+[patch.crates-io]
+gpui-fast-apple = { path = "vendor/gpui-fast-apple" }

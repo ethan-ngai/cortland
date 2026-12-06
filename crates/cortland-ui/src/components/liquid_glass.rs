@@ -12,9 +12,10 @@
 //! - Calibrated `+0.06` Gaussian internal touch illumination (`sigma = min(w, h)`)
 //!   that tracks while pressed and freezes while fading out (`260ms`) on release
 
+#[cfg(not(target_os = "macos"))]
+use crate::liquid_glass_optics::{GlassLensParams, cached_glass_lens};
 use crate::{
     artwork::BackdropAsset,
-    liquid_glass_optics::{GlassLensParams, cached_glass_lens},
     theme::{AppearanceMode, CortlandTheme, RADIUS_FULL},
 };
 use gpui_kit::{
@@ -269,28 +270,65 @@ impl RenderOnce for LiquidGlass {
 
         let dark = self.theme.mode == AppearanceMode::Dark;
         let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
-        let lens_image = if self.kind != GlassKind::PrimaryPill {
-            Some(cached_glass_lens(
-                GlassLensParams {
-                    width: self.width.round() as u32,
-                    height: self.height.round() as u32,
-                    radius: effective_radius,
-                    squircle: self.squircle,
-                    dark,
-                    active: self.active,
-                    reduce_transparency: self.theme.reduce_transparency,
-                    tint: if self.active {
-                        self.theme.accent
-                    } else {
-                        self.theme.glass_dock
-                    },
-                    uv_rect,
-                    backdrop_id: self.backdrop_id,
-                },
-                self.backdrop.as_ref(),
-            ))
+        let glass_tint = if self.active {
+            self.theme.accent
         } else {
-            None
+            self.theme.glass_dock
+        };
+
+        // On macOS, our patched `gpui-fast-apple` Metal renderer executes a real-time
+        // GPU framebuffer snapshot + 13-tap separable Gaussian blur + Snell refraction
+        // pass directly on the GPU for any quad tagged with the Liquid Glass sentinel
+        // (`angle = -7331.0` dark / `-7332.0` light), blurring & refracting live
+        // underlying UI (tracklist, covers, text) with zero CPU PNG baking.
+        #[cfg(target_os = "macos")]
+        let (lens_image, gpu_glass_bg) = {
+            let _ = (uv_rect, effective_radius);
+            let bg = if self.kind != GlassKind::PrimaryPill {
+                let sentinel_angle = if dark { -7331.0_f32 } else { -7332.0_f32 };
+                let tint_strength = if self.theme.reduce_transparency {
+                    if dark { 0.80 } else { 0.84 }
+                } else if self.active {
+                    if dark { 0.34 } else { 0.24 }
+                } else if dark {
+                    0.30
+                } else {
+                    0.46
+                };
+                let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
+                Some(linear_gradient(
+                    sentinel_angle,
+                    linear_color_stop(glass_tint, tint_strength),
+                    linear_color_stop(self.theme.accent, active_flag),
+                ))
+            } else {
+                None
+            };
+            (None::<std::sync::Arc<Image>>, bg)
+        };
+
+        #[cfg(not(target_os = "macos"))]
+        let (lens_image, gpu_glass_bg) = {
+            let lens = if self.kind != GlassKind::PrimaryPill {
+                Some(cached_glass_lens(
+                    GlassLensParams {
+                        width: self.width.round() as u32,
+                        height: self.height.round() as u32,
+                        radius: effective_radius,
+                        squircle: self.squircle,
+                        dark,
+                        active: self.active,
+                        reduce_transparency: self.theme.reduce_transparency,
+                        tint: glass_tint,
+                        uv_rect,
+                        backdrop_id: self.backdrop_id,
+                    },
+                    self.backdrop.as_ref(),
+                ))
+            } else {
+                None
+            };
+            (lens, None::<Background>)
         };
 
         let sx = (scale * gel_x).clamp(0.96, 1.08);
@@ -448,6 +486,7 @@ impl RenderOnce for LiquidGlass {
             .bottom(px(-shift_y - grow_y))
             .rounded(self.radius)
             .shadow(vec![drop_shadow.clone()])
+            .when_some(gpu_glass_bg, |el, bg| el.bg(bg))
             .child(
                 div()
                     .relative()
