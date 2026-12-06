@@ -13,11 +13,81 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const CARD_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(200)).with_damping(0.80);
 const SHEET_SPRING: Spring = Spring::new(Duration::from_millis(280)).with_damping(0.84);
+const CONTROLS_VIS_SPRING: Spring = Spring::new(Duration::from_millis(200)).with_damping(0.88);
+const HORIZ_SCROLL_DURATION: Duration = Duration::from_millis(320);
+
+#[derive(Clone, Copy)]
+struct SmoothScrollAnim {
+    start_x: f32,
+    target_x: f32,
+    started_at: Instant,
+}
+
+fn tick_smooth_scroll(
+    handle: &ScrollHandle,
+    anim_state: &Entity<Option<SmoothScrollAnim>>,
+    reduce_motion: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(anim) = *anim_state.read(cx) else {
+        return;
+    };
+    let cur = handle.offset();
+    let max_x = f32::from(handle.max_offset().x).max(0.0);
+    let clamped_target = anim.target_x.clamp(-max_x, 0.0);
+    let elapsed = anim.started_at.elapsed().as_secs_f32();
+    let raw_t = if reduce_motion {
+        1.0
+    } else {
+        (elapsed / HORIZ_SCROLL_DURATION.as_secs_f32()).clamp(0.0, 1.0)
+    };
+    // Smooth quintic ease-out (crisp initial launch, soft Apple-style settle)
+    let eased = 1.0 - (1.0 - raw_t).powi(4);
+    let next_x = anim.start_x + (clamped_target - anim.start_x) * eased;
+    handle.set_offset(point(px(next_x), cur.y));
+
+    if raw_t >= 1.0 || (next_x - clamped_target).abs() < 0.35 {
+        handle.set_offset(point(px(clamped_target), cur.y));
+        anim_state.update(cx, |a, _| *a = None);
+    } else {
+        window.request_animation_frame();
+    }
+}
+
+fn start_smooth_scroll_by(
+    handle: &ScrollHandle,
+    anim_state: &Entity<Option<SmoothScrollAnim>>,
+    delta_px: f32,
+    cx: &mut App,
+) {
+    let cur_x = f32::from(handle.offset().x);
+    let max_x = f32::from(handle.max_offset().x).max(0.0);
+    if max_x <= 1.0 {
+        return;
+    }
+    let base_x = anim_state.read(cx).map_or(cur_x, |a| a.target_x);
+    let target_x = (base_x - delta_px).clamp(-max_x, 0.0);
+    if (target_x - cur_x).abs() < 0.5 {
+        return;
+    }
+    anim_state.update(cx, |a, _| {
+        *a = Some(SmoothScrollAnim {
+            start_x: cur_x,
+            target_x,
+            started_at: Instant::now(),
+        });
+    });
+    cx.refresh_windows();
+}
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -68,12 +138,24 @@ pub fn render_artist_stage(
         })
         .read(cx)
         .clone();
+    let top_songs_anim = window.use_keyed_state("artist-top-songs-scroll-anim", cx, |_, _| None);
     let albums_scroll = window
         .use_keyed_state("artist-albums-scroll-handle", cx, |_, _| {
             ScrollHandle::new()
         })
         .read(cx)
         .clone();
+    let albums_anim = window.use_keyed_state("artist-albums-scroll-anim", cx, |_, _| None);
+
+    let reduce_motion = theme.reduce_motion || cx.reduce_motion();
+    tick_smooth_scroll(
+        &top_songs_scroll,
+        &top_songs_anim,
+        reduce_motion,
+        window,
+        cx,
+    );
+    tick_smooth_scroll(&albums_scroll, &albums_anim, reduce_motion, window, cx);
 
     let top_col_w = if narrow_stage { 268.0_f32 } else { 304.0_f32 };
     let top_col_gap = 20.0_f32;
@@ -128,10 +210,21 @@ pub fn render_artist_stage(
 
     let top_off_x = f32::from(top_songs_scroll.offset().x);
     let top_max_x = f32::from(top_songs_scroll.max_offset().x).max(0.0);
-    let top_can_prev = top_off_x < -1.0;
-    let top_can_next = top_max_x <= 0.5 || top_off_x > -(top_max_x - 1.0);
+    let top_overflows = top_max_x > 1.0;
+    let top_controls_t = spring(
+        "artist-top-controls-vis",
+        if top_overflows { 1.0_f32 } else { 0.0 },
+        CONTROLS_VIS_SPRING,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let top_can_prev = top_overflows && top_off_x < -1.0;
+    let top_can_next = top_overflows && top_off_x > -(top_max_x - 1.0);
     let top_prev_handle = top_songs_scroll.clone();
     let top_next_handle = top_songs_scroll.clone();
+    let top_prev_anim = top_songs_anim.clone();
+    let top_next_anim = top_songs_anim;
     let top_step = top_col_w + top_col_gap;
 
     let top_songs_section = div()
@@ -154,9 +247,10 @@ pub fn render_artist_stage(
                         .child(section_heading("Top Songs", &theme))
                         .child(icon(CortlandIcon::ChevronRight, px(16.), theme.text_muted)),
                 )
-                .when(top_columns.len() > 1, |el| {
+                .when(top_controls_t > 0.02, |el| {
                     el.child(
                         div()
+                            .opacity(top_controls_t)
                             .flex()
                             .items_center()
                             .gap_1p5()
@@ -174,8 +268,12 @@ pub fn render_artist_stage(
                                 theme.accent_soft,
                                 theme.row_hover,
                                 move |_, _, cx| {
-                                    scroll_horizontal_by(&top_prev_handle, -top_step);
-                                    cx.refresh_windows();
+                                    start_smooth_scroll_by(
+                                        &top_prev_handle,
+                                        &top_prev_anim,
+                                        -top_step,
+                                        cx,
+                                    );
                                 },
                             ))
                             .child(SpringIconButton::new(
@@ -192,8 +290,12 @@ pub fn render_artist_stage(
                                 theme.accent_soft,
                                 theme.row_hover,
                                 move |_, _, cx| {
-                                    scroll_horizontal_by(&top_next_handle, top_step);
-                                    cx.refresh_windows();
+                                    start_smooth_scroll_by(
+                                        &top_next_handle,
+                                        &top_next_anim,
+                                        top_step,
+                                        cx,
+                                    );
                                 },
                             )),
                     )
@@ -255,10 +357,21 @@ pub fn render_artist_stage(
 
     let albums_off_x = f32::from(albums_scroll.offset().x);
     let albums_max_x = f32::from(albums_scroll.max_offset().x).max(0.0);
-    let albums_can_prev = albums_off_x < -1.0;
-    let albums_can_next = albums_max_x <= 0.5 || albums_off_x > -(albums_max_x - 1.0);
+    let albums_overflows = albums_max_x > 1.0;
+    let albums_controls_t = spring(
+        "artist-albums-controls-vis",
+        if albums_overflows { 1.0_f32 } else { 0.0 },
+        CONTROLS_VIS_SPRING,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let albums_can_prev = albums_overflows && albums_off_x < -1.0;
+    let albums_can_next = albums_overflows && albums_off_x > -(albums_max_x - 1.0);
     let albums_prev_handle = albums_scroll.clone();
     let albums_next_handle = albums_scroll.clone();
+    let albums_prev_anim = albums_anim.clone();
+    let albums_next_anim = albums_anim;
     let albums_step = (album_card_w + card_gap) * 2.0;
 
     div()
@@ -485,9 +598,10 @@ pub fn render_artist_stage(
                                 .items_center()
                                 .justify_between()
                                 .child(section_heading("Albums", &theme))
-                                .when(artist.albums.len() > 2, |el| {
+                                .when(albums_controls_t > 0.02, |el| {
                                     el.child(
                                         div()
+                                            .opacity(albums_controls_t)
                                             .flex()
                                             .items_center()
                                             .gap_1p5()
@@ -505,11 +619,12 @@ pub fn render_artist_stage(
                                                 theme.accent_soft,
                                                 theme.row_hover,
                                                 move |_, _, cx| {
-                                                    scroll_horizontal_by(
+                                                    start_smooth_scroll_by(
                                                         &albums_prev_handle,
+                                                        &albums_prev_anim,
                                                         -albums_step,
+                                                        cx,
                                                     );
-                                                    cx.refresh_windows();
                                                 },
                                             ))
                                             .child(SpringIconButton::new(
@@ -526,11 +641,12 @@ pub fn render_artist_stage(
                                                 theme.accent_soft,
                                                 theme.row_hover,
                                                 move |_, _, cx| {
-                                                    scroll_horizontal_by(
+                                                    start_smooth_scroll_by(
                                                         &albums_next_handle,
+                                                        &albums_next_anim,
                                                         albums_step,
+                                                        cx,
                                                     );
-                                                    cx.refresh_windows();
                                                 },
                                             )),
                                     )
@@ -794,13 +910,6 @@ pub fn render_artist_bio_sheet(
                 ),
         )
         .into_any_element()
-}
-
-fn scroll_horizontal_by(handle: &ScrollHandle, delta_px: f32) {
-    let cur = handle.offset();
-    let max_x = f32::from(handle.max_offset().x).max(0.0);
-    let next_x = (f32::from(cur.x) - delta_px).clamp(-max_x, 0.0);
-    handle.set_offset(point(px(next_x), cur.y));
 }
 
 fn section_heading(title: &'static str, theme: &CortlandTheme) -> Div {
