@@ -110,45 +110,29 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
     let mut rgba = vec![0u8; (OUT_W * OUT_H * 4) as usize];
     for y in 0..OUT_H {
         let ny = y as f32 / (OUT_H - 1) as f32;
-        // Soft top dissolve so the bright studio backdrop never hits the window edge
-        let top_fade = smootherstep(0.02, 0.22, ny);
-        // Wide bottom dissolve well before the bottom edge of the image
-        let bot_fade = 1.0 - smootherstep(0.56, 0.96, ny);
+        // Smooth C2 dissolve only along the bottom ~28% so her face, hair, and
+        // jacket stay 100% crisp and visible while melting cleanly above the shelves.
+        let bot_fade = 1.0 - smootherstep(0.70, 1.0, ny);
 
         for x in 0..OUT_W {
             let nx = x as f32 / (OUT_W - 1) as f32;
+            // Smooth C2 dissolve only along the leftmost ~28% and rightmost ~16%,
+            // reaching strict 0.0 alpha at both edges with zero hard vertical seams
+            // while preserving the full un-dimmed studio portrait across the interior.
+            let left_fade = smootherstep(0.0, 0.28 + ny * 0.06, nx);
+            let right_fade = 1.0 - smootherstep(0.84, 1.0, nx);
 
-            // Organic elliptical distance field centered on the portrait subject
-            // (reaches strict 0.0 alpha well inside all 4 image edges — zero box seams).
-            let dx = (nx - 0.54) / 0.45;
-            let dy = (ny - 0.43) / 0.48;
-            let radial = 1.0 - smootherstep(0.46, 0.97, dx.hypot(dy));
-
-            // Extra gentle left-side mist toward the editorial title lockup and strict
-            // 0.0 fade before the right border so it melts cleanly beside the companion panel.
-            let left_fade = smootherstep(0.06, 0.42 + ny * 0.10, nx);
-            let right_fade = 1.0 - smootherstep(0.76, 0.97, nx);
-
-            let alpha = (radial * top_fade * bot_fade * left_fade * right_fade).clamp(0.0, 1.0);
+            let alpha = (left_fade * bot_fade * right_fade).clamp(0.0, 1.0);
             let idx = ((y * OUT_W + x) * 4) as usize;
             if alpha <= 0.002 {
                 continue;
             }
 
             let src = rgb.get_pixel(x, y);
-            // Darkroom perimeter exposure roll-off so bright studio walls dim gracefully
-            // into the warm ambient backdrop without creating a bright outer halo.
-            let edge_grade = 0.58 + 0.42 * alpha.powf(0.65);
             let dither = ign_dither(x as usize, y as usize);
-            rgba[idx] = (f32::from(src[0]) * edge_grade + dither)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = (f32::from(src[1]) * edge_grade + dither)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = (f32::from(src[2]) * edge_grade + dither)
-                .round()
-                .clamp(0.0, 255.0) as u8;
+            rgba[idx] = src[0];
+            rgba[idx + 1] = src[1];
+            rgba[idx + 2] = src[2];
             rgba[idx + 3] = (alpha * 255.0 + dither).round().clamp(0.0, 255.0) as u8;
         }
     }

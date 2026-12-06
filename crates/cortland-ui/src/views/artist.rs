@@ -236,7 +236,6 @@ pub fn render_artist_stage(
                         .relative()
                         .w_full()
                         .min_h(px(hero_h))
-                        .overflow_hidden()
                         .when_some(portrait, |hero, portrait_img| {
                             hero.child(
                                 div()
