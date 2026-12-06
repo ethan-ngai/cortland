@@ -149,6 +149,26 @@ impl LiquidGlass {
     }
 }
 
+/// Progressive GPU backdrop-blur + subtle tint fade for the top or bottom border
+/// of a scroll viewport (macOS 26 `ScrollEdgeEffectStyle.soft` equivalent).
+pub fn scroll_edge_blur(top: bool, edge_tint: Hsla, height: Pixels) -> Div {
+    #[cfg(target_os = "macos")]
+    let bg = linear_gradient(
+        if top { -7335.0 } else { -7336.0 },
+        linear_color_stop(edge_tint, 0.),
+        linear_color_stop(edge_tint, 1.),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let bg = linear_gradient(
+        if top { 0. } else { 180. },
+        linear_color_stop(edge_tint.alpha(0.0), 0.),
+        linear_color_stop(edge_tint, 1.),
+    );
+
+    let base = div().absolute().left_0().right_0().h(height).bg(bg);
+    if top { base.top_0() } else { base.bottom_0() }
+}
+
 impl ParentElement for LiquidGlass {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -289,11 +309,11 @@ impl RenderOnce for LiquidGlass {
                 let tint_strength = if self.theme.reduce_transparency {
                     if dark { 0.80 } else { 0.84 }
                 } else if self.active {
-                    if dark { 0.34 } else { 0.24 }
+                    if dark { 0.28 } else { 0.22 }
                 } else if dark {
-                    0.30
+                    0.12
                 } else {
-                    0.46
+                    0.26
                 };
                 let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
                 Some(linear_gradient(

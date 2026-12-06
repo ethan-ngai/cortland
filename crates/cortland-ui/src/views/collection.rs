@@ -3,7 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{AnimatedWaveform, SpringIconButton, cover_image, format_duration, icon, icon_wh},
-        liquid_glass::{GlassKind, LiquidGlass},
+        liquid_glass::{GlassKind, LiquidGlass, scroll_edge_blur},
     },
     theme::{CortlandTheme, RADIUS_FULL, ViewportMetrics, display_font, tabular_sans_font},
 };
@@ -353,6 +353,17 @@ pub fn render_collection_stage(
                     cx,
                 )),
         )
+        // Progressive GPU scroll-edge blur + gentle dissolve at the top and bottom borders
+        .child(scroll_edge_blur(
+            true,
+            backdrop.gradient_top.alpha(0.55),
+            px(58.),
+        ))
+        .child(scroll_edge_blur(
+            false,
+            backdrop.gradient_bottom.alpha(0.62),
+            px(92.),
+        ))
         // Floating Liquid Glass top toolbar overlaid seamlessly above the scroll stage
         .child(
             div()

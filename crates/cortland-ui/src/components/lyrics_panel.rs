@@ -1,6 +1,9 @@
 use crate::{
     app::CortlandApp,
-    components::glass::{cover_image, format_duration},
+    components::{
+        glass::{cover_image, format_duration},
+        liquid_glass::scroll_edge_blur,
+    },
     theme::{CortlandTheme, ViewportMetrics, display_font, tabular_sans_font},
 };
 use cortland_core::{LyricLine, Track};
@@ -76,6 +79,7 @@ pub fn render_companion_panel(
 
     let metrics = ViewportMetrics::from_window(window, app.companion_open());
     let panel_w = metrics.companion_w;
+    let (backdrop, _) = app.active_backdrop();
 
     div()
         .w(px(panel_w * open_t))
@@ -120,7 +124,17 @@ pub fn render_companion_panel(
                             .opacity(queue_alpha)
                             .child(render_queue_body(queue_tracks, app, &theme, window, cx)),
                     )
-                }),
+                })
+                .child(scroll_edge_blur(
+                    true,
+                    backdrop.gradient_top.alpha(0.58),
+                    px(54.),
+                ))
+                .child(scroll_edge_blur(
+                    false,
+                    backdrop.gradient_bottom.alpha(0.68),
+                    px(96.),
+                )),
         )
 }
 

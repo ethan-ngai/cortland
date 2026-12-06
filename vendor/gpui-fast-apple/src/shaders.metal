@@ -1380,12 +1380,13 @@ vertex LgFullscreenOut lg_fullscreen_vertex(uint vid [[vertex_id]]) {
   return LgFullscreenOut{float4(pos, 0.0, 1.0), uv};
 }
 
-// 13-tap separable Gaussian blur (linearly filtered half-res = ~14pt smooth frost)
-constant float LG_BLUR_WEIGHTS[7] = {
-  0.19648255, 0.17571312, 0.12170274, 0.06598397, 0.02800156, 0.00930004, 0.00240001
+// Light ~2.5pt separable Gaussian frost (preserves recognizable shapes behind glass
+// like Apple's real Liquid Glass instead of turning background text into flat mush).
+constant float LG_BLUR_WEIGHTS[5] = {
+  0.22702703, 0.19459459, 0.12162162, 0.05405405, 0.01621622
 };
-constant float LG_BLUR_OFFSETS[7] = {
-  0.0, 1.4117647, 3.2941176, 5.1764706, 7.0588235, 8.9411765, 10.823529
+constant float LG_BLUR_OFFSETS[5] = {
+  0.0, 1.3846154, 2.7692308, 4.1538462, 5.5384615
 };
 
 fragment float4 lg_blur_h_fragment(
@@ -1394,7 +1395,7 @@ fragment float4 lg_blur_h_fragment(
   constexpr sampler linear_clamp(coord::normalized, address::clamp_to_edge, filter::linear);
   float inv_w = 1.0 / max(float(src_tex.get_width()), 1.0);
   float4 acc = src_tex.sample(linear_clamp, in.uv) * LG_BLUR_WEIGHTS[0];
-  for (int i = 1; i < 7; ++i) {
+  for (int i = 1; i < 5; ++i) {
     float dx = LG_BLUR_OFFSETS[i] * inv_w;
     acc += src_tex.sample(linear_clamp, in.uv + float2(dx, 0.0)) * LG_BLUR_WEIGHTS[i];
     acc += src_tex.sample(linear_clamp, in.uv - float2(dx, 0.0)) * LG_BLUR_WEIGHTS[i];
@@ -1408,7 +1409,7 @@ fragment float4 lg_blur_v_fragment(
   constexpr sampler linear_clamp(coord::normalized, address::clamp_to_edge, filter::linear);
   float inv_h = 1.0 / max(float(src_tex.get_height()), 1.0);
   float4 acc = src_tex.sample(linear_clamp, in.uv) * LG_BLUR_WEIGHTS[0];
-  for (int i = 1; i < 7; ++i) {
+  for (int i = 1; i < 5; ++i) {
     float dy = LG_BLUR_OFFSETS[i] * inv_h;
     acc += src_tex.sample(linear_clamp, in.uv + float2(0.0, dy)) * LG_BLUR_WEIGHTS[i];
     acc += src_tex.sample(linear_clamp, in.uv - float2(0.0, dy)) * LG_BLUR_WEIGHTS[i];
@@ -1461,6 +1462,26 @@ fragment float4 lg_glass_fragment(
   float min_dim = min(q_size.x, q_size.y);
   float radius = min(quad.corner_radii.top_left, min_dim * 0.5);
 
+  // Decode sentinel mode:
+  // -7331.0 = dark Liquid Glass, -7332.0 = light Liquid Glass,
+  // -7335.0 = progressive top scroll-edge blur, -7336.0 = progressive bottom scroll-edge blur
+  float sentinel = quad.background.gradient_angle_or_pattern_height;
+  float2 inv_vp = 1.0 / max(float2(float(viewport_size->width), float(viewport_size->height)), float2(1.0));
+  float2 base_uv = input.position.xy * inv_vp;
+
+  if (sentinel < -7334.5) {
+    // Progressive ScrollEdgeEffect: smooth ramp from 0 at inner edge to 1 at viewport border
+    float local_v = clamp((input.position.y - q_origin.y) / max(q_size.y, 1.0), 0.0, 1.0);
+    float edge_t = (sentinel > -7335.5) ? (1.0 - local_v) : local_v;
+    float frost_t = smoothstep(0.0, 1.0, edge_t);
+    float3 sharp_bg = backdrop_sharp.sample(linear_clamp, base_uv).rgb;
+    float3 blur_bg = backdrop_blur.sample(linear_clamp, base_uv).rgb;
+    float4 edge_tint = hsla_to_rgba(quad.background.colors[0].color);
+    float3 blended = mix(sharp_bg, blur_bg, frost_t);
+    blended = mix(blended, edge_tint.rgb, frost_t * frost_t * edge_tint.a);
+    return float4(blended, frost_t);
+  }
+
   float3 sdf = lg_sd_round_rect_with_normal(local_p, half_size, radius);
   float d = sdf.x;
   float2 n = sdf.yz;
@@ -1470,39 +1491,36 @@ fragment float4 lg_glass_fragment(
   float aa_alpha = smoothstep(0.75, -0.75, d);
   float depth = max(-d, 0.0);
 
-  // Decode dark/light mode, tint, tint_strength, and active flag from sentinel Background
-  bool dark = quad.background.gradient_angle_or_pattern_height > -7331.5;
+  bool dark = sentinel > -7331.5;
   float tint_strength = clamp(quad.background.colors[0].percentage, 0.0, 0.96);
   bool active = quad.background.colors[1].percentage > 0.5;
   float4 tint_rgba = hsla_to_rgba(quad.background.colors[0].color);
 
-  // Optical lens geometry in device pixels
-  float band = clamp(min_dim * 0.36, 14.0, 44.0);
-  float depth_px = clamp(min_dim * 0.28, 12.0, 34.0);
-  float bevel = clamp(min_dim * 0.09, 4.0, 9.0);
+  // Optical lens geometry in device pixels — wide curved bevel for unmistakable
+  // Apple Liquid Glass bending/warping around the edges and rounded endcaps.
+  float band = clamp(min_dim * 0.36, 18.0, 52.0);
+  float depth_px = clamp(min_dim * 0.44, 18.0, 52.0);
+  float bevel = clamp(min_dim * 0.085, 3.5, 8.0);
   float max_interior = min(half_size.x, half_size.y);
   float e = clamp(depth / band, 0.0, 1.0);
-  float axis_fade = smoothstep(max_interior, max_interior * 0.62, depth);
+  float axis_fade = smoothstep(max_interior, max_interior * 0.52, depth);
 
-  // Exact Snell refraction across superellipse bevel
+  // Exact Snell refraction across superellipse bevel (strong edge stretch & bend)
   float max_bend = sqrt(1.5 * 1.5 - 1.0);
   float2 snell = lg_superellipse_snell(e, max_bend);
   float bend = snell.x;
   float cos_theta = snell.y;
-  float c1_fade = smoothstep(1.0, 0.68, e);
+  float c1_fade = smoothstep(1.0, 0.55, e);
   float disp = bend * c1_fade * axis_fade * depth_px;
 
-  float2 inv_vp = 1.0 / max(float2(float(viewport_size->width), float(viewport_size->height)), float2(1.0));
-  float2 base_uv = input.position.xy * inv_vp;
-
-  // Outward Snell refraction + subtle chromatic dispersion along the curved glass rim
-  float disp_chroma = 0.022 * bend * c1_fade;
+  // Noticeable prismatic RGB color decomposition along the curved glass rim
+  float disp_chroma = 0.14 * bend * c1_fade;
   float2 uv_r = clamp(base_uv + n * (disp * (1.0 - disp_chroma)) * inv_vp, float2(0.001), float2(0.999));
   float2 uv_g = clamp(base_uv + n * disp * inv_vp, float2(0.001), float2(0.999));
   float2 uv_b = clamp(base_uv + n * (disp * (1.0 + disp_chroma)) * inv_vp, float2(0.001), float2(0.999));
 
-  // Sample BOTH the sharp live framebuffer (for curved rim magnification) AND
-  // the GPU-blurred live framebuffer (for silky frosted interior glass)
+  // Sample BOTH the sharp live framebuffer (for crisp warped edge lines/text) AND
+  // the lightly-frosted GPU blur (for recognizable soft-frosted interior)
   float3 sharp_col = float3(
     backdrop_sharp.sample(linear_clamp, uv_r).r,
     backdrop_sharp.sample(linear_clamp, uv_g).g,
@@ -1514,47 +1532,47 @@ fragment float4 lg_glass_fragment(
     backdrop_blur.sample(linear_clamp, uv_b).b
   );
 
-  // Crisp refracted rim smoothly transitioning into silky blurred interior
-  float rim_crispness = pow(1.0 - e, 1.8) * 0.72;
+  // Slight frosting in interior transitioning to crisp refracted bending at the rim
+  float rim_crispness = pow(1.0 - e, 1.4) * 0.78;
   float3 color = mix(blur_col, sharp_col, rim_crispness);
 
-  // Subtle mirrored edge reflection band
-  float mirror_w = max(0.55 * max_interior, 12.0);
-  float mirror_mask = pow(1.0 - clamp(depth / mirror_w, 0.0, 1.0), 2.0) * axis_fade;
+  // Subtle inward edge reflection band (like curved glass wall catching surroundings)
+  float mirror_w = max(0.45 * max_interior, 12.0);
+  float mirror_mask = pow(1.0 - clamp(depth / mirror_w, 0.0, 1.0), 2.2) * axis_fade;
   if (mirror_mask > 0.005) {
-    float2 mirror_uv = clamp(base_uv - n * (mirror_mask * depth_px * 1.4) * inv_vp, float2(0.001), float2(0.999));
+    float2 mirror_uv = clamp(base_uv - n * (mirror_mask * depth_px * 0.9) * inv_vp, float2(0.001), float2(0.999));
     float3 mirrored = backdrop_blur.sample(linear_clamp, mirror_uv).rgb;
-    color = mix(color, mirrored, mirror_mask * 0.14);
+    color = mix(color, mirrored, mirror_mask * 0.12);
   }
 
-  // Adaptive tone-mapped glass tint (preserves crystal clarity while keeping controls readable)
+  // Light, crystal-clear adaptive tint (lets the live warped/frosted scene shine through)
   float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
   float3 adaptive_tint;
   if (active) {
     float lift = dark ? 0.10 : 0.0;
     adaptive_tint = clamp(tint_rgba.rgb * (0.86 + 0.24 * luma) + lift, 0.0, 1.0);
   } else if (dark) {
-    float lifted = 0.10 + luma * 0.16;
-    adaptive_tint = mix(float3(lifted), tint_rgba.rgb, 0.18);
+    float lifted = 0.08 + luma * 0.14;
+    adaptive_tint = mix(float3(lifted), tint_rgba.rgb, 0.14);
   } else {
-    float bright = 0.94 + luma * 0.05;
+    float bright = 0.95 + luma * 0.04;
     adaptive_tint = float3(bright);
   }
   color = mix(color, adaptive_tint, tint_strength);
 
-  // Two-sided Apple Liquid Glass specular rim + Schlick Fresnel
+  // Crisp, thin two-sided Apple Liquid Glass specular rim + Schlick Fresnel
   float2 light_dir = float2(-0.34896, -0.93714);
   float ndotl = dot(n, light_dir);
   float bevel_band = 1.0 - smoothstep(0.0, 1.0, clamp(depth / bevel, 0.0, 1.0));
-  float key_lobe = pow(max(ndotl, 0.0), 4.6);
-  float counter_lobe = pow(max(-ndotl, 0.0), 7.2) * 0.38;
-  float edge_px = 1.0 - smoothstep(0.0, 2.6, depth);
-  float dir_edge = edge_px * (0.14 + 0.62 * max(ndotl, 0.0) + 0.28 * max(-ndotl, 0.0));
+  float key_lobe = pow(max(ndotl, 0.0), 5.0);
+  float counter_lobe = pow(max(-ndotl, 0.0), 7.0) * 0.42;
+  float edge_px = 1.0 - smoothstep(0.0, 2.2, depth);
+  float dir_edge = edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
   float fresnel = (0.04 + 0.96 * pow(1.0 - cos_theta, 5.0)) * bevel_band;
 
-  float spec_gain = dark ? 0.56 : 0.76;
-  float specular = ((key_lobe + counter_lobe) * bevel_band * 0.44 + dir_edge * 0.72 + fresnel * 0.34) * spec_gain;
-  color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.88)), 0.0, 1.0);
+  float spec_gain = dark ? 0.62 : 0.78;
+  float specular = ((key_lobe + counter_lobe) * bevel_band * 0.38 + dir_edge * 0.78 + fresnel * 0.32) * spec_gain;
+  color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.90)), 0.0, 1.0);
 
   return float4(color, aa_alpha);
 }
