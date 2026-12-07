@@ -761,8 +761,7 @@ impl RenderOnce for AnimatedWaveform {
                     .when(self.on_artwork, |bar| {
                         bar.shadow(vec![
                             BoxShadow::new(Pixels::ZERO, px(0.35), SONG_ARTWORK_WAVEFORM_SHADOW)
-                                .blur_radius(px(0.8))
-                                .spread_radius(px(0.4)),
+                                .blur_radius(px(1.6)),
                         ])
                     })
                     .bg(linear_gradient(
