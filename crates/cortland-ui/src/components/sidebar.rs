@@ -3,7 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{ArtworkReveal, icon},
-        scroll_edge_blur::scroll_edge_blur,
+        scroll_edge_blur::{scroll_handle, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
     },
     theme::{CortlandTheme, RADIUS_FULL, STAGE_SCROLL_EDGE_LENGTHS},
@@ -85,10 +85,7 @@ pub fn render_sidebar(
     )
     .clamp(0.0, 1.0);
     let playlists = app.playlist_list();
-    let scroll = window
-        .use_keyed_state("sidebar-scroll-handle", cx, |_, _| ScrollHandle::new())
-        .read(cx)
-        .clone();
+    let scroll = scroll_handle("sidebar-scroll-handle", window, cx);
 
     let metrics = app.viewport_metrics(window);
     #[cfg(target_os = "macos")]
@@ -102,7 +99,8 @@ pub fn render_sidebar(
         .flex_none()
         .relative()
         .flex()
-        .flex_col()
+        // Paint Search after the blur so its shadow crosses the scroll edge.
+        .flex_col_reverse()
         .overflow_hidden()
         .when(chrome.is_none(), |sidebar| {
             sidebar
@@ -123,17 +121,38 @@ pub fn render_sidebar(
         })
         .child(
             div()
-                .pt(SIDEBAR_CONTENT_TOP)
-                .px_2p5()
-                .pb_2()
-                .child(render_search_box(app, window, cx)),
+                .px_3p5()
+                .pl(px(14.0 + (1.0 - expansion) * 6.0))
+                .py_3()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .child(
+                    div()
+                        .size(px(24.))
+                        .flex_none()
+                        .rounded(RADIUS_FULL)
+                        .bg(theme.sidebar_item_active)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(CortlandIcon::User, px(13.), theme.text_secondary)),
+                )
+                .child(
+                    div()
+                        .opacity(expansion)
+                        .whitespace_nowrap()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary.alpha(0.88))
+                        .child("Ethan Ngai"),
+                ),
         )
         .child(
             div()
                 .id("sidebar-scroll")
                 .flex_1()
                 .overflow_y_scroll()
-                .track_scroll(&scroll)
                 .restrict_scroll_to_axis()
                 .px_2p5()
                 .pb_3()
@@ -440,51 +459,22 @@ pub fn render_sidebar(
                         })),
                 )
                 .map(|viewport| {
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .child(viewport)
-                        .child(scroll_edge_blur(
-                            &scroll,
-                            Axis::Vertical,
-                            app.displayed_ambient_stops()
-                                .map(|stop| stop.blend(theme.sidebar_surface)),
-                            STAGE_SCROLL_EDGE_LENGTHS,
-                        ))
+                    vertical_scroll_viewport(
+                        viewport,
+                        &scroll,
+                        app.displayed_ambient_stops()
+                            .map(|stop| stop.blend(theme.sidebar_surface)),
+                        STAGE_SCROLL_EDGE_LENGTHS,
+                    )
+                    .flex_1()
                 }),
         )
         .child(
             div()
-                .px_3p5()
-                .pl(px(14.0 + (1.0 - expansion) * 6.0))
-                .py_3()
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .child(
-                    div()
-                        .size(px(24.))
-                        .flex_none()
-                        .rounded(RADIUS_FULL)
-                        .bg(theme.sidebar_item_active)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(CortlandIcon::User, px(13.), theme.text_secondary)),
-                )
-                .child(
-                    div()
-                        .opacity(expansion)
-                        .whitespace_nowrap()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_primary.alpha(0.88))
-                        .child("Ethan Ngai"),
-                ),
+                .pt(SIDEBAR_CONTENT_TOP)
+                .px_2p5()
+                .pb_2()
+                .child(render_search_box(app, window, cx)),
         )
 }
 
