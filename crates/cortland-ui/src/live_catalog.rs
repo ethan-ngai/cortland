@@ -19,6 +19,7 @@ use cortland_core::{
     CatalogResults, CoreError, CoreResult, PlaylistPage, PlaylistPreview,
 };
 use std::{
+    cell::Cell,
     collections::VecDeque,
     sync::atomic::{AtomicU8, Ordering},
 };
@@ -29,6 +30,7 @@ const ARTWORK_INTENT_DWELL: Duration = Duration::from_millis(150);
 const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
+const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
@@ -64,7 +66,7 @@ pub(super) struct LiveCatalog {
     artwork_locations: HashMap<Arc<str>, Arc<str>>,
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     artwork_card_sizes: HashMap<String, (u32, u32)>,
-    artwork_cards: HashMap<ArtworkRequest, CoverArt>,
+    artwork_cards: CardArtworkCache,
     artwork_wordmarks: HashMap<Arc<str>, ArtworkWithBleed>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
@@ -163,6 +165,75 @@ enum ArtworkKind {
     Wordmark,
     Backdrop(u32),
     Portrait,
+}
+
+#[derive(Default)]
+struct CardArtworkCache {
+    cards: HashMap<ArtworkRequest, CachedCardArtwork>,
+    bytes: usize,
+    access: Cell<u64>,
+}
+
+struct CachedCardArtwork {
+    art: CoverArt,
+    bytes: usize,
+    last_used: Cell<(u64, u64)>,
+}
+
+impl CardArtworkCache {
+    fn use_stamp(&self, navigation_epoch: u64) -> (u64, u64) {
+        let access = self.access.get() + 1;
+        self.access.set(access);
+        (navigation_epoch, access)
+    }
+
+    fn get(&self, request: &ArtworkRequest, navigation_epoch: u64) -> Option<&CoverArt> {
+        let entry = self.cards.get(request)?;
+        entry.last_used.set(self.use_stamp(navigation_epoch));
+        Some(&entry.art)
+    }
+
+    fn insert(&mut self, request: ArtworkRequest, art: CoverArt, navigation_epoch: u64) {
+        let ArtworkKind::Card((width, height)) = request.kind else {
+            unreachable!("only discovery cards are cached here");
+        };
+        let bytes = width as usize * height as usize * 4;
+        let last_used = Cell::new(self.use_stamp(navigation_epoch));
+        if let Some(previous) = self.cards.insert(
+            request,
+            CachedCardArtwork {
+                art,
+                bytes,
+                last_used,
+            },
+        ) {
+            self.bytes -= previous.bytes;
+        }
+        self.bytes += bytes;
+    }
+
+    fn trim(&mut self, navigation_epoch: u64) {
+        if self.bytes <= CARD_ARTWORK_BUDGET {
+            return;
+        }
+
+        // Keep the current stage stable, even when its artwork alone exceeds the budget.
+        let mut cold: Vec<_> = self
+            .cards
+            .iter()
+            .filter_map(|(key, entry)| {
+                let last_used = entry.last_used.get();
+                (last_used.0 != navigation_epoch).then(|| (last_used, key.clone()))
+            })
+            .collect();
+        cold.sort_unstable_by_key(|(last_used, _)| *last_used);
+        for (_, key) in cold {
+            if self.bytes <= CARD_ARTWORK_BUDGET {
+                break;
+            }
+            self.bytes -= self.cards.remove(&key).unwrap().bytes;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -293,7 +364,7 @@ impl LiveCatalog {
             artwork_locations: HashMap::new(),
             artwork_covers: HashMap::new(),
             artwork_card_sizes: HashMap::new(),
-            artwork_cards: HashMap::new(),
+            artwork_cards: CardArtworkCache::default(),
             artwork_wordmarks: HashMap::new(),
             artwork_portraits: HashMap::new(),
             artwork_backdrops: HashMap::new(),
@@ -383,7 +454,7 @@ impl LiveCatalog {
                 .artwork_covers
                 .get(&request.source)
                 .is_some_and(|(existing, _)| *existing >= side),
-            ArtworkKind::Card(_) => self.artwork_cards.contains_key(request),
+            ArtworkKind::Card(_) => self.artwork_cards.cards.contains_key(request),
             ArtworkKind::Wordmark => self.artwork_wordmarks.contains_key(&request.source),
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.contains_key(&request.source),
             ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
@@ -639,6 +710,9 @@ impl CortlandApp {
     }
 
     pub(super) fn load_current_stage(&mut self, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.artwork_cards.trim(self.navigation_epoch);
+        }
         match self.stage_view {
             StageView::Discovery(page) => self.load_discovery(page, cx),
             StageView::Library(section) => self.load_library_section(section, cx),
@@ -1714,7 +1788,7 @@ impl CortlandApp {
             source: live.artwork_sources.get(id)?.clone(),
             kind: ArtworkKind::Card(*live.artwork_card_sizes.get(id)?),
         };
-        live.artwork_cards.get(&request)
+        live.artwork_cards.get(&request, self.navigation_epoch)
     }
 
     fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
@@ -2012,6 +2086,7 @@ impl CortlandApp {
             let location = live.artwork_locations[&item.source].clone();
             let requested_location = location.clone();
             live.artwork_in_flight += 1;
+            let artwork_epoch = self.navigation_epoch;
             self.catalog_request(
                 cx,
                 move |provider| {
@@ -2084,7 +2159,8 @@ impl CortlandApp {
                             }
                         }
                         (_, Ok(BakedArtwork::Card(card))) => {
-                            live.artwork_cards.insert(item, *card);
+                            live.artwork_cards.insert(item, *card, artwork_epoch);
+                            live.artwork_cards.trim(app.navigation_epoch);
                         }
                         (_, Ok(BakedArtwork::Wordmark(image))) => {
                             live.artwork_wordmarks.insert(item.source, image);
@@ -2137,10 +2213,44 @@ fn combine_search_results(
 
 #[cfg(test)]
 mod artwork_tests {
-    use super::{ArtworkKind, CoverUse, LiveCatalog};
+    use super::{ArtworkKind, CARD_ARTWORK_BUDGET, CoverUse, LiveCatalog};
     use crate::{artwork::load_cover_image, theme::SEARCH_PALETTE};
     use cortland_core::SampleCatalogProvider;
     use std::sync::Arc;
+
+    #[test]
+    fn discovery_card_budget_protects_active_art_and_requeues_evicted_cards() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let template = load_cover_image("angel", SEARCH_PALETTE);
+        let kind = ArtworkKind::Card((640, 360));
+        let bytes_per_card = 640 * 360 * 4;
+        let warm_capacity = CARD_ARTWORK_BUDGET / bytes_per_card;
+        let urls: Vec<_> = (0..warm_capacity + 8)
+            .map(|index| format!("https://example.test/{index}.jpg"))
+            .collect();
+
+        for (index, url) in urls.iter().enumerate() {
+            let (request, _) = live.artwork_request(url, kind);
+            live.artwork_cards.insert(request, template.clone(), 1);
+            assert_eq!(live.artwork_cards.cards.len(), index + 1);
+        }
+        live.artwork_cards.trim(1);
+        assert_eq!(live.artwork_cards.bytes, urls.len() * bytes_per_card);
+
+        let (recent, _) = live.artwork_request(&urls[0], kind);
+        assert!(live.artwork_cards.get(&recent, 1).is_some());
+        live.artwork_cards.trim(2);
+        assert_eq!(live.artwork_cards.bytes, warm_capacity * bytes_per_card);
+        assert!(live.request_artwork("recent", &urls[0], kind).is_none());
+
+        let missing = live.request_artwork("revisit", &urls[1], kind).unwrap();
+        assert!(live.artwork.pop_front() == Some(missing.clone()));
+        assert!(live.artwork_pending.remove(&missing));
+        live.artwork_cards.insert(missing.clone(), template, 2);
+        live.artwork_cards.trim(2);
+        assert!(live.artwork_cards.get(&missing, 2).is_some());
+        assert_eq!(live.artwork_cards.bytes, warm_capacity * bytes_per_card);
+    }
 
     #[test]
     fn track_aliases_share_downloads_and_reuse_a_sharper_cover() {
