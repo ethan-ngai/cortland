@@ -3,7 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         destination_link::{DestinationLinkAction, destination_link},
-        explicit_badge::explicit_badge,
+        explicit_badge::{explicit_badge, explicit_badge_glyph},
         glass::{
             HairlineSlider, PlayPauseButton, SpringIconButton, VolumeIconButton, cover_image,
             format_duration, icon_wh,
@@ -120,7 +120,7 @@ fn render_track_details(
             travel,
             window,
             cx,
-            |image| {
+            |image, _| {
                 cover_image(
                     image.clone(),
                     DOCK_COVER_SIZE,
@@ -139,7 +139,7 @@ fn render_track_details(
             travel,
             window,
             cx,
-            |(title, explicit)| {
+            |(title, explicit), active| {
                 div()
                     .flex()
                     .items_center()
@@ -154,7 +154,14 @@ fn render_track_details(
                             .text_color(theme.text_primary)
                             .child(title.clone()),
                     )
-                    .when(*explicit, |row| row.child(explicit_badge(*theme)))
+                    .when(*explicit, |row| {
+                        // Only the current title exposes an accessibility badge during the fade.
+                        if active {
+                            row.child(explicit_badge(*theme))
+                        } else {
+                            row.child(div().flex_none().child(explicit_badge_glyph(*theme)))
+                        }
+                    })
             },
         )
         .h(DOCK_TITLE_LINE_HEIGHT);
@@ -165,7 +172,7 @@ fn render_track_details(
             travel,
             window,
             cx,
-            |artist| {
+            |artist, _| {
                 div()
                     .truncate()
                     .text_size(DOCK_ARTIST_SIZE)
@@ -222,7 +229,7 @@ fn fade_detail<T: Clone + 'static>(
     travel: bool,
     window: &mut Window,
     cx: &mut App,
-    render: impl Fn(&T) -> Div,
+    render: impl Fn(&T, bool) -> Div,
 ) -> Div {
     let state = window.use_keyed_state(channel, cx, |_, _| DetailFade {
         layers: vec![(0, value.clone())],
@@ -262,10 +269,10 @@ fn fade_detail<T: Clone + 'static>(
             .clamp(0.0, 1.0);
             // Keep the active detail in flow so each link fits its current content.
             if active {
-                layers.push(render(detail).opacity(opacity));
+                layers.push(render(detail, active).opacity(opacity));
             } else if opacity > 0.0 {
                 layers.push(
-                    render(detail)
+                    render(detail, active)
                         .absolute()
                         .left_0()
                         .top_0()
@@ -302,7 +309,7 @@ fn render_quality_badge(
         !theme.reduce_motion && !cx.reduce_motion(),
         window,
         cx,
-        |badge| {
+        |badge, _| {
             div().children(
                 badge.map(|(glyph, _)| icon_wh(glyph, px(16.), px(11.), theme.text_secondary)),
             )

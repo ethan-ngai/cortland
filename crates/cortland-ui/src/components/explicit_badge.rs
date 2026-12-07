@@ -10,10 +10,12 @@ pub(crate) fn explicit_badge(theme: CortlandTheme) -> Stateful<Div> {
         .flex_none()
         .role(Role::Image)
         .aria_label("Explicit")
-        .child(
-            svg()
-                .path(CortlandIcon::Explicit.path())
-                .size(EXPLICIT_BADGE_SIZE)
-                .text_color(theme.explicit_badge_fill),
-        )
+        .child(explicit_badge_glyph(theme))
+}
+
+pub(crate) fn explicit_badge_glyph(theme: CortlandTheme) -> Svg {
+    svg()
+        .path(CortlandIcon::Explicit.path())
+        .size(EXPLICIT_BADGE_SIZE)
+        .text_color(theme.explicit_badge_fill)
 }
