@@ -17,18 +17,24 @@ Measure paired runs from release builds on the same device, display, output, cat
 - Playlist previews publish appended batches. A synthetic 10,000-track load in 100 pages went from 495,000 to 9,900 preview track clones before the final snapshot. Median clone/drop time went from 50.845 to 1.002 ms.
 - Hidden motion artwork parks behind a bounded frame channel. Fully clipped playback waveforms stop requesting display frames. The BGRA channel swap preserves pixels and reduced debug conversion time from 7.52 to 0.91 ms for an 864 × 486 frame. Optimized swizzle timings stayed near 0.1 ms.
 - Metal glass blur clips five pass pairs to the regions sampled by visible lenses and scroll edges in the demo. Median fragment time for those passes was 75–78 µs before and 10–56 µs after in matched active traces. The demo's 2720 × 1722 window matched pixel for pixel in one paired capture. Presentation counts varied substantially across runs.
+- Paused PCM worker context switches fell from a median of 378 to 200 per two seconds in three matched macOS release trials. The 512-frame callback microbenchmark fell from 1.445 to 0.549 µs for stereo and 1.454 to 0.376 µs for downmix. Apple spatial output retains its status polling.
+- Two native 200-row waveform trials measured 378 and 363 root renders over three seconds with an active baseline. Both isolated trials measured zero root renders while the waveform kept ticking. A fully clipped waveform produced zero ticks. Shelf geometry also skips its second allocation.
+- Catalog ID lookups across 10,000 artists and 10,000 collections took 226.4 ms before and 2.0 ms after indexing in a release microbenchmark. Index construction took 1.3 ms. Search keeps 32 query results and can suppress both calls for a superseded preview that has yet to start. Failed catalog requests can retry, and UI artwork decode borrows shared compressed bytes.
+- Tinted-only Metal batches on shader-readable targets skip the framebuffer copy. Other batches copy only the regions sampled for sharp glass. Three headless scenes matched their baseline RGBA output, including an odd-size frame and mixed glass. Metal API validation also passed after fixing depth storage across split passes.
+- The playback clock sleeps while a live player has no track or demo playback is paused. Release demo playback held position across pause and resumed. Fully occluded artist heroes release their decoder.
+- Release mono and stereo resampler benchmarks improved 5–9%. Converted sample bits and tail matched the baseline across mono, stereo, and six channels.
+- Direct BGRA conversion keeps the same cover and card pixels and drops the encoded PNG copy. A 480 × 480 cover went from 244 to 57 µs for conversion to GPUI pixels, excluding image resize and I/O. An atlas probe verified that an outgoing fade retains the upload and final owner release evicts it.
 
 ## Next measurements and changes
 
-1. Profile visible waveform and lyric animations. Isolate their invalidation from the root view. Virtualize the longest playlist first, including duplicate rows, reveal motion, playback jumps, and focus.
+1. Profile word-synced lyric animation and isolate its invalidation from the root view. Virtualize the longest playlist first, including duplicate rows, reveal motion, playback jumps, history offsets, and offscreen keyboard traversal.
 2. Measure time spent in Metal glass blur, backing store and compositor passes, then in video decode, conversion and texture upload. Compare the same pixel regions at scroll edges, glass lenses, and animated artwork. Repeat GPU checks on Windows and Linux.
-3. Track decoded artwork and GPU atlas residency across repeated navigation. Move PNG-baked covers to direct `RenderImage` with explicit atlas lifetime handling. Set budgets from measured resident bytes and revisit rates.
+3. Track decoded artwork and GPU atlas residency across repeated navigation. Set budgets from measured resident bytes and revisit rates.
 4. Trace stale search requests, repeated catalog and library loads, thumbnail rendition disk probes, and cold start contention. Use measured request lifetime and hit rates to choose cancellation, batching, cache bounds, and connection limits.
 5. Measure buffered lead and stalls before adding bounded CDN lookahead. Compare effect, resampler, and Atmos hot paths using the same output device and active renderer. Preserve handoff and short seeks.
 6. Run longer unplugged trials for actual battery impact. Record thermal state and display refresh. Repeat playback and load checks with signed-in Apple Music, Windows spatial output, and Linux audio.
 
 ## Related issues found
 
-- Search errors and successful queries remain in the in-memory search map for the session. A transient failure can suppress retries for the same query.
 - Baked artwork maps lack eviction and need a residency check across a long signed-in navigation session.
-- An artist hero decoder can remain active while the hero is scrolled out of a visible window. Tie playback to the hero's clipped viewport when doing the next motion pass.
+- The vendored Metal unit-test target references fixtures and fonts from the upstream GPUI checkout. GPU pixel comparisons ran in a separate headless harness against the renderer.
