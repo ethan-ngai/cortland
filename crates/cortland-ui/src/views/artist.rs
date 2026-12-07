@@ -403,9 +403,7 @@ pub fn render_artist_stage(
                                     .overflow_hidden()
                                     .opacity(wide_opacity)
                                     .child(img(still).size_full().object_fit(ObjectFit::Cover))
-                                    .when_some(app.artist_motion(), |layer, motion| {
-                                        layer.child(div().absolute().inset_0().child(motion))
-                                    })
+                                    .children(app.artist_motion(window, cx))
                                     .child(div().absolute().inset_0().bg(linear_gradient(
                                         90.,
                                         linear_color_stop(theme.artwork_scrim, 0.),

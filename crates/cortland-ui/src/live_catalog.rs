@@ -1219,21 +1219,19 @@ impl CortlandApp {
         )
     }
 
-    pub(super) fn sync_artist_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let motion_url = (self.stage_view == StageView::Artist
-            && !self.theme.reduce_motion
-            && !cx.reduce_motion())
-        .then(|| self.artist_hero()?.motion_url.as_ref())
-        .flatten();
-        if motion_url == self.artist_motion.as_ref().map(|(url, _)| url) {
-            return;
+    pub(crate) fn artist_motion(&self, window: &mut Window, cx: &mut App) -> Option<Div> {
+        if self.theme.reduce_motion || cx.reduce_motion() {
+            return None;
         }
-        self.artist_motion = motion_url.map(|url| {
-            let provider = self.live.as_ref().unwrap().provider.clone();
-            let motion =
-                cx.new(|cx| MotionArtwork::new(provider, url.clone(), Pixels::ZERO, window, cx));
-            (url.clone(), motion)
-        });
+        Some(MotionArtwork::in_viewport(
+            "artist-motion".into(),
+            self.live.as_ref()?.provider.clone(),
+            self.artist_hero()?.motion_url.clone()?,
+            Pixels::ZERO,
+            0.0,
+            window,
+            cx,
+        ))
     }
 
     fn enqueue_fallback_artist_portrait(&mut self) {

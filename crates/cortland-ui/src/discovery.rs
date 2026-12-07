@@ -468,6 +468,7 @@ impl CortlandApp {
                     self.live.as_ref()?.provider.clone(),
                     mix.motion_url.clone()?,
                     radius,
+                    0.5,
                     window,
                     cx,
                 ))

@@ -30,7 +30,6 @@ use crate::{
     components::{
         item_menu::{ItemMenu, render_item_menu},
         lyrics_panel::{CompanionTab, render_companion_panel},
-        motion_artwork::MotionArtwork,
         now_playing_dock::render_now_playing_dock,
         sidebar::{SidebarNav, render_sidebar},
         toolbar::render_toolbar,
@@ -79,6 +78,7 @@ use std::{
 };
 
 const LIVE_PLAYBACK_TICK_MS: u64 = 100;
+const DEMO_PLAYBACK_TICK: Duration = Duration::from_millis(250);
 
 const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
 const SEARCH_BACKDROP_ID: &str = "stage:search";
@@ -229,7 +229,6 @@ pub struct CortlandApp {
     fallback_cover: CoverArt,
     cover_cache: HashMap<String, CoverArt>,
     artist_portrait_cache: HashMap<String, Arc<Image>>,
-    artist_motion: Option<(String, Entity<MotionArtwork>)>,
     backdrop_cache: HashMap<(String, AppearanceMode), (ArtworkPalette, BackdropAsset)>,
     ambient_gradient: Option<AmbientGradient>,
     stage_view: StageView,
@@ -583,7 +582,6 @@ impl CortlandApp {
             fallback_cover: load_cover_image("", SEARCH_PALETTE),
             cover_cache,
             artist_portrait_cache,
-            artist_motion: None,
             backdrop_cache,
             ambient_gradient: None,
             stage_view: if demo {
@@ -657,37 +655,9 @@ impl CortlandApp {
             focus_handle: cx.focus_handle(),
         };
 
-        let mut tick = if app.live_player.is_some() {
-            LIVE_PLAYBACK_TICK_MS
-        } else {
-            250
-        };
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(tick))
-                    .await;
-                let Ok(next_tick) = this.update(cx, |app, cx| {
-                    if app.live_player.is_some() {
-                        app.refresh_player(cx);
-                        return if app.playback_pending() {
-                            33
-                        } else {
-                            LIVE_PLAYBACK_TICK_MS
-                        };
-                    }
-                    if app.live.is_none() && app.playback.is_playing {
-                        app.advance_playback(Duration::from_millis(250), cx);
-                        cx.notify();
-                    }
-                    250
-                }) else {
-                    break;
-                };
-                tick = next_tick;
-            }
-        })
-        .detach();
+        if demo || app.live_player.is_some() {
+            app.start_playback_clock(cx);
+        }
 
         if app.live.is_some() {
             app.load_account_profile(cx);
@@ -732,6 +702,59 @@ impl CortlandApp {
         app
     }
 
+    fn playback_tick(&self) -> Option<Duration> {
+        if self.live_player.is_some() {
+            if self.playback.current_track_id.is_none() && !self.playback.is_buffering {
+                return None;
+            }
+            let millis = if self.playback_pending() {
+                33
+            } else {
+                LIVE_PLAYBACK_TICK_MS
+            };
+            return Some(Duration::from_millis(millis));
+        }
+        (self.live.is_none() && self.playback.is_playing).then_some(DEMO_PLAYBACK_TICK)
+    }
+
+    fn start_playback_clock(&self, cx: &mut Context<Self>) {
+        let mut tick = self.playback_tick();
+        let mut active = tick.is_some();
+        let (wake, waking) = async_channel::bounded(1);
+        cx.observe_self(move |app, _| {
+            let next = app.playback_tick().is_some();
+            if next && !active {
+                let _ = wake.try_send(());
+            }
+            active = next;
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if let Some(delay) = tick {
+                    cx.background_executor().timer(delay).await;
+                } else if waking.recv().await.is_err() {
+                    return;
+                }
+                let Ok(next) = this.update(cx, |app, cx| {
+                    if tick.is_some() && app.playback_tick().is_some() {
+                        if app.live_player.is_some() {
+                            app.refresh_player(cx);
+                        } else {
+                            app.advance_playback(DEMO_PLAYBACK_TICK, cx);
+                            cx.notify();
+                        }
+                    }
+                    app.playback_tick()
+                }) else {
+                    return;
+                };
+                tick = next;
+            }
+        })
+        .detach();
+    }
+
     pub fn theme(&self) -> CortlandTheme {
         self.theme
     }
@@ -754,12 +777,6 @@ impl CortlandApp {
             .and_then(|live| live.portrait(portrait_id))
             .or_else(|| self.artist_portrait_cache.get(portrait_id))
             .cloned()
-    }
-
-    pub(crate) fn artist_motion(&self) -> Option<Entity<MotionArtwork>> {
-        self.artist_motion
-            .as_ref()
-            .map(|(_, motion)| motion.clone())
     }
 
     pub fn artist_bio_open(&self) -> bool {
@@ -2539,7 +2556,6 @@ mod ambient_gradient_tests {
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_sliders(window, cx);
-        self.sync_artist_motion(window, cx);
         let first_render = self.search_input.is_none();
         if self
             .live

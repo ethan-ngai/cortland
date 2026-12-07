@@ -30,7 +30,7 @@ pub(crate) struct MotionArtwork {
 }
 
 impl MotionArtwork {
-    pub(crate) fn new(
+    fn new(
         provider: Arc<dyn CatalogProvider>,
         url: String,
         radius: Pixels,
@@ -114,18 +114,21 @@ impl MotionArtwork {
         provider: Arc<dyn CatalogProvider>,
         url: String,
         radius: Pixels,
+        minimum_visible_fraction: f32,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
-        // Retain the decoder only while this element is rendered and mostly on-screen.
-        let state = window.use_keyed_state((id, "motion"), cx, |_, _| None::<Entity<Self>>);
+        let key = (id, SharedString::from(url.clone()));
+        let state = window.use_keyed_state(key, cx, |_, _| None::<Entity<Self>>);
         let motion = state.read(cx).clone();
         let running = motion.is_some();
         let visibility = canvas(
             move |bounds, window, cx| {
                 let visible = bounds.intersect(&window.content_mask().bounds);
-                let play = visible.size.width >= bounds.size.width * 0.5
-                    && visible.size.height >= bounds.size.height * 0.5;
+                let play = visible.size.width > Pixels::ZERO
+                    && visible.size.height > Pixels::ZERO
+                    && visible.size.width >= bounds.size.width * minimum_visible_fraction
+                    && visible.size.height >= bounds.size.height * minimum_visible_fraction;
                 if play != running {
                     let (state, provider, url) = (state.clone(), provider.clone(), url.clone());
                     window.defer(cx, move |window, cx| {
