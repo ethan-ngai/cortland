@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub mod media_session;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetPlatform {
     MacOs,

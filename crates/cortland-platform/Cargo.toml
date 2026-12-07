@@ -10,3 +10,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+cortland-core.workspace = true
+playwire = "2.1.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
