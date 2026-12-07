@@ -121,15 +121,16 @@ impl CortlandApp {
                 .collection(playlist)
                 .is_some_and(|list| list.playlist_editable)
         {
-            rows.push(if self.is_live() {
-                MenuRow::disabled("Remove from Playlist (in Apple Music)")
-            } else {
-                MenuRow::new("Remove from Playlist", RemoveFromPlaylist)
-            });
+            // Apple Music's public playlist API only supports appending tracks.
+            rows.push(MenuRow::action(
+                "Remove from Playlist",
+                RemoveFromPlaylist,
+                !self.is_live(),
+            ));
         }
         if !matches!(item, SearchResultId::Artist(_)) {
             rows.push(if self.suggested_less.contains(item) {
-                MenuRow::disabled("Suggested Less")
+                MenuRow::action("Suggested Less", SuggestLess, false)
             } else {
                 MenuRow::new("Suggest Less", SuggestLess)
             });
@@ -140,7 +141,7 @@ impl CortlandApp {
             _ => self.favorite_collections.contains(item),
         };
         rows.push(if favorite && self.is_live() {
-            MenuRow::disabled("Favorited")
+            MenuRow::action("Favorited", Favorite, false)
         } else if favorite {
             MenuRow::new("Remove from Favorites", Favorite)
         } else {

@@ -1,11 +1,16 @@
 use crate::{
     app::CortlandApp,
+    assets::CortlandIcon,
     components::{
+        glass::icon,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         loading_indicator::{delayed_loading_opacity, loading_indicator},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
     },
-    theme::{COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_INSET, ITEM_MENU_RADIUS},
+    theme::{
+        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ICON_SIZE, ITEM_MENU_INSET,
+        ITEM_MENU_RADIUS,
+    },
 };
 use cortland_core::{ArtistTopSong, Collection, QueuePlacement, SearchResultId};
 use gpui_kit::{
@@ -73,8 +78,28 @@ pub(crate) enum MenuAction {
     Favorite,
 }
 
+impl MenuAction {
+    fn icon(&self) -> CortlandIcon {
+        match self {
+            Self::Queue(QueuePlacement::Next) => CortlandIcon::ListStart,
+            Self::Queue(QueuePlacement::Last) => CortlandIcon::ListEnd,
+            Self::Shuffle => CortlandIcon::Shuffle,
+            Self::AddToLibrary => CortlandIcon::Plus,
+            Self::Playlists => CortlandIcon::ListPlus,
+            Self::AppendTo(_) => CortlandIcon::AllPlaylists,
+            Self::Back => CortlandIcon::ChevronLeft,
+            Self::RemoveFromPlaylist => CortlandIcon::ListMinus,
+            Self::PinPlaylist(true) => CortlandIcon::Pin,
+            Self::PinPlaylist(false) => CortlandIcon::PinOff,
+            Self::SuggestLess => CortlandIcon::ThumbsDown,
+            Self::Favorite => CortlandIcon::HeartOutline,
+        }
+    }
+}
+
 pub(crate) struct MenuRow {
     label: SharedString,
+    glyph: Option<CortlandIcon>,
     action: Option<MenuAction>,
 }
 
@@ -86,6 +111,7 @@ impl MenuRow {
     pub fn action(label: impl Into<SharedString>, action: MenuAction, enabled: bool) -> Self {
         Self {
             label: label.into(),
+            glyph: Some(action.icon()),
             action: enabled.then_some(action),
         }
     }
@@ -93,6 +119,7 @@ impl MenuRow {
     pub fn disabled(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            glyph: None,
             action: None,
         }
     }
@@ -246,6 +273,7 @@ pub(crate) fn render_item_menu(
                 )
                 .into(),
                 label: row.label,
+                glyph: row.glyph,
                 selected: menu.selected == Some(index),
                 theme,
                 on_click: on_click.map(|handler| Box::new(handler) as _),
@@ -338,6 +366,7 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 struct ItemMenuRow {
     id: SharedString,
     label: SharedString,
+    glyph: Option<CortlandIcon>,
     selected: bool,
     theme: CortlandTheme,
     on_click: Option<ClickHandler>,
@@ -352,6 +381,12 @@ impl RenderOnce for ItemMenuRow {
         );
         let (hovered, pressed) = *state.read(cx);
         let enabled = self.on_click.is_some();
+        let foreground = if enabled {
+            self.theme.text_primary
+        } else {
+            self.theme.text_muted
+        };
+        let icon_size = ITEM_MENU_ICON_SIZE.to_pixels(window.rem_size());
         let travel = !self.theme.reduce_motion && !cx.reduce_motion();
         let motion = ROW_SPRING.with_travel(travel);
         let highlight = spring(
@@ -381,15 +416,12 @@ impl RenderOnce for ItemMenuRow {
             .rounded_md()
             .flex()
             .items_center()
+            .gap_2()
             .bg(self
                 .theme
                 .row_hover
                 .opacity((highlight + 0.35 * press).clamp(0., 1.)))
-            .text_color(if enabled {
-                self.theme.text_primary
-            } else {
-                self.theme.text_muted
-            })
+            .text_color(foreground)
             .when_some(self.on_click, |row, click| {
                 row.cursor_pointer()
                     .on_hover(move |hovered, _, cx| {
@@ -415,6 +447,9 @@ impl RenderOnce for ItemMenuRow {
                     })
                     .on_click(click)
             })
-            .child(div().truncate().child(self.label))
+            .when_some(self.glyph, |row, glyph| {
+                row.child(icon(glyph, icon_size, foreground).flex_none())
+            })
+            .child(div().min_w_0().truncate().child(self.label))
     }
 }

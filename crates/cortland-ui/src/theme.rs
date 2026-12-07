@@ -32,6 +32,7 @@ pub(crate) const ARTWORK_CORNER_FRACTION: f32 = 0.16;
 pub(crate) const SEARCH_PREVIEW_RADIUS: Rems = rems(5.);
 pub(crate) const ITEM_MENU_RADIUS: Rems = rems(1.5);
 pub(crate) const ITEM_MENU_INSET: Rems = rems(0.625);
+pub(crate) const ITEM_MENU_ICON_SIZE: Rems = rems(1.);
 pub(crate) const TOP_RESULT_RADIUS: Pixels = px(16.);
 pub(crate) const SONG_ARTWORK_GLYPH: Hsla = hsla(0., 0., 1., 0.96);
 pub(crate) const SONG_ARTWORK_DIM: f32 = 0.44;
