@@ -149,23 +149,34 @@ impl SongQueueSwipe {
                 cx,
             )
             .clamp(0., SECOND_STOP);
-            let armed = spring(
-                "queue-swipe-armed",
-                f32::from(stop != SwipeStop::Free),
-                SWIPE_SPRING,
+            let motion = SWIPE_SPRING.with_travel(!theme.reduce_motion);
+            let visible = spring(
+                "queue-swipe-glyph-opacity",
+                f32::from(distance > 0.),
+                motion,
                 window,
                 cx,
             )
             .clamp(0., 1.);
-            let color = theme.row_active.blend(theme.row_hover);
             let first = if self.two_stops {
                 QueuePlacement::Last
             } else {
                 QueuePlacement::Next
             };
-            let (glyph, label) = match shown.unwrap_or(first) {
-                QueuePlacement::Next => (CortlandIcon::PlayNext, "Play Next"),
-                QueuePlacement::Last => (CortlandIcon::AddToQueue, "Add to Queue"),
+            let play_next = shown.unwrap_or(first) == QueuePlacement::Next;
+            let emphasis = spring(
+                "queue-swipe-glyph-position",
+                f32::from(play_next),
+                motion,
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            let color = theme.queue_swipe_background(emphasis);
+            let label = if play_next {
+                "Play Next"
+            } else {
+                "Add to Queue"
             };
             div()
                 .id(id)
@@ -277,11 +288,7 @@ impl SongQueueSwipe {
                             })
                             .overflow_hidden()
                             .rounded_md()
-                            .bg(if theme.reduce_motion {
-                                theme.settings_surface
-                            } else {
-                                color
-                            })
+                            .bg(color)
                             .flex()
                             .items_center()
                             .child(
@@ -290,10 +297,10 @@ impl SongQueueSwipe {
                                     .flex_none()
                                     .flex()
                                     .justify_center()
-                                    .opacity(0.75 + 0.25 * armed)
-                                    .child(icon(
-                                        glyph,
+                                    .opacity(visible)
+                                    .child(queue_action_glyph(
                                         rems(1.125).to_pixels(window.rem_size()),
+                                        emphasis,
                                         theme.text_primary,
                                     )),
                             ),
@@ -310,6 +317,36 @@ impl SongQueueSwipe {
                 })
         })
     }
+}
+
+fn queue_action_glyph(side: Pixels, play_next: f32, color: Hsla) -> Div {
+    let unit = side / 24.;
+    let line = |center: f32, emphasis: f32| {
+        let height = unit * (1.55 + 1.2 * emphasis);
+        div()
+            .absolute()
+            .left(unit * 7.)
+            .top(unit * center - height / 2.)
+            .w(unit * 15.5)
+            .h(height)
+            .rounded((height / 2.).min(unit * 1.1))
+            .bg(color)
+    };
+    div()
+        .relative()
+        .size(side)
+        .flex_none()
+        .child(line(6., play_next))
+        .child(line(10.175, 0.))
+        .child(line(14.325, 0.))
+        .child(line(18., 1. - play_next))
+        .child(
+            div()
+                .absolute()
+                .left(unit * -0.6)
+                .top(unit * (2.15 + 12. * (1. - play_next)))
+                .child(icon(CortlandIcon::Play, unit * 8., color)),
+        )
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use cortland_core::{AccentMode, AppearanceSettings, ArtworkPalette, ThemePreference};
 use gpui_kit::{
     Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rems, Rgba, WindowAppearance,
-    base::input::InputEditorStyle, font, hsla, px, rems,
+    base::input::InputEditorStyle, font, hsla, px, rems, rgb,
 };
 use std::sync::{Arc, LazyLock};
 
@@ -169,6 +169,20 @@ pub struct CortlandTheme {
 }
 
 impl CortlandTheme {
+    pub(crate) fn queue_swipe_background(self, play_next: f32) -> Hsla {
+        let append = rgb(0xf5a95a);
+        let next = rgb(0x8494f9);
+        let tint = Hsla::from(append.blend(next.alpha(play_next)));
+        if self.reduce_transparency || self.reduce_motion {
+            self.settings_surface.blend(tint.alpha(0.16))
+        } else {
+            self.row_active
+                .blend(self.row_hover)
+                .blend(tint.alpha(0.55))
+                .alpha(0.30)
+        }
+    }
+
     pub fn search_input_style(self) -> InputEditorStyle {
         InputEditorStyle {
             foreground: self.text_primary,
