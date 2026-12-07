@@ -21,7 +21,7 @@ Measure paired runs from release builds on the same device, display, output, cat
 - Two native 200-row waveform trials measured 378 and 363 root renders over three seconds with an active baseline. Both isolated trials measured zero root renders while the waveform kept ticking. A fully clipped waveform produced zero ticks. Shelf geometry also skips its second allocation.
 - Catalog ID lookups across 10,000 artists and 10,000 collections took 226.4 ms before and 2.0 ms after indexing in a release microbenchmark. Index construction took 1.3 ms. Search keeps 32 query results and can suppress both calls for a superseded preview that has yet to start. Failed catalog requests can retry, and UI artwork decode borrows shared compressed bytes.
 - Tinted-only Metal batches on shader-readable targets skip the framebuffer copy. Other batches copy only the regions sampled for sharp glass. Three headless scenes matched their baseline RGBA output, including an odd-size frame and mixed glass. Metal API validation also passed after fixing depth storage across split passes.
-- The playback clock sleeps while a live player has no track or demo playback is paused. Release demo playback held position across pause and resumed. Fully occluded artist heroes release their decoder.
+- The playback clock sleeps while a live player has no track or demo playback is paused. Release demo playback held position across pause and resumed. Fully clipped artist heroes release their decoder.
 - Release mono and stereo resampler benchmarks improved 5–9%. Converted sample bits and tail matched the baseline across mono, stereo, and six channels.
 - Direct BGRA conversion keeps the same cover and card pixels and drops the encoded PNG copy. A 480 × 480 cover went from 244 to 57 µs for conversion to GPUI pixels, excluding image resize and I/O. An atlas probe verified that an outgoing fade retains the upload and final owner release evicts it.
 - A cold discovery card cache targets 32 MiB of decoded pixels while protecting the active page. Forty-four synthetic 640 × 360 cards retained all their art while active and 36 after navigation, with evicted cards eligible for the existing demand path.
@@ -38,6 +38,13 @@ Measure paired runs from release builds on the same device, display, output, cat
 4. Trace stale search requests, repeated catalog and library loads, thumbnail rendition disk probes, and cold start contention. Use measured request lifetime and hit rates to choose cancellation, batching, cache bounds, and connection limits.
 5. Measure buffered lead and stalls before adding bounded CDN lookahead. Compare effect, resampler, and Atmos hot paths using the same output device and active renderer. Preserve handoff and short seeks.
 6. Run longer unplugged trials for actual battery impact. Record thermal state and display refresh. Repeat playback and load checks with signed-in Apple Music, Windows spatial output, and Linux audio.
+
+### Playlist virtualization
+
+1. Model the hero, disc headers, track occurrences, status, and footer as one ordered `ListState`. Keep the toolbar and blur over the viewport. Verify shorter and appended pages, duplicate tracks, and history restoration with logical item offsets.
+2. Add support for replacing offscreen height estimates when track density changes. Use the same density spring for visible geometry and offscreen estimates. Keep variable hero and footer heights measured, and verify playback jumps at both ends and under Reduce Motion.
+3. Give artist and album links stable focus handles. Reveal the next logical row before advancing focus across the materialized boundary. Verify Tab and Shift+Tab with the sidebar, toolbar, and footer. Keep the fully materialized stage for screen readers until native offscreen traversal and activation work.
+4. Compare diagonal gestures, momentum, and nested shelf scrolling. Enable the virtual stage after a native 10,000-row run verifies row builds, frame intervals, focus, and scroll behavior.
 
 ## Related issues found
 
