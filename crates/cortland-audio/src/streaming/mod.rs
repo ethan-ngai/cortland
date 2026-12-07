@@ -22,7 +22,7 @@ use cortland_core::{
 };
 use openjoc_api::OpenJocSession;
 
-use crate::native::{StreamFormat, atmos::binaural_session};
+use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
 use decoder::PacketDecoder;
 use fragment::{Codec, FragmentSamples, Init, Sample};
@@ -305,9 +305,8 @@ pub(crate) enum StreamEvent {
     Ready(Ready),
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum StreamStartMode {
-    Immediate(Duration),
+    Immediate(Duration, WorkerWake),
     Handoff(Duration),
 }
 
@@ -362,9 +361,11 @@ pub(crate) fn open(
     let cached = previous.and_then(|reader| reader.prepared.get()).cloned();
     let track = previous.map_or_else(Arc::default, |reader| reader.track.clone());
     let producer_track = track.clone();
-    let position = match mode {
-        StreamStartMode::Immediate(position) | StreamStartMode::Handoff(position) => position,
+    let (position, wake) = match mode {
+        StreamStartMode::Immediate(position, wake) => (position, Some(wake)),
+        StreamStartMode::Handoff(position) => (position, None),
     };
+    let handoff = wake.is_none();
     let prepared = Arc::new(OnceLock::new());
     let publish_prepared = prepared.clone();
     let (notify, events) = mpsc::sync_channel(1);
@@ -375,7 +376,7 @@ pub(crate) fn open(
         .spawn(move || {
             let mut producer = Producer {
                 send,
-                notify: Some(notify),
+                notify: Some(StreamEventSender::new(notify, wake)),
                 cancelled: producer_cancelled,
                 staged_decoder: None,
             };
@@ -383,7 +384,7 @@ pub(crate) fn open(
                 .prepare(&config, &id, selection, position, cached, &producer_track)
                 .and_then(|(media, start)| {
                     let _ = publish_prepared.set(media.clone());
-                    let start = if matches!(mode, StreamStartMode::Handoff(_)) {
+                    let start = if handoff {
                         producer.stage_custom_decoder(&config, selection, &media)?;
                         let position = producer.await_handoff()?;
                         media.fetch_start(&config, position, Some(start))?
@@ -506,8 +507,43 @@ fn start_segment(
     (position, decode_from, index)
 }
 
+pub(crate) struct StreamEventSender {
+    sender: Option<SyncSender<CoreResult<StreamEvent>>>,
+    wake: Option<WorkerWake>,
+}
+
+impl StreamEventSender {
+    pub(crate) fn new(
+        sender: SyncSender<CoreResult<StreamEvent>>,
+        wake: Option<WorkerWake>,
+    ) -> Self {
+        Self {
+            sender: Some(sender),
+            wake,
+        }
+    }
+
+    pub(crate) fn send(&self, event: CoreResult<StreamEvent>) -> CoreResult<()> {
+        self.sender
+            .as_ref()
+            .expect("stream events sender is open")
+            .send(event)
+            .map_err(|_| stopped())
+    }
+}
+
+impl Drop for StreamEventSender {
+    fn drop(&mut self) {
+        // Close before waking so a parked worker can observe an early exit or panic.
+        drop(self.sender.take());
+        if let Some(wake) = &self.wake {
+            wake.stream_opened();
+        }
+    }
+}
+
 struct Producer {
-    notify: Option<SyncSender<CoreResult<StreamEvent>>>,
+    notify: Option<StreamEventSender>,
     send: SyncSender<CoreResult<Packet>>,
     cancelled: Arc<AtomicBool>,
     staged_decoder: Option<PacketDecoder>,
@@ -654,8 +690,7 @@ impl Producer {
         self.notify
             .as_ref()
             .expect("stream is preparing")
-            .send(Ok(StreamEvent::Prepared(start)))
-            .map_err(|_| stopped())?;
+            .send(Ok(StreamEvent::Prepared(start)))?;
         position.recv().map_err(|_| stopped())
     }
 
@@ -890,14 +925,12 @@ impl Producer {
 
     fn announce(&mut self, format: StreamFormat, emission: &mut Emission) -> CoreResult<()> {
         if let Some(notify) = self.notify.take() {
-            notify
-                .send(Ok(StreamEvent::Ready(Ready {
-                    format,
-                    sound_check_gain: emission.sound_check_gain,
-                    start: emission.start,
-                    output: std::mem::replace(&mut emission.output, StreamOutput::Pcm),
-                })))
-                .map_err(|_| stopped())?;
+            notify.send(Ok(StreamEvent::Ready(Ready {
+                format,
+                sound_check_gain: emission.sound_check_gain,
+                start: emission.start,
+                output: std::mem::replace(&mut emission.output, StreamOutput::Pcm),
+            })))?;
         }
         Ok(())
     }

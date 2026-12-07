@@ -81,7 +81,7 @@ impl NativePlaybackEngine {
     fn spawn(source: Source) -> CoreResult<Self> {
         let (requests, work) = mpsc::channel();
         let requests = Arc::new(requests);
-        let output_wake = Arc::downgrade(&requests);
+        let wake = WorkerWake(Arc::downgrade(&requests));
         let state = PlaybackState {
             volume: 80,
             ..PlaybackState::default()
@@ -93,7 +93,7 @@ impl NativePlaybackEngine {
             .spawn(move || {
                 Worker {
                     source,
-                    output_wake,
+                    wake,
                     state: initial_state,
                     session: None,
                     opening: None,
@@ -224,12 +224,26 @@ struct Request {
     reply: Sender<Reply>,
 }
 
-// Output callbacks must not keep the worker alive after the engine is dropped.
-type OutputWake = Weak<Sender<Wake>>;
+// Background notifications must not keep the worker alive after the engine is dropped.
+#[derive(Clone, Default)]
+pub(crate) struct WorkerWake(Weak<Sender<Wake>>);
+
+impl WorkerWake {
+    fn send(&self, event: Wake) {
+        if let Some(sender) = self.0.upgrade() {
+            let _ = sender.send(event);
+        }
+    }
+
+    pub(crate) fn stream_opened(&self) {
+        self.send(Wake::StreamOpened);
+    }
+}
 
 enum Wake {
     Command(Request),
     OutputFailed,
+    StreamOpened,
 }
 
 struct Reply {
@@ -244,7 +258,7 @@ enum Source {
 
 struct Worker {
     source: Source,
-    output_wake: OutputWake,
+    wake: WorkerWake,
     session: Option<Session>,
     opening: Option<StreamReader>,
     switching: Option<StreamSwitch>,
@@ -295,8 +309,7 @@ impl Worker {
                 self.state.pcm_rate = None;
                 self.fault = Some(error);
             }
-            let polling = self.opening.is_some()
-                || self.switching.is_some()
+            let polling = self.switching.is_some()
                 || self.session.as_ref().is_some_and(|session| {
                     self.state.is_playing || session.output.polls_for_errors()
                 });
@@ -307,7 +320,9 @@ impl Worker {
             };
             let request = match next {
                 Ok(Wake::Command(request)) => request,
-                Ok(Wake::OutputFailed) | Err(RecvTimeoutError::Timeout) => continue,
+                Ok(Wake::OutputFailed | Wake::StreamOpened) | Err(RecvTimeoutError::Timeout) => {
+                    continue;
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             let result = self.handle(request.command);
@@ -348,13 +363,8 @@ impl Worker {
                 if !decoder.format().matches(preference) {
                     return Err(CoreError::Unavailable("Requested audio quality"));
                 }
-                let session = Session::open_local(
-                    path,
-                    decoder,
-                    position,
-                    self.state.volume,
-                    &self.output_wake,
-                )?;
+                let session =
+                    Session::open_local(path, decoder, position, self.state.volume, &self.wake)?;
                 self.install(id, session, playing)?;
             }
             Command::Stop => {
@@ -427,7 +437,7 @@ impl Worker {
                         decoder,
                         position,
                         self.state.volume,
-                        &self.output_wake,
+                        &self.wake,
                     )?;
                     self.install(id.clone(), replacement, self.state.is_playing)?;
                 }
@@ -557,7 +567,7 @@ impl Worker {
             config,
             &id,
             selection,
-            StreamStartMode::Immediate(position),
+            StreamStartMode::Immediate(position, self.wake.clone()),
             previous,
         )?;
         let duration = if same_track {
@@ -653,8 +663,7 @@ impl Worker {
                 .current_track_id
                 .clone()
                 .expect("stream has a track");
-            let session =
-                Session::open_stream(reader, ready, self.state.volume, &self.output_wake)?;
+            let session = Session::open_stream(reader, ready, self.state.volume, &self.wake)?;
             self.install(id, session, self.play_when_ready)?;
         }
         self.pump_session()?;
@@ -705,7 +714,7 @@ impl Worker {
                         unreachable!()
                     };
                     let mut replacement =
-                        Session::open_stream(reader, ready, self.state.volume, &self.output_wake)?;
+                        Session::open_stream(reader, ready, self.state.volume, &self.wake)?;
                     replacement.fill()?;
                     switching.replacement = Replacement::Primed(Box::new(replacement));
                 }
@@ -892,7 +901,7 @@ impl Session {
         mut decoder: Decoder,
         position: Duration,
         volume: u8,
-        wake: &OutputWake,
+        wake: &WorkerWake,
     ) -> CoreResult<Self> {
         let format = decoder.format();
         let start = if format.duration.is_zero() {
@@ -918,7 +927,7 @@ impl Session {
         reader: StreamReader,
         ready: streaming::Ready,
         volume: u8,
-        wake: &OutputWake,
+        wake: &WorkerWake,
     ) -> CoreResult<Self> {
         let output = output::Output::open_stream(ready.format, ready.output, volume, wake)?;
         let converter = resample::RateConverter::new(
@@ -948,7 +957,7 @@ impl Session {
         start: Duration,
         eof: bool,
         volume: u8,
-        wake: &OutputWake,
+        wake: &WorkerWake,
     ) -> CoreResult<Self> {
         let output = output::Output::open(format, volume, wake)?;
         let converter = resample::RateConverter::new(

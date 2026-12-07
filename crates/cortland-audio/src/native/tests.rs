@@ -92,3 +92,53 @@ fn mismatched_rendition_is_rejected_before_opening_audio_output() {
     assert_eq!(state.active_quality, None);
     assert!(!state.is_playing);
 }
+
+#[test]
+fn stream_open_wakes_after_publishing_result_and_closing_channel() {
+    let (wake_sender, work) = mpsc::channel();
+    let wake_sender = Arc::new(wake_sender);
+    let (sender, events) = mpsc::sync_channel(1);
+    let notify =
+        streaming::StreamEventSender::new(sender, Some(WorkerWake(Arc::downgrade(&wake_sender))));
+    let producer = thread::spawn(move || {
+        notify
+            .send(Err(CoreError::Playback("fixture failed".into())))
+            .unwrap();
+    });
+
+    assert!(matches!(
+        work.recv_timeout(Duration::from_secs(1)),
+        Ok(Wake::StreamOpened)
+    ));
+    assert!(
+        matches!(events.try_recv(), Ok(Err(CoreError::Playback(message))) if message == "fixture failed")
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+    producer.join().unwrap();
+}
+
+#[test]
+fn stream_open_wakes_on_unwind_before_publishing_a_result() {
+    let (wake_sender, work) = mpsc::channel();
+    let wake_sender = Arc::new(wake_sender);
+    let (sender, events) = mpsc::sync_channel(1);
+    let notify =
+        streaming::StreamEventSender::new(sender, Some(WorkerWake(Arc::downgrade(&wake_sender))));
+    let producer = thread::spawn(move || {
+        let _notify = notify;
+        panic!("fixture producer stopped");
+    });
+
+    assert!(matches!(
+        work.recv_timeout(Duration::from_secs(1)),
+        Ok(Wake::StreamOpened)
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(producer.join().is_err());
+}

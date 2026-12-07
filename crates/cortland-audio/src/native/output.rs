@@ -1,4 +1,4 @@
-use super::{OutputWake, StreamFormat, Wake};
+use super::{StreamFormat, Wake, WorkerWake};
 use crate::streaming::StreamOutput;
 use cortland_core::{AudioQuality, CoreError, CoreResult};
 use cpal::{
@@ -22,7 +22,7 @@ pub(super) enum Output {
 }
 
 impl Output {
-    pub(super) fn open(format: StreamFormat, volume: u8, wake: &OutputWake) -> CoreResult<Self> {
+    pub(super) fn open(format: StreamFormat, volume: u8, wake: &WorkerWake) -> CoreResult<Self> {
         PcmOutput::open(format, volume, wake).map(Self::Pcm)
     }
 
@@ -30,7 +30,7 @@ impl Output {
         format: StreamFormat,
         output: StreamOutput,
         volume: u8,
-        wake: &OutputWake,
+        wake: &WorkerWake,
     ) -> CoreResult<Self> {
         match output {
             StreamOutput::Pcm => Self::open(format, volume, wake),
@@ -142,7 +142,7 @@ enum PcmStream {
 }
 
 impl PcmOutput {
-    pub(super) fn open(format: StreamFormat, volume: u8, wake: &OutputWake) -> CoreResult<Self> {
+    pub(super) fn open(format: StreamFormat, volume: u8, wake: &WorkerWake) -> CoreResult<Self> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or(CoreError::Unavailable("An audio output device"))?;
@@ -202,7 +202,7 @@ impl PcmOutput {
         selected: SupportedStreamConfig,
         format: StreamFormat,
         volume: u8,
-        wake: &OutputWake,
+        wake: &WorkerWake,
     ) -> CoreResult<Self> {
         let rate = selected.sample_rate().0;
         let queue = Arc::new(PcmQueue::new(
@@ -243,7 +243,7 @@ impl PcmOutput {
     }
 
     #[cfg(target_os = "windows")]
-    fn open_windows(format: StreamFormat, volume: u8, wake: &OutputWake) -> CoreResult<Self> {
+    fn open_windows(format: StreamFormat, volume: u8, wake: &WorkerWake) -> CoreResult<Self> {
         if usize::from(format.channels) != super::atmos::SPATIAL_BED_CHANNELS.len() {
             return Err(CoreError::Playback(
                 "Windows Spatial Sound requires a 7.1.4 mix".into(),
@@ -315,11 +315,11 @@ pub(super) struct PcmQueue {
     gain: AtomicU32,
     paused: AtomicBool,
     failed: AtomicBool,
-    wake: OutputWake,
+    wake: WorkerWake,
 }
 
 impl PcmQueue {
-    fn new(format: StreamFormat, volume: u8, wake: OutputWake) -> CoreResult<Self> {
+    fn new(format: StreamFormat, volume: u8, wake: WorkerWake) -> CoreResult<Self> {
         let channels = usize::from(format.channels);
         let slots = refill_frames(format.sample_rate) + 1;
         let samples = slots.checked_mul(channels).ok_or_else(|| {
@@ -382,10 +382,8 @@ impl PcmQueue {
     }
 
     pub(super) fn report_failure(&self) {
-        if !self.failed.swap(true, Ordering::AcqRel)
-            && let Some(wake) = self.wake.upgrade()
-        {
-            let _ = wake.send(Wake::OutputFailed);
+        if !self.failed.swap(true, Ordering::AcqRel) {
+            self.wake.send(Wake::OutputFailed);
         }
     }
 
@@ -482,7 +480,7 @@ mod tests {
             duration: std::time::Duration::ZERO,
             quality: None,
         };
-        let queue = PcmQueue::new(format, 100, OutputWake::new()).unwrap();
+        let queue = PcmQueue::new(format, 100, WorkerWake::default()).unwrap();
         let input = [-8_388_608, 8_388_607, -1, 1, 5_321_793, -2_114_011];
         for (slot, sample) in queue.samples.iter().zip(input) {
             slot.store((sample as f32 / 8_388_608.0).to_bits(), Ordering::Relaxed);
@@ -506,7 +504,7 @@ mod tests {
                 quality: None,
             },
             100,
-            Arc::downgrade(&send),
+            WorkerWake(Arc::downgrade(&send)),
         )
         .unwrap();
 
@@ -535,7 +533,7 @@ mod tests {
                 quality: None,
             },
             100,
-            OutputWake::new(),
+            WorkerWake::default(),
         )
         .unwrap();
         queue.paused.store(false, Ordering::Release);
