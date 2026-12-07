@@ -58,7 +58,7 @@ pub(super) struct LiveCatalog {
     artwork_locations: HashMap<Arc<str>, Arc<str>>,
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     artwork_card_sizes: HashMap<String, (u32, u32)>,
-    artwork_images: HashMap<ArtworkRequest, Arc<Image>>,
+    artwork_cards: HashMap<ArtworkRequest, CoverArt>,
     artwork_wordmarks: HashMap<Arc<str>, ArtworkWithBleed>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
@@ -149,7 +149,7 @@ fn rendition_side(target: f32) -> u32 {
 
 enum BakedArtwork {
     Cover(Box<CoverArt>),
-    Image(Arc<Image>),
+    Card(Box<CoverArt>),
     Wordmark(ArtworkWithBleed),
     Backdrops(Box<[BackdropAsset; 2]>),
     Portrait(Arc<Image>),
@@ -189,7 +189,7 @@ impl LiveCatalog {
             artwork_locations: HashMap::new(),
             artwork_covers: HashMap::new(),
             artwork_card_sizes: HashMap::new(),
-            artwork_images: HashMap::new(),
+            artwork_cards: HashMap::new(),
             artwork_wordmarks: HashMap::new(),
             artwork_portraits: HashMap::new(),
             artwork_backdrops: HashMap::new(),
@@ -279,7 +279,7 @@ impl LiveCatalog {
                 .artwork_covers
                 .get(&request.source)
                 .is_some_and(|(existing, _)| *existing >= side),
-            ArtworkKind::Card(_) => self.artwork_images.contains_key(request),
+            ArtworkKind::Card(_) => self.artwork_cards.contains_key(request),
             ArtworkKind::Wordmark => self.artwork_wordmarks.contains_key(&request.source),
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.contains_key(&request.source),
             ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
@@ -1483,13 +1483,13 @@ impl CortlandApp {
         )
     }
 
-    pub(super) fn browse_card_image(&self, id: &str) -> Option<Arc<Image>> {
+    pub(super) fn browse_card_art(&self, id: &str) -> Option<&CoverArt> {
         let live = self.live.as_ref()?;
         let request = ArtworkRequest {
             source: live.artwork_sources.get(id)?.clone(),
             kind: ArtworkKind::Card(*live.artwork_card_sizes.get(id)?),
         };
-        live.artwork_images.get(&request).cloned()
+        live.artwork_cards.get(&request)
     }
 
     fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
@@ -1800,9 +1800,8 @@ impl CortlandApp {
                     match request.kind {
                         ArtworkKind::Cover(side) => bake_remote_cover(&bytes, side)
                             .map(|cover| BakedArtwork::Cover(Box::new(cover))),
-                        ArtworkKind::Card(size) => {
-                            bake_remote_card(&bytes, size).map(BakedArtwork::Image)
-                        }
+                        ArtworkKind::Card(size) => bake_remote_card(&bytes, size)
+                            .map(|card| BakedArtwork::Card(Box::new(card))),
                         ArtworkKind::Wordmark => {
                             crate::artwork::bake_remote_wordmark(&bytes).map(BakedArtwork::Wordmark)
                         }
@@ -1858,8 +1857,8 @@ impl CortlandApp {
                                 live.artwork_covers.insert(item.source, (side, *cover));
                             }
                         }
-                        (_, Ok(BakedArtwork::Image(image))) => {
-                            live.artwork_images.insert(item, image);
+                        (_, Ok(BakedArtwork::Card(card))) => {
+                            live.artwork_cards.insert(item, *card);
                         }
                         (_, Ok(BakedArtwork::Wordmark(image))) => {
                             live.artwork_wordmarks.insert(item.source, image);

@@ -1,7 +1,9 @@
 use cortland_apple::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, DiscoveryLink};
 use cortland_platform::music_video::MusicVideoPlayer;
-use cortland_ui::{CortlandTheme, MusicVideoHost, loading_indicator, theme::ui_font};
+use cortland_ui::{
+    CortlandTheme, MusicVideoHost, MusicVideoPlayback, loading_indicator, theme::ui_font,
+};
 use gpui_kit::{base::Link, prelude::FluentBuilder as _, *};
 use std::{
     cell::Cell,
@@ -38,22 +40,9 @@ impl MusicVideoHost for NativeMusicVideos {
         video: DiscoveryLink,
         theme: CortlandTheme,
         volume: u8,
+        playback: Entity<MusicVideoPlayback>,
         cx: &mut App,
     ) -> CoreResult<()> {
-        if let Some(window) = self.window.get()
-            && window
-                .update(cx, |view, window, _| {
-                    if view.video.id == video.id && view.error.is_none() {
-                        window.activate_window();
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .unwrap_or(false)
-        {
-            return Ok(());
-        }
         self.close(cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -67,17 +56,34 @@ impl MusicVideoHost for NativeMusicVideos {
         let catalog = self.catalog.clone();
         let handle = cx
             .open_window(options, move |window, cx| {
-                cx.new(|cx| VideoWindow::new(video, theme, volume, catalog, window, cx))
+                cx.new(|cx| VideoWindow::new(video, theme, volume, catalog, playback, window, cx))
             })
             .map_err(|_| CoreError::Unavailable("Music video window"))?;
         self.window.set(Some(handle));
         Ok(())
     }
 
+    fn toggle(&self, cx: &mut App) -> bool {
+        self.window.get().is_some_and(|handle| {
+            handle
+                .update(cx, |view, window, cx| {
+                    if view.error.is_some() {
+                        return false;
+                    }
+                    if view.player.as_ref().is_none_or(MusicVideoPlayer::toggle) {
+                        window.activate_window();
+                    }
+                    view.publish_playback(cx);
+                    true
+                })
+                .unwrap_or(false)
+        })
+    }
+
     fn close(&self, cx: &mut App) {
         if let Some(handle) = self.window.take() {
-            let _ = handle.update(cx, |view, window, _| {
-                view.close(window);
+            let _ = handle.update(cx, |view, window, cx| {
+                view.close(window, cx);
             });
         }
     }
@@ -90,6 +96,7 @@ struct VideoWindow {
     native_view: Option<NativeView>,
     player: Option<MusicVideoPlayer>,
     error: Option<CoreError>,
+    playback: Entity<MusicVideoPlayback>,
     _playback: Task<()>,
 }
 
@@ -99,16 +106,19 @@ impl VideoWindow {
         theme: CortlandTheme,
         volume: u8,
         catalog: Arc<AppleCatalog>,
+        playback: Entity<MusicVideoPlayback>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let id = video.id.clone();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        cx.on_release(|view, cx| view.set_playback(MusicVideoPlayback::Closed, cx))
+            .detach();
         let load = cx
             .background_executor()
             .spawn(async move { catalog.open_music_video(&id) });
-        let playback = cx.spawn_in(window, async move |this, cx| {
+        let playback_task = cx.spawn_in(window, async move |this, cx| {
             let asset = load.await;
             let started = this
                 .update_in(cx, |view, window, cx| {
@@ -132,6 +142,7 @@ impl VideoWindow {
                             player.play();
                             view.native_view = Some(native);
                             view.player = Some(player);
+                            view.publish_playback(cx);
                             cx.notify();
                             true
                         }
@@ -176,6 +187,7 @@ impl VideoWindow {
                                 return false;
                             }
                         }
+                        view.publish_playback(cx);
                         true
                     })
                     .unwrap_or(false);
@@ -191,13 +203,15 @@ impl VideoWindow {
             native_view: None,
             player: None,
             error: None,
-            _playback: playback,
+            playback,
+            _playback: playback_task,
         }
     }
 
-    fn close(&mut self, window: &mut Window) {
+    fn close(&mut self, window: &mut Window, cx: &mut App) {
         self.native_view.take();
         self.player.take();
+        self.set_playback(MusicVideoPlayback::Closed, cx);
         window.remove_window();
     }
 
@@ -205,7 +219,32 @@ impl VideoWindow {
         self.native_view.take();
         self.player.take();
         self.error = Some(error);
+        self.set_playback(MusicVideoPlayback::Closed, cx);
         cx.notify();
+    }
+
+    fn publish_playback(&self, cx: &mut App) {
+        let playing = self
+            .player
+            .as_ref()
+            .is_some_and(MusicVideoPlayer::is_playing);
+        self.set_playback(
+            if playing {
+                MusicVideoPlayback::Playing
+            } else {
+                MusicVideoPlayback::Paused
+            },
+            cx,
+        );
+    }
+
+    fn set_playback(&self, state: MusicVideoPlayback, cx: &mut App) {
+        if *self.playback.read(cx) != state {
+            self.playback.update(cx, |playback, cx| {
+                *playback = state;
+                cx.notify();
+            });
+        }
     }
 }
 
@@ -227,7 +266,7 @@ impl Render for VideoWindow {
             .size_full()
             .track_focus(&self.focus)
             .key_context(VIDEO_CONTEXT)
-            .on_action(cx.listener(|view, _: &CloseMusicVideo, window, _| view.close(window)));
+            .on_action(cx.listener(|view, _: &CloseMusicVideo, window, cx| view.close(window, cx)));
         if let Some(view) = &self.native_view {
             return root.child(view.clone()).into_any_element();
         }

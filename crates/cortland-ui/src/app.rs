@@ -10,7 +10,7 @@ mod library_pages;
 mod live_catalog;
 #[path = "music_video.rs"]
 mod music_video;
-pub use music_video::MusicVideoHost;
+pub use music_video::{MusicVideoHost, MusicVideoPlayback};
 #[path = "player.rs"]
 mod player;
 #[path = "playlist_footer.rs"]
@@ -219,6 +219,7 @@ pub struct CortlandApp {
     playlist_writes: HashSet<String>,
     live_player: Option<LivePlayer>,
     music_video_host: Option<Box<dyn MusicVideoHost>>,
+    music_video_playback: Option<(String, Entity<MusicVideoPlayback>)>,
     playback_error: Option<String>,
     preferences: SettingsState,
     fallback_cover: CoverArt,
@@ -571,6 +572,7 @@ impl CortlandApp {
             preferences: SettingsState::new(settings, demo, save, cx),
             playback_error: None,
             music_video_host: None,
+            music_video_playback: None,
             fallback_cover: load_cover_image("", SEARCH_PALETTE),
             cover_cache,
             artist_portrait_cache,

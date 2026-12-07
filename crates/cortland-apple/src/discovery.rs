@@ -53,6 +53,7 @@ impl AppleCatalog {
                                 "songs,library-songs,music-videos,library-music-videos",
                             ),
                             ("include[library-songs]", "catalog"),
+                            ("include[library-music-videos]", "catalog"),
                         ],
                         (
                             "recent-songs",
@@ -416,7 +417,10 @@ fn discovery_item(resource: &Resource) -> Option<DiscoveryItem> {
         }
         "artists" => DiscoveryItem::Artist(resource.artist()),
         "songs" | "library-songs" => DiscoveryItem::Song(resource.playable_track()?),
-        "stations" | "music-videos" | "library-music-videos" | "curators" | "radio-shows" => {
+        "music-videos" | "library-music-videos" => {
+            DiscoveryItem::MusicVideo(resource.music_video_link()?)
+        }
+        "stations" | "curators" | "radio-shows" => {
             DiscoveryItem::External(resource.apple_music_link()?)
         }
         _ => return None,
@@ -426,6 +430,50 @@ fn discovery_item(resource: &Resource) -> Option<DiscoveryItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_keeps_songs_and_landscape_music_videos_in_order() {
+        let video = serde_json::json!({
+            "id": "42", "type": "music-videos", "attributes": {
+                "name": "Video", "artistName": "Artist",
+                "url": "https://music.apple.com/us/music-video/video/42",
+                "artwork": { "url": "https://images.example/{w}x{h}mv.jpg" }
+            }
+        });
+        let history: crate::wire::Page = serde_json::from_value(serde_json::json!({
+            "data": [
+                { "id": "41", "type": "songs", "attributes": { "name": "Song" } },
+                video.clone(),
+                {
+                    "id": "i.video", "type": "library-music-videos",
+                    "attributes": { "name": "Video" },
+                    "relationships": { "catalog": { "data": [video] } }
+                }
+            ]
+        }))
+        .unwrap();
+        let shelf = section(
+            "recent",
+            "Recent",
+            None,
+            DiscoveryLayout::Covers,
+            &history.data,
+        )
+        .unwrap();
+        let [
+            DiscoveryItem::Song(_),
+            DiscoveryItem::MusicVideo(video),
+            DiscoveryItem::MusicVideo(library_video),
+        ] = shelf.items.as_slice()
+        else {
+            panic!("expected a song and two video appearances");
+        };
+        assert_eq!(video, library_video);
+        assert_eq!(
+            video.artwork_url.as_deref(),
+            Some("https://images.example/576x324mv.jpg")
+        );
+    }
 
     #[test]
     fn recommendations_keep_localized_titles_and_catalog_mix_identity() {

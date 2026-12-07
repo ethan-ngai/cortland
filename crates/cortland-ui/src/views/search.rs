@@ -879,6 +879,7 @@ fn search_result_item(
                 width,
                 ArtworkCaption::Creator,
                 play,
+                hovered,
             ));
         }
     };
@@ -905,6 +906,7 @@ fn artwork_card(
     width: Pixels,
     caption: ArtworkCaption,
     play: Option<CollectionPlay>,
+    hovered: bool,
 ) -> Div {
     let theme = app.theme();
     let radius = if matches!(hit, SearchHit::Artist(_)) {
@@ -912,25 +914,38 @@ fn artwork_card(
     } else {
         px(9.)
     };
+    let size = (width - px(16.)).max(px(1.));
+    let placeholder = app.placeholder_cover();
+    let artwork = if let Some(playback_id) = hit.playback_id() {
+        SongArtwork {
+            id,
+            cover: app.song_cover_art(playback_id, hit.artwork_id()).clone(),
+            size,
+            theme,
+            glyph: PlaybackGlyph::for_song(
+                app.is_current_track(playback_id),
+                app.playback_state().is_playing,
+                hovered,
+            ),
+        }
+        .revealed(placeholder)
+    } else {
+        ArtworkReveal::new(
+            id,
+            app.cover_for(hit.artwork_id()),
+            placeholder,
+            size,
+            radius,
+            theme,
+        )
+    };
     div()
         .p_2()
         .min_w_0()
         .flex()
         .flex_col()
         .gap_2()
-        .child(
-            div()
-                .relative()
-                .child(ArtworkReveal::new(
-                    id,
-                    app.cover_for(hit.artwork_id()),
-                    app.placeholder_cover(),
-                    (width - px(16.)).max(px(1.)),
-                    radius,
-                    theme,
-                ))
-                .children(play),
-        )
+        .child(div().relative().child(artwork).children(play))
         .child(match caption {
             ArtworkCaption::Creator => hit_text(hit, &theme, false),
             ArtworkCaption::KindAndCreator => hit_text(hit, &theme, true),
@@ -976,7 +991,7 @@ pub(crate) fn artwork_tile(
         |link| link.accessibility_label(format!("{}, Explicit", hit.title())),
     );
     link.w_full().child(
-        artwork_card(app, hit, key, width, caption, play)
+        artwork_card(app, hit, key, width, caption, play, hovered)
             .relative()
             .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), width - px(16.), cx)),
     )

@@ -12,6 +12,7 @@ pub(crate) const ARTIST_HERO_EDGE_LENGTH: Rems = rems(4.5);
 pub(crate) const ARTIST_WORDMARK_MAX_WIDTH: Rems = rems(42.);
 pub(crate) const ARTIST_WORDMARK_HEIGHT_RATIO: f32 = 1.88;
 pub(crate) const MUSIC_VIDEO_CARD_WIDTH: Rems = rems(15.);
+pub(crate) const MUSIC_VIDEO_ARTWORK_SIZE: (u32, u32) = (576, 324);
 pub(crate) const ALBUM_METADATA_SIZE: Rems = rems(0.8125);
 pub(crate) const BROWSE_PAGE_TITLE_SIZE: Rems = rems(2.);
 

@@ -351,13 +351,27 @@ impl Resource {
             } else {
                 Some(attributes.artist_name.clone())
             },
-            artwork_url: if self.kind == "music-videos" {
+            artwork_url: if matches!(self.kind.as_str(), "music-videos" | "library-music-videos") {
                 attributes.artwork_rendition(576, 324)
             } else {
                 attributes.artwork_url(480)
             },
             url,
         })
+    }
+
+    pub(crate) fn music_video_link(&self) -> Option<DiscoveryLink> {
+        if self.kind == "music-videos" {
+            return self.apple_music_link();
+        }
+        let catalog = self
+            .related("catalog")
+            .find(|video| video.kind == "music-videos");
+        let mut link = self
+            .apple_music_link()
+            .or_else(|| catalog?.apple_music_link())?;
+        link.id = self.catalog_id()?;
+        Some(link)
     }
 
     fn apple_music_url(&self) -> Option<String> {

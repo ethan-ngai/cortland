@@ -197,17 +197,22 @@ pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
     Some(bake_squircle_cover(&decode_remote_artwork(bytes)?, side))
 }
 
-pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Option<Arc<Image>> {
-    let mut rgba = decode_remote_artwork(bytes)?
-        .resize_to_fill(width, height, FilterType::Lanczos3)
-        .into_rgba8();
-    for (pixel, coverage) in rgba.pixels_mut().zip(squircle_coverage(width, height)) {
-        pixel[3] = (f32::from(pixel[3]) * coverage).round() as u8;
+pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Option<CoverArt> {
+    let decoded = decode_remote_artwork(bytes)?.resize_to_fill(width, height, FilterType::Lanczos3);
+    let waveform_gradient = extract_waveform_gradient(&decoded, true);
+    let mut rgba = decoded.into_rgba8();
+    let mask = squircle_mask((width, height));
+    for (pixel, &alpha) in rgba.pixels_mut().zip(&mask.alpha) {
+        pixel[3] = ((u16::from(pixel[3]) * u16::from(alpha) + 127) / 255) as u8;
     }
-    Some(Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(width, height, rgba.as_raw()),
-    )))
+    Some(CoverArt {
+        image: Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            encode_rgba_png(width, height, rgba.as_raw()),
+        )),
+        shade: mask.shade.clone(),
+        waveform_gradient,
+    })
 }
 
 pub(crate) fn bake_remote_backdrops(bytes: &[u8]) -> Option<[BackdropAsset; 2]> {
@@ -301,23 +306,24 @@ fn squircle_coverage(width: u32, height: u32) -> impl Iterator<Item = f32> {
     })
 }
 
-fn cover_mask(size: u32) -> Arc<SquircleMask> {
+fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
     use std::{collections::HashMap, sync::Mutex};
 
-    static MASKS: OnceLock<Mutex<HashMap<u32, Arc<SquircleMask>>>> = OnceLock::new();
+    type Masks = HashMap<(u32, u32), Arc<SquircleMask>>;
+    static MASKS: OnceLock<Mutex<Masks>> = OnceLock::new();
     let mut masks = MASKS.get_or_init(Mutex::default).lock().unwrap();
     masks
-        .entry(size)
+        .entry((width, height))
         .or_insert_with(|| {
-            let side = size as usize;
-            let mut alpha = Vec::with_capacity(side * side);
-            let mut shade = vec![0; side * side * 4];
+            let area = width as usize * height as usize;
+            let mut alpha = Vec::with_capacity(area);
+            let mut shade = vec![0; area * 4];
 
             for (pixel, coverage) in shade
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
-                .zip(squircle_coverage(size, size))
+                .zip(squircle_coverage(width, height))
             {
                 pixel[3] = (coverage * 255.0).round() as u8;
                 alpha.push(pixel[3]);
@@ -327,7 +333,7 @@ fn cover_mask(size: u32) -> Arc<SquircleMask> {
                 alpha,
                 shade: Arc::new(Image::from_bytes(
                     ImageFormat::Png,
-                    encode_rgba_png(size, size, &shade),
+                    encode_rgba_png(width, height, &shade),
                 )),
             })
         })
@@ -346,7 +352,7 @@ fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
                 .into_rgb8(),
         ),
     };
-    let mask = cover_mask(size);
+    let mask = squircle_mask((size, size));
     let mut rgba = vec![0u8; mask.alpha.len() * 4];
     for ((source, pixel), &alpha) in rgb
         .pixels()
@@ -829,6 +835,23 @@ mod tests {
         let edge = cover.get_pixel(16, 0);
         assert!(edge[3] > 0);
         assert_eq!(edge.0[..3], source.0);
+    }
+
+    #[test]
+    fn landscape_card_shade_follows_the_artwork_mask() {
+        let dimensions = (64, 36);
+        let art = bake_remote_card(LATE_NIGHT_DRIVE_COVER, dimensions).unwrap();
+        let decode = |image: &Image| image::load_from_memory(image.bytes()).unwrap().to_rgba8();
+        let image = decode(&art.image);
+        let shade = decode(&art.shade);
+        assert_eq!(image.dimensions(), dimensions);
+        assert_eq!(shade.dimensions(), dimensions);
+        assert!(
+            image
+                .pixels()
+                .zip(shade.pixels())
+                .all(|(image, shade)| { shade.0 == [0, 0, 0, image[3]] })
+        );
     }
 
     #[test]

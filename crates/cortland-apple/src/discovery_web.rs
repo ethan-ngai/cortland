@@ -251,14 +251,15 @@ fn web_item(item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
         }
     };
     let subtitle = item.subtitle.or_else(|| first_link(item.subtitle_links));
-    let (feature_art, square_art) = if layout == DiscoveryLayout::Feature {
+    let is_video = kind == "music-videos";
+    let (feature_art, cover_art) = if layout == DiscoveryLayout::Feature && !is_video {
         let feature_art = item
             .artwork
             .map(|art| art.materialize((576, 324)))
             .and_then(|art| art.get("url")?.as_str().map(str::to_owned));
         (feature_art, item.cover_artwork)
     } else {
-        (None, item.artwork)
+        (None, item.artwork.or(item.cover_artwork))
     };
     let resource: Resource = serde_json::from_value(json!({
         "id": descriptor.identifiers.catalog_id,
@@ -267,7 +268,7 @@ fn web_item(item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
             "name": title,
             "artistName": item.artist_name.or_else(|| subtitle.clone()).unwrap_or_default(),
             "curatorName": subtitle.clone().unwrap_or_default(),
-            "artwork": square_art.map(|art| art.materialize((480, 480))),
+            "artwork": cover_art.map(|art| art.materialize(if is_video { (576, 324) } else { (480, 480) })),
             "url": descriptor.url.unwrap_or_default(),
             "durationInMillis": (item.duration.unwrap_or_default() * 1000.0) as u64,
             "contentRating": if item.show_explicit_badge.unwrap_or_default() { "explicit" } else { "" },
@@ -283,7 +284,7 @@ fn web_item(item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
             artwork_url: feature_art,
         });
     }
-    if let DiscoveryItem::External(link) = &mut discovery
+    if let DiscoveryItem::External(link) | DiscoveryItem::MusicVideo(link) = &mut discovery
         && let Some(headline) = item.headline
     {
         link.subtitle = Some(match link.subtitle.take() {
@@ -320,7 +321,11 @@ mod tests {
                     { "id": "hero-one", "title": "Featured Album",
                       "contentDescriptor": { "kind": "album", "identifiers": { "storeAdamID": "42" } },
                       "artwork": { "dictionary": { "url": "https://images.example/{w}x{h}{c}.{f}" }, "cropStyle": "sr" },
-                      "description": "An editorial note" }
+                      "description": "An editorial note" },
+                    { "id": "hero-video", "title": "Featured Video",
+                      "contentDescriptor": { "kind": "musicVideo", "identifiers": { "storeAdamID": "43" },
+                        "url": "https://music.apple.com/us/music-video/featured-video/43" },
+                      "artwork": { "dictionary": { "url": "https://images.example/{w}x{h}{c}.{f}" }, "cropStyle": "mv" } }
                 ] },
                 { "id": "links", "itemKind": "linkComponentModel",
                   "header": { "item": { "titleLink": { "title": "Explore" } } },
@@ -349,6 +354,14 @@ mod tests {
         assert_eq!(
             feature.artwork_url.as_deref(),
             Some("https://images.example/576x324sr.jpg")
+        );
+        let DiscoveryItem::MusicVideo(video) = &sections[0].items[1] else {
+            panic!("expected an editorial music video");
+        };
+        assert_eq!(video.id, "43");
+        assert_eq!(
+            video.artwork_url.as_deref(),
+            Some("https://images.example/576x324mv.jpg")
         );
         assert_eq!(sections[1].items.len(), 1);
         let DiscoveryItem::External(link) = &sections[1].items[0] else {

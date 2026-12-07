@@ -11,9 +11,10 @@ use objc2::{
 use objc2_av_foundation::{
     AVContentKeyRecipient, AVContentKeyRequest, AVContentKeyResponse, AVContentKeySession,
     AVContentKeySessionDelegate, AVContentKeySystemFairPlayStreaming, AVPlayer, AVPlayerItem,
-    AVPlayerItemStatus, AVURLAsset,
+    AVPlayerItemStatus, AVPlayerTimeControlStatus, AVURLAsset,
 };
 use objc2_av_kit::{AVPlayerView, AVPlayerViewControlsStyle};
+use objc2_core_media::kCMTimeZero;
 use objc2_foundation::{NSData, NSError, NSObject, NSObjectProtocol, NSRect, NSString, NSURL};
 use std::sync::{
     Arc,
@@ -206,6 +207,31 @@ impl MusicVideoPlayer {
     pub fn play(&self) {
         // SAFETY: The view-owned player is accessed from the main thread.
         unsafe { self.player.play() }
+    }
+
+    pub fn toggle(&self) -> bool {
+        // SAFETY: The view-owned player is accessed from the main thread.
+        unsafe {
+            let should_play = self.player.timeControlStatus() == AVPlayerTimeControlStatus::Paused;
+            if should_play {
+                let duration = self.item.duration().seconds();
+                if duration.is_finite()
+                    && duration > 0.
+                    && self.player.currentTime().seconds() >= duration
+                {
+                    self.player.seekToTime(kCMTimeZero);
+                }
+                self.player.play();
+            } else {
+                self.player.pause();
+            }
+            should_play
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        // SAFETY: The view-owned player is accessed from the main thread.
+        unsafe { self.player.timeControlStatus() == AVPlayerTimeControlStatus::Playing }
     }
 
     pub fn ready(&self) -> CoreResult<bool> {

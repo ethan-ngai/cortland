@@ -37,6 +37,7 @@ pub enum DiscoveryItem {
     },
     Artist(Artist),
     Song(Track),
+    MusicVideo(DiscoveryLink),
     External(DiscoveryLink),
 }
 

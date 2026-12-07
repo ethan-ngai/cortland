@@ -5,9 +5,14 @@ use crate::{
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
         glass::icon,
+        playback_glyph::PlaybackGlyph,
         shelf::{Shelf, ShelfLayout},
+        song_artwork::{PlaybackArtworkOverlay, playback_glyph_size},
     },
-    theme::{ARTWORK_CORNER_FRACTION, CortlandTheme, browse_page_inset, display_font},
+    theme::{
+        ARTWORK_CORNER_FRACTION, CortlandTheme, MUSIC_VIDEO_ARTWORK_SIZE, browse_page_inset,
+        display_font,
+    },
 };
 use cortland_core::{
     CatalogResults, CoreError, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink,
@@ -15,12 +20,6 @@ use cortland_core::{
 };
 use gpui_kit::base::{Spring, spring};
 use std::{collections::HashMap, rc::Rc};
-
-#[derive(Clone, Copy)]
-enum BrowseCardLayout<'a> {
-    Discovery(&'a DiscoverySection),
-    MusicVideo,
-}
 
 #[derive(Default)]
 pub(super) struct DiscoveryState {
@@ -90,7 +89,7 @@ impl CortlandApp {
                     }
                     DiscoveryItem::Artist(artist) => results.artists.push(artist.clone()),
                     DiscoveryItem::Song(track) => results.tracks.push(track.clone()),
-                    DiscoveryItem::External(_) => {}
+                    DiscoveryItem::MusicVideo(_) | DiscoveryItem::External(_) => {}
                 }
             }
         }
@@ -227,7 +226,7 @@ impl CortlandApp {
                         format!("{section_key}:card:{}", column_index * rows + row_index);
                     self.render_browse_card(
                         card_key,
-                        BrowseCardLayout::Discovery(section),
+                        Some(section),
                         item,
                         layout.column_width,
                         window,
@@ -269,8 +268,8 @@ impl CortlandApp {
     ) -> AnyElement {
         self.render_browse_card(
             card_key,
-            BrowseCardLayout::MusicVideo,
-            &DiscoveryItem::External(video.clone()),
+            None,
+            &DiscoveryItem::MusicVideo(video.clone()),
             width,
             window,
             cx,
@@ -280,15 +279,14 @@ impl CortlandApp {
     fn render_browse_card(
         &self,
         card_key: String,
-        layout: BrowseCardLayout<'_>,
+        section: Option<&DiscoverySection>,
         item: &DiscoveryItem,
         width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let is_video = matches!(layout, BrowseCardLayout::MusicVideo)
-            || matches!(item, DiscoveryItem::External(link) if link.url.split('/').any(|part| part == "music-video"));
+        let is_video = matches!(item, DiscoveryItem::MusicVideo(_));
         let (id, title, subtitle, glyph, action): (
             &str,
             &str,
@@ -326,56 +324,64 @@ impl CortlandApp {
                     move |app, _, _, cx| app.play_or_toggle_track(&id, cx)
                 })),
             ),
+            DiscoveryItem::MusicVideo(link) => (
+                &link.id,
+                &link.title,
+                link.subtitle.as_deref().unwrap_or_default(),
+                CortlandIcon::Play,
+                Rc::new(cx.listener({
+                    let video = link.clone();
+                    move |app, _, _, cx| app.play_music_video(video.clone(), cx)
+                })),
+            ),
             DiscoveryItem::External(link) => (
                 &link.id,
                 &link.title,
                 link.subtitle.as_deref().unwrap_or_default(),
-                if is_video {
-                    CortlandIcon::Play
-                } else {
-                    CortlandIcon::Radio
-                },
-                if is_video {
-                    let video = link.clone();
-                    Rc::new(
-                        cx.listener(move |app, _, _, cx| app.play_music_video(video.clone(), cx)),
-                    )
-                } else {
+                CortlandIcon::Radio,
+                {
                     let url = link.url.clone();
                     Rc::new(move |_, _, cx| cx.open_url(&url))
                 },
             ),
         };
         let key = format!("{card_key}:{id}");
-        let discovery_layout = match layout {
-            BrowseCardLayout::Discovery(section) => Some(section.layout),
-            BrowseCardLayout::MusicVideo => None,
-        };
-        let size = match discovery_layout {
-            Some(DiscoveryLayout::Rows) => size(px(46.), px(46.)),
-            Some(DiscoveryLayout::Feature) | None => size(px(width), px(width * 0.5625)),
-            Some(DiscoveryLayout::Portrait) => size(px(width), px(width * 1.16)),
+        let discovery_layout = section.map(|section| section.layout);
+        let video_aspect = MUSIC_VIDEO_ARTWORK_SIZE.0 as f32 / MUSIC_VIDEO_ARTWORK_SIZE.1 as f32;
+        let size = match (discovery_layout, is_video) {
+            (Some(DiscoveryLayout::Rows), true) => size(px(46. * video_aspect), px(46.)),
+            (Some(DiscoveryLayout::Rows), false) => size(px(46.), px(46.)),
+            (_, true) => size(px(width), px(width / video_aspect)),
+            (Some(DiscoveryLayout::Feature), false) => size(px(width), px(width * 0.5625)),
+            (Some(DiscoveryLayout::Portrait), false) => size(px(width), px(width * 1.16)),
             _ => size(px(width), px(width)),
         };
-        let artwork_key = match layout {
-            BrowseCardLayout::Discovery(section) => discovery_artwork_key(section, item),
-            BrowseCardLayout::MusicVideo => format!("music-video-{id}"),
+        let artwork_key = match section {
+            _ if is_video => format!("music-video-{id}"),
+            Some(section) => format!("discovery-{}-{id}", section.id),
+            None => key.clone(),
         };
-        let cover_key = if matches!(item, DiscoveryItem::External(_)) {
+        let cover_key = if matches!(
+            item,
+            DiscoveryItem::MusicVideo(_) | DiscoveryItem::External(_)
+        ) {
             artwork_key.as_str()
         } else {
             id
         };
-        let feature_card = matches!(
-            discovery_layout,
-            Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait) | None
-        );
+        let feature_card = is_video
+            || matches!(
+                discovery_layout,
+                Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait)
+            );
         let feature = match item {
             DiscoveryItem::Collection { feature, .. } => feature.as_ref(),
             _ => None,
         };
         let editorial_art = match discovery_layout {
-            None => discovery_item_artwork(item).map(|url| (url, (576, 324))),
+            _ if is_video => {
+                discovery_item_artwork(item).map(|url| (url, MUSIC_VIDEO_ARTWORK_SIZE))
+            }
             Some(DiscoveryLayout::Portrait) => {
                 discovery_item_artwork(item).map(|url| (url, (384, 448)))
             }
@@ -386,16 +392,13 @@ impl CortlandApp {
         };
         let artwork_intent = match editorial_art {
             Some((url, size)) => self.demand_browse_card(&artwork_key, url, size, cx),
+            None if is_video => None,
             None => self.demand_cover(cover_key, discovery_item_artwork(item), size.width, cx),
         };
         let baked = feature_card
-            .then(|| self.browse_card_image(&artwork_key))
+            .then(|| self.browse_card_art(&artwork_key))
             .flatten();
-        let use_cover = baked.is_none();
-        let artwork = baked.or_else(|| {
-            self.cached_cover(cover_key)
-                .map(|cover| cover.image.clone())
-        });
+        let artwork = baked.or_else(|| (!is_video).then(|| self.cached_cover(cover_key)).flatten());
         let image_t = spring(
             (ElementId::from(key.clone()), "artwork"),
             f32::from(artwork.is_some()),
@@ -406,41 +409,24 @@ impl CortlandApp {
         )
         .clamp(0., 1.);
         let radius = size.width.min(size.height) * ARTWORK_CORNER_FRACTION;
-        let artwork = div()
+        let placeholder_glyph_size = rems(1.25).to_pixels(window.rem_size());
+        let artwork_frame = div()
             .relative()
             .children(artwork_intent)
             .flex_none()
             .w(size.width)
             .h(size.height)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(radius)
-                    .bg(theme.glass_frosted)
-                    .opacity(1. - image_t)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(
-                        glyph,
-                        rems(1.25).to_pixels(window.rem_size()),
-                        theme.text_muted,
-                    )),
-            )
-            .when_some(artwork, |parent, artwork| {
-                let artwork = img(artwork).opacity(image_t);
-                if feature_card && use_cover {
-                    let side = size.width.min(size.height);
-                    parent
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .child(artwork.w(side).h(side).object_fit(ObjectFit::Contain))
-                } else {
-                    parent.child(artwork.size_full().object_fit(ObjectFit::Fill))
-                }
-            });
+            .flex()
+            .justify_center()
+            .items_center();
+        let image_size = if feature_card && baked.is_none() && artwork.is_some() {
+            let side = size.width.min(size.height);
+            gpui_kit::size(side, side)
+        } else {
+            size
+        };
+        let glyph_size =
+            playback_glyph_size(image_size.width.min(image_size.height), window.rem_size());
         let label = div()
             .flex()
             .flex_col()
@@ -502,9 +488,23 @@ impl CortlandApp {
             },
             |content| content.flex_col().gap_2(),
         );
-        let accessible_label = if is_video && self.can_play_music_video() {
-            format!("Play {title}")
-        } else if matches!(item, DiscoveryItem::External(_)) {
+        let playback = match item {
+            DiscoveryItem::Song(track) => {
+                Some((self.is_current_track(&track.id), self.playback.is_playing))
+            }
+            DiscoveryItem::MusicVideo(video) if self.can_play_music_video() => {
+                let state = self.music_video_playback(&video.id, cx);
+                Some((
+                    state != MusicVideoPlayback::Closed,
+                    state == MusicVideoPlayback::Playing,
+                ))
+            }
+            _ => None,
+        };
+        let accessible_label = if let Some((current, playing)) = playback {
+            let action = if current && playing { "Pause" } else { "Play" };
+            format!("{action} {title}")
+        } else if is_video || matches!(item, DiscoveryItem::External(_)) {
             format!("Open {title} in Apple Music")
         } else {
             title.to_owned()
@@ -521,10 +521,48 @@ impl CortlandApp {
         destination_link_with_hover(
             key.clone(),
             |hovered| {
+                let indicator = playback
+                    .map(|(current, playing)| PlaybackGlyph::for_song(current, playing, hovered));
+                let thumb = div()
+                    .relative()
+                    .w(image_size.width)
+                    .h(image_size.height)
+                    .when_some(artwork, |thumb, art| {
+                        thumb.child(
+                            img(art.image.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Fill)
+                                .opacity(image_t),
+                        )
+                    })
+                    .children(indicator.map(|glyph| PlaybackArtworkOverlay {
+                        id: key.clone().into(),
+                        artwork: artwork.cloned(),
+                        size: glyph_size,
+                        theme,
+                        glyph,
+                    }));
+                let placeholder = div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius)
+                    .bg(theme.glass_frosted)
+                    .opacity(1. - image_t)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(
+                        indicator.is_none_or(|glyph| matches!(glyph, PlaybackGlyph::Hidden)),
+                        |placeholder| {
+                            placeholder.child(icon(glyph, placeholder_glyph_size, theme.text_muted))
+                        },
+                    );
                 let play = collection.map(|collection| {
                     CollectionPlay::new(key, &collection.id, &collection.title, app, hovered, theme)
                 });
-                content.child(artwork.children(play)).child(label)
+                content
+                    .child(artwork_frame.child(placeholder).child(thumb).children(play))
+                    .child(label)
             },
             Some((action, accessible_label)),
             &theme,
@@ -539,18 +577,10 @@ fn discovery_item_artwork(item: &DiscoveryItem) -> Option<&str> {
         DiscoveryItem::Collection { collection, .. } => collection.artwork_url.as_deref(),
         DiscoveryItem::Artist(artist) => artist.artwork_url.as_deref(),
         DiscoveryItem::Song(track) => track.artwork_url.as_deref(),
-        DiscoveryItem::External(link) => link.artwork_url.as_deref(),
+        DiscoveryItem::MusicVideo(link) | DiscoveryItem::External(link) => {
+            link.artwork_url.as_deref()
+        }
     }
-}
-
-fn discovery_artwork_key(section: &DiscoverySection, item: &DiscoveryItem) -> String {
-    let id = match item {
-        DiscoveryItem::Collection { collection, .. } => &collection.id,
-        DiscoveryItem::Artist(artist) => &artist.portrait_id,
-        DiscoveryItem::Song(track) => &track.id,
-        DiscoveryItem::External(link) => &link.id,
-    };
-    format!("discovery-{}-{id}", section.id)
 }
 
 fn discovery_message(text: impl Into<SharedString>, theme: CortlandTheme) -> Div {

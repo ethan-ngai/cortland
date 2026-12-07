@@ -164,6 +164,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - The sidebar springs between its expanded width and a 64px icon rail.
 - Artist and search shelves share horizontal scrolling and paging. Keep the full section reachable by scrolling and show paging arrows only on overflow. When content exceeds two shelf widths, make the heading a link to the full section with a chevron. Tint the chevron on hover and keep the heading background clear.
 - Horizontal swipes over a shelf stay with that shelf through momentum, including at its edges. Vertical swipes scroll the page.
+- Music videos use 16:9 squircle artwork across shelves, including mixed shelves. In compact rows, keep the artwork height consistent across media types. Song and video tiles share the dimmed artwork and play, pause, and waveform transitions used in song rows.
 - The album Shuffle action starts playback with shuffle enabled. The dock toggle changes the queue order without interrupting the current song.
 - The hollow dock heart appears beside the title on dock hover. A favorited song keeps its filled heart visible. Apply feedback to the glyph on a clear background. A compact badge before the utility controls identifies active Dolby Atmos or Lossless playback.
 
