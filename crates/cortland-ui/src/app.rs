@@ -235,7 +235,8 @@ pub struct CortlandApp {
     active_artist_id: String,
     active_playlist_folder_id: String,
     active_nav: SidebarNav,
-    history: Vec<NavigationEntry>,
+    back_history: Vec<NavigationEntry>,
+    forward_history: Vec<NavigationEntry>,
     navigation_epoch: u64,
     stage_scroll: ScrollHandle,
     pub(crate) track_jump: RefCell<Option<TrackJump>>,
@@ -594,7 +595,8 @@ impl CortlandApp {
             } else {
                 SidebarNav::Home
             },
-            history: Vec::new(),
+            back_history: Vec::new(),
+            forward_history: Vec::new(),
             navigation_epoch: 0,
             stage_scroll: ScrollHandle::new(),
             track_jump: RefCell::new(None),
@@ -999,7 +1001,11 @@ impl CortlandApp {
     }
 
     pub(crate) fn can_go_back(&self) -> bool {
-        !self.history.is_empty()
+        !self.back_history.is_empty()
+    }
+
+    pub(crate) fn can_go_forward(&self) -> bool {
+        !self.forward_history.is_empty()
     }
 
     pub fn playback_state(&self) -> &PlaybackState {
@@ -1278,19 +1284,27 @@ impl CortlandApp {
         self.navigate_with_query(destination, None, cx);
     }
 
+    fn navigation_entry(&self) -> NavigationEntry {
+        NavigationEntry {
+            destination: self.destination(),
+            scroll: self.stage_scroll.clone(),
+            search_query: self
+                .stage_view
+                .is_search()
+                .then(|| self.search_query.clone()),
+        }
+    }
+
     fn navigate_with_query(
         &mut self,
         destination: Destination,
         search_query: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        let current = self.destination();
-        if current != destination {
-            self.history.push(NavigationEntry {
-                search_query: current.stage.is_search().then(|| self.search_query.clone()),
-                destination: current,
-                scroll: self.stage_scroll.clone(),
-            });
+        let current = self.navigation_entry();
+        if current.destination != destination {
+            self.back_history.push(current);
+            self.forward_history.clear();
             self.apply_navigation(
                 NavigationEntry {
                     destination,
@@ -1380,17 +1394,33 @@ impl CortlandApp {
     }
 
     pub fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.history.pop() {
-            if let Some(query) = &entry.search_query {
-                self.search_query = query.clone();
-                self.search_input().update(cx, |input, cx| {
-                    if input.value() != *query {
-                        input.set_value(query.clone(), window, cx);
-                    }
-                });
-            }
-            self.apply_navigation(entry, cx);
+        if let Some(entry) = self.back_history.pop() {
+            self.forward_history.push(self.navigation_entry());
+            self.restore_navigation_entry(entry, window, cx);
         }
+    }
+
+    pub(crate) fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.forward_history.pop() {
+            self.back_history.push(self.navigation_entry());
+            self.restore_navigation_entry(entry, window, cx);
+        }
+    }
+
+    fn restore_navigation_entry(
+        &mut self,
+        entry: NavigationEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(query) = &entry.search_query {
+            self.search_input().update(cx, |input, cx| {
+                if input.value() != *query {
+                    input.set_value(query.clone(), window, cx);
+                }
+            });
+        }
+        self.apply_navigation(entry, cx);
     }
 
     pub fn toggle_artist_bio(&mut self, cx: &mut Context<Self>) {
@@ -2122,6 +2152,7 @@ impl CortlandApp {
             }
         });
         if self.search_query.as_ref() != query && self.stage_view == StageView::Search {
+            self.forward_history.clear();
             self.stage_scroll
                 .set_offset(point(Pixels::ZERO, Pixels::ZERO));
         }

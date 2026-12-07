@@ -161,7 +161,8 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 
 ## Navigation & Playback
 
-- Use the global search above Home as the search entry point. Clicking the field or pressing Cmd/Ctrl+F focuses it. Show a visible caret and preview suggestions and artwork matches as the query changes. Enter or the expanded magnifier opens the full results page. Back restores the previous destination, submitted query, and page scroll position.
+- Use the global search above Home as the search entry point. Clicking the field or pressing Cmd/Ctrl+F focuses it. Show a visible caret and preview suggestions and artwork matches as the query changes. Enter or the expanded magnifier opens the full results page.
+- Place Back and Forward beside the sidebar toggle. Both restore the destination, submitted query, and page scroll position. Dim each arrow when its direction is unavailable.
 - The sidebar springs between its expanded width and a 64px icon rail.
 - Artist and search shelves share horizontal scrolling and paging. Keep the full section reachable by scrolling and show paging arrows only on overflow. When content exceeds two shelf widths, make the heading a link to the full section with a chevron. Tint the chevron on hover and keep the heading background clear.
 - Horizontal swipes over a shelf stay with that shelf through momentum, including at its edges. Vertical swipes scroll the page.
