@@ -36,7 +36,7 @@ impl AudioQuality {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ArtworkPalette {
     pub dominant_rgb: [u8; 3],
     pub secondary_rgb: [u8; 3],

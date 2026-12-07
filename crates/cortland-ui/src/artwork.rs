@@ -1,4 +1,7 @@
-use crate::{shape::ContinuousRect, theme::ARTWORK_CORNER_FRACTION};
+use crate::{
+    shape::ContinuousRect,
+    theme::{ARTWORK_CORNER_FRACTION, AppearanceMode},
+};
 use cortland_core::ArtworkPalette;
 use gpui_kit::{AppContext, Entity, Hsla, Image, ImageFormat, ImageSource, RenderImage, Rgba};
 use image::{
@@ -92,6 +95,24 @@ fn bundled_cover_bytes(collection_id: &str) -> Option<&'static [u8]> {
         "give-me-a-minute" => Some(GIVE_ME_A_MINUTE_COVER),
         "lizzy-mcalpine-portrait" => Some(LIZZY_MCALPINE_PORTRAIT),
         _ => None,
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct PaletteBackdropKey {
+    // Only bundled images depend on identity. Placeholder fields depend on the palette.
+    bundled_id: Option<String>,
+    palette: ArtworkPalette,
+    mode: AppearanceMode,
+}
+
+impl PaletteBackdropKey {
+    pub(crate) fn new(id: &str, palette: ArtworkPalette, mode: AppearanceMode) -> Self {
+        Self {
+            bundled_id: bundled_cover_bytes(id).map(|_| id.to_owned()),
+            palette,
+            mode,
+        }
     }
 }
 
@@ -909,6 +930,20 @@ mod tests {
             assert_eq!(shared_cover.waveform_gradient, cover.waveform_gradient);
             assert_eq!(shared_backdrop.id, backdrop.id);
         }
+    }
+
+    #[test]
+    fn placeholder_backdrops_share_palettes_but_keep_bundled_sources_distinct() {
+        let palette = ArtworkPalette::default();
+        let key = |id, mode| PaletteBackdropKey::new(id, palette, mode);
+        assert!(
+            key("unbundled-1", AppearanceMode::Dark) == key("unbundled-2", AppearanceMode::Dark)
+        );
+        assert!(
+            key("unbundled-1", AppearanceMode::Dark) != key("unbundled-1", AppearanceMode::Light)
+        );
+        assert!(key("angel", AppearanceMode::Dark) != key("older", AppearanceMode::Dark));
+        assert!(key("angel", AppearanceMode::Dark) != key("unbundled-1", AppearanceMode::Dark));
     }
 
     #[test]

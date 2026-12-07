@@ -24,8 +24,8 @@ mod settings;
 
 use crate::{
     artwork::{
-        BackdropAsset, CoverArt, CoverImage, generate_ambient_backdrop, load_artist_portrait_hero,
-        load_cover_image, load_cover_with_backdrop,
+        BackdropAsset, CoverArt, CoverImage, PaletteBackdropKey, generate_ambient_backdrop,
+        load_artist_portrait_hero, load_cover_image, load_cover_with_backdrop,
     },
     components::{
         item_menu::{ItemMenu, render_item_menu},
@@ -229,7 +229,7 @@ pub struct CortlandApp {
     fallback_cover: CoverArt,
     cover_cache: HashMap<String, CoverArt>,
     artist_portrait_cache: HashMap<String, Arc<Image>>,
-    backdrop_cache: HashMap<(String, AppearanceMode), (ArtworkPalette, BackdropAsset)>,
+    backdrop_cache: HashMap<PaletteBackdropKey, BackdropAsset>,
     ambient_gradient: Option<AmbientGradient>,
     stage_view: StageView,
     active_collection_id: String,
@@ -488,8 +488,12 @@ impl CortlandApp {
             .unwrap_or_default();
 
         let backdrop_cache = HashMap::from([(
-            (default_collection_id.clone(), AppearanceMode::Dark),
-            (default_palette, initial_backdrop),
+            PaletteBackdropKey::new(
+                &default_collection_id,
+                default_palette,
+                AppearanceMode::Dark,
+            ),
+            initial_backdrop,
         )]);
         let (saved_collections, favorite_tracks) = if demo {
             (
@@ -691,7 +695,10 @@ impl CortlandApp {
                         .into_iter()
                         .map(|(id, palette)| {
                             let asset = generate_ambient_backdrop(&id, palette, true);
-                            ((id, AppearanceMode::Dark), (palette, asset))
+                            (
+                                PaletteBackdropKey::new(&id, palette, AppearanceMode::Dark),
+                                asset,
+                            )
                         })
                         .collect()
                 })
@@ -1169,11 +1176,16 @@ impl CortlandApp {
         source_id: &str,
         palette: ArtworkPalette,
     ) -> BackdropAsset {
-        let key = (source_id.to_owned(), self.theme.mode);
         self.live
             .as_ref()
             .and_then(|live| live.backdrop(source_id, self.theme.mode))
-            .or_else(|| self.cached_palette_backdrop(&key, palette))
+            .or_else(|| {
+                self.backdrop_cache.get(&PaletteBackdropKey::new(
+                    source_id,
+                    palette,
+                    self.theme.mode,
+                ))
+            })
             .cloned()
             .unwrap_or_else(|| {
                 if self.live.is_some()
@@ -1190,33 +1202,23 @@ impl CortlandApp {
             })
     }
 
-    fn cached_palette_backdrop(
-        &self,
-        key: &(String, AppearanceMode),
-        palette: ArtworkPalette,
-    ) -> Option<&BackdropAsset> {
-        let (cached_palette, asset) = self.backdrop_cache.get(key)?;
-        (*cached_palette == palette).then_some(asset)
-    }
-
     fn ensure_backdrop(&mut self) -> BackdropAsset {
         if let Some(backdrop) = self.artist_stage_backdrop() {
             return backdrop.clone();
         }
         let (source_id, palette) = self.active_backdrop_source();
-        let key = (source_id.clone(), self.theme.mode);
+        let key = PaletteBackdropKey::new(&source_id, palette, self.theme.mode);
         if let Some(existing) = self
             .live
             .as_ref()
             .and_then(|live| live.backdrop(&source_id, self.theme.mode))
-            .or_else(|| self.cached_palette_backdrop(&key, palette))
+            .or_else(|| self.backdrop_cache.get(&key))
         {
             return existing.clone();
         }
         let dark = self.theme.mode == AppearanceMode::Dark;
         let generated = generate_ambient_backdrop(&source_id, palette, dark);
-        self.backdrop_cache
-            .insert(key, (palette, generated.clone()));
+        self.backdrop_cache.insert(key, generated.clone());
         generated
     }
 
