@@ -142,7 +142,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Level 3:** Floating Now Playing dock (`elevation.lg` + real-time GPU refraction) hovering over scrolling tracks and artist shelves.
 
 ## Shapes & Corners
-- **All Album Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius, subtle `1.5px` inner glass catchlight) across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
+- **Album & Playlist Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius) with no outline across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Floating Dock & Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).
 - **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.

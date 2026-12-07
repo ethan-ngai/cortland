@@ -221,13 +221,8 @@ fn decode_remote_artwork(bytes: &[u8]) -> Option<image::DynamicImage> {
 // 2× Retina for the 236pt hero cover.
 const COVER_SIZE: u32 = 480;
 
-struct SquirclePixel {
-    alpha: u8,
-    rim: f32,
-}
-
 struct SquircleMask {
-    pixels: Vec<SquirclePixel>,
+    alpha: Vec<u8>,
     shade: Arc<Image>,
 }
 
@@ -245,7 +240,7 @@ fn cover_mask(size: u32) -> Arc<SquircleMask> {
             const P: f32 = SQUIRCLE_EXPONENT;
             let inverse_p = 1.0 / P;
             let side = size as usize;
-            let mut pixels = Vec::with_capacity(side * side);
+            let mut alpha = Vec::with_capacity(side * side);
             let mut shade = vec![0; side * side * 4];
 
             for (index, pixel) in shade.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -270,18 +265,12 @@ fn cover_mask(size: u32) -> Arc<SquircleMask> {
                 };
 
                 let coverage = (0.5 - distance / 1.2).clamp(0.0, 1.0);
-                let alpha = (coverage * 255.0).round() as u8;
-                let rim = if distance < 0.0 && distance > -2.0 {
-                    (1.0 - (-distance / 2.0)).clamp(0.0, 1.0) * 0.14
-                } else {
-                    0.0
-                };
-                pixel[3] = alpha;
-                pixels.push(SquirclePixel { alpha, rim });
+                pixel[3] = (coverage * 255.0).round() as u8;
+                alpha.push(pixel[3]);
             }
 
             Arc::new(SquircleMask {
-                pixels,
+                alpha,
                 shade: Arc::new(Image::from_bytes(
                     ImageFormat::Png,
                     encode_rgba_png(size, size, &shade),
@@ -291,7 +280,7 @@ fn cover_mask(size: u32) -> Arc<SquircleMask> {
         .clone()
 }
 
-/// Masks album artwork with a shared antialiased squircle and glass catchlight.
+/// Masks cover artwork with a shared antialiased squircle.
 fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
     let rgb = match decoded.as_rgb8() {
         Some(rgb) if rgb.dimensions() == (size, size) => Cow::Borrowed(rgb),
@@ -304,22 +293,17 @@ fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
         ),
     };
     let mask = cover_mask(size);
-    let mut rgba = vec![0u8; mask.pixels.len() * 4];
-    for ((source, pixel), geometry) in rgb
+    let mut rgba = vec![0u8; mask.alpha.len() * 4];
+    for ((source, pixel), &alpha) in rgb
         .pixels()
         .zip(rgba.as_chunks_mut::<4>().0)
-        .zip(&mask.pixels)
+        .zip(&mask.alpha)
     {
-        if geometry.alpha == 0 {
+        if alpha == 0 {
             continue;
         }
         pixel[..3].copy_from_slice(&source.0);
-        pixel[3] = geometry.alpha;
-        if geometry.rim > 0.0 {
-            for channel in &mut pixel[..3] {
-                *channel = lerp(f32::from(*channel), 255.0, geometry.rim).round() as u8;
-            }
-        }
+        pixel[3] = alpha;
     }
 
     CoverArt {
@@ -772,6 +756,19 @@ mod tests {
             dark.id,
             generate_ambient_backdrop("angel", palette, true).id
         );
+    }
+
+    #[test]
+    fn cover_mask_preserves_source_color_at_the_edge() {
+        let source = image::Rgb([24, 42, 64]);
+        let input = image::RgbImage::from_pixel(32, 32, source).into();
+        let art = bake_squircle_cover(&input, 32);
+        let cover = image::load_from_memory(art.image.bytes())
+            .unwrap()
+            .to_rgba8();
+        let edge = cover.get_pixel(16, 0);
+        assert!(edge[3] > 0);
+        assert_eq!(edge.0[..3], source.0);
     }
 
     #[test]
