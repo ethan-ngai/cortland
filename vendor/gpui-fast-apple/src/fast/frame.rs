@@ -64,12 +64,18 @@ impl MetalRenderer {
         clear: MTLClearColor,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     ) -> Result<()> {
-        let depth_texture = self.depth_texture_matching(texture)?;
+        // Liquid Glass resumes the main pass with the preceding depth values.
+        let preserve_depth = scene
+            .quads
+            .iter()
+            .any(crate::fast::liquid_glass::is_liquid_glass_quad);
+        let depth_texture = self.depth_texture_matching(texture, preserve_depth)?;
         let mut encoder = new_command_encoder_for_texture(
             command_buffer,
             texture,
             &depth_texture,
             viewport_size,
+            preserve_depth,
             clear,
         )?;
         crate::fast::rounded_clip::default_mask(&encoder);

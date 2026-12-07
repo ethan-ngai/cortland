@@ -157,22 +157,29 @@ impl LiquidGlassState {
     fn ensure_textures(
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
-        w: usize,
-        h: usize,
-        format: MTLPixelFormat,
+        target: &ProtocolObject<dyn MTLTexture>,
+        needs_snapshot: bool,
         needs_diffuse_blur: bool,
     ) -> Result<()> {
+        let (w, h, format) = (target.width(), target.height(), target.pixelFormat());
         let half_w = (w / 2).max(1);
         let half_h = (h / 2).max(1);
 
-        let needs_snap = self
-            .snapshot_tex
-            .as_ref()
-            .is_none_or(|t| t.width() != w || t.height() != h || t.pixelFormat() != format);
-        if needs_snap {
+        if needs_snapshot
+            && self
+                .snapshot_tex
+                .as_ref()
+                .is_none_or(|t| t.width() != w || t.height() != h || t.pixelFormat() != format)
+        {
             self.snapshot_tex = Some(create_private_texture(device, w, h, format)?);
-            self.blur_a_tex = Some(create_private_texture(device, half_w, half_h, format)?);
-            self.blur_b_tex = Some(create_private_texture(device, half_w, half_h, format)?);
+        }
+        if self.blur_a_tex.as_ref().is_none_or(|t| {
+            t.width() != half_w || t.height() != half_h || t.pixelFormat() != format
+        }) {
+            let horizontal = create_private_texture(device, half_w, half_h, format)?;
+            let vertical = create_private_texture(device, half_w, half_h, format)?;
+            self.blur_a_tex = Some(horizontal);
+            self.blur_b_tex = Some(vertical);
             self.diffuse_tex = None;
         }
         if needs_diffuse_blur && self.diffuse_tex.is_none() {
@@ -366,19 +373,28 @@ pub(crate) fn draw_quads_or_glass(
             encoder.endEncoding();
 
             // 2. Ensure private snapshot & half-res blur textures match `texture`.
-            let w = texture.width();
-            let h = texture.height();
-            let fmt = texture.pixelFormat();
-            let needs_diffuse_blur = scene.quads[i..j].iter().any(is_tinted_glass_quad);
+            let tinted = scene.quads[i..j]
+                .iter()
+                .filter(|quad| is_tinted_glass_quad(quad))
+                .count();
+            let needs_diffuse_blur = tinted != 0;
+            let needs_snapshot =
+                tinted != j - i || !texture.usage().contains(MTLTextureUsage::ShaderRead);
             let glass = &mut renderer.liquid_glass;
-            glass.ensure_textures(&renderer.device, w, h, fmt, needs_diffuse_blur)?;
+            glass.ensure_textures(
+                &renderer.device,
+                texture,
+                needs_snapshot,
+                needs_diffuse_blur,
+            )?;
 
-            let snap = renderer
-                .liquid_glass
-                .snapshot_tex
-                .as_ref()
-                .expect("snapshot texture initialized")
-                .clone();
+            let snap = needs_snapshot.then(|| {
+                glass
+                    .snapshot_tex
+                    .as_ref()
+                    .expect("snapshot texture initialized")
+                    .clone()
+            });
             let blur_a = renderer
                 .liquid_glass
                 .blur_a_tex
@@ -392,23 +408,26 @@ pub(crate) fn draw_quads_or_glass(
                 .expect("blur_b texture initialized")
                 .clone();
 
-            // 3. GPU blit current framebuffer -> snapshot_tex.
-            let blit = command_buffer
-                .blitCommandEncoder()
-                .context("creating Liquid Glass blit encoder")?;
-            let origin = MTLOrigin { x: 0, y: 0, z: 0 };
-            let copy_size = MTLSize {
-                width: w,
-                height: h,
-                depth: 1,
-            };
-            // SAFETY: Both textures share identical dimensions and BGRA8Unorm pixel format.
-            unsafe {
-                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                    texture, 0, 0, origin, copy_size, &snap, 0, 0, origin,
-                );
+            // Tinted glass samples only the diffuse result. Blur its backdrop directly
+            // while the framebuffer is detached from the color pass.
+            if let Some(snap) = &snap {
+                let blit = command_buffer
+                    .blitCommandEncoder()
+                    .context("creating Liquid Glass blit encoder")?;
+                let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+                let copy_size = MTLSize {
+                    width: texture.width(),
+                    height: texture.height(),
+                    depth: 1,
+                };
+                // SAFETY: Both textures share dimensions and pixel format.
+                unsafe {
+                    blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                        texture, 0, 0, origin, copy_size, snap, 0, 0, origin,
+                    );
+                }
+                blit.endEncoding();
             }
-            blit.endEncoding();
 
             // 4. Two-pass separable GPU Gaussian blur (half-res).
             let scissors = if needs_diffuse_blur {
@@ -424,7 +443,7 @@ pub(crate) fn draw_quads_or_glass(
             encode_blur_pass(
                 command_buffer,
                 &renderer.liquid_glass.blur_h_pipeline,
-                &snap,
+                snap.as_deref().unwrap_or(texture),
                 &blur_a,
                 scissors.map(|(horizontal, _)| horizontal),
             )?;
@@ -492,7 +511,7 @@ pub(crate) fn draw_quads_or_glass(
                     mem::size_of_val(&viewport_size),
                     1,
                 );
-                encoder.setFragmentTexture_atIndex(Some(&snap), 0);
+                encoder.setFragmentTexture_atIndex(Some(snap.as_deref().unwrap_or(&blur_b)), 0);
                 encoder.setFragmentTexture_atIndex(Some(&blur_b), 1);
                 encoder.setFragmentTexture_atIndex(Some(diffuse), 2);
                 encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(

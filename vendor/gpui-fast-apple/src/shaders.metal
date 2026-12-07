@@ -1537,29 +1537,7 @@ fragment float4 lg_glass_fragment(
   float cos_theta_t = sqrt(max(1.0 - sin_theta_t * sin_theta_t, 0.16));
   float remaining_h = (h * bezel_h + glass_thickness) * axis_fade;
 
-  // 1. Physical 3-channel Cauchy dispersion (R bends less, B bends more) sampled
-  //    INWARD (-n) so the convex glass rim stretches & magnifies background text/art.
-  float disp_r = lg_snell_displacement(abs_slope, 1.43, remaining_h);
   float disp_g = lg_snell_displacement(abs_slope, 1.50, remaining_h);
-  float disp_b = lg_snell_displacement(abs_slope, 1.59, remaining_h);
-
-  float2 uv_r = clamp(base_uv - n * disp_r * inv_vp, float2(0.001), float2(0.999));
-  float2 uv_g = clamp(base_uv - n * disp_g * inv_vp, float2(0.001), float2(0.999));
-  float2 uv_b = clamp(base_uv - n * disp_b * inv_vp, float2(0.001), float2(0.999));
-
-  // Sample BOTH sharp live framebuffer (crisp stretched bevel) and light ~2.5pt frost
-  // (softly frosted interior where underlying text remains subtly recognizable).
-  float3 sharp_col = float3(
-    backdrop_sharp.sample(linear_clamp, uv_r).r,
-    backdrop_sharp.sample(linear_clamp, uv_g).g,
-    backdrop_sharp.sample(linear_clamp, uv_b).b
-  );
-  float3 blur_col = float3(
-    backdrop_blur.sample(linear_clamp, uv_r).r,
-    backdrop_blur.sample(linear_clamp, uv_g).g,
-    backdrop_blur.sample(linear_clamp, uv_b).b
-  );
-
   if (tinted) {
     // The diffuse texture removes fine detail before refraction or tint.
     float2 uv_t = clamp(base_uv - n * disp_g * 0.35 * inv_vp, float2(0.001), float2(0.999));
@@ -1605,6 +1583,28 @@ fragment float4 lg_glass_fragment(
     }
     return float4(clamp(color, 0.0, 1.0), aa_alpha * tint_rgba.a);
   }
+
+  // 1. Physical 3-channel Cauchy dispersion (R bends less, B bends more) sampled
+  //    INWARD (-n) so the convex glass rim stretches & magnifies background text/art.
+  float disp_r = lg_snell_displacement(abs_slope, 1.43, remaining_h);
+  float disp_b = lg_snell_displacement(abs_slope, 1.59, remaining_h);
+
+  float2 uv_r = clamp(base_uv - n * disp_r * inv_vp, float2(0.001), float2(0.999));
+  float2 uv_g = clamp(base_uv - n * disp_g * inv_vp, float2(0.001), float2(0.999));
+  float2 uv_b = clamp(base_uv - n * disp_b * inv_vp, float2(0.001), float2(0.999));
+
+  // Sample BOTH sharp live framebuffer (crisp stretched bevel) and light ~2.5pt frost
+  // (softly frosted interior where underlying text remains subtly recognizable).
+  float3 sharp_col = float3(
+    backdrop_sharp.sample(linear_clamp, uv_r).r,
+    backdrop_sharp.sample(linear_clamp, uv_g).g,
+    backdrop_sharp.sample(linear_clamp, uv_b).b
+  );
+  float3 blur_col = float3(
+    backdrop_blur.sample(linear_clamp, uv_r).r,
+    backdrop_blur.sample(linear_clamp, uv_g).g,
+    backdrop_blur.sample(linear_clamp, uv_b).b
+  );
 
   if (frosted) {
     float2 scatter = clamp(radius * 0.55, 8.0, 24.0) * inv_vp;

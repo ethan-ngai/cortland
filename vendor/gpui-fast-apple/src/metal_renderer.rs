@@ -26,7 +26,7 @@ use objc2_metal::{
     MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction, MTLCreateSystemDefaultDevice,
     MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLGPUFamily,
     MTLLibrary, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource,
     MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage, MTLViewport,
 };
@@ -787,13 +787,18 @@ impl MetalRenderer {
             .context("creating command buffer")?;
         crate::fast::dynamic_textures::encode_uploads(&command_buffer);
         let alpha = if self.opaque { 1. } else { 0. };
-        let depth_texture = self.depth_texture_matching(texture)?;
+        let preserve_depth = scene
+            .quads
+            .iter()
+            .any(crate::fast::liquid_glass::is_liquid_glass_quad);
+        let depth_texture = self.depth_texture_matching(texture, preserve_depth)?;
 
         let mut command_encoder = new_command_encoder_for_texture(
             &command_buffer,
             texture,
             &depth_texture,
             viewport_size,
+            preserve_depth,
             MTLClearColor {
                 red: 0.,
                 green: 0.,
@@ -916,10 +921,17 @@ impl MetalRenderer {
     fn depth_texture_matching(
         &mut self,
         target: &ProtocolObject<dyn MTLTexture>,
+        preserve_depth: bool,
     ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
+        let storage = if self.is_apple_gpu && !preserve_depth {
+            MTLStorageMode::Memoryless
+        } else {
+            MTLStorageMode::Private
+        };
         if let Some(depth_texture) = &self.depth_texture
             && depth_texture.width() == target.width()
             && depth_texture.height() == target.height()
+            && depth_texture.storageMode() == storage
         {
             return Ok(depth_texture.clone());
         }
@@ -931,13 +943,7 @@ impl MetalRenderer {
         }
         descriptor.setPixelFormat(MTLPixelFormat::Depth32Float);
         descriptor.setUsage(MTLTextureUsage::RenderTarget);
-        // The depth buffer never leaves its render pass, so Apple GPUs can keep
-        // it in tile memory without allocating any backing store.
-        descriptor.setStorageMode(if self.is_apple_gpu {
-            MTLStorageMode::Memoryless
-        } else {
-            MTLStorageMode::Private
-        });
+        descriptor.setStorageMode(storage);
         let depth_texture = self
             .device
             .newTextureWithDescriptor(&descriptor)
@@ -1386,6 +1392,7 @@ fn new_command_encoder_for_texture(
     texture: &ProtocolObject<dyn MTLTexture>,
     depth_texture: &ProtocolObject<dyn MTLTexture>,
     viewport_size: Size<DevicePixels>,
+    preserve_depth: bool,
     clear_color: MTLClearColor,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
     let render_pass_descriptor = MTLRenderPassDescriptor::new();
@@ -1404,8 +1411,11 @@ fn new_command_encoder_for_texture(
     depth_attachment.setTexture(Some(depth_texture));
     depth_attachment.setLoadAction(MTLLoadAction::Clear);
     depth_attachment.setClearDepth(0.0);
-    // Preserve depth across render-pass splits (e.g. Liquid Glass backdrop snapshots).
-    depth_attachment.setStoreAction(MTLStoreAction::Store);
+    depth_attachment.setStoreAction(if preserve_depth {
+        MTLStoreAction::Store
+    } else {
+        MTLStoreAction::DontCare
+    });
 
     let command_encoder = command_buffer
         .renderCommandEncoderWithDescriptor(&render_pass_descriptor)
