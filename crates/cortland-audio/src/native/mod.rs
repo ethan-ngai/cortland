@@ -20,6 +20,7 @@ use cortland_core::{
     PlaybackSettings, PlaybackState,
 };
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::{
         Arc, Weak,
@@ -822,10 +823,10 @@ impl Decoder {
         }
     }
 
-    fn read(&mut self) -> CoreResult<Option<Vec<f32>>> {
+    fn read(&mut self) -> CoreResult<Option<Cow<'_, [f32]>>> {
         match self {
-            Self::Standard(decoder) => decoder.read(),
-            Self::Atmos(decoder) => decoder.read(),
+            Self::Standard(decoder) => Ok(decoder.read()?.map(Cow::Borrowed)),
+            Self::Atmos(decoder) => Ok(decoder.read()?.map(Cow::Owned)),
         }
     }
 
@@ -997,43 +998,45 @@ impl Session {
                     break;
                 }
                 let next = match &mut self.decoder {
-                    SessionDecoder::Local(decoder) => decoder
-                        .read()?
-                        .map_or(streaming::Packet::End, streaming::Packet::Audio),
-                    SessionDecoder::Streaming(reader) => reader.read()?,
+                    SessionDecoder::Local(decoder) => decoder.read()?,
+                    SessionDecoder::Streaming(reader) => match reader.read()? {
+                        streaming::Packet::Audio(next) => Some(Cow::Owned(next)),
+                        #[cfg(target_os = "macos")]
+                        streaming::Packet::Spatial(packet) => {
+                            let frames = packet
+                                .frames
+                                .saturating_sub(packet.trim_start)
+                                .saturating_sub(packet.trim_end);
+                            self.output.push_spatial(packet)?;
+                            self.submitted_frames += u64::from(frames);
+                            continue;
+                        }
+                        streaming::Packet::Pending => break,
+                        streaming::Packet::End => None,
+                    },
                     SessionDecoder::Draining => unreachable!("draining output has no decoder"),
                 };
-                let next = match next {
-                    streaming::Packet::Audio(next) => next,
-                    #[cfg(target_os = "macos")]
-                    streaming::Packet::Spatial(packet) => {
-                        let frames = packet
-                            .frames
-                            .saturating_sub(packet.trim_start)
-                            .saturating_sub(packet.trim_end);
-                        self.output.push_spatial(packet)?;
-                        self.submitted_frames += u64::from(frames);
-                        continue;
+                let Some(next) = next else {
+                    self.eof = true;
+                    match &mut self.converter {
+                        Some(converter) => converter.finish(&mut self.pending)?,
+                        None => break,
                     }
-                    streaming::Packet::Pending => break,
-                    streaming::Packet::End => {
-                        self.eof = true;
-                        match &mut self.converter {
-                            Some(converter) => converter.finish(&mut self.pending)?,
-                            None => break,
-                        }
-                        self.offset = 0;
-                        continue;
-                    }
+                    self.offset = 0;
+                    continue;
                 };
                 if next.is_empty() || !next.len().is_multiple_of(channels) {
                     return Err(CoreError::Playback(
                         "Decoder returned an invalid PCM packet".into(),
                     ));
                 }
-                match &mut self.converter {
-                    Some(converter) => converter.convert(&next, &mut self.pending)?,
-                    None => self.pending = next,
+                match (&mut self.converter, next) {
+                    (Some(converter), next) => converter.convert(&next, &mut self.pending)?,
+                    (None, Cow::Owned(next)) => self.pending = next,
+                    (None, Cow::Borrowed(next)) => {
+                        self.pending.clear();
+                        self.pending.extend_from_slice(next);
+                    }
                 }
                 self.offset = 0;
             }

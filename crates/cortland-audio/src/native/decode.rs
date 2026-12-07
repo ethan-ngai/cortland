@@ -109,7 +109,7 @@ impl Decoder {
         self.format
     }
 
-    pub(super) fn read(&mut self) -> CoreResult<Option<Vec<f32>>> {
+    pub(super) fn read(&mut self) -> CoreResult<Option<&[f32]>> {
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(packet) => packet,
@@ -162,7 +162,7 @@ impl Decoder {
 
             self.seek_target = None;
             let samples = interleave(&mut self.samples, audio);
-            return Ok(Some(samples[skip_frames * channels..].to_vec()));
+            return Ok(Some(&samples[skip_frames * channels..]));
         }
     }
 
