@@ -57,6 +57,10 @@ pub enum LibraryUpdate {
 }
 
 pub trait CatalogProvider: Send + Sync {
+    fn account_profile(&self) -> CoreResult<Option<crate::AccountProfile>> {
+        Ok(None)
+    }
+
     fn discovery(&self, _page: crate::DiscoveryPage) -> CoreResult<crate::DiscoveryFeed> {
         Err(CoreError::Unavailable("Music discovery"))
     }

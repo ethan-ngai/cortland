@@ -2,6 +2,12 @@ use crate::{Artist, Collection, DiscoveryLink, LyricLine, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+#[derive(Default)]
+pub struct AccountProfile {
+    pub name: String,
+    pub avatar: Option<Vec<u8>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct AlbumListing {
     pub album: Collection,

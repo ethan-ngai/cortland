@@ -3,9 +3,9 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::{
-    AlbumDiscovery, Artist, ArtistConcert, ArtistPage, ArtistPresentation, CatalogProvider,
-    CatalogResults, Collection, CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection,
-    LibraryUpdate, PlaylistPage, SearchResultId, TokenProvider, Track,
+    AccountProfile, AlbumDiscovery, Artist, ArtistConcert, ArtistPage, ArtistPresentation,
+    CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError, CoreResult,
+    LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -489,6 +489,31 @@ impl AppleCatalog {
 }
 
 impl CatalogProvider for AppleCatalog {
+    fn account_profile(&self) -> CoreResult<Option<AccountProfile>> {
+        let Some(token) = self.tokens.media_user_token()? else {
+            return Ok(None);
+        };
+        // The social profile is served by Apple Music's web API.
+        let url = Url::parse(&format!("https://{WEB_API_HOST}/v1/me/social-profile")).unwrap();
+        let page: Page = self.request(&url, Some(&token))?;
+        let Some(profile) = page.resolve_resources().data.into_iter().next() else {
+            return Ok(None);
+        };
+        let avatar = profile
+            .attributes
+            .artwork_url(96)
+            .and_then(|url| Url::parse(&url.replace("{c}", "bb")).ok())
+            .and_then(|url| {
+                let limit = artwork_limit(&url)?;
+                // Keep account artwork out of the shared on-disk catalog cache.
+                self.download_artwork(&url, limit).ok()
+            });
+        Ok(Some(AccountProfile {
+            name: profile.attributes.name,
+            avatar,
+        }))
+    }
+
     fn discovery(
         &self,
         page: cortland_core::DiscoveryPage,
