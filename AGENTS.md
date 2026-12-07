@@ -3,6 +3,8 @@
 ## Git & Workflow
 - Use conventional commits (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`) with optional crate scopes (e.g. `feat(ui): ...`, `fix(audio): ...`).
 - Work on `dev` or short-lived feature branches branched from `dev`. Do not commit or push directly to `main`; merge `dev` into `main` via pull requests for releases.
+- Commit finished work to `dev` before handing it back. Use separate conventional commits by domain and leave ongoing work uncommitted.
+- Recent commits may be squashed or replaced only to fold away work that was undone or superseded. Preserve prior commits for incremental improvements.
 - Local git hooks live in `.githooks/` (enforcing Conventional Commits, blocking direct commits/pushes to `main`, blocking secret files, and checking `cargo fmt`). Developers enable them once via `./scripts/setup-hooks.sh`.
 - Never commit secrets, `.env` files, Apple Developer `.p8` keys, or user auth tokens.
 
