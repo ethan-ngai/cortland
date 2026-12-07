@@ -25,6 +25,9 @@ use cortland_core::{
 use gpui_kit::base::{Spring, spring};
 use std::{collections::HashMap, rc::Rc};
 
+const MUSIC_VIDEO_ASPECT: f32 =
+    MUSIC_VIDEO_ARTWORK_SIZE.0 as f32 / MUSIC_VIDEO_ARTWORK_SIZE.1 as f32;
+
 #[derive(Default)]
 pub(super) struct DiscoveryState {
     pages: HashMap<DiscoveryPage, DiscoveryLoad>,
@@ -208,6 +211,24 @@ impl CortlandApp {
             DiscoveryLayout::Stations => ShelfLayout::editorial(stage, gutter, 164.),
             DiscoveryLayout::Rows => ShelfLayout::rows(stage, gutter, inner < 600.),
         };
+        let layout = if matches!(
+            section.layout,
+            DiscoveryLayout::Covers | DiscoveryLayout::Stations
+        ) && section
+            .items
+            .iter()
+            .any(|item| matches!(item, DiscoveryItem::MusicVideo(_)))
+        {
+            layout.with_column_aspects(section.items.iter().map(|item| {
+                if matches!(item, DiscoveryItem::MusicVideo(_)) {
+                    MUSIC_VIDEO_ASPECT
+                } else {
+                    1.
+                }
+            }))
+        } else {
+            layout
+        };
         let rows = if section.layout == DiscoveryLayout::Rows {
             3
         } else {
@@ -232,7 +253,7 @@ impl CortlandApp {
                         card_key,
                         Some(section),
                         item,
-                        layout.column_width,
+                        layout.width_for_column(column_index),
                         window,
                         cx,
                     )
@@ -359,11 +380,10 @@ impl CortlandApp {
             } if discovery_layout != Some(DiscoveryLayout::Rows) => Some((mix, collection)),
             _ => None,
         };
-        let video_aspect = MUSIC_VIDEO_ARTWORK_SIZE.0 as f32 / MUSIC_VIDEO_ARTWORK_SIZE.1 as f32;
         let size = match (discovery_layout, is_video) {
-            (Some(DiscoveryLayout::Rows), true) => size(px(46. * video_aspect), px(46.)),
+            (Some(DiscoveryLayout::Rows), true) => size(px(46. * MUSIC_VIDEO_ASPECT), px(46.)),
             (Some(DiscoveryLayout::Rows), false) => size(px(46.), px(46.)),
-            (_, true) => size(px(width), px(width / video_aspect)),
+            (_, true) => size(px(width), px(width / MUSIC_VIDEO_ASPECT)),
             _ if mix.is_some() => size(
                 px(width),
                 px(width * MIX_ARTWORK_SIZE.1 as f32 / MIX_ARTWORK_SIZE.0 as f32),

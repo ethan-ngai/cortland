@@ -64,10 +64,11 @@ impl ShelfScroll {
     }
 }
 
-/// Geometry for a horizontal shelf of equal-width cards or columns.
+/// Geometry for a horizontal shelf of cards or columns.
 pub(crate) struct ShelfLayout {
     width: f32,
     pub(crate) column_width: f32,
+    column_widths: Vec<f32>,
     pub(crate) gap: f32,
     pub(crate) left_inset: f32,
     right_inset: f32,
@@ -81,6 +82,7 @@ impl ShelfLayout {
         Self {
             width,
             column_width: natural_width.min((width - 2. * inset).max(1.)),
+            column_widths: Vec::new(),
             gap: 18.,
             left_inset: inset,
             right_inset: inset,
@@ -102,12 +104,33 @@ impl ShelfLayout {
         Self {
             width,
             column_width: natural_width.min((width - 2. * inset).max(1.)),
+            column_widths: Vec::new(),
             gap: 20.,
             left_inset: inset,
             right_inset: inset,
             vertical_padding: 0.,
             columns_per_step: 1.,
         }
+    }
+
+    /// Gives mixed-aspect cards a shared height and keeps the widest card in the viewport.
+    pub(crate) fn with_column_aspects(mut self, aspects: impl Iterator<Item = f32>) -> Self {
+        let aspects: Vec<_> = aspects.collect();
+        let widest = aspects.iter().copied().fold(1., f32::max);
+        let available = (self.width - self.left_inset - self.right_inset).max(1.);
+        self.column_width = self.column_width.min(available / widest);
+        self.column_widths = aspects
+            .into_iter()
+            .map(|aspect| self.column_width * aspect)
+            .collect();
+        self
+    }
+
+    pub(crate) fn width_for_column(&self, index: usize) -> f32 {
+        self.column_widths
+            .get(index)
+            .copied()
+            .unwrap_or(self.column_width)
     }
 }
 
@@ -147,8 +170,19 @@ impl Shelf {
             collection_targets,
         } = self;
         let viewport = layout.width - layout.left_inset - layout.right_inset;
-        let content = columns.len() as f32 * layout.column_width
-            + columns.len().saturating_sub(1) as f32 * layout.gap;
+        let column_widths: Vec<_> = (0..columns.len())
+            .map(|index| layout.width_for_column(index))
+            .collect();
+        let mut next_start = 0.;
+        let column_starts: Vec<_> = column_widths
+            .iter()
+            .map(|width| {
+                let start = next_start;
+                next_start += width + layout.gap;
+                start
+            })
+            .collect();
+        let content = (next_start - layout.gap).max(0.);
         let scroll = window
             .use_keyed_state((ElementId::from(id.clone()), "handle"), cx, |_, _| {
                 ScrollHandle::new()
@@ -247,10 +281,10 @@ impl Shelf {
         let app = cx.weak_entity();
         let prefetch_edge = Rc::new(move |offset: f32, moving_right: bool, cx: &mut App| {
             let edge = if moving_right { viewport } else { 0. };
-            let column = ((edge - offset) / (layout.column_width + layout.gap)) as usize;
-            if let Some(Some(id)) =
-                collection_targets.get(column.min(collection_targets.len().saturating_sub(1)))
-            {
+            let column = column_starts
+                .partition_point(|&start| start <= edge - offset)
+                .saturating_sub(1);
+            if let Some(Some(id)) = collection_targets.get(column) {
                 let _ = app.update(cx, |app, cx| app.collection_artwork_intent(id, true, cx));
             }
         });
@@ -357,13 +391,11 @@ impl Shelf {
                             .flex()
                             .items_start()
                             .gap(px(layout.gap))
-                            .children(columns.into_iter().map(|column| {
-                                div()
-                                    .w(px(layout.column_width))
-                                    .min_w_0()
-                                    .flex_none()
-                                    .child(column)
-                            })),
+                            .children(columns.into_iter().zip(column_widths).map(
+                                |(column, width)| {
+                                    div().w(px(width)).min_w_0().flex_none().child(column)
+                                },
+                            )),
                     )
                     .child(scroll_edge_blur(
                         &edge_scroll,
@@ -387,9 +419,22 @@ pub(crate) fn section_heading(title: impl Into<SharedString>, theme: &CortlandTh
 
 #[cfg(test)]
 mod tests {
-    use super::ShelfScroll;
+    use super::{ShelfLayout, ShelfScroll};
     use gpui_kit::{ScrollDelta, ScrollEvent, TouchPhase, point, px};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn mixed_card_aspects_share_a_height_and_fit_narrow_shelves() {
+        let video = 16. / 9.;
+        for (width, expected_height) in [(700., 174.), (200., 90.)] {
+            let layout = ShelfLayout::cards(width, 20., false)
+                .with_column_aspects([video, 1., video].into_iter());
+            assert_eq!(layout.width_for_column(1), expected_height);
+            assert_eq!(layout.width_for_column(0), expected_height * video);
+            assert_eq!(layout.width_for_column(2), layout.width_for_column(0));
+            assert!(layout.width_for_column(0) <= width - 40.);
+        }
+    }
 
     #[test]
     fn shelf_owns_horizontal_swipe_until_momentum_ends() {
