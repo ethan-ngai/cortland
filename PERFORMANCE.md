@@ -38,6 +38,9 @@ Measure paired runs from release builds on the same device, display, output, cat
 - Personal playlist previews seed a membership index once per scan. For 10,000 IDs over 100 pages, synthetic release bookkeeping medians improved from 14.05 to 1.23 ms on initial load and from 30.09 to 1.40 ms on refresh.
 - Immediately opened streams wake the worker when the producer publishes readiness or exits. In 64 paired release channel simulations, publication-to-observation p50/p95 went from 8.13/15.02 to 0.019/0.032 ms and timed-out waits from 236 to zero. Download, decode, and device output were outside this comparison.
 - A 120-album native fixture retained 60 live collection backdrop pairs under an 8 MiB pixel budget, reducing retained RGB fields from 15.82 to 7.91 MiB. Warm revisits used no artwork reads, and aged-out revisits rebuilt in 3.25–6.18 ms from local JPEG bytes without rereading metadata. Peak process footprint did not show a reproducible decrease.
+- Local standard decode reuses PCM storage and passes borrowed samples directly to the rate converter. Across 60 seconds of 96 kHz ALAC, extra PCM allocations went from 1,407 to one at source rate and zero at 48 kHz. Release decode and copy medians were 146 to 145 ms at source rate and 232 to 222 ms at 48 kHz. Both output sample sequences matched bit for bit.
+- Superseded personal playlist scans stop between pages. In a 100-page mock transport fixture superseded after page two, requests fell from 100 to 2 and median obsolete worker duration from 458.4 to 9.2 ms. Scans that remained current preserved result order and partial results on failure.
+- The wide artist hero cache targets 32 MiB of decoded pixels and pins the active hero. In a native 12-artist fixture, CPU asset bytes fell from 67.5 to 28.1 MiB and five of the 12 original Metal atlas entries remained. A cold revisit reuploaded the poster in 11.46 ms from local bytes without rereading presentation metadata. All 5,760,000 poster bytes matched the prior renderer. Physical GPU allocation was outside this comparison.
 
 ## Next measurements and changes
 
@@ -50,7 +53,7 @@ Measure paired runs from release builds on the same device, display, output, cat
 
 ### Playlist virtualization
 
-Song artwork builds near the clip. Rows retain their layout and focus handles while whole-row virtualization is pending. A native 500-row `ListState` prototype built six track rows and passed six routed Tab and Shift+Tab checks, including entry from offscreen chrome. Enter activated four tested links. The prototype used direct scrolling and focus after an explicit draw.
+Song artwork builds near the clip. The current stage and playback jumps share item order, verified with duplicate occurrences, disc headers, and appended pages. Native stage captures matched before and after factoring at the top and after scrolling. A separate native 500-row `ListState` prototype built six track rows and passed six routed Tab and Shift+Tab checks, including entry from offscreen chrome. Enter activated four tested links. The prototype used direct scrolling and focus after an explicit draw.
 
 1. Model the hero, disc headers, track occurrences, status, and footer as one ordered `ListState`. Keep the toolbar and blur over the viewport. Verify shorter and appended pages, duplicate tracks, and history restoration with logical item offsets.
 2. Add support for replacing offscreen height estimates when track density changes. Use the same density spring for visible geometry and offscreen estimates. Keep variable hero and footer heights measured, and verify playback jumps at both ends and under Reduce Motion.
@@ -61,5 +64,6 @@ Song artwork builds near the clip. Rows retain their layout and focus handles wh
 
 - Remaining baked artwork maps need a residency check across a long signed-in navigation session. Some covers depend on one-time loading paths and need reload support before eviction.
 - The vendored Metal unit-test target references fixtures and fonts from the upstream GPUI checkout. GPU pixel comparisons ran in a separate headless harness against the renderer.
-- Overlapping personal playlist refreshes discard obsolete results while their transports continue. A mutation during a refresh needs a trailing read before refreshes can share work.
+- A superseded personal playlist request already in flight can finish its current page. Sharing overlapping refreshes would also need to preserve reads after confirmed mutations.
 - Artist continuation chains for supplemental shelves currently start after primary shelves succeed. Overlapping them would change request behavior when the primary data fails and needs cancellation support first.
+- A cross-thread PCM pool reduced allocations in a synthetic channel replay but did not consistently improve throughput. It would retain additional buffers while active.
