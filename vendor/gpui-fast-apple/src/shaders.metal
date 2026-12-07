@@ -1561,28 +1561,48 @@ fragment float4 lg_glass_fragment(
 
   if (tinted) {
     // The diffuse texture removes fine detail before refraction or tint.
-    float3 base = backdrop_diffuse.sample(linear_clamp, base_uv - n * disp_g * 0.35 * inv_vp).rgb;
-    float base_luma = dot(base, float3(0.2126, 0.7152, 0.0722));
-    float3 vibrant = clamp(mix(float3(base_luma), base, 1.18), 0.0, 1.0);
-    float3 lift = tint_rgba.rgb * tint_strength * 0.80;
-    float3 color = tint_strength >= 0.94 ? mix(base, tint_rgba.rgb, tint_strength)
-                                          : vibrant + (1.0 - vibrant) * lift;
-    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
-    if (dark && luma > 0.29) {
-      float excess = luma - 0.29;
-      float target = 0.29 + excess / (1.0 + excess * 4.0) * 0.75;
-      color *= target / luma;
-    } else if (!dark && luma < 0.62) {
-      float deficit = 0.62 - luma;
-      float target = 0.62 - deficit / (1.0 + deficit * 4.0) * 0.75;
-      color = clamp(color + target - luma, 0.0, 1.0);
+    float2 uv_t = clamp(base_uv - n * disp_g * 0.35 * inv_vp, float2(0.001), float2(0.999));
+    float3 base = backdrop_diffuse.sample(linear_clamp, uv_t).rgb;
+    float3 color;
+    if (tint_strength >= 0.94) {
+      color = mix(base, tint_rgba.rgb, tint_strength);
+    } else {
+      float base_luma = dot(base, float3(0.2126, 0.7152, 0.0722));
+      if (dark && base_luma > 0.22) {
+        float excess = base_luma - 0.22;
+        float target = 0.22 + (excess / (1.0 + excess * 3.8)) * 0.52;
+        base *= target / max(base_luma, 1e-4);
+        base_luma = target;
+      } else if (!dark && base_luma < 0.62) {
+        float deficit = 0.62 - base_luma;
+        float target = 0.62 - (deficit / (1.0 + deficit * 3.5)) * 0.55;
+        base = clamp(base + float3(target - base_luma), 0.0, 1.0);
+        base_luma = target;
+      }
+      float chroma = max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b));
+      float sat_scale = mix(1.16, 0.88, smoothstep(0.10, 0.45, chroma));
+      float3 vibrant = clamp(mix(float3(base_luma), base, sat_scale), 0.0, 1.0);
+      color = mix(vibrant, tint_rgba.rgb, tint_strength);
+      if (dark) {
+        color += (1.0 - color) * 0.036;
+      }
     }
 
-    float top = pow(max(-n.y, 0.0), 2.0);
-    float hairline = smoothstep(0.1, 0.9, depth) * (1.0 - smoothstep(1.2, 2.7, depth));
-    float glow = (1.0 - smoothstep(0.0, 14.0, depth)) * top * 0.035;
-    float rim = hairline * (0.035 + 0.20 * top) + glow;
-    return float4(color + (1.0 - color) * rim, aa_alpha * tint_rgba.a);
+    float top = pow(max(-n.y, 0.0), 2.2);
+    float quiet_bottom = 1.0 - 0.60 * max(n.y, 0.0);
+    if (dark) {
+      float lip = 1.0 - smoothstep(0.5, 2.3, depth);
+      float shoulder = (1.0 - smoothstep(0.0, 11.0, depth)) * top * 0.042;
+      float rim = lip * (0.012 * quiet_bottom + 0.27 * top) + shoulder;
+      color = color + (1.0 - color) * rim;
+    } else {
+      float outer_hair = (1.0 - smoothstep(0.0, 1.9, depth)) * (0.10 - 0.04 * top);
+      color *= (1.0 - outer_hair);
+      float inner_top = smoothstep(0.8, 1.8, depth) * (1.0 - smoothstep(2.0, 4.0, depth)) * top * 0.48;
+      float shoulder = (1.0 - smoothstep(0.0, 10.0, depth)) * top * 0.04;
+      color = color + (1.0 - color) * (inner_top + shoulder);
+    }
+    return float4(clamp(color, 0.0, 1.0), aa_alpha * tint_rgba.a);
   }
 
   if (frosted) {

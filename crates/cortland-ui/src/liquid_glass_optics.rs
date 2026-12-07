@@ -285,9 +285,35 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 [bright, bright, bright]
             };
             if tinted && !params.reduce_transparency {
+                let mut base_luma = luma;
+                if params.dark && base_luma > 0.22 {
+                    let excess = base_luma - 0.22;
+                    let target = 0.22 + (excess / (1.0 + excess * 3.8)) * 0.52;
+                    let gain = target / base_luma.max(1e-4);
+                    for c in &mut color {
+                        *c *= gain;
+                    }
+                    base_luma = target;
+                } else if !params.dark && base_luma < 0.62 {
+                    let deficit = 0.62 - base_luma;
+                    let target = 0.62 - (deficit / (1.0 + deficit * 3.5)) * 0.55;
+                    let shift = target - base_luma;
+                    for c in &mut color {
+                        *c = (*c + shift).clamp(0.0, 1.0);
+                    }
+                    base_luma = target;
+                }
+                let chroma =
+                    color[0].max(color[1]).max(color[2]) - color[0].min(color[1]).min(color[2]);
+                let sat_scale = lerp(1.16, 0.88, smoothstep(0.10, 0.45, chroma));
                 for (channel, tint) in color.iter_mut().zip(tint_rgb) {
-                    let vibrant = lerp(luma, *channel, 1.18).clamp(0., 1.);
-                    *channel = vibrant + (1.0 - vibrant) * tint * base_tint_strength * 0.80;
+                    let vibrant = lerp(base_luma, *channel, sat_scale).clamp(0.0, 1.0);
+                    let mixed = lerp(vibrant, tint, base_tint_strength);
+                    *channel = if params.dark {
+                        mixed + (1.0 - mixed) * 0.036
+                    } else {
+                        mixed
+                    };
                 }
             } else {
                 color = mix3(color, adaptive_tint, base_tint_strength);
@@ -314,11 +340,25 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let fresnel = (F0 + (1.0 - F0) * (1.0 - cos_theta).powi(5)) * bevel_band;
             let spec_gain = if params.dark { 0.46 } else { 0.68 };
             let specular = if tinted {
-                let top = (-ny).max(0.).powi(2);
-                let hairline = smoothstep(0.05, 0.45 * scale, depth)
-                    * (1.0 - smoothstep(0.6 * scale, 1.35 * scale, depth));
-                let glow = (1.0 - smoothstep(0., 7.0 * scale, depth)) * top * 0.035;
-                hairline * (0.035 + 0.20 * top) + glow
+                let top = (-ny).max(0.0).powf(2.2);
+                let quiet_bottom = 1.0 - 0.60 * ny.max(0.0);
+                if params.dark {
+                    let lip = 1.0 - smoothstep(0.25 * scale, 1.15 * scale, depth);
+                    let shoulder = (1.0 - smoothstep(0.0, 5.5 * scale, depth)) * top * 0.042;
+                    lip * (0.012 * quiet_bottom + 0.27 * top) + shoulder
+                } else {
+                    let outer_hair =
+                        (1.0 - smoothstep(0.0, 0.95 * scale, depth)) * (0.10 - 0.04 * top);
+                    for c in &mut color {
+                        *c *= 1.0 - outer_hair;
+                    }
+                    let inner_top = smoothstep(0.4 * scale, 0.9 * scale, depth)
+                        * (1.0 - smoothstep(1.0 * scale, 2.0 * scale, depth))
+                        * top
+                        * 0.48;
+                    let shoulder = (1.0 - smoothstep(0.0, 5.0 * scale, depth)) * top * 0.04;
+                    inner_top + shoulder
+                }
             } else {
                 ((key_lobe + counter_lobe) * bevel_band * 0.42 + dir_edge * 0.68 + fresnel * 0.32)
                     * spec_gain
@@ -481,5 +521,132 @@ mod tests {
         assert!(red > green);
         assert!(alpha > center_pixel(&clear)[3]);
         assert!(alpha < center_pixel(&frosted)[3]);
+    }
+
+    #[test]
+    fn tinted_glass_keeps_deep_body_directional_top_rim_and_light_readability() {
+        let luma = |px: [u8; 4]| {
+            (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
+                / 255.0
+        };
+
+        let vivid_palette = cortland_core::ArtworkPalette {
+            dominant_rgb: [220, 72, 48],
+            secondary_rgb: [32, 96, 210],
+            accent_rgb: [245, 180, 56],
+        };
+        let dark_theme = crate::theme::CortlandTheme::from_palette(
+            crate::theme::AppearanceMode::Dark,
+            vivid_palette,
+        );
+        let dark_backdrop =
+            crate::artwork::generate_ambient_backdrop("tinted-vivid-dark", vivid_palette, true);
+        let dark_lens = bake_glass_lens(
+            GlassLensParams {
+                width: 240,
+                height: 200,
+                radius: 24.0,
+                dark: true,
+                active: false,
+                clarity: GlassClarity::Tinted,
+                reduce_transparency: false,
+                tint: dark_theme.glass_tinted,
+                uv_rect: [0.1, 0.1, 0.8, 0.8],
+                backdrop_id: 2,
+            },
+            Some(&dark_backdrop),
+        );
+        let img = image::load_from_memory(dark_lens.bytes())
+            .expect("dark tinted lens decodes")
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        let cx = w / 2;
+        let cy = h / 2;
+        let center_l = luma(img.get_pixel(cx, cy).0);
+        assert!(
+            (0.11..=0.25).contains(&center_l),
+            "dark tinted center luma {center_l:.3} should stay deep and readable"
+        );
+
+        let top_ref = luma(img.get_pixel(cx, 20).0);
+        let bot_ref = luma(img.get_pixel(cx, h - 21).0);
+        let side_ref = luma(img.get_pixel(w - 21, cy).0);
+        let top_lift = (0..6)
+            .map(|y| luma(img.get_pixel(cx, y).0))
+            .fold(0.0f32, f32::max)
+            - top_ref;
+        let bot_lift = (0..6)
+            .map(|d| luma(img.get_pixel(cx, h - 1 - d).0))
+            .fold(0.0f32, f32::max)
+            - bot_ref;
+        let side_lift = (0..6)
+            .map(|d| luma(img.get_pixel(w - 1 - d, cy).0))
+            .fold(0.0f32, f32::max)
+            - side_ref;
+        assert!(
+            top_lift > 0.14,
+            "expected crisp top rim lift, got {top_lift:.3}"
+        );
+        assert!(
+            top_lift > side_lift.max(0.001) * 4.0 && top_lift > bot_lift.max(0.001) * 4.0,
+            "top rim ({top_lift:.3}) must dominate quiet side ({side_lift:.3}) and bottom ({bot_lift:.3})"
+        );
+
+        let rt_theme = dark_theme.with_accessibility(true, true);
+        let rt_lens = bake_glass_lens(
+            GlassLensParams {
+                width: 160,
+                height: 120,
+                radius: 20.0,
+                dark: true,
+                active: false,
+                clarity: GlassClarity::Tinted,
+                reduce_transparency: true,
+                tint: rt_theme.glass_tinted,
+                uv_rect: [0.1, 0.1, 0.8, 0.8],
+                backdrop_id: 2,
+            },
+            Some(&dark_backdrop),
+        );
+        let rt_img = image::load_from_memory(rt_lens.bytes())
+            .expect("reduce-transparency lens decodes")
+            .to_rgba8();
+        let rt_luma = luma(rt_img.get_pixel(rt_img.width() / 2, rt_img.height() / 2).0);
+        assert!(
+            rt_luma < 0.22,
+            "reduce-transparency dark tinted glass should stay deep charcoal, got {rt_luma:.3}"
+        );
+
+        let light_theme = crate::theme::CortlandTheme::from_palette(
+            crate::theme::AppearanceMode::Light,
+            vivid_palette,
+        );
+        let light_lens = bake_glass_lens(
+            GlassLensParams {
+                width: 160,
+                height: 120,
+                radius: 20.0,
+                dark: false,
+                active: false,
+                clarity: GlassClarity::Tinted,
+                reduce_transparency: false,
+                tint: light_theme.glass_tinted,
+                uv_rect: [0.1, 0.1, 0.8, 0.8],
+                backdrop_id: 3,
+            },
+            Some(&dark_backdrop),
+        );
+        let light_img = image::load_from_memory(light_lens.bytes())
+            .expect("light tinted lens decodes")
+            .to_rgba8();
+        let light_center = luma(
+            light_img
+                .get_pixel(light_img.width() / 2, light_img.height() / 2)
+                .0,
+        );
+        assert!(
+            light_center > 0.70,
+            "light tinted glass over dark backdrop must lift for ink contrast, got {light_center:.3}"
+        );
     }
 }

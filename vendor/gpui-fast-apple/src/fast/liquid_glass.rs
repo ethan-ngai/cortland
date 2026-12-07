@@ -53,7 +53,7 @@ pub(crate) struct LiquidGlassState {
     snapshot_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     blur_a_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     blur_b_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
-    diffuse_tex: Option<[Retained<ProtocolObject<dyn MTLTexture>>; 4]>,
+    diffuse_tex: Option<[Retained<ProtocolObject<dyn MTLTexture>>; 5]>,
 }
 
 impl LiquidGlassState {
@@ -124,11 +124,13 @@ impl LiquidGlassState {
             let quarter_h = (h / 4).max(1);
             let eighth_w = (w / 8).max(1);
             let eighth_h = (h / 8).max(1);
-            // Reduce one axis per pass so both axes use the same Gaussian radius.
+            // Reduce one axis per pass so both axes share a Gaussian radius,
+            // then reuse the 1/8 ping-pong target to widen diffusion past glyph width.
             self.diffuse_tex = Some([
                 create_private_texture(device, quarter_w, half_h, format)?,
                 create_private_texture(device, quarter_w, quarter_h, format)?,
                 create_private_texture(device, eighth_w, quarter_h, format)?,
+                create_private_texture(device, eighth_w, eighth_h, format)?,
                 create_private_texture(device, eighth_w, eighth_h, format)?,
             ]);
         }
@@ -366,11 +368,25 @@ pub(crate) fn draw_quads_or_glass(
             let diffuse = if needs_diffuse_blur && let Some(passes) = &glass.diffuse_tex {
                 let axes = [&glass.blur_h_pipeline, &glass.blur_v_pipeline];
                 let mut source = &blur_b;
-                for (axis, target) in axes.into_iter().cycle().zip(passes) {
+                for (axis, target) in axes.into_iter().cycle().zip(&passes[..4]) {
                     encode_blur_pass(command_buffer, axis, source, target)?;
                     source = target;
                 }
-                source
+                for _ in 0..2 {
+                    encode_blur_pass(
+                        command_buffer,
+                        &glass.blur_h_pipeline,
+                        &passes[3],
+                        &passes[4],
+                    )?;
+                    encode_blur_pass(
+                        command_buffer,
+                        &glass.blur_v_pipeline,
+                        &passes[4],
+                        &passes[3],
+                    )?;
+                }
+                &passes[3]
             } else {
                 &blur_b
             };

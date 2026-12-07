@@ -303,7 +303,7 @@ impl CortlandTheme {
             glass_dock_border: edge.alpha(pick(0.15, 0.12)),
             glass_dock_specular: white.alpha(pick(0.28, 0.88)),
             glass_frosted: oklch(pick(0.19, 0.995), 0., 0.),
-            glass_tinted: dominant.color(pick(0.44, 0.965), 0.007),
+            glass_tinted: dominant.color(pick(0.28, 0.955), 0.006),
             sheet_scrim: hsla(0., 0., 0., 0.52),
             row_divider: edge.alpha(pick(0.055, 0.06)),
             row_hover: edge.alpha(pick(0.065, 0.045)),
@@ -359,7 +359,7 @@ impl CortlandTheme {
             (&mut self.sidebar_surface, 0.56, 0.72),
             (&mut self.glass_pill, 0.52, 0.72),
             (&mut self.glass_dock, 0.76, 0.86),
-            (&mut self.glass_tinted, 0.46, 0.58),
+            (&mut self.glass_tinted, 0.50, 0.48),
         ];
         for (paint, dark_alpha, light_alpha) in surfaces {
             let alpha = match self.mode {
@@ -653,6 +653,7 @@ mod tests {
             assert!(accessible.glass_pill.a >= 0.94);
             assert!(accessible.glass_dock.a >= 0.94);
             assert!(accessible.glass_tinted.a >= 0.94);
+            assert!(contrast(theme.text_primary, accessible.glass_tinted) >= 10.0);
         }
     }
 }
