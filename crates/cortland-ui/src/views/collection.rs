@@ -694,6 +694,7 @@ fn render_tracklist(
     let placeholder = app.placeholder_cover();
     let appearance = &app.app_settings().appearance;
     let can_play = app.can_play_collection_row(collection);
+    let show_album = album_column_width > 1.;
     tracklist_entries(collection)
         .map(|entry| {
             let idx = match entry {
@@ -716,7 +717,8 @@ fn render_tracklist(
             let is_fav = app.is_track_favorited(&track.id);
             let track_id_fav = track.id.clone();
 
-            let artist_link = (playlist && app.can_open_track_artist(track)).then(|| {
+            let show_artist = playlist && !track.artist.trim().is_empty();
+            let artist_link = (show_artist && app.can_open_track_artist(track)).then(|| {
                 let id = app.track_artist_id(track).map(str::to_owned);
                 let name = track.artist.clone();
                 let action = cx.listener(move |app, _, _, cx| {
@@ -727,7 +729,7 @@ fn render_tracklist(
                     format!("Open artist {}", track.artist),
                 )
             });
-            let album_link = playlist
+            let album_link = show_album
                 .then(|| {
                     let id = app.track_album_id(track)?.to_owned();
                     let action = cx.listener(move |app, _, _, cx| app.select_collection(&id, cx));
@@ -746,7 +748,11 @@ fn render_tracklist(
                 swipe: SongQueueSwipe::for_song(app, &track.id, None, cx),
                 on_menu: menu_trigger(cx.weak_entity(), menu_target),
                 row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
-                track: track.clone(),
+                title: track.title.clone().into(),
+                artist: show_artist.then(|| track.artist.clone()),
+                album: show_album.then(|| track.album.clone()),
+                explicit: track.explicit,
+                duration: track.duration.as_secs(),
                 leading: if let Some(waveform_gradient) = waveform_gradient {
                     TrackRowLeading::Number {
                         number: track.number,
@@ -1039,7 +1045,11 @@ struct TrackRowInteract {
 struct SpringTrackRow {
     swipe: Option<SongQueueSwipe>,
     row_key: SharedString,
-    track: Track,
+    title: SharedString,
+    artist: Option<String>,
+    album: Option<String>,
+    explicit: bool,
+    duration: u64,
     leading: TrackRowLeading,
     album_column_width: f32,
     artist_link: Option<(DestinationLinkAction, String)>,
@@ -1307,7 +1317,7 @@ impl RenderOnce for SpringTrackRow {
                     .gap_3()
                     .child(
                         SongRowText {
-                            title: self.track.title.into(),
+                            title: self.title,
                             title_weight: if self.is_current {
                                 FontWeight::SEMIBOLD
                             } else if playlist {
@@ -1320,12 +1330,12 @@ impl RenderOnce for SpringTrackRow {
                             } else {
                                 theme.text_primary.alpha(0.86 + row_hover_t * 0.14)
                             },
-                            explicit: self.track.explicit,
+                            explicit: self.explicit,
                             title_accessory: (playlist && popularity > 0.).then(popularity_dot),
-                            subtitle: (playlist && !self.track.artist.trim().is_empty()).then(|| {
+                            subtitle: self.artist.map(|artist| {
                                 destination_link(
                                     SharedString::from(format!("artist-{track_key}")),
-                                    song_row_subtitle(self.track.artist, &theme),
+                                    song_row_subtitle(artist, &theme),
                                     self.artist_link,
                                     &theme,
                                     window,
@@ -1336,7 +1346,7 @@ impl RenderOnce for SpringTrackRow {
                         .into_div(&theme)
                         .pl(px(title_nudge)),
                     )
-                    .when(self.album_column_width > 1., |row| {
+                    .when_some(self.album, |row, album| {
                         row.child(
                             div()
                                 .w(px(self.album_column_width))
@@ -1349,7 +1359,7 @@ impl RenderOnce for SpringTrackRow {
                                         .truncate()
                                         .text_size(rems(0.8125))
                                         .text_color(theme.text_secondary)
-                                        .child(self.track.album),
+                                        .child(album),
                                     self.album_link,
                                     &theme,
                                     window,
@@ -1415,7 +1425,7 @@ impl RenderOnce for SpringTrackRow {
                             .font(tabular_sans_font())
                             .text_size(px(12.5))
                             .text_color(theme.text_secondary)
-                            .child(format_duration(self.track.duration.as_secs())),
+                            .child(format_duration(self.duration)),
                     ),
             );
         match self.swipe {
