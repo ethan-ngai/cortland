@@ -146,7 +146,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Album & Playlist Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius) with no outline across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).
-- **Item Context Menus:** Continuous squircle with a `1.5rem` corner extent and a `0.625rem` inset. Use Tinted Liquid Glass to soften the backdrop while carrying its artwork hue.
+- **Item Context Menus:** Continuous squircle with a `1.5rem` corner extent and a `0.625rem` inset. Use Tinted Liquid Glass to soften the backdrop with a near-neutral tint.
 - **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.
 - **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.
 - **Primary Play Pill & Toolbar Controls:** `rounded.full`.
@@ -170,7 +170,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Motion & Interaction Invariant:** Every user interaction and every visible state change must animate via calibrated `gpui_kit::base::spring` transitions (structurally enforced by `no_unanimated_raw_hover_styles`), honoring `Reduce Motion` and `Reduce Transparency`. Dynamic lists (e.g., Playing Next queue) key springs by stable domain ID and reveal newly inserted items one-by-one as physical space opens.
 - **Real-Time GPU Liquid Glass Optics (macOS Metal pass + cross-platform fallback):**
   - **Framebuffer Snapshot & Light Frost:** Captures live underlying UI and applies a light `~2.5pt` separable Gaussian blur so scrolled text and covers stay softly recognizable through the glass.
-  - **Tinted Glass:** Context menus use a palette-derived `glass_tinted` fill with broad backdrop blur, preserved backdrop color, and a subdued rim. The tint grows more opaque with Reduce Transparency.
+  - **Tinted Glass:** Context menus use a near-neutral `glass_tinted` fill with a faint artwork hue, broad backdrop blur, preserved backdrop color, and a subdued rim. The tint grows more opaque with Reduce Transparency.
   - **Frosted Glass:** Text-dense overlays such as the search preview use broader backdrop blur, grayscale backdrop sampling, a neutral `glass_frosted` tint, and soft bevel lighting. Reserve the sharp edge highlight for clear glass.
   - **Convex Squircle Snell Refraction:** Squircle edge distance and normal with convex profile `h(t) = (1 - (1 - t)^4)^(1/4)` and **inward sampling (`base_uv - n * disp`)** using physical slab-height displacement so underlying text and artwork stretch and wrap realistically around curved edges and endcaps.
   - **Physical Optical Depth:** 3-channel Cauchy chromatic dispersion (`IOR = 1.43 / 1.50 / 1.59`), caustic light concentration along the inner bevel shoulder, Beer–Lambert path absorption, grazing-angle Fresnel environment bounce, `1.14×` optical vibrancy retention, and a crisp two-sided specular rim.

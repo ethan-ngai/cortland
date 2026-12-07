@@ -296,7 +296,7 @@ impl CortlandTheme {
             glass_dock_border: edge.alpha(pick(0.15, 0.12)),
             glass_dock_specular: white.alpha(pick(0.28, 0.88)),
             glass_frosted: oklch(pick(0.19, 0.995), 0., 0.),
-            glass_tinted: dominant.color(pick(0.32, 0.94), pick(0.045, 0.024)),
+            glass_tinted: dominant.color(pick(0.44, 0.965), 0.007),
             sheet_scrim: hsla(0., 0., 0., 0.52),
             row_divider: edge.alpha(pick(0.055, 0.06)),
             row_hover: edge.alpha(pick(0.065, 0.045)),
