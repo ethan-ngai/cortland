@@ -2,6 +2,7 @@ use crate::{
     app::{CortlandApp, StageView},
     assets::CortlandIcon,
     components::{
+        explicit_badge::explicit_badge,
         glass::{ArtworkReveal, SpringIconButton, icon},
         item_menu::{MenuTarget, menu_trigger},
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
@@ -840,7 +841,7 @@ fn search_result_item(
     let row = match group {
         SearchSection::TopResults => hit_row(app, hit, px(45.), false, hovered, id.clone()).py_3(),
         SearchSection::Songs => hit_row(app, hit, px(38.), show_divider, hovered, id.clone()),
-        _ => return link.child(artwork_card(app, hit, id, width, false)),
+        _ => return link.child(artwork_card(app, hit, id, width, ArtworkCaption::Creator)),
     };
     if matches!(app.stage_view(), StageView::SearchSection(_)) {
         link.child(search_song_swipe(app, hit, id, row, window, cx))
@@ -849,12 +850,21 @@ fn search_result_item(
     }
 }
 
+pub(crate) enum ArtworkCaption {
+    Creator,
+    KindAndCreator,
+    Custom {
+        subtitle: Option<String>,
+        explicit: bool,
+    },
+}
+
 fn artwork_card(
     app: &CortlandApp,
     hit: SearchHit<'_>,
     id: SharedString,
     width: Pixels,
-    show_kind: bool,
+    caption: ArtworkCaption,
 ) -> Div {
     let theme = app.theme();
     let radius = if matches!(hit, SearchHit::Artist(_)) {
@@ -876,7 +886,34 @@ fn artwork_card(
             radius,
             theme,
         ))
-        .child(hit_text(hit, &theme, show_kind))
+        .child(match caption {
+            ArtworkCaption::Creator => hit_text(hit, &theme, false),
+            ArtworkCaption::KindAndCreator => hit_text(hit, &theme, true),
+            ArtworkCaption::Custom { subtitle, explicit } => {
+                catalog_item_text(hit.title(), subtitle, explicit, &theme)
+            }
+        })
+}
+
+pub(crate) fn artwork_tile(
+    app: &CortlandApp,
+    group: &'static str,
+    hit: SearchHit<'_>,
+    width: Pixels,
+    caption: ArtworkCaption,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Link {
+    let (link, _, key) = hit_link(group, hit, false, app.theme(), window, cx);
+    let link = link.when(
+        matches!(caption, ArtworkCaption::Custom { explicit: true, .. }),
+        |link| link.accessibility_label(format!("{}, Explicit", hit.title())),
+    );
+    link.w_full().child(
+        artwork_card(app, hit, key, width, caption)
+            .relative()
+            .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), width - px(16.), cx)),
+    )
 }
 
 pub(crate) fn artwork_grid<'a>(
@@ -888,7 +925,6 @@ pub(crate) fn artwork_grid<'a>(
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let hits: Vec<_> = hits.into_iter().collect();
-    let theme = app.theme();
     artwork_tile_grid(
         app,
         id,
@@ -896,20 +932,12 @@ pub(crate) fn artwork_grid<'a>(
         window,
         cx,
         |index, width, window, cx| {
-            let hit = hits[index];
-            let (link, _, key) = hit_link(id, hit, false, theme, window, cx);
-            link.w_full()
-                .child(
-                    artwork_card(app, hit, key, width, show_kind)
-                        .relative()
-                        .children(app.demand_cover(
-                            hit.artwork_id(),
-                            hit.artwork_url(),
-                            width - px(16.),
-                            cx,
-                        )),
-                )
-                .into_any_element()
+            let caption = if show_kind {
+                ArtworkCaption::KindAndCreator
+            } else {
+                ArtworkCaption::Creator
+            };
+            artwork_tile(app, id, hits[index], width, caption, window, cx).into_any_element()
         },
     )
 }
@@ -1203,6 +1231,15 @@ fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
         .into_div(theme);
     }
 
+    catalog_item_text(hit.title(), subtitle, false, theme)
+}
+
+fn catalog_item_text(
+    title: &str,
+    subtitle: Option<String>,
+    explicit: bool,
+    theme: &CortlandTheme,
+) -> Div {
     div()
         .min_w_0()
         .flex()
@@ -1210,10 +1247,18 @@ fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
         .gap_0p5()
         .child(
             div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .truncate()
-                .child(hit.title().to_owned()),
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(title.to_owned()),
+                )
+                .when(explicit, |row| row.child(explicit_badge(*theme))),
         )
         .when_some(subtitle, |row, subtitle| {
             row.child(

@@ -3,8 +3,8 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::{
-    Artist, ArtistPage, ArtistPresentation, CatalogProvider, CatalogResults, Collection,
-    CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate,
+    AlbumVersion, Artist, ArtistPage, ArtistPresentation, CatalogProvider, CatalogResults,
+    Collection, CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate,
     PlaylistPage, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
@@ -449,6 +449,26 @@ impl CatalogProvider for AppleCatalog {
             ALBUM_TRACK_OPTIONS,
         )?;
         Ok(collection.collection_with_tracks(&songs))
+    }
+
+    fn fetch_album_versions(&self, id: &str) -> CoreResult<Vec<AlbumVersion>> {
+        let catalog_id;
+        let id = if id.starts_with("l.") {
+            let Some(resolved_id) = self.library_album_catalog_id(id)? else {
+                return Ok(Vec::new());
+            };
+            catalog_id = resolved_id;
+            catalog_id.as_str()
+        } else {
+            id
+        };
+        let url = self.catalog_url(&["albums", id, "view", "other-versions"])?;
+        let page = match self.get::<Page>(&url) {
+            Ok(page) => page.resolve_resources(),
+            Err(CoreError::NotFound(_)) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(Resource::album_versions(id, self.pages(page, None)?))
     }
 
     fn fetch_personal_playlists(&self, publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {

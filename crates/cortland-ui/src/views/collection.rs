@@ -13,6 +13,7 @@ use crate::{
         playback_glyph::{PlaybackGlyph, PlaybackIndicator},
         prose::Prose,
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
+        shelf::{Shelf, ShelfLayout},
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
@@ -25,6 +26,7 @@ use crate::{
     views::{
         editorial::{Editorial, editorial_prose},
         release_date::release_date_label,
+        search::{ArtworkCaption, SearchHit, artwork_tile},
     },
 };
 use cortland_core::{AudioQuality, Collection, CollectionKind, Track};
@@ -195,6 +197,17 @@ pub fn render_collection_stage(
     } else {
         (editorial_snippet, None)
     };
+    let versions = (!pending && collection.kind == CollectionKind::Album)
+        .then(|| {
+            render_album_versions(
+                app,
+                &collection.id,
+                ShelfLayout::cards(tracklist_width, 0., compact_hero),
+                window,
+                cx,
+            )
+        })
+        .flatten();
 
     div()
         .flex_1()
@@ -376,7 +389,8 @@ pub fn render_collection_stage(
                 })
                 .when_some(error, |stage, error| {
                     stage.child(app.catalog_error_status(error, cx))
-                }),
+                })
+                .children(versions),
         )
         .child(scroll_edge_blur(
             app.stage_scroll(),
@@ -388,6 +402,77 @@ pub fn render_collection_stage(
             stage.children(app.collection_loading_status(window, cx))
         })
         .into_any_element()
+}
+
+fn render_album_versions(
+    app: &CortlandApp,
+    id: &str,
+    layout: ShelfLayout,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Option<Div> {
+    let versions = app.album_versions(id);
+    let theme = app.theme();
+    let key: SharedString = format!("album-versions-{id}").into();
+    window.with_id(key.clone(), |window| {
+        let reveal = StaggeredReveal::sample(
+            "versions-reveal".into(),
+            usize::from(!versions.is_empty()),
+            theme.reduce_motion,
+            window,
+            cx,
+        );
+        if versions.is_empty() {
+            return None;
+        }
+
+        let width = px(layout.column_width);
+        let columns = versions
+            .iter()
+            .map(|version| {
+                let date = release_date_label(
+                    version.album.release_date.as_deref(),
+                    version.album.release_year,
+                );
+                artwork_tile(
+                    app,
+                    "album-versions",
+                    SearchHit::Collection(&version.album),
+                    width,
+                    ArtworkCaption::Custom {
+                        subtitle: date,
+                        explicit: version.explicit,
+                    },
+                    window,
+                    cx,
+                )
+                .into_any_element()
+            })
+            .collect();
+        let opacity = reveal.read(cx).opacity(0);
+        Some(
+            Shelf {
+                id: key,
+                title: "Other Versions".into(),
+                layout,
+                columns,
+                collection_targets: versions
+                    .iter()
+                    .map(|version| Some(version.album.id.clone()))
+                    .collect(),
+            }
+            .render_optional(
+                theme,
+                app.displayed_ambient_stops(),
+                None::<ClickHandler>,
+                window,
+                cx,
+            )
+            .mt_6()
+            .flex_none()
+            .opacity(opacity),
+        )
+    })
 }
 
 fn collection_credit(

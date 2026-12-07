@@ -2,6 +2,12 @@ use crate::{Artist, Collection, LyricLine, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+#[derive(Debug, Clone)]
+pub struct AlbumVersion {
+    pub album: Collection,
+    pub explicit: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibrarySection {

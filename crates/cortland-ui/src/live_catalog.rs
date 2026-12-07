@@ -12,8 +12,8 @@ use crate::{
     },
 };
 use cortland_core::{
-    ArtistConcerts, ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError,
-    CoreResult, PlaylistPage,
+    AlbumVersion, ArtistConcerts, ArtistCredit, ArtistPage, CatalogProvider, CatalogResults,
+    CoreError, CoreResult, PlaylistPage,
 };
 use std::collections::VecDeque;
 
@@ -26,6 +26,7 @@ const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 pub(super) struct LiveCatalog {
     provider: Arc<dyn CatalogProvider>,
     collections: HashMap<String, LoadState>,
+    album_versions: HashMap<String, Option<Vec<AlbumVersion>>>,
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
@@ -156,6 +157,7 @@ impl LiveCatalog {
         Self {
             provider,
             collections: HashMap::new(),
+            album_versions: HashMap::new(),
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
@@ -545,9 +547,7 @@ impl CortlandApp {
         }
         self.start_artwork(cx);
         let live = self.live.as_ref().unwrap();
-        if live.collections.contains_key(&id) {
-            return;
-        }
+        let needs_collection = !live.collections.contains_key(&id);
         let source = self.collection_source_hint(&id);
         let kind = self
             .library
@@ -557,6 +557,16 @@ impl CortlandApp {
             .unwrap_or(CollectionKind::Album);
         let personal =
             source.is_some_and(|source| source.personal) || live.is_personal_playlist(&id);
+        if !personal
+            && kind == CollectionKind::Album
+            && self.stage_view == StageView::Collection
+            && self.active_collection_id == id
+        {
+            self.load_album_versions(&id, cx);
+        }
+        if !needs_collection {
+            return;
+        }
         self.live
             .as_mut()
             .unwrap()
@@ -587,6 +597,45 @@ impl CortlandApp {
                 move |app, result, cx| app.finish_collection(id, result, cx),
             );
         }
+    }
+
+    fn load_album_versions(&mut self, id: &str, cx: &mut Context<Self>) {
+        let versions = &mut self.live.as_mut().unwrap().album_versions;
+        if versions.contains_key(id) {
+            return;
+        }
+        versions.insert(id.to_owned(), None);
+        let requested = id.to_owned();
+        let id = requested.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.fetch_album_versions(&requested),
+            move |app, result, _| {
+                let versions = &mut app.live.as_mut().unwrap().album_versions;
+                match result {
+                    Ok(albums) => {
+                        for version in &albums {
+                            app.cache_collection_summary(version.album.clone());
+                        }
+                        app.live
+                            .as_mut()
+                            .unwrap()
+                            .album_versions
+                            .insert(id, Some(albums));
+                    }
+                    Err(_) => {
+                        versions.remove(&id);
+                    }
+                }
+            },
+        );
+    }
+
+    pub(crate) fn album_versions(&self, id: &str) -> &[AlbumVersion] {
+        self.live
+            .as_ref()
+            .and_then(|live| live.album_versions.get(id)?.as_deref())
+            .unwrap_or_default()
     }
 
     fn apply_collection_page(

@@ -99,6 +99,17 @@ impl AppleCatalog {
         Ok(library_album_summary(&album, tracks))
     }
 
+    pub(super) fn library_album_catalog_id(&self, id: &str) -> CoreResult<Option<String>> {
+        let token = self.library_token()?;
+        let url = Self::library_url(&["albums", id], CATALOG_OPTIONS);
+        Ok(first(
+            self.request::<Page>(&url, Some(&token))?
+                .resolve_resources(),
+            id,
+        )?
+        .catalog_id())
+    }
+
     pub(super) fn library_artist(&self, id: &str) -> CoreResult<ArtistPage> {
         let token = self.library_token()?;
         let url = Self::library_url(&["artists", id], &[("include", "albums")]);

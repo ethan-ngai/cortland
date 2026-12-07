@@ -7,7 +7,8 @@ mod settings;
 pub mod traits;
 
 pub use catalog::{
-    CatalogCache, LibraryItem, LibraryPage, LibrarySection, PlaylistFolder, PlaylistPage,
+    AlbumVersion, CatalogCache, LibraryItem, LibraryPage, LibrarySection, PlaylistFolder,
+    PlaylistPage,
 };
 pub use discovery::{
     DiscoveryFeature, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink, DiscoveryPage,

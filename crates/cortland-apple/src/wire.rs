@@ -1,6 +1,6 @@
 use cortland_core::{
-    Artist, ArtistCredit, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality,
-    Collection, CollectionKind, PlaylistFolder, PlaylistPage, SearchResultId, Track,
+    AlbumVersion, Artist, ArtistCredit, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette,
+    AudioQuality, Collection, CollectionKind, PlaylistFolder, PlaylistPage, SearchResultId, Track,
 };
 use serde::Deserialize;
 use std::{
@@ -179,6 +179,23 @@ impl Resource {
             .filter(|album| album.kind == "albums" && album.attributes.artwork.is_some())
             .min_by_key(|&album| album.album_rank())
             .map(|album| album.collection(Vec::new()))
+    }
+
+    pub fn album_versions(id: &str, resources: Vec<Self>) -> Vec<AlbumVersion> {
+        let mut seen = HashSet::from([id]);
+        resources
+            .iter()
+            .filter(|album| {
+                album.kind == "albums"
+                    && !album.id.is_empty()
+                    && !album.attributes.name.trim().is_empty()
+                    && seen.insert(&album.id)
+            })
+            .map(|album| AlbumVersion {
+                album: album.collection(Vec::new()),
+                explicit: album.attributes.content_rating == "explicit",
+            })
+            .collect()
     }
 
     fn album_rank(&self) -> (bool, bool, bool, &str, &str) {
@@ -467,6 +484,30 @@ fn rgb(value: Option<&str>) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn album_versions_preserve_catalog_order_and_edition_identity() {
+        let page: Page = serde_json::from_str(
+            r#"{"data":[
+                {"id":"original","type":"albums","attributes":{"name":"Album"}},
+                {"id":"clean","type":"albums","attributes":{"name":"Album","contentRating":"clean"}},
+                {"id":"clean","type":"albums","attributes":{"name":"Album","contentRating":"clean"}},
+                {"id":"explicit","type":"albums","attributes":{"name":"Album","contentRating":"explicit"}},
+                {"id":"song","type":"songs","attributes":{"name":"Album"}},
+                {"id":"deluxe","type":"albums","attributes":{"name":"Album (Deluxe)"}},
+                {"id":"missing","type":"albums"}
+            ]}"#,
+        )
+        .unwrap();
+        let versions = Resource::album_versions("original", page.data);
+        assert_eq!(
+            versions
+                .iter()
+                .map(|version| (version.album.id.as_str(), version.explicit))
+                .collect::<Vec<_>>(),
+            [("clean", false), ("explicit", true), ("deluxe", false)],
+        );
+    }
 
     #[test]
     fn identifies_favorite_songs_by_tag_and_resolves_mixed_pin_resources() {
