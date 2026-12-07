@@ -150,8 +150,11 @@ pub fn render_collection_stage(
 
     let metadata_row = collection_metadata(collection, pending, &theme);
 
-    let editorial_snippet: Option<Stateful<Div>> =
-        collection.editorial_notes.as_ref().map(|notes| {
+    let editorial_snippet: Option<Stateful<Div>> = collection
+        .editorial_notes
+        .as_deref()
+        .or_else(|| collection.album_details.as_ref().map(|_| "Album Details"))
+        .map(|notes| {
             let display_notes = Prose::cached("collection-editorial", notes, window, cx).text();
             let notes_hover_st =
                 window.use_keyed_state("editorial-snippet-hover-st", cx, |_, _| false);
@@ -691,7 +694,7 @@ fn render_tracklist(
     let placeholder = app.placeholder_cover();
     let appearance = &app.app_settings().appearance;
     let can_play = app.can_play_collection_row(collection);
-    let mut rows: Vec<AnyElement> = tracklist_entries(collection)
+    tracklist_entries(collection)
         .map(|entry| {
             let idx = match entry {
                 TracklistEntry::Disc {
@@ -797,20 +800,7 @@ fn render_tracklist(
                 .child(row)
                 .into_any_element()
         })
-        .collect();
-
-    if !playlist {
-        rows.push(
-            div()
-                .flex_none()
-                .pt_4()
-                .text_size(px(12.5))
-                .text_color(theme.text_muted)
-                .child(collection_summary(tracks))
-                .into_any_element(),
-        );
-    }
-    rows
+        .collect()
 }
 
 fn collection_summary(tracks: &[Track]) -> String {
@@ -863,9 +853,22 @@ pub fn render_editorial_sheet(
     let summary = app
         .collection_tracks_ready()
         .then(|| collection_summary(&collection.tracks));
-    let genre = (collection.kind == CollectionKind::Album)
-        .then_some(collection.genre.as_ref())
-        .flatten();
+    let album_details = collection.album_details.as_deref();
+    let genres = (collection.kind == CollectionKind::Album)
+        .then(|| {
+            collection
+                .genre
+                .iter()
+                .chain(
+                    album_details
+                        .into_iter()
+                        .flat_map(|details| &details.additional_genres),
+                )
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|genres| !genres.is_empty());
     let release_label = (collection.kind == CollectionKind::Album)
         .then(|| release_date_label(collection.release_date.as_deref(), collection.release_year))
         .flatten();
@@ -873,6 +876,30 @@ pub fn render_editorial_sheet(
     let (sheet, scroll_surface) = opaque_sheet(theme, artwork.artwork_tones);
     let scroll = scroll_handle("album-notes-scroll-handle", window, cx);
     let slide_y = (1.0 - open_t) * 20.0;
+    let description = collection.editorial_notes.as_ref().map(|_| {
+        vertical_scroll_viewport(
+            div()
+                .id("album-notes-scroll")
+                .flex_1()
+                .min_w_0()
+                .max_h(notes_height)
+                .overflow_y_scroll()
+                .pr_7()
+                .text_size(px(14.5))
+                .line_height(relative(1.68))
+                .text_color(theme.text_primary.alpha(0.88))
+                .child(notes),
+            &scroll,
+            scroll_surface,
+            crate::theme::COMPACT_SCROLL_EDGE_LENGTHS,
+        )
+        .flex_1()
+    });
+    let sheet_width = if description.is_some() {
+        px(660.)
+    } else {
+        rems(19.).to_pixels(window.rem_size())
+    };
 
     div()
         .id("editorial-sheet-scrim")
@@ -892,7 +919,7 @@ pub fn render_editorial_sheet(
             sheet.id("editorial-sheet-card")
                 .relative()
                 .w_full()
-                .max_w(px(660.))
+                .max_w(sheet_width)
                 .top(px(slide_y * 0.5))
                 .opacity(if open { 1.0 } else { open_t })
                 .p_7()
@@ -938,13 +965,13 @@ pub fn render_editorial_sheet(
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.))
-                                        .when_some(genre, |el, genre| {
+                                        .when_some(genres, |el, genres| {
                                             el.child(
                                                 div()
                                                     .text_size(px(11.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.text_secondary)
-                                                    .child(genre.clone()),
+                                                    .child(genres),
                                             )
                                         })
                                         .when_some(release_label, |el, date| {
@@ -960,29 +987,14 @@ pub fn render_editorial_sheet(
                                                 .text_size(px(11.5))
                                                 .text_color(theme.text_secondary)
                                                 .child(summary),
-                                        )),
+                                        ))
+                                        .children(album_details.map(|details| {
+                                            album_details::catalog_metadata(details, open, &theme, window, cx)
+                                        })),
                                 ),
                         ),
                 )
-                // Right column: full description aligned cleanly with the album cover
-                .child(
-                    vertical_scroll_viewport(
-div()
-                        .id("album-notes-scroll")
-                        .flex_1()
-                        .min_w_0()
-                        .max_h(notes_height)
-                        .overflow_y_scroll()
-                        .pr_7()
-                        .text_size(px(14.5))
-                        .line_height(relative(1.68))
-                        .text_color(theme.text_primary.alpha(0.88))
-                        .child(notes),
-&scroll,
-scroll_surface,
-crate::theme::COMPACT_SCROLL_EDGE_LENGTHS,
-).flex_1(),
-                )
+                .children(description)
                 .child(
                     div()
                         .absolute()

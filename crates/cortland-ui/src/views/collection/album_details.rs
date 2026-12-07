@@ -1,11 +1,13 @@
 use crate::{
     app::CortlandApp,
+    assets::CortlandIcon,
     components::{
         destination_link::{DestinationLinkAction, destination_link},
+        glass::icon,
         shelf::{Shelf, ShelfLayout},
         staggered_reveal::StaggeredReveal,
     },
-    theme::MUSIC_VIDEO_CARD_WIDTH,
+    theme::{ALBUM_METADATA_SIZE, CortlandTheme, MUSIC_VIDEO_CARD_WIDTH},
     views::{
         release_date::release_date_label,
         search::{ArtworkCaption, SearchHit, artwork_tile},
@@ -45,21 +47,20 @@ pub(super) fn render(
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let theme = app.theme();
-    let details = album.album_details.as_deref().filter(|_| ready);
     let discovery = app.album_discovery(&album.id).filter(|_| ready);
 
     window.with_id(format!("album-extras-{}", album.id), |window| {
         let footer_reveal = StaggeredReveal::sample(
             "footer".into(),
-            usize::from(details.is_some()),
+            usize::from(ready),
             theme.reduce_motion,
             window,
             cx,
         );
         let mut extras = div().min_w_0().flex_none().flex().flex_col();
-        if let Some(details) = details {
+        if ready {
             let opacity = footer_reveal.read(cx).opacity(0);
-            extras = extras.child(footer(app, album, details, window, cx).opacity(opacity));
+            extras = extras.child(footer(album, &theme, window).opacity(opacity));
         }
 
         let shelves = [
@@ -176,28 +177,64 @@ pub(super) fn render(
     })
 }
 
-fn footer(
-    app: &CortlandApp,
-    album: &Collection,
+fn footer(album: &Collection, theme: &CortlandTheme, window: &Window) -> Div {
+    let details = album.album_details.as_deref();
+    div()
+        .pt_4()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .text_size(ALBUM_METADATA_SIZE)
+        .line_height(relative(1.23))
+        .text_color(theme.text_muted)
+        .when(
+            details.is_some_and(|details| details.digital_master),
+            |footer| {
+                footer.child(
+                    div()
+                        .mb_3()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(icon(
+                            CortlandIcon::AudioLines,
+                            ALBUM_METADATA_SIZE.to_pixels(window.rem_size()),
+                            theme.text_muted,
+                        ))
+                        .child("Apple Digital Master"),
+                )
+            },
+        )
+        .children(release_date_label(
+            album.release_date.as_deref(),
+            album.release_year,
+        ))
+        .child(super::collection_summary(&album.tracks))
+        .children(details.and_then(copyright))
+}
+
+fn copyright(details: &AlbumDetails) -> Option<Div> {
+    Some(div().child(details.copyright.as_ref()?.clone()))
+}
+
+pub(super) fn catalog_metadata(
     details: &AlbumDetails,
+    interactive: bool,
+    theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
-    let theme = app.theme();
-    let copyright = details
-        .copyright
-        .as_ref()
-        .map(|text| div().child(text.clone()));
     let label = details.record_label.as_ref().map(|name| {
         let target = details
             .record_label_url
             .as_deref()
+            .filter(|_| interactive)
             .map(|url| external_link(url, format!("Open {name} in Apple Music")));
         destination_link(
             "record-label",
             div().child(name.clone()),
             target,
-            &theme,
+            theme,
             window,
             cx,
         )
@@ -206,45 +243,25 @@ fn footer(
         destination_link(
             "album-apple-music",
             div().child("Open in Apple Music"),
-            Some(external_link(url, "Open in Apple Music".into())),
-            &theme,
+            interactive.then(|| external_link(url, "Open in Apple Music".into())),
+            theme,
             window,
             cx,
         )
     });
     div()
-        .pt_2()
         .flex()
         .flex_col()
         .items_start()
-        .gap_1()
-        .text_size(rems(0.78125))
-        .text_color(theme.text_muted)
-        .children(release_date_label(
-            album.release_date.as_deref(),
-            album.release_year,
-        ))
+        .text_size(rems(0.71875))
+        .text_color(theme.text_secondary)
+        .children(copyright(details))
         .children(label)
-        .children(copyright)
-        .when(details.digital_master, |footer| {
-            footer.child("Apple Digital Master")
+        .when(details.complete == Some(false), |metadata| {
+            metadata.child("Incomplete album")
         })
-        .when(details.complete == Some(false), |footer| {
-            footer.child("Incomplete album")
-        })
-        .when(!details.additional_genres.is_empty(), |footer| {
-            footer.child(
-                album
-                    .genre
-                    .iter()
-                    .chain(&details.additional_genres)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
-        })
-        .when_some(details.upc.as_ref(), |footer, upc| {
-            footer.child(format!("UPC {upc}"))
+        .when_some(details.upc.as_ref(), |metadata, upc| {
+            metadata.child(format!("UPC {upc}"))
         })
         .children(share)
 }

@@ -125,6 +125,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 ## Typography
 - **Cal Sans (`Cortland Sans Display` / `Cortland Sans UI`):** Cal Sans v2.020 with `GEOM=60`, `SHRP=100`, `YTAS=755`, and `ital=0` across all faces. Display uses `opsz=32` and UI uses `opsz=24`. Both use `wght=400/485/585/680` and Cal Sans’s default OpenType shaping so the geometry setting governs letterforms. Track indices, durations, and dock timestamps use tabular numerals (`tnum`).
 - **Editorial Album & Artist Heroes:** Album titles at `26px–34px` semibold paired with clickable coral-accent artist links (`17.5px–22px`) and inline metadata (`Alternative · 2026 · Dolby Atmos · Lossless`). Artist page names step up to `44px–52px` bold display with tight `-0.025em` tracking.
+- **Album footer:** Align muted metadata with the track list. Place the Apple Digital Master mark on its own line when present, with a small gap before the release date, song count and runtime, and copyright. Use compact `0.8125rem` type and let long copyright lines wrap.
 - **Stable-Layout Floating Lyrics:** Confident `24px–26px` bold active lines (`0.96` luminance) with smaller inactive lines (`0.22–0.32` luminance, warming on hover) sized without reflowing or shifting neighboring lines, ending with quiet songwriter credits (`Written by ...`).
 
 ## Layout & Spacing
