@@ -23,7 +23,9 @@ use gpui_kit::{
     *,
 };
 use std::{
+    cell::Cell,
     ops::Range,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -1507,7 +1509,6 @@ fn render_queue_body(
     let theme = *theme;
     let upcoming: Vec<_> = app.upcoming_queue_entries().collect();
     let placeholder = app.placeholder_cover();
-    let first = upcoming.first().map(|(index, _)| *index);
     let can_reorder = upcoming.len() > 1;
     let generation = app.queue_generation();
     let target_list_h = (upcoming.len() as f32 * QUEUE_ROW_STRIDE).max(0.0);
@@ -1562,11 +1563,11 @@ fn render_queue_body(
                 source_index,
             };
             let weak = cx.weak_entity();
-            let swipe = first.filter(|first| *first != source_index).map(|_| {
+            let swipe = can_reorder.then(|| {
                 let weak = weak.clone();
-                SongQueueSwipe::play_next(move |cx| {
+                SongQueueSwipe::reorder(move |placement, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.move_upcoming_track_next(generation, source_index, cx);
+                        app.move_upcoming_track_to_edge(generation, source_index, placement, cx);
                     });
                 })
             });
@@ -1684,28 +1685,112 @@ struct QueueDrag {
     source_index: usize,
 }
 
-struct QueueDragPreview {
+#[derive(Clone)]
+struct QueueRowVisual {
+    id: SharedString,
     title: SharedString,
+    artist: String,
+    duration: u64,
+    cover: CoverArt,
+    placeholder: std::sync::Arc<Image>,
+    current: bool,
+    glyph: PlaybackGlyph,
+    hover_t: f32,
+    nudge_x: f32,
     theme: CortlandTheme,
+}
+
+impl QueueRowVisual {
+    fn frame(&self, bg: Hsla) -> Div {
+        let theme = self.theme;
+        div()
+            .relative()
+            .h(px(QUEUE_ROW_H))
+            .px_2()
+            .rounded(px(10.))
+            .bg(bg)
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                SongArtwork {
+                    id: self.id.clone(),
+                    cover: self.cover.clone(),
+                    size: px(36.),
+                    theme,
+                    glyph: self.glyph,
+                }
+                .revealed(self.placeholder.clone()),
+            )
+            .child(
+                SongRowText {
+                    title: self.title.clone(),
+                    title_weight: if self.current {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    },
+                    title_color: theme.text_primary.alpha(0.92 + self.hover_t * 0.08),
+                    explicit: false,
+                    title_accessory: None,
+                    subtitle: (!self.artist.trim().is_empty())
+                        .then(|| song_row_subtitle(self.artist.clone(), &theme).into_any_element()),
+                }
+                .into_div(&theme)
+                .pl(px(self.nudge_x.max(0.))),
+            )
+            .child(
+                div()
+                    .font(tabular_sans_font())
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .child(format_duration(self.duration)),
+            )
+    }
+}
+
+fn queue_drag_grip(theme: CortlandTheme) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h_full()
+        .w(rems(1.25))
+        .text_color(theme.text_secondary)
+        .child("≡")
+}
+
+struct QueueDragPreview {
+    visual: QueueRowVisual,
+    width: Pixels,
 }
 
 impl Render for QueueDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(rems(14.))
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(self.theme.settings_surface)
-            .text_color(self.theme.text_primary)
-            .text_sm()
-            .truncate()
-            .child(self.title.clone())
+        let theme = self.visual.theme;
+        self.visual
+            .frame(theme.settings_surface)
+            .w(self.width)
+            .shadow(vec![
+                BoxShadow::new(Pixels::ZERO, px(6.), theme.dock_shadow_color.alpha(0.4))
+                    .blur_radius(px(18.)),
+            ])
+            .child(queue_drag_grip(theme))
     }
 }
 
-fn scroll_queue_during_drag(scroll: ScrollHandle, window: &mut Window, cx: &App) {
+fn scroll_queue_during_drag(
+    scroll: ScrollHandle,
+    source: Entity<QueueRowInteract>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if !cx.has_active_drag() {
+        source.update(cx, |state, cx| {
+            state.drag_source = false;
+            cx.notify();
+        });
         return;
     }
     let bounds = scroll.bounds();
@@ -1722,7 +1807,7 @@ fn scroll_queue_during_drag(scroll: ScrollHandle, window: &mut Window, cx: &App)
             window.refresh();
         }
     }
-    window.on_next_frame(move |window, cx| scroll_queue_during_drag(scroll, window, cx));
+    window.on_next_frame(move |window, cx| scroll_queue_during_drag(scroll, source, window, cx));
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1730,6 +1815,7 @@ struct QueueRowInteract {
     hovered: bool,
     pressed: bool,
     drag_over: bool,
+    drag_source: bool,
 }
 
 fn queue_row_id(source_index: usize, track: &Track) -> SharedString {
@@ -1795,6 +1881,14 @@ impl RenderOnce for SpringQueueRow {
             cx,
         )
         .clamp(0., 1.);
+        let source_t = spring(
+            ("queue-drag-source", self.id.clone()),
+            f32::from(snap.drag_source && cx.has_active_drag()),
+            QUEUE_HOVER_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
         let hover = theme
             .row_hover
             .alpha(theme.row_hover.a * (hover_t * 0.85 + press_t * 0.35));
@@ -1807,16 +1901,22 @@ impl RenderOnce for SpringQueueRow {
         let up_st = interact.clone();
         let up_out_st = interact.clone();
 
-        let title = SharedString::from(self.track.title);
-        let row = div()
+        let visual = QueueRowVisual {
+            id: self.id.clone(),
+            title: self.track.title.into(),
+            artist: self.track.artist,
+            duration: self.track.duration.as_secs(),
+            cover: self.cover,
+            placeholder: self.placeholder,
+            current: self.current,
+            glyph: PlaybackGlyph::for_song(self.current, self.playing, snap.hovered),
+            hover_t,
+            nudge_x,
+            theme,
+        };
+        let row = visual
+            .frame(bg)
             .id(self.id.clone())
-            .h(px(QUEUE_ROW_H))
-            .px_2()
-            .rounded(px(10.))
-            .bg(bg)
-            .flex()
-            .items_center()
-            .gap_3()
             .cursor_pointer()
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
@@ -1862,80 +1962,55 @@ impl RenderOnce for SpringQueueRow {
                         );
                     });
                 })
-                .on_drag_move(move |event: &DragMoveEvent<QueueDrag>, _, cx| {
-                    let drag = *event.drag(cx);
-                    let entered = drag.generation == entry.generation
-                        && drag != entry
-                        && event.bounds.contains(&event.event.position);
-                    interact.update(cx, |state, cx| {
-                        if state.drag_over != entered {
-                            state.drag_over = entered;
-                            cx.notify();
-                        }
-                    });
+                .on_drag_move({
+                    let interact = interact.clone();
+                    move |event: &DragMoveEvent<QueueDrag>, _, cx| {
+                        let drag = *event.drag(cx);
+                        let entered = drag.generation == entry.generation
+                            && drag != entry
+                            && event.bounds.contains(&event.event.position);
+                        interact.update(cx, |state, cx| {
+                            if state.drag_over != entered {
+                                state.drag_over = entered;
+                                cx.notify();
+                            }
+                        });
+                    }
                 })
             })
-            .child(
-                SongArtwork {
-                    id: self.id.clone(),
-                    cover: self.cover,
-                    size: px(36.),
-                    theme,
-                    glyph: PlaybackGlyph::for_song(self.current, self.playing, snap.hovered),
-                }
-                .revealed(self.placeholder),
-            )
-            .child(
-                SongRowText {
-                    title: title.clone(),
-                    title_weight: if self.current {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    },
-                    title_color: theme.text_primary.alpha(0.92 + hover_t * 0.08),
-                    explicit: false,
-                    title_accessory: None,
-                    subtitle: (!self.track.artist.trim().is_empty())
-                        .then(|| song_row_subtitle(self.track.artist, &theme).into_any_element()),
-                }
-                .into_div(&theme)
-                .pl(px(nudge_x.max(0.0))),
-            )
-            .child(
-                div()
-                    .font(tabular_sans_font())
-                    .text_size(px(12.))
-                    .text_color(theme.text_muted)
-                    .child(format_duration(self.track.duration.as_secs())),
-            )
             .when_some(self.drag_scroll, |row, scroll| {
-                let entry = self.entry;
+                let width = Rc::new(Cell::new(Pixels::ZERO));
+                let width_at_layout = width.clone();
                 row.child(
-                    div()
+                    canvas(
+                        move |bounds, _, _| width_at_layout.set(bounds.size.width),
+                        |_, (), _, _| {},
+                    ).absolute().inset_0(),
+                )
+                .child(
+                    queue_drag_grip(theme)
                         .id("queue-drag-handle")
                         .aria_label("Drag to reorder")
                         .cursor(CursorStyle::OpenHand)
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h_full()
-                        .w(rems(1.25))
-                        .text_color(theme.text_secondary)
-                        .child("≡")
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .on_drag(entry, move |_, _, window, cx| {
-                            let scroll = scroll.clone();
-                            window.on_next_frame(move |window, cx| {
-                                scroll_queue_during_drag(scroll, window, cx)
-                            });
-                            cx.new(|_| QueueDragPreview {
-                                title: title.clone(),
-                                theme,
-                            })
-                        }),
+                        .on_click(|_, _, cx| cx.stop_propagation()),
                 )
+                // Starting the drag on the row makes GPUI retain the full row's grab offset.
+                .on_drag(self.entry, move |_, _, window, cx| {
+                    interact.update(cx, |state, cx| {
+                        state.drag_source = true;
+                        state.pressed = false;
+                        cx.notify();
+                    });
+                    let source = interact.clone();
+                    let scroll = scroll.clone();
+                    window.on_next_frame(move |window, cx| {
+                        scroll_queue_during_drag(scroll, source, window, cx)
+                    });
+                    let mut visual = visual.clone();
+                    visual.id = format!("{}-drag", visual.id).into();
+                    visual.placeholder = visual.cover.image.clone();
+                    cx.new(|_| QueueDragPreview { visual, width: width.get() })
+                })
             });
         let id = self.id.clone();
         let row = match self.swipe {
@@ -1947,7 +2022,7 @@ impl RenderOnce for SpringQueueRow {
             .left_0()
             .right_0()
             .top(px(self.slot_y + reveal_y_offset))
-            .opacity(self.reveal_alpha)
+            .opacity(self.reveal_alpha * (1. - source_t))
             .child(row)
     }
 }

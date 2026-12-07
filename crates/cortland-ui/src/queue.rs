@@ -197,14 +197,24 @@ impl CortlandApp {
         }
     }
 
-    pub(crate) fn move_upcoming_track_next(
+    pub(crate) fn has_upcoming_tracks(&self) -> bool {
+        self.upcoming_queue_start() < self.playback_order.len()
+    }
+
+    pub(crate) fn move_upcoming_track_to_edge(
         &mut self,
         generation: u64,
         from: usize,
+        placement: QueuePlacement,
         cx: &mut Context<Self>,
     ) {
-        if let Some(first) = self.playback_order.get(self.upcoming_queue_start()) {
-            self.move_upcoming_track(generation, from, first.source_index, cx);
+        let upcoming = &self.playback_order[self.upcoming_queue_start()..];
+        let target = match placement {
+            QueuePlacement::Next => upcoming.first(),
+            QueuePlacement::Last => upcoming.last(),
+        };
+        if let Some(target) = target {
+            self.move_upcoming_track(generation, from, target.source_index, cx);
         }
     }
 

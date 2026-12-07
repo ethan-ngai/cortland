@@ -54,19 +54,45 @@ pub(crate) fn scroll_edge_blur(
     lengths: [Pixels; 2],
 ) -> impl IntoElement {
     let scroll = scroll.clone();
-    let surface = surface.into();
+    edge_blur(axis, surface.into(), lengths, move |_| {
+        // Scroll handles have the current frame's clamped offsets by paint time.
+        let offset = scroll.offset();
+        let maximum = scroll.max_offset();
+        let distances = match axis {
+            Axis::Horizontal => [-offset.x, maximum.x + offset.x],
+            Axis::Vertical => [-offset.y, maximum.y + offset.y],
+        };
+        (scroll.bounds(), distances)
+    })
+}
+
+pub(crate) fn slide_edge_blur(
+    offset: Pixels,
+    surface: ScrollEdgeSurface,
+    length: Pixels,
+) -> impl IntoElement {
+    edge_blur(
+        Axis::Horizontal,
+        surface,
+        [Pixels::ZERO, length],
+        move |bounds| (bounds, [Pixels::ZERO, offset]),
+    )
+}
+
+fn edge_blur(
+    axis: Axis,
+    surface: ScrollEdgeSurface,
+    lengths: [Pixels; 2],
+    geometry: impl Fn(Bounds<Pixels>) -> (Bounds<Pixels>, [Pixels; 2]) + 'static,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |_, (), window, _| {
-            // Scroll handles have the current frame's clamped offsets by paint time.
-            let bounds = scroll.bounds();
-            let offset = scroll.offset();
-            let maximum = scroll.max_offset();
-            let (offset, maximum, extent) = match axis {
-                Axis::Horizontal => (offset.x, maximum.x, bounds.size.width),
-                Axis::Vertical => (offset.y, maximum.y, bounds.size.height),
+        move |canvas_bounds, (), window, _| {
+            let (bounds, distances) = geometry(canvas_bounds);
+            let extent = match axis {
+                Axis::Horizontal => bounds.size.width,
+                Axis::Vertical => bounds.size.height,
             };
-            let distances = [-offset, maximum + offset];
             for ((leading, distance), limit) in
                 [true, false].into_iter().zip(distances).zip(lengths)
             {
