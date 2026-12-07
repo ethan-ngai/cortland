@@ -1,7 +1,8 @@
 use cortland_core::{AppSettings, CoreError, CoreResult};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    fs, io,
+    fs,
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
 };
 
@@ -57,8 +58,14 @@ pub(crate) fn save(path: &Path, value: &impl Serialize) -> CoreResult<()> {
     fs::create_dir_all(directory).map_err(|error| io_error("save", path, error))?;
     let mut file = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| io_error("save", path, error))?;
-    serde_json::to_writer_pretty(&mut file, value)
-        .map_err(|error| io_error("save", path, error))?;
+    {
+        let mut writer = BufWriter::new(file.as_file_mut());
+        serde_json::to_writer_pretty(&mut writer, value)
+            .map_err(|error| io_error("save", path, error))?;
+        writer
+            .flush()
+            .map_err(|error| io_error("save", path, error))?;
+    }
     file.as_file()
         .sync_all()
         .map_err(|error| io_error("save", path, error))?;
