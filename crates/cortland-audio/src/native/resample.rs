@@ -58,16 +58,40 @@ impl RateConverter {
 
     pub(super) fn convert(&mut self, samples: &[f32], converted: &mut Vec<f32>) -> CoreResult<()> {
         converted.clear();
-        for frame in samples.chunks_exact(self.input.len()) {
-            for (input, sample) in self.input.iter_mut().zip(frame) {
-                input[self.filled] = *sample;
+        let channels = self.input.len();
+        let frames = samples.len() / channels;
+        let mut samples = &samples[..frames * channels];
+        while !samples.is_empty() {
+            let frames = (samples.len() / channels).min(BLOCK - self.filled);
+            let (block, remaining) = samples.split_at(frames * channels);
+            let range = self.filled..self.filled + frames;
+            match self.input.as_mut_slice() {
+                [mono] => mono[range].copy_from_slice(block),
+                [left, right] => {
+                    let (stereo, _) = block.as_chunks::<2>();
+                    for ((left, right), frame) in left[range.clone()]
+                        .iter_mut()
+                        .zip(&mut right[range])
+                        .zip(stereo)
+                    {
+                        [*left, *right] = *frame;
+                    }
+                }
+                input => {
+                    for (index, frame) in block.chunks_exact(channels).enumerate() {
+                        for (plane, sample) in input.iter_mut().zip(frame) {
+                            plane[self.filled + index] = *sample;
+                        }
+                    }
+                }
             }
-            self.filled += 1;
-            self.input_frames += 1;
+            self.filled += frames;
+            self.input_frames += frames as u64;
             if self.filled == BLOCK {
                 self.process(converted, None)?;
                 self.filled = 0;
             }
+            samples = remaining;
         }
         Ok(())
     }
@@ -99,8 +123,22 @@ impl RateConverter {
         let frames = written as u64;
         let frames = limit.map_or(frames, |limit| frames.min(limit - self.output_frames));
         self.output_frames += frames;
-        for index in 0..frames as usize {
-            output.extend(self.output.iter().map(|channel| channel[index]));
+        let frames = frames as usize;
+        match self.output.as_slice() {
+            [mono] => output.extend_from_slice(&mono[..frames]),
+            [left, right] => {
+                let start = output.len();
+                output.resize(start + frames * 2, 0.0);
+                let (stereo, _) = output[start..].as_chunks_mut::<2>();
+                for ((frame, left), right) in stereo.iter_mut().zip(left).zip(right) {
+                    *frame = [*left, *right];
+                }
+            }
+            channels => {
+                for index in 0..frames {
+                    output.extend(channels.iter().map(|channel| channel[index]));
+                }
+            }
         }
         Ok(())
     }
@@ -144,6 +182,42 @@ mod tests {
             }
         }
         assert!(RateConverter::new(48_000, 48_000, 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn packet_boundaries_preserve_every_sample_in_mono_stereo_and_surround() {
+        for channels in [1, 2, 6] {
+            let mut whole = RateConverter::new(44_100, 48_000, channels)
+                .unwrap()
+                .unwrap();
+            let mut split = RateConverter::new(44_100, 48_000, channels)
+                .unwrap()
+                .unwrap();
+            let channels = usize::from(channels);
+            let input: Vec<_> = (0..741 * channels)
+                .map(|sample| (sample as f32 * 0.127).sin())
+                .collect();
+            let mut expected = Vec::new();
+            let mut packet_output = Vec::new();
+            whole.convert(&input, &mut expected).unwrap();
+            whole.finish(&mut packet_output).unwrap();
+            expected.extend_from_slice(&packet_output);
+
+            let mut actual = Vec::new();
+            for packet in input.chunks(137 * channels) {
+                split.convert(packet, &mut packet_output).unwrap();
+                actual.extend_from_slice(&packet_output);
+            }
+            split.finish(&mut packet_output).unwrap();
+            actual.extend_from_slice(&packet_output);
+
+            assert!(
+                expected
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .eq(actual.iter().map(|sample| sample.to_bits()))
+            );
+        }
     }
 
     #[test]
