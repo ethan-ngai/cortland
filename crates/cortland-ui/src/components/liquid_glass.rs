@@ -15,7 +15,7 @@
 use crate::liquid_glass_optics::{GlassLensParams, cached_glass_lens};
 use crate::{
     artwork::BackdropAsset,
-    theme::{AppearanceMode, CortlandTheme, DOCK_CORNER_RADIUS, RADIUS_FULL},
+    theme::{AppearanceMode, CortlandTheme, RADIUS_FULL},
 };
 use gpui_kit::{
     base::{Spring, spring},
@@ -82,7 +82,6 @@ pub struct LiquidGlass {
     clarity: GlassClarity,
     active: bool,
     radius: Pixels,
-    corner_width: Option<Pixels>,
     width: f32,
     height: f32,
     height_motion: Option<(Spring, Pixels)>,
@@ -97,7 +96,7 @@ pub struct LiquidGlass {
 impl LiquidGlass {
     pub fn new(id: impl Into<SharedString>, kind: GlassKind, theme: CortlandTheme) -> Self {
         let (width, height, radius) = match kind {
-            GlassKind::Dock => (700.0, 68.0, DOCK_CORNER_RADIUS),
+            GlassKind::Dock => (700.0, 68.0, RADIUS_FULL),
             GlassKind::PrimaryPill => (124.0, 38.0, RADIUS_FULL),
             GlassKind::Pill => (36.0, 36.0, RADIUS_FULL),
         };
@@ -108,7 +107,6 @@ impl LiquidGlass {
             clarity: GlassClarity::default(),
             active: false,
             radius,
-            corner_width: None,
             width,
             height,
             height_motion: None,
@@ -133,11 +131,6 @@ impl LiquidGlass {
 
     pub fn radius(mut self, radius: Pixels) -> Self {
         self.radius = radius;
-        self
-    }
-
-    pub(crate) fn corner_width(mut self, width: Pixels) -> Self {
-        self.corner_width = Some(width);
         self
     }
 
@@ -310,9 +303,6 @@ impl RenderOnce for LiquidGlass {
         let dark = self.theme.mode == AppearanceMode::Dark;
         let frosted = self.clarity == GlassClarity::Frosted;
         let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
-        let corner_stretch = self.corner_width.map_or(1.0, |width| {
-            (f32::from(width) / f32::from(self.radius).max(1.0)).clamp(1.0, 3.0)
-        });
         let glass_tint = if frosted {
             self.theme.glass_frosted
         } else if self.active {
@@ -352,13 +342,11 @@ impl RenderOnce for LiquidGlass {
                     0.22
                 };
                 let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
-                // Metal reads the integer part as the active flag and the fraction as corner stretch.
-                let shape_stop = active_flag + (corner_stretch - 1.0) * 0.25;
                 Some(linear_gradient(
                     sentinel_angle,
                     // Keep material density separate from element opacity in Metal.
                     linear_color_stop(glass_tint.alpha(1.0), tint_strength),
-                    linear_color_stop(self.theme.accent, shape_stop),
+                    linear_color_stop(self.theme.accent, active_flag),
                 ))
             } else {
                 None
@@ -381,7 +369,6 @@ impl RenderOnce for LiquidGlass {
                         width: self.width.round() as u32,
                         height: lens_height.round() as u32,
                         radius: lens_radius,
-                        corner_stretch,
                         dark,
                         active: self.active,
                         frosted,
