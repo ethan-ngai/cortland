@@ -7,7 +7,7 @@ use crate::{
         shelf::{Shelf, ShelfLayout},
         staggered_reveal::StaggeredReveal,
     },
-    theme::{ALBUM_METADATA_SIZE, CortlandTheme, MUSIC_VIDEO_CARD_WIDTH},
+    theme::{ALBUM_METADATA_SIZE, CortlandTheme, MUSIC_VIDEO_CARD_WIDTH, phonogram_font_family},
     views::{
         release_date::release_date_label,
         search::{ArtworkCaption, SearchHit, artwork_tile},
@@ -60,7 +60,7 @@ pub(super) fn render(
         let mut extras = div().min_w_0().flex_none().flex().flex_col();
         if ready {
             let opacity = footer_reveal.read(cx).opacity(0);
-            extras = extras.child(footer(album, &theme, window).opacity(opacity));
+            extras = extras.child(footer(album, &theme, window, cx).opacity(opacity));
         }
 
         let shelves = [
@@ -177,7 +177,7 @@ pub(super) fn render(
     })
 }
 
-fn footer(album: &Collection, theme: &CortlandTheme, window: &Window) -> Div {
+fn footer(album: &Collection, theme: &CortlandTheme, window: &Window, cx: &App) -> Div {
     let details = album.album_details.as_deref();
     div()
         .pt_4()
@@ -210,11 +210,27 @@ fn footer(album: &Collection, theme: &CortlandTheme, window: &Window) -> Div {
             album.release_year,
         ))
         .child(super::collection_summary(&album.tracks))
-        .children(details.and_then(copyright))
+        .children(details.and_then(|details| copyright(details, cx)))
 }
 
-fn copyright(details: &AlbumDetails) -> Option<Div> {
-    Some(div().child(details.copyright.as_ref()?.clone()))
+fn copyright(details: &AlbumDetails, cx: &App) -> Option<Div> {
+    let notice = details.copyright.as_ref()?;
+    if !notice.contains('℗') {
+        return Some(div().child(notice.clone()));
+    }
+    let symbols = notice
+        .match_indices('℗')
+        .map(|(start, symbol)| start..start + symbol.len());
+    let family = phonogram_font_family(cx.text_system());
+    // Split these glyphs into their own runs so they inherit the line's size and color.
+    let text = StyledText::new(notice.clone())
+        .with_highlights(
+            symbols
+                .clone()
+                .map(|range| (range, HighlightStyle::default())),
+        )
+        .with_font_family_overrides(symbols.map(|range| (range, family.into())));
+    Some(div().child(text))
 }
 
 pub(super) fn catalog_metadata(
@@ -255,7 +271,7 @@ pub(super) fn catalog_metadata(
         .items_start()
         .text_size(rems(0.71875))
         .text_color(theme.text_secondary)
-        .children(copyright(details))
+        .children(copyright(details, cx))
         .children(label)
         .when(details.complete == Some(false), |metadata| {
             metadata.child("Incomplete album")

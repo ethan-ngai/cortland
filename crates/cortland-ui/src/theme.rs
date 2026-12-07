@@ -1,9 +1,9 @@
 use cortland_core::{AccentMode, AppearanceSettings, ArtworkPalette, ThemePreference};
 use gpui_kit::{
-    Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rems, Rgba, WindowAppearance,
-    base::input::InputEditorStyle, font, hsla, px, rems, rgb,
+    Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rems, Rgba, TextSystem,
+    WindowAppearance, base::input::InputEditorStyle, font, hsla, px, rems, rgb,
 };
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 64.0;
 pub(crate) const AMBIENT_GRADIENT_ANGLE: f32 = 155.;
@@ -457,6 +457,24 @@ pub fn ui_font() -> Font {
         ..font("Cortland Sans UI")
     });
     FONT.clone()
+}
+
+pub(crate) fn phonogram_font_family(text: &TextSystem) -> &'static str {
+    static FAMILY: OnceLock<&str> = OnceLock::new();
+    FAMILY.get_or_init(|| {
+        let size = px(16.);
+        let cap_height = text.cap_height(text.resolve_font(&ui_font()), size);
+        let families = text.all_font_names();
+        ["Arial", "Liberation Sans", "Noto Sans", "DejaVu Sans"]
+            .into_iter()
+            .find(|&family| {
+                families.iter().any(|available| available == family)
+                    && text
+                        .typographic_bounds(text.resolve_font(&font(family)), size, '℗')
+                        .is_ok_and(|bounds| (bounds.size.height - cap_height).abs() <= px(1.))
+            })
+            .unwrap_or("Cortland Sans UI")
+    })
 }
 
 /// Cortland Sans UI with tabular numerals for aligned durations and indices.
