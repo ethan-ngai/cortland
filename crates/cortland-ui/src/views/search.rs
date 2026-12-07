@@ -14,8 +14,8 @@ use crate::{
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
-        SEARCH_FIELD_RADIUS, SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS,
-        TOP_RESULT_RADIUS, display_font,
+        SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
+        display_font,
     },
 };
 use cortland_core::{
@@ -39,7 +39,7 @@ const PREVIEW_RESIZE_SPRING: Spring = Spring::new(Duration::from_millis(125))
 const PREVIEW_LOADING_SPRING: Spring = Spring::new(Duration::from_millis(125)).with_damping(1.0);
 const SEARCH_ICON_SIZE: Pixels = px(15.);
 const SEARCH_BUTTON_SIZE: Pixels = px(22.);
-const PREVIEW_PADDING: Rems = rems(0.5);
+const PREVIEW_PADDING: Rems = rems(1.);
 const PREVIEW_SUGGESTION_HEIGHT: Rems = rems(2.125);
 const PREVIEW_HIT_HEIGHT: Rems = rems(3.5);
 const PREVIEW_HIT_LIMIT: usize = 5;
@@ -333,15 +333,11 @@ pub(crate) fn render_search_box(
 
     LiquidGlass::new("sidebar-search", GlassKind::Pill, theme)
         .glass_size(f32::from(width), f32::from(SEARCH_HEIGHT.to_pixels(rem)))
-        .radius(SEARCH_FIELD_RADIUS.to_pixels(rem))
         .backdrop(backdrop, backdrop_id)
-        .rounded(SEARCH_FIELD_RADIUS)
-        .border_1()
-        .border_color(theme.glass_border.blend(theme.accent.alpha(focus_t * 0.65)))
         .flex()
         .items_center()
         .gap((rems(0.5).to_pixels(rem) - button_inset) * expanded)
-        .pl(left_padding - button_inset - px(1.))
+        .pl(left_padding - button_inset)
         .pr_2()
         .cursor_text()
         .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
@@ -352,7 +348,7 @@ pub(crate) fn render_search_box(
                 f32::from(SEARCH_BUTTON_SIZE),
                 f32::from(SEARCH_ICON_SIZE),
                 false,
-                theme.text_secondary,
+                theme.text_secondary.blend(theme.accent_text.alpha(focus_t)),
                 theme.accent_soft,
                 theme.row_hover,
                 cx.listener(|this, _, window, cx| {

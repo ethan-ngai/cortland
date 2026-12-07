@@ -149,7 +149,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.
 - **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.
 - **Primary Play Pill & Toolbar Controls:** `rounded.full`.
-- **Global Search:** Use Liquid Glass squircles with a `0.875rem` corner extent for the field and `1.625rem` for the preview. Give the field a coral caret and a centered icon on the collapsed rail.
+- **Global Search:** Use a Liquid Glass pill for the field. Round the preview with up to `5rem` corners and a `1rem` content inset. Indicate focus with the field’s icon and caret. Center the icon on the collapsed rail.
 
 ## Navigation & Playback
 
