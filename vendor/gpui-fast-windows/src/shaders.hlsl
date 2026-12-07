@@ -285,9 +285,10 @@ float4 to_device_position_transformed(float2 unit_vertex, Bounds bounds,
 }
 
 // Cortland uses continuous corners across quads, sprites, clips, and glass.
-// Preserve ovals and pill endcaps where corners meet at a center axis.
+// Ease to circular arcs as opposing corners meet at a center axis.
 float corner_exponent(float2 radius, float2 half_size) {
-    return any(radius >= half_size - 0.01) || all(radius == 0.0) ? 2.0 : 4.6;
+    float2 ratio = radius / max(half_size, 1e-6);
+    return all(radius == 0.0) ? 2.0 : lerp(4.6, 2.0, smoothstep(0.85, 1.0, max(ratio.x, ratio.y)));
 }
 
 // Distance and outward normal of a superellipse in the positive quadrant.

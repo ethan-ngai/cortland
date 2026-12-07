@@ -93,7 +93,7 @@ rounded:
   sm: "6px"
   md: "12px"
   lg: "20px"
-  dock: "32px"
+  dock: "33.5px"
   full: "9999px"
 
 spacing:
@@ -133,7 +133,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Seamless Window Chrome:** Float Back and Share/More over the full-height stage. On macOS, place native traffic lights in the continuous top-left canvas with a spring-driven sidebar tint and divider fade as the rail collapses and expands. Keep that area free of a visible titlebar or glass bubble.
 - **Progressive Scroll-Edge Blur** fades overflowing content into its local surface at the top, bottom, left, and right of every scroll viewport. Never hard-clip scrolling content at a visible edge. Use the shared scroll-edge component for stages, shelves, sidebars, settings, sheets, and popovers. Show the fade only where more content can scroll into view, and clear it at the scroll limit. Full-height stages use `58px` at the top and `92px` at the bottom. Use shorter fades in compact surfaces. Use a color fade on renderers without backdrop blur.
 - **Artist Page — Atmospheric Editorial Portrait Stage:** Replaces Apple Music's disconnected floating circular headshot with an asymmetric, edge-feathered editorial portrait hero. The artist's studio portrait sits cleanly framed on the right/upper stage with wide analytical alpha feathering along its left and bottom edges so it melts organically into the portrait-derived ambient canvas—allowing the artist name, optional `"Upcoming Concerts"` glass pill, and primary `Play` / `i` / `Star` Liquid Glass actions to anchor effortlessly on the left with high contrast, while the portrait's warm tones refract live behind the top-right toolbar pills. Below the hero: a two-column split of **Latest Release** (squircle cover + release date + track count + `+` glass button) and **Top Songs** (2-column × 3-row spring-animated compact song rows with horizontal paging), followed by a full-width **Albums** squircle shelf.
-- **Signature Floating Now Playing Dock:** `68px`-tall Liquid Glass surface with continuous corners (`rounded.dock`, `32px`) and `420px–700px` responsive width, hovering `18px` above the bottom edge. Tight outer insets give the transport and utility controls room to flank the flexible track and scrub area. The artist line aligns with the bottom of the `36×36` squircle artwork, above a continuous hairline scrub bar with tabular timestamps. Play/pause and skip glyphs are `24.5px–27px` and `20.5px–22.5px`. Lyrics, queue, and volume glyphs are `18.5px`.
+- **Signature Floating Now Playing Dock:** `68px`-tall Liquid Glass surface with nearly semicircular ends (`rounded.dock`, `33.5px`) and `420px–700px` responsive width, hovering `18px` above the bottom edge. Tight outer insets give the transport and utility controls room to flank the flexible track and scrub area. The artist line aligns with the bottom of the `36×36` squircle artwork, above a continuous hairline scrub bar with tabular timestamps. Play/pause and skip glyphs are `24.5px–27px` and `20.5px–22.5px`. Lyrics, queue, and volume glyphs are `18.5px`.
 - **Stable Layout During Interaction:** Reserve room for shelf arrows. Opening or closing lyrics may change available width. Keep artist shelves vertically anchored through the transition.
 
 ## Elevation & Depth
@@ -143,7 +143,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Level 3:** Floating Now Playing dock (`elevation.lg` + real-time GPU refraction) hovering over scrolling tracks and artist shelves.
 
 ## Shapes & Corners
-- **App-wide:** Use continuous squircles for every softened rectangle, including cards, sheets, row states, controls, badges, tooltips, and onboarding. Fills, borders, shadows, clips, and glass refraction follow the same `p = 4.6` superellipse profile on every platform. The GPUI `rounded` values specify corner extent. Preserve circles, ovals, and fully curved pill endcaps. Use square edges for flush layout boundaries.
+- **App-wide:** Use continuous squircles for softened rectangles, including cards, sheets, row states, controls, badges, tooltips, and onboarding. Fills, borders, shadows, clips, and glass refraction share a `p = 4.6` superellipse profile that eases to a circular arc as opposing corners meet. The GPUI `rounded` values specify corner extent. Use square edges for flush layout boundaries.
 - **Album & Playlist Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius) with no outline across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).

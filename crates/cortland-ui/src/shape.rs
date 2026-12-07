@@ -10,12 +10,11 @@ pub(crate) struct ContinuousRect {
 
 impl ContinuousRect {
     pub(crate) fn new(half_width: f32, half_height: f32, radius: f32) -> Self {
-        let radius = radius.clamp(0.0, half_width.min(half_height));
-        let exponent = if radius >= half_width.min(half_height) - 0.01 {
-            2.0
-        } else {
-            SQUIRCLE_EXPONENT
-        };
+        let half_short_edge = half_width.min(half_height);
+        let radius = radius.clamp(0.0, half_short_edge);
+        // Ease to a circular arc as opposing corners meet, matching the shaders.
+        let t = ((radius / half_short_edge.max(f32::EPSILON) - 0.85) / 0.15).clamp(0.0, 1.0);
+        let exponent = SQUIRCLE_EXPONENT + (2.0 - SQUIRCLE_EXPONENT) * t * t * (3.0 - 2.0 * t);
         Self {
             half_width,
             half_height,
@@ -73,5 +72,16 @@ mod tests {
 
         let circle = ContinuousRect::new(10.0, 10.0, 10.0);
         assert!(circle.distance_and_normal(8.0, 8.0).0 > 0.0);
+    }
+
+    #[test]
+    fn near_pill_corners_follow_a_nearly_circular_arc() {
+        let shape = ContinuousRect::new(210.0, 34.0, 33.5);
+        let circular_diagonal = 33.5 / 2.0_f32.sqrt();
+        let x = 210.0 - 33.5 + circular_diagonal;
+        let y = 0.5 + circular_diagonal;
+        let (distance, _, _) = shape.distance_and_normal(x, y);
+        assert!((-0.5..0.0).contains(&distance));
+        assert_eq!(shape.distance_and_normal(210.0, 0.5).0, 0.0);
     }
 }

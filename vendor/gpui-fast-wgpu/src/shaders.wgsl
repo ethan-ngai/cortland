@@ -368,9 +368,11 @@ fn quad_sdf(point: vec2<f32>, bounds: Bounds, corner_radii: Corners) -> f32 {
 }
 
 // Cortland uses continuous corners across quads, sprites, clips, and glass.
-// Preserve ovals and pill endcaps where corners meet at a center axis.
+// Ease to circular arcs as opposing corners meet at a center axis.
 fn corner_exponent(radius: vec2<f32>, half_size: vec2<f32>) -> f32 {
-    return select(4.6, 2.0, any(radius >= half_size - vec2<f32>(0.01)) || all(radius == vec2<f32>(0.0)));
+    let ratio = radius / max(half_size, vec2<f32>(1e-6));
+    let arc = smoothstep(0.85, 1.0, max(ratio.x, ratio.y));
+    return select(mix(4.6, 2.0, arc), 2.0, all(radius == vec2<f32>(0.0)));
 }
 
 // Distance and outward normal of a superellipse in the positive quadrant.
