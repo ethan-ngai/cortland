@@ -694,7 +694,10 @@ fn render_tracklist(
     let placeholder = app.placeholder_cover();
     let appearance = &app.app_settings().appearance;
     let row_height = spring(
-        ("tracklist-row-height", SharedString::from(collection.id.clone())),
+        (
+            "tracklist-row-height",
+            SharedString::from(collection.id.clone()),
+        ),
         match (playlist, appearance.compact_tracklist) {
             (true, false) => SONG_ROW_HEIGHT,
             (true, true) => 3.125,
