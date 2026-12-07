@@ -185,6 +185,11 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Remote artwork"))
     }
 
+    /// Compressed artwork that callers can decode without copying retained bytes.
+    fn artwork_shared(&self, url: &str) -> CoreResult<Arc<Vec<u8>>> {
+        self.artwork(url).map(Arc::new)
+    }
+
     fn artwork_rendition(&self, url: &str, _side: u32) -> String {
         url.to_owned()
     }

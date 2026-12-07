@@ -1049,6 +1049,10 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn artwork(&self, url: &str) -> CoreResult<Vec<u8>> {
+        self.artwork_shared(url).map(Arc::unwrap_or_clone)
+    }
+
+    fn artwork_shared(&self, url: &str) -> CoreResult<Arc<Vec<u8>>> {
         let url = Url::parse(url).map_err(|_| CoreError::Network("Invalid artwork URL".into()))?;
         let limit = artwork_limit(&url)
             .ok_or_else(|| CoreError::Network("Invalid Apple artwork host".into()))?;
@@ -1079,7 +1083,6 @@ impl CatalogProvider for AppleCatalog {
                     (result, _) => result,
                 }
             })
-            .map(Arc::unwrap_or_clone)
     }
 
     fn artwork_rendition(&self, url: &str, side: u32) -> String {
@@ -1330,6 +1333,25 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_artwork_reuses_cached_bytes_across_decoders() {
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(String::new(), None)),
+            Some("us".into()),
+        );
+        let url = "https://is2-ssl.mzstatic.com/image/example/96x96bb.jpg";
+        let original = catalog
+            .artwork
+            .load(url, false, 1024, [], || Ok(vec![0xff, 0xd8, 0xff, 42]))
+            .unwrap();
+
+        let shared = catalog.artwork_shared(url).unwrap();
+        assert!(Arc::ptr_eq(&original, &shared));
+        let mut owned = catalog.artwork(url).unwrap();
+        owned[3] = 0;
+        assert_eq!(shared[3], 42);
+    }
 
     #[test]
     fn album_music_videos_survive_shelf_pagination_errors() {

@@ -71,20 +71,81 @@ pub struct PlaylistPage {
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogCache {
-    pub collections: Vec<Collection>,
-    pub artists: Vec<Artist>,
+    collections: Vec<Collection>,
+    artists: Vec<Artist>,
+    collection_indices: HashMap<String, usize>,
+    artist_indices: HashMap<String, usize>,
     pub lyrics_by_track: HashMap<String, Vec<LyricLine>>,
 }
 
 impl CatalogCache {
+    pub fn new(
+        collections: Vec<Collection>,
+        artists: Vec<Artist>,
+        lyrics_by_track: HashMap<String, Vec<LyricLine>>,
+    ) -> Self {
+        Self {
+            collection_indices: first_indices(&collections, |item| &item.id),
+            artist_indices: first_indices(&artists, |item| &item.id),
+            collections,
+            artists,
+            lyrics_by_track,
+        }
+    }
+
+    pub fn collections(&self) -> &[Collection] {
+        &self.collections
+    }
+
+    pub fn artists(&self) -> &[Artist] {
+        &self.artists
+    }
+
     pub fn collection(&self, id: &str) -> Option<&Collection> {
-        self.collections
-            .iter()
-            .find(|collection| collection.id == id)
+        self.collection_indices
+            .get(id)
+            .map(|&index| &self.collections[index])
     }
 
     pub fn artist(&self, id: &str) -> Option<&Artist> {
-        self.artists.iter().find(|artist| artist.id == id)
+        self.artist_indices
+            .get(id)
+            .map(|&index| &self.artists[index])
+    }
+
+    pub fn upsert_collection(&mut self, collection: Collection, replace: bool) {
+        upsert(
+            &mut self.collections,
+            &mut self.collection_indices,
+            collection,
+            |item| &item.id,
+            replace,
+        );
+    }
+
+    pub fn upsert_artist(&mut self, artist: Artist, replace: bool) {
+        upsert(
+            &mut self.artists,
+            &mut self.artist_indices,
+            artist,
+            |item| &item.id,
+            replace,
+        );
+    }
+
+    pub fn collection_tracks_mut(&mut self, id: &str) -> Option<&mut Vec<Track>> {
+        self.collection_indices
+            .get(id)
+            .map(|&index| &mut self.collections[index].tracks)
+    }
+
+    /// Edit the tracks in the first matching edition without changing indexed IDs.
+    pub fn matching_collection_tracks_mut(
+        &mut self,
+        matches: impl FnMut(&Collection) -> bool,
+    ) -> Option<&mut Vec<Track>> {
+        let index = self.collections.iter().position(matches)?;
+        Some(&mut self.collections[index].tracks)
     }
 
     pub fn artist_by_name(&self, name: &str) -> Option<&Artist> {
@@ -107,5 +168,84 @@ impl CatalogCache {
     /// Returns the first collection. The library must contain at least one.
     pub fn default_collection(&self) -> &Collection {
         &self.collections[0]
+    }
+}
+
+fn first_indices<T>(items: &[T], id: impl Fn(&T) -> &String) -> HashMap<String, usize> {
+    let mut indices = HashMap::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        indices.entry(id(item).clone()).or_insert(index);
+    }
+    indices
+}
+
+fn upsert<T>(
+    items: &mut Vec<T>,
+    indices: &mut HashMap<String, usize>,
+    item: T,
+    id: impl Fn(&T) -> &String,
+    replace: bool,
+) {
+    if let Some(&index) = indices.get(id(&item)) {
+        if replace {
+            items[index] = item;
+        }
+    } else {
+        indices.insert(id(&item).clone(), items.len());
+        items.push(item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_catalog_keeps_first_matches_and_display_order() {
+        let sample = crate::sample_library();
+        let first = sample.default_collection().clone();
+        let mut duplicate = first.clone();
+        duplicate.title = "Duplicate".into();
+        let artist = sample.default_artist().clone();
+        let mut alias = artist.clone();
+        alias.id = "artist-alias".into();
+        let mut cache = CatalogCache::new(
+            vec![first.clone(), duplicate],
+            vec![artist.clone(), alias],
+            HashMap::new(),
+        );
+
+        let mut updated = first;
+        updated.title = "Updated".into();
+        cache.upsert_collection(updated.clone(), false);
+        assert_ne!(cache.collection(&updated.id).unwrap().title, updated.title);
+        cache.upsert_collection(updated.clone(), true);
+        cache.upsert_collection(sample.collections()[1].clone(), false);
+        assert_eq!(cache.collection(&updated.id).unwrap().title, updated.title);
+        assert_eq!(cache.collections()[1].title, "Duplicate");
+        assert_eq!(cache.collections()[2].id, sample.collections()[1].id);
+
+        let mut renamed = artist.clone();
+        renamed.name = "Updated artist".into();
+        cache.upsert_artist(renamed.clone(), false);
+        assert_eq!(cache.artist(&artist.id).unwrap().name, artist.name);
+        cache.upsert_artist(renamed.clone(), true);
+        assert_eq!(cache.artist(&artist.id).unwrap().name, renamed.name);
+        assert_eq!(
+            cache.artist_by_name(&artist.name).unwrap().id,
+            "artist-alias"
+        );
+        assert_eq!(cache.artists()[0].id, artist.id);
+
+        cache
+            .matching_collection_tracks_mut(|collection| collection.title == "Duplicate")
+            .unwrap()
+            .clear();
+        assert!(cache.collections()[1].tracks.is_empty());
+        assert!(!cache.collection(&updated.id).unwrap().tracks.is_empty());
+        cache.collection_tracks_mut(&updated.id).unwrap().clear();
+        assert!(cache.collection(&updated.id).unwrap().tracks.is_empty());
+        assert!(cache.collection("missing").is_none());
+        assert!(cache.artist("missing").is_none());
     }
 }

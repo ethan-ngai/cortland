@@ -38,7 +38,7 @@ impl CatalogProvider for SampleCatalogProvider {
         if lyrics.is_empty()
             && !self
                 .library
-                .collections
+                .collections()
                 .iter()
                 .flat_map(|collection| &collection.tracks)
                 .any(|track| track.id == track_id)
@@ -57,11 +57,7 @@ pub fn sample_library() -> SampleLibrary {
         guts(),
         late_night_drive(),
     ];
-    SampleLibrary {
-        collections,
-        artists: vec![lizzy_mcalpine()],
-        lyrics_by_track: sample_lyrics(),
-    }
+    SampleLibrary::new(collections, vec![lizzy_mcalpine()], sample_lyrics())
 }
 
 fn lizzy_mcalpine() -> Artist {
@@ -867,10 +863,10 @@ mod tests {
             ("guts", 5),
             ("late-night-drive", 6),
         ];
-        assert_eq!(library.collections.len(), expected.len());
+        assert_eq!(library.collections().len(), expected.len());
         assert_eq!(library.default_collection().id, "angel");
 
-        for (collection, (id, track_count)) in library.collections.iter().zip(expected) {
+        for (collection, (id, track_count)) in library.collections().iter().zip(expected) {
             assert_eq!(collection.id, id);
             assert_eq!(collection.tracks.len(), track_count);
         }
@@ -880,7 +876,7 @@ mod tests {
     fn default_playback_tracks_have_ordered_synced_lyrics() {
         let library = sample_library();
         for track in library
-            .collections
+            .collections()
             .iter()
             .map(|collection| &collection.tracks[0])
             .chain([&library.default_collection().tracks[8]])

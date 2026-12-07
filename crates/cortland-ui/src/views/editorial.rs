@@ -247,8 +247,8 @@ mod tests {
     fn apple_editorial_markup_resolves_both_song_titles() {
         let notes =
             Prose::parse("<b>“drop dead,”</b> and <b>“u + me = ᐸ3”</b> or <b>u + me = &lt;3</b>");
-        let mut library = sample_library();
-        let album = &mut library.collections[0];
+        let library = sample_library();
+        let album = &mut library.collections()[0].clone();
         album.tracks[0].title = "drop dead".into();
         album.tracks[1].title = "u + me = <3".into();
 
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn song_mentions_only_resolve_in_the_current_album() {
         let library = sample_library();
-        let [first, second, ..] = library.collections.as_slice() else {
+        let [first, second, ..] = library.collections() else {
             panic!("Expected two sample albums");
         };
         let track = &first.tracks[0];
@@ -327,8 +327,8 @@ mod tests {
 
     #[test]
     fn bold_markup_can_link_the_artist_or_an_abbreviated_song() {
-        let mut library = sample_library();
-        let album = &mut library.collections[0];
+        let library = sample_library();
+        let album = &mut library.collections()[0].clone();
         album.tracks[0].title = "First Song (feat. Guest) (Live)".into();
         album.tracks[1].title = "Second Song (Alternate Take)".into();
         album.tracks[2].title = "Third (from Film) Song [Radio Edit]".into();
@@ -351,8 +351,8 @@ mod tests {
 
     #[test]
     fn full_titles_take_precedence_and_abbreviations_require_a_unique_match() {
-        let mut library = sample_library();
-        let album = &mut library.collections[0];
+        let library = sample_library();
+        let album = &mut library.collections()[0].clone();
         album.tracks[0].title = "Song (Live)".into();
         album.tracks[1].title = "Song (Acoustic)".into();
         assert_eq!(bold_mention("Song", std::iter::empty(), Some(album)), None);
@@ -381,8 +381,8 @@ mod tests {
 
     #[test]
     fn credited_collaborators_link_but_artist_and_track_collisions_do_not() {
-        let mut library = sample_library();
-        let album = &mut library.collections[0];
+        let library = sample_library();
+        let album = &mut library.collections()[0].clone();
         album.tracks[0].title = "Collision".into();
         album.editorial_notes = Some(
             "<b>Guest Performer</b>, <b>Writer One</b>, <b>Collision</b>, <b>Uncredited</b>".into(),
@@ -401,7 +401,7 @@ mod tests {
         assert_eq!(editorial_credit_queries(album), ["Writer One"]);
 
         let prose = Prose::parse(album.editorial_notes.as_deref().unwrap());
-        let mut writer = library.artists[0].clone();
+        let mut writer = library.artists()[0].clone();
         writer.name = "Writer One".into();
         let writer_credit =
             resolve_artist_credit("Writer One", std::slice::from_ref(&writer)).unwrap();
@@ -429,8 +429,8 @@ mod tests {
 
     #[test]
     fn featured_performers_are_found_without_songwriting_credits() {
-        let mut library = sample_library();
-        let album = &mut library.collections[0];
+        let library = sample_library();
+        let album = &mut library.collections()[0].clone();
         album.tracks.truncate(4);
         for track in &mut album.tracks {
             track.writers.clear();
@@ -461,7 +461,7 @@ mod tests {
             ]
         );
 
-        let mut artist = library.artists[0].clone();
+        let mut artist = library.artists()[0].clone();
         artist.name = "Other Guest".into();
         let credit = resolve_artist_credit("Other Guest", std::slice::from_ref(&artist)).unwrap();
         assert_eq!(

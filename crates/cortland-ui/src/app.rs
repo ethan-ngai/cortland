@@ -412,7 +412,7 @@ impl CortlandApp {
         } else {
             CatalogCache::default()
         };
-        let default_collection = library.collections.first();
+        let default_collection = library.collections().first();
         let default_collection_id = default_collection
             .map(|item| item.id.clone())
             .unwrap_or_default();
@@ -448,15 +448,15 @@ impl CortlandApp {
             (initial_position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
         };
 
-        let mut cover_cache = HashMap::with_capacity(library.collections.len() + 8);
-        for collection in &library.collections {
+        let mut cover_cache = HashMap::with_capacity(library.collections().len() + 8);
+        for collection in library.collections() {
             cover_cache.insert(
                 collection.id.clone(),
                 load_cover_image(&collection.id, collection.palette),
             );
         }
-        let mut artist_portrait_cache = HashMap::with_capacity(library.artists.len());
-        for artist in &library.artists {
+        let mut artist_portrait_cache = HashMap::with_capacity(library.artists().len());
+        for artist in library.artists() {
             cover_cache
                 .entry(artist.portrait_id.clone())
                 .or_insert_with(|| load_cover_image(&artist.portrait_id, artist.palette));
@@ -475,7 +475,7 @@ impl CortlandApp {
             }
         }
         let default_artist_id = library
-            .artists
+            .artists()
             .first()
             .map(|item| item.id.clone())
             .unwrap_or_default();
@@ -700,12 +700,12 @@ impl CortlandApp {
         // very first click on another album or artist is instant with zero main-thread stall.
         let mut prewarm_items: Vec<(String, ArtworkPalette)> = app
             .library
-            .collections
+            .collections()
             .iter()
             .filter(|c| c.id != app.active_collection_id)
             .map(|c| (c.id.clone(), c.palette))
             .collect();
-        for artist in &app.library.artists {
+        for artist in app.library.artists() {
             prewarm_items.push((artist.portrait_id.clone(), artist.palette));
         }
         cx.spawn(async move |this, cx| {
@@ -924,7 +924,7 @@ impl CortlandApp {
             .and_then(|id| self.library.collection(id))
             .filter(|album| album.kind == CollectionKind::Album)
             .or_else(|| {
-                self.library.collections.iter().find(|album| {
+                self.library.collections().iter().find(|album| {
                     album.kind == CollectionKind::Album
                         && album.tracks.iter().any(|song| {
                             song.id == track.id
@@ -1553,13 +1553,13 @@ impl CortlandApp {
     }
 
     pub fn cycle_collection(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.library.collections.len();
+        let count = self.library.collections().len();
         if count == 0 {
             return;
         }
         let current_idx = self
             .library
-            .collections
+            .collections()
             .iter()
             .position(|c| c.id == self.active_collection_id)
             .unwrap_or(0);
@@ -1568,7 +1568,7 @@ impl CortlandApp {
         } else {
             (current_idx + count - 1) % count
         };
-        let next_id = self.library.collections[next_idx].id.clone();
+        let next_id = self.library.collections()[next_idx].id.clone();
         self.select_collection(&next_id, cx);
     }
 
@@ -1812,7 +1812,7 @@ impl CortlandApp {
         let collection = self
             .active_collection()
             .filter(contains_track)
-            .or_else(|| self.library.collections.iter().find(contains_track));
+            .or_else(|| self.library.collections().iter().find(contains_track));
         if let Some((collection, index)) = collection.and_then(|collection| {
             let index = collection
                 .tracks
@@ -1836,7 +1836,7 @@ impl CortlandApp {
 
     fn library_track(&self, id: &str) -> Option<&Track> {
         self.library
-            .collections
+            .collections()
             .iter()
             .flat_map(|collection| &collection.tracks)
             .find(|track| track.id == id)
@@ -2664,8 +2664,8 @@ mod queue_tests {
     #[test]
     fn later_playlist_pages_append_once_and_keep_duplicate_occurrences() {
         let sample = sample_library();
-        let first = sample.collections[0].tracks[0].clone();
-        let second = sample.collections[0].tracks[1].clone();
+        let first = sample.collections()[0].tracks[0].clone();
+        let second = sample.collections()[0].tracks[1].clone();
         let mut queue = vec![QueuedTrack {
             id: first.id.clone(),
             source_index: 0,
@@ -2695,7 +2695,7 @@ mod queue_tests {
     #[test]
     fn later_playlist_pages_keep_a_manually_reordered_prefix() {
         let sample = sample_library();
-        let tracks = &sample.collections[0].tracks[..3];
+        let tracks = &sample.collections()[0].tracks[..3];
         let mut queue = Vec::new();
         assert!(append_playlist_tracks(&mut queue, &tracks[..2]));
         queue.swap(0, 1);
@@ -2710,7 +2710,7 @@ mod queue_tests {
         use super::QueuePlacement;
 
         let sample = sample_library();
-        let tracks = &sample.collections[0].tracks[..3];
+        let tracks = &sample.collections()[0].tracks[..3];
         let mut queue = Vec::new();
         assert!(append_playlist_tracks(&mut queue, &tracks[..1]));
         queue.extend([
@@ -2743,7 +2743,7 @@ mod queue_tests {
 
     #[test]
     fn song_jump_prefers_the_played_playlist_occurrence_then_the_recording() {
-        let mut song = sample_library().collections[0].tracks[0].clone();
+        let mut song = sample_library().collections()[0].tracks[0].clone();
         song.isrc = Some("USAAA2600001".into());
         let mut alternate = song.clone();
         alternate.id = "alternate-release".into();

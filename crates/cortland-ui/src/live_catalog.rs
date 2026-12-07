@@ -18,13 +18,17 @@ use cortland_core::{
     AlbumDiscovery, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
     CatalogResults, CoreError, CoreResult, PlaylistPage, PlaylistPreview,
 };
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicU8, Ordering},
+};
 
 const BACKGROUND_ARTWORK_CONCURRENCY: usize = 3;
 const ARTWORK_CONCURRENCY: usize = 5;
 const ARTWORK_INTENT_DWELL: Duration = Duration::from_millis(150);
 const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
+const MAX_SEARCH_QUERIES: usize = 32;
 
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
@@ -45,6 +49,7 @@ pub(super) struct LiveCatalog {
     playlist_scan: PlaylistScan,
     playlists_error: Option<CoreError>,
     searches: HashMap<String, SearchLoad>,
+    search_access: u64,
     known_personal_playlists: HashSet<String>,
     known_library_items: HashSet<SearchResultId>,
     preview_search: Option<Task<()>>,
@@ -89,10 +94,48 @@ impl ArtistHero {
     }
 }
 
-#[derive(Default)]
 struct SearchLoad {
+    dispatch: Arc<SearchDispatch>,
+    last_used: u64,
+    catalog_failed: bool,
     catalog: Option<CoreResult<CatalogResults>>,
     library: Option<CatalogResults>,
+}
+
+#[derive(Default)]
+struct SearchDispatch(AtomicU8);
+
+impl SearchDispatch {
+    const QUEUED: u8 = 0;
+    const STARTED: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    fn start(&self) -> bool {
+        // Once either half starts, keep both so the cached query can be reused.
+        self.0.compare_exchange(
+            Self::QUEUED,
+            Self::STARTED,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) != Err(Self::CANCELLED)
+    }
+
+    fn cancel_queued(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::QUEUED,
+                Self::CANCELLED,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    }
+}
+
+impl Drop for SearchLoad {
+    fn drop(&mut self) {
+        self.dispatch.cancel_queued();
+    }
 }
 
 #[derive(Default)]
@@ -157,6 +200,64 @@ enum BakedArtwork {
 }
 
 impl LiveCatalog {
+    fn begin_search(&mut self, query: &str, submitted: &str) -> Option<Arc<SearchDispatch>> {
+        self.search_access += 1;
+        if let Some(state) = self.searches.get_mut(query)
+            && !state.catalog_failed
+        {
+            state.last_used = self.search_access;
+            return None;
+        }
+        let dispatch = Arc::new(SearchDispatch::default());
+        self.searches.insert(
+            query.to_owned(),
+            SearchLoad {
+                dispatch: dispatch.clone(),
+                last_used: self.search_access,
+                catalog_failed: false,
+                catalog: None,
+                library: None,
+            },
+        );
+        if self.searches.len() > MAX_SEARCH_QUERIES
+            && let Some(oldest) = self
+                .searches
+                .iter()
+                .filter(|(key, _)| key.as_str() != submitted)
+                .min_by_key(|(_, state)| state.last_used)
+                .map(|(key, _)| key.clone())
+        {
+            self.searches.remove(&oldest);
+        }
+        Some(dispatch)
+    }
+
+    fn current_search(
+        &mut self,
+        query: &str,
+        dispatch: &Arc<SearchDispatch>,
+    ) -> Option<&mut SearchLoad> {
+        // An evicted or retried query may still have a blocking request in flight.
+        self.searches
+            .get_mut(query)
+            .filter(|state| Arc::ptr_eq(&state.dispatch, dispatch))
+    }
+
+    fn update_search_preview(&mut self, query: &str, submitted: &str) {
+        if self.preview_query == query {
+            return;
+        }
+        if self.preview_query != submitted
+            && self
+                .searches
+                .get(&self.preview_query)
+                .is_some_and(|search| search.dispatch.cancel_queued())
+        {
+            self.searches.remove(&self.preview_query);
+        }
+        self.preview_query = query.to_owned();
+    }
+
     pub(super) fn new(provider: Arc<dyn CatalogProvider>) -> Self {
         Self {
             provider,
@@ -177,6 +278,7 @@ impl LiveCatalog {
             playlist_scan: PlaylistScan::default(),
             playlists_error: None,
             searches: HashMap::new(),
+            search_access: 0,
             known_personal_playlists: HashSet::new(),
             known_library_items: HashSet::new(),
             preview_search: None,
@@ -517,7 +619,7 @@ impl CortlandApp {
                 .collect(),
             None => self
                 .library
-                .collections
+                .collections()
                 .iter()
                 .filter(|item| item.kind == CollectionKind::Playlist)
                 .collect(),
@@ -713,20 +815,18 @@ impl CortlandApp {
     }
 
     fn append_collection_tracks(&mut self, id: &str, tracks: Vec<Track>, cx: &mut Context<Self>) {
-        let Some(collection) = self
-            .library
-            .collections
-            .iter_mut()
-            .find(|item| item.id == id)
-        else {
+        let Some(collection_tracks) = self.library.collection_tracks_mut(id) else {
             return;
         };
         let cache = &mut self.live.as_mut().unwrap().tracks;
         for track in &tracks {
             remember_track(cache, track);
         }
-        collection.tracks.extend(tracks);
-        let artwork = collection.artwork_url.clone();
+        collection_tracks.extend(tracks);
+        let artwork = self
+            .library
+            .collection(id)
+            .and_then(|item| item.artwork_url.clone());
         self.cache_collection_artwork(id, artwork.as_deref(), CoverUse::Thumbnail);
         self.apply_collection_update(id, false, true, cx);
     }
@@ -819,16 +919,9 @@ impl CortlandApp {
     }
 
     pub(super) fn known_library_item(&self, item: &SearchResultId) -> bool {
-        self.live.as_ref().is_some_and(|live| {
-            live.known_library_items.contains(item)
-                || live.searches.values().any(|search| {
-                    search
-                        .catalog
-                        .as_ref()
-                        .and_then(|result| result.as_ref().ok())
-                        .is_some_and(|result| result.library_matches.contains(item))
-                })
-        })
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.known_library_items.contains(item))
     }
 
     pub(super) fn is_personal_playlist(&self, id: &str) -> bool {
@@ -992,7 +1085,7 @@ impl CortlandApp {
                 }
                 let (still, backdrops) = stills
                     .find_map(|url| {
-                        let bytes = provider.artwork(&url).ok()?;
+                        let bytes = provider.artwork_shared(&url).ok()?;
                         crate::artwork::bake_remote_hero(&bytes)
                     })
                     .ok_or(CoreError::Unavailable("Artist artwork"))?;
@@ -1209,7 +1302,8 @@ impl CortlandApp {
     pub(super) fn debounce_search(&mut self, query: String, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.artwork_intent = None;
-            live.preview_query = query.trim().to_owned();
+            let query = query.trim().to_owned();
+            live.update_search_preview(&query, self.search_query.as_ref());
             live.preview_search = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(120))
@@ -1224,26 +1318,40 @@ impl CortlandApp {
         if self.live.is_none() || query.is_empty() {
             return;
         }
-        let live = self.live.as_mut().unwrap();
-        if live.searches.contains_key(&query) {
+        let Some(dispatch) = self
+            .live
+            .as_mut()
+            .unwrap()
+            .begin_search(&query, self.search_query.as_ref())
+        else {
             self.load_search_artwork(&query, cx);
             return;
-        }
-        live.searches.insert(query.clone(), SearchLoad::default());
+        };
         cx.notify();
         let term = query.clone();
         let catalog_query = query.clone();
+        let catalog_dispatch = dispatch.clone();
+        let catalog_start = dispatch.clone();
         self.catalog_request(
             cx,
-            move |provider| provider.search(&term),
-            move |app, mut result, cx| {
-                let state = app
+            move |provider| {
+                catalog_start
+                    .start()
+                    .then(|| provider.search(&term))
+                    .transpose()
+            },
+            move |app, result, cx| {
+                let Some(mut result) = result.transpose() else {
+                    return;
+                };
+                let Some(state) = app
                     .live
                     .as_mut()
-                    .unwrap()
-                    .searches
-                    .get_mut(&catalog_query)
-                    .unwrap();
+                    .and_then(|live| live.current_search(&catalog_query, &catalog_dispatch))
+                else {
+                    return;
+                };
+                state.catalog_failed = result.is_err();
                 if let Some(library) = state.library.take() {
                     result = combine_search_results(result, library);
                 }
@@ -1252,15 +1360,27 @@ impl CortlandApp {
             },
         );
         let term = query.clone();
+        let library_start = dispatch.clone();
         self.catalog_request(
             cx,
-            move |provider| provider.search_library(&term),
+            move |provider| {
+                library_start
+                    .start()
+                    .then(|| provider.search_library(&term))
+                    .transpose()
+            },
             move |app, result, cx| {
-                let Ok(library) = result else { return };
+                let Ok(Some(library)) = result else { return };
                 if library.is_empty() {
                     return;
                 }
-                let state = app.live.as_mut().unwrap().searches.get_mut(&query).unwrap();
+                let Some(state) = app
+                    .live
+                    .as_mut()
+                    .and_then(|live| live.current_search(&query, &dispatch))
+                else {
+                    return;
+                };
                 if let Some(catalog) = state.catalog.take() {
                     state.catalog = Some(combine_search_results(catalog, library));
                 } else {
@@ -1282,21 +1402,13 @@ impl CortlandApp {
         if let Some(results) = results {
             live.known_personal_playlists
                 .extend(results.library_playlist_ids.iter().cloned());
+            live.known_library_items
+                .extend(results.library_matches.iter().cloned());
             for artist in &results.artists {
-                upsert(
-                    &mut self.library.artists,
-                    artist.clone(),
-                    |item| &item.id,
-                    false,
-                );
+                self.library.upsert_artist(artist.clone(), false);
             }
             for collection in &results.collections {
-                upsert(
-                    &mut self.library.collections,
-                    collection.clone(),
-                    |item| &item.id,
-                    false,
-                );
+                self.library.upsert_collection(collection.clone(), false);
             }
             for track in &results.tracks {
                 remember_track(&mut live.tracks, track);
@@ -1500,7 +1612,7 @@ impl CortlandApp {
                 live.artists.remove(&self.active_artist_id);
             }
             _ => {
-                live.searches.remove(self.search_query.as_ref());
+                live.searches.remove(self.search_query.trim());
             }
         }
         self.load_current_stage(cx);
@@ -1524,12 +1636,7 @@ impl CortlandApp {
     }
 
     fn cache_collection_summary(&mut self, collection: Collection) {
-        upsert(
-            &mut self.library.collections,
-            collection,
-            |item| &item.id,
-            false,
-        );
+        self.library.upsert_collection(collection, false);
     }
 
     pub(crate) fn demand_cover(
@@ -1617,12 +1724,7 @@ impl CortlandApp {
         for track in &collection.tracks {
             remember_track(&mut self.live.as_mut().unwrap().tracks, track);
         }
-        upsert(
-            &mut self.library.collections,
-            collection,
-            |item| &item.id,
-            full,
-        );
+        self.library.upsert_collection(collection, full);
     }
 
     fn cache_collection_artwork(&mut self, id: &str, url: Option<&str>, usage: CoverUse) {
@@ -1647,7 +1749,7 @@ impl CortlandApp {
     }
 
     fn cache_artist(&mut self, artist: Artist, full: bool) {
-        upsert(&mut self.library.artists, artist, |item| &item.id, full);
+        self.library.upsert_artist(artist, full);
     }
 
     fn cache_track(&mut self, track: Track) {
@@ -1914,7 +2016,7 @@ impl CortlandApp {
                         ArtworkKind::Portrait => provider.artwork_rendition(&location, 640),
                         ArtworkKind::Card(_) | ArtworkKind::Wordmark => location.to_string(),
                     };
-                    let bytes = provider.artwork(&location)?;
+                    let bytes = provider.artwork_shared(&location)?;
                     match request.kind {
                         ArtworkKind::Cover(side) => bake_remote_cover(&bytes, side)
                             .map(|cover| BakedArtwork::Cover(Box::new(cover))),
@@ -2027,14 +2129,6 @@ fn combine_search_results(
     }
 }
 
-fn upsert<T>(items: &mut Vec<T>, item: T, id: impl Fn(&T) -> &str, replace: bool) {
-    match items.iter_mut().find(|previous| id(previous) == id(&item)) {
-        Some(previous) if replace => *previous = item,
-        Some(_) => {}
-        None => items.push(item),
-    }
-}
-
 #[cfg(test)]
 mod artwork_tests {
     use super::{ArtworkKind, CoverUse, LiveCatalog};
@@ -2063,5 +2157,64 @@ mod artwork_tests {
         ));
         assert_eq!(CoverUse::Thumbnail.side(1.), 48);
         assert_eq!(CoverUse::Thumbnail.side(2.), 96);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{LiveCatalog, MAX_SEARCH_QUERIES};
+    use cortland_core::SampleCatalogProvider;
+    use std::sync::Arc;
+
+    #[test]
+    fn search_reuse_preserves_the_submitted_query_and_discards_evicted_completions() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let submitted = live.begin_search("submitted", "").unwrap();
+        let evicted = live.begin_search("evicted", "submitted").unwrap();
+        let hot = live.begin_search("hot", "submitted").unwrap();
+        for index in 0..MAX_SEARCH_QUERIES {
+            assert!(live.begin_search("hot", "submitted").is_none());
+            live.begin_search(&index.to_string(), "submitted");
+        }
+
+        assert_eq!(live.searches.len(), MAX_SEARCH_QUERIES);
+        assert!(live.current_search("submitted", &submitted).is_some());
+        assert!(live.current_search("hot", &hot).is_some());
+        let replacement = live.begin_search("evicted", "submitted").unwrap();
+        assert!(live.current_search("evicted", &evicted).is_none());
+        assert!(live.current_search("evicted", &replacement).is_some());
+    }
+
+    #[test]
+    fn a_failed_search_can_be_retried_without_reusing_in_flight_results() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let first = live.begin_search("query", "").unwrap();
+        assert!(live.begin_search("query", "").is_none());
+        live.current_search("query", &first).unwrap().catalog_failed = true;
+
+        let retry = live.begin_search("query", "").unwrap();
+        assert!(live.current_search("query", &first).is_none());
+        assert!(!live.current_search("query", &retry).unwrap().catalog_failed);
+    }
+    #[test]
+    fn changed_preview_cancels_only_unstarted_work() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        live.update_search_preview("queued", "");
+        let queued = live.begin_search("queued", "").unwrap();
+        live.update_search_preview("started", "");
+        assert!(!queued.start());
+        assert!(!queued.start());
+        assert!(live.current_search("queued", &queued).is_none());
+
+        let started = live.begin_search("started", "").unwrap();
+        assert!(started.start());
+        live.update_search_preview("submitted", "");
+        assert!(started.start());
+        assert!(live.current_search("started", &started).is_some());
+
+        let submitted = live.begin_search("submitted", "submitted").unwrap();
+        live.update_search_preview("next", "submitted");
+        assert!(submitted.start());
+        assert!(live.current_search("submitted", &submitted).is_some());
     }
 }

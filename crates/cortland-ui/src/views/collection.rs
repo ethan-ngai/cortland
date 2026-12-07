@@ -639,9 +639,7 @@ mod tracklist_tests {
 
     #[test]
     fn disc_headers_keep_track_indices_and_only_appear_on_albums() {
-        let mut collection = cortland_core::sample::sample_library()
-            .collections
-            .remove(0);
+        let mut collection = cortland_core::sample::sample_library().collections()[0].clone();
         collection.tracks.truncate(3);
         assert!(tracklist_entries(&collection).eq([Track(0), Track(1), Track(2)]));
 

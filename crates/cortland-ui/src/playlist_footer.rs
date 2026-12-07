@@ -78,7 +78,7 @@ impl CortlandApp {
         if !self.is_live() {
             let songs = self
                 .library
-                .collections
+                .collections()
                 .iter()
                 .filter(|collection| collection.kind == CollectionKind::Album)
                 .flat_map(|album| album.tracks.iter().take(6))
@@ -499,12 +499,12 @@ mod tests {
 
     #[test]
     fn suggestions_exclude_existing_and_confirmed_recordings() {
-        let mut library = cortland_core::sample_library();
-        let mut playlist = library.collections.pop().unwrap();
+        let library = cortland_core::sample_library();
+        let mut playlist = library.collections().last().unwrap().clone();
         playlist.tracks[0].isrc = Some("EXISTING".into());
         let mut alias = playlist.tracks[0].clone();
         alias.id = "catalog-alias".into();
-        let album = library.collections.first().unwrap();
+        let album = library.collections().first().unwrap();
         let mut confirmed = album.tracks[0].clone();
         confirmed.isrc = Some("CONFIRMED".into());
         let mut confirmed_alias = confirmed.clone();

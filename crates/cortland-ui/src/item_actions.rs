@@ -275,7 +275,7 @@ impl CortlandApp {
 
     fn editable_playlists(&self) -> impl Iterator<Item = &Collection> {
         self.library
-            .collections
+            .collections()
             .iter()
             .filter(|collection| self.playlist_can_edit(collection))
     }
@@ -313,7 +313,7 @@ impl CortlandApp {
         if self.is_live() {
             return;
         }
-        if let Some(collection) = self.library.collections.iter_mut().find(|collection| {
+        if let Some(tracks) = self.library.matching_collection_tracks_mut(|collection| {
             collection.id == *playlist
                 && collection.playlist_editable
                 && collection
@@ -321,7 +321,7 @@ impl CortlandApp {
                     .get(*index)
                     .is_some_and(|track| track.id == *id)
         }) {
-            let track = collection.tracks.remove(*index);
+            let track = tracks.remove(*index);
             self.queued_track_details.insert(track.id.clone(), track);
         }
     }
@@ -511,13 +511,12 @@ impl CortlandApp {
                     self.refresh_edited_playlist(playlist, cx);
                 } else if self.editable_playlists().any(|item| item.id == playlist) {
                     let tracks = self.menu_tracks(target);
-                    if let Some(collection) = self
-                        .library
-                        .collections
-                        .iter_mut()
-                        .find(|item| item.id == playlist && item.playlist_editable)
+                    if let Some(playlist_tracks) =
+                        self.library.matching_collection_tracks_mut(|item| {
+                            item.id == playlist && item.playlist_editable
+                        })
                     {
-                        collection.tracks.extend(tracks);
+                        playlist_tracks.extend(tracks);
                     }
                     self.load_playlist_footer(cx);
                 }

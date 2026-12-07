@@ -250,7 +250,7 @@ impl CortlandApp {
         if self.live.is_none() {
             let tracks = self
                 .library
-                .collections
+                .collections()
                 .iter()
                 .flat_map(|collection| &collection.tracks);
             if let Some(track) = self.autoplay_candidate(&seed, tracks).cloned() {

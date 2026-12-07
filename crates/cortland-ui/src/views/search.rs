@@ -229,18 +229,18 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
     }
 
     let mut hits: Vec<_> = library
-        .artists
+        .artists()
         .iter()
         .map(SearchHit::artist)
-        .chain(library.collections.iter().map(SearchHit::Collection))
-        .chain(library.artists.iter().flat_map(|artist| {
+        .chain(library.collections().iter().map(SearchHit::Collection))
+        .chain(library.artists().iter().flat_map(|artist| {
             artist
                 .top_songs
                 .iter()
                 .filter(|song| song.track_id.is_none())
                 .map(|song| SearchHit::ArtistSong(artist, song))
         }))
-        .chain(library.collections.iter().flat_map(|collection| {
+        .chain(library.collections().iter().flat_map(|collection| {
             collection
                 .tracks
                 .iter()
@@ -1379,8 +1379,8 @@ mod tests {
     #[test]
     fn apple_order_survives_exact_and_library_matches() {
         let sample = sample_library();
-        let mut artist = sample.artists[0].clone();
-        let mut album = sample.collections[0].clone();
+        let mut artist = sample.artists()[0].clone();
+        let mut album = sample.collections()[0].clone();
         let mut unrelated = album.clone();
         artist.name = "Angel".into();
         album.title = "Angel Deluxe".into();

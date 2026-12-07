@@ -145,14 +145,19 @@ impl CortlandApp {
         match section {
             LibrarySection::RecentlyAdded => self
                 .library
-                .collections
+                .collections()
                 .iter()
                 .map(SearchHit::Collection)
                 .collect(),
-            LibrarySection::Artists => self.library.artists.iter().map(SearchHit::artist).collect(),
+            LibrarySection::Artists => self
+                .library
+                .artists()
+                .iter()
+                .map(SearchHit::artist)
+                .collect(),
             LibrarySection::Albums => self
                 .library
-                .collections
+                .collections()
                 .iter()
                 .filter(|collection| collection.kind == CollectionKind::Album)
                 .map(SearchHit::Collection)
@@ -160,7 +165,7 @@ impl CortlandApp {
             LibrarySection::Songs => {
                 let mut seen = HashSet::new();
                 self.library
-                    .collections
+                    .collections()
                     .iter()
                     .flat_map(|collection| {
                         collection

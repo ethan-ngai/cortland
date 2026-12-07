@@ -351,11 +351,7 @@ mod tests {
 
     #[test]
     fn matches_recordings_across_editions_with_catalog_evidence() {
-        let mut original = crate::sample::sample_library()
-            .collections
-            .remove(0)
-            .tracks
-            .remove(0);
+        let mut original = crate::sample::sample_library().collections()[0].tracks[0].clone();
         let mut deluxe = original.clone();
         deluxe.id = "deluxe".into();
         assert!(!original.same_recording(&deluxe));
