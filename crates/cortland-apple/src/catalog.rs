@@ -27,6 +27,7 @@ const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerN
 const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,durationInMillis,isrc,name,trackNumber";
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
+const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
 
 enum LibraryWrite {
     Post,
@@ -173,6 +174,7 @@ impl AppleCatalog {
             .unwrap()
             .extend(["v1", "me"])
             .extend(segments);
+        route_library_pins(&mut url);
         if let Some((name, value)) = query {
             url.query_pairs_mut().append_pair(name, value);
         }
@@ -296,12 +298,24 @@ impl AppleCatalog {
 fn continuation_url(path: &str, options: &[(&str, &str)]) -> CoreResult<Url> {
     let mut url = Url::parse(&format!("{API}{path}"))
         .map_err(|_| CoreError::Network("Invalid Apple Music pagination URL".into()))?;
+    route_library_pins(&mut url);
     for &(key, value) in options {
         if !url.query_pairs().any(|(existing, _)| existing == key) {
             url.query_pairs_mut().append_pair(key, value);
         }
     }
     Ok(url)
+}
+
+fn route_library_pins(url: &mut Url) {
+    // Pins are served by Apple's web API, including its pagination and mutations.
+    if url
+        .path()
+        .strip_prefix(LIBRARY_PINS_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    {
+        url.set_host(Some(WEB_API_HOST)).unwrap();
+    }
 }
 
 fn needs_catalog_links(track: &Track) -> bool {
@@ -432,7 +446,8 @@ impl CatalogProvider for AppleCatalog {
         let Some(token) = self.tokens.media_user_token()? else {
             return Ok(Vec::new());
         };
-        let mut url = Url::parse(&format!("{API}/v1/me/library/pins")).unwrap();
+        let mut url = Url::parse(&format!("{API}{LIBRARY_PINS_PATH}")).unwrap();
+        route_library_pins(&mut url);
         url.query_pairs_mut().extend_pairs(LIBRARY_PIN_OPTIONS);
         let page = self
             .request::<Page>(&url, Some(&token))?
@@ -1006,6 +1021,22 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_pagination_stays_on_apples_web_api() {
+        let pins = continuation_url("/v1/me/library/pins?offset=10", LIBRARY_PIN_OPTIONS).unwrap();
+        let playlists = continuation_url(
+            "/v1/me/library/playlists?offset=10",
+            LIBRARY_PLAYLIST_OPTIONS,
+        )
+        .unwrap();
+        assert_eq!(pins.host_str(), Some(WEB_API_HOST));
+        assert_eq!(playlists.host_str(), Some("api.music.apple.com"));
+        assert!(
+            pins.query_pairs()
+                .any(|(key, value)| key == "meta" && value == "libraryPin")
+        );
+    }
 
     #[test]
     fn renewed_playlist_signatures_share_artwork_identity() {
