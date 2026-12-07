@@ -603,7 +603,7 @@ pub(crate) fn render_search_preview(
                             content,
                             &scroll,
                             ScrollEdgeSurface::Frosted {
-                                fallback: theme.glass_dock,
+                                fallback: theme.glass_frosted,
                             },
                             COMPACT_SCROLL_EDGE_LENGTHS,
                         )

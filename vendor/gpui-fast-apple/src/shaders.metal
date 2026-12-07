@@ -1593,6 +1593,7 @@ fragment float4 lg_glass_fragment(
   float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
   float3 adaptive_tint;
   if (frosted) {
+    color = float3(luma);
     adaptive_tint = tint_rgba.rgb;
   } else if (active) {
     float lift = dark ? 0.10 : 0.0;

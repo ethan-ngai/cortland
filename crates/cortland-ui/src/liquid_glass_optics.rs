@@ -212,6 +212,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             // 4 — Per-pixel adaptive tone-mapped tinting
             let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
             let base_tint_strength = if params.frosted {
+                color = [luma; 3];
                 if params.reduce_transparency {
                     0.94
                 } else {
@@ -400,7 +401,11 @@ mod tests {
     }
 
     #[test]
-    fn frosted_lens_has_a_distinct_cache_entry_and_a_denser_center() {
+    fn frosted_lens_has_a_distinct_cache_entry_and_a_denser_neutral_center() {
+        let theme = crate::theme::CortlandTheme::from_palette(
+            crate::theme::AppearanceMode::Dark,
+            cortland_core::ArtworkPalette::default(),
+        );
         let params = GlassLensParams {
             width: 120,
             height: 40,
@@ -410,7 +415,7 @@ mod tests {
             active: false,
             frosted: false,
             reduce_transparency: false,
-            tint: gpui_kit::hsla(0.05, 0.5, 0.5, 1.0),
+            tint: theme.glass_frosted,
             uv_rect: [0.2, 0.8, 0.5, 0.1],
             backdrop_id: 1,
         };
@@ -423,12 +428,14 @@ mod tests {
             None,
         );
         assert!(!Arc::ptr_eq(&clear, &frosted));
-        let center_alpha = |lens: &Image| {
+        let center_pixel = |lens: &Image| {
             let image = image::load_from_memory(lens.bytes())
                 .expect("glass lens encodes to PNG")
                 .to_rgba8();
-            image.get_pixel(image.width() / 2, image.height() / 2)[3]
+            image.get_pixel(image.width() / 2, image.height() / 2).0
         };
-        assert!(center_alpha(&frosted) > center_alpha(&clear));
+        let [red, green, blue, alpha] = center_pixel(&frosted);
+        assert!(alpha > center_pixel(&clear)[3]);
+        assert_eq!([red, green, blue], [red; 3]);
     }
 }

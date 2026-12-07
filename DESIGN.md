@@ -23,6 +23,9 @@ colors:
     overlay:
       light: "oklch(0.995 0.004 65 / 0.86)"
       dark: "oklch(0.19 0.018 16 / 0.76)"
+    frosted:
+      light: "oklch(0.995 0 0)"
+      dark: "oklch(0.19 0 0)"
     border:
       light: "oklch(0.18 0.008 260 / 0.09)"
       dark: "oklch(1.0 0 0 / 0.10)"
@@ -164,7 +167,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Motion & Interaction Invariant:** Every user interaction and every visible state change must animate via calibrated `gpui_kit::base::spring` transitions (structurally enforced by `no_unanimated_raw_hover_styles`), honoring `Reduce Motion` and `Reduce Transparency`. Dynamic lists (e.g., Playing Next queue) key springs by stable domain ID and reveal newly inserted items one-by-one as physical space opens.
 - **Real-Time GPU Liquid Glass Optics (macOS Metal pass + cross-platform fallback):**
   - **Framebuffer Snapshot & Light Frost:** Captures live underlying UI and applies a light `~2.5pt` separable Gaussian blur so scrolled text and covers stay softly recognizable through the glass.
-  - **Frosted Glass:** Text-dense overlays such as the search preview use broader backdrop blur and a stronger palette tint. The toolbar and dock use clear glass.
+  - **Frosted Glass:** Text-dense overlays such as the search preview use broader backdrop blur, grayscale backdrop sampling, and a neutral `glass_frosted` tint. The toolbar and dock use clear glass.
   - **Convex Squircle Snell Refraction:** Exact rounded-rect/squircle SDF with convex profile `h(t) = (1 - (1 - t)^4)^(1/4)` and **inward sampling (`base_uv - n * disp`)** using physical slab-height displacement so underlying text and artwork stretch and wrap realistically around curved edges and endcaps.
   - **Physical Optical Depth:** 3-channel Cauchy chromatic dispersion (`IOR = 1.43 / 1.50 / 1.59`), caustic light concentration along the inner bevel shoulder, Beer–Lambert path absorption, grazing-angle Fresnel environment bounce, `1.14×` optical vibrancy retention, and a crisp two-sided specular rim.
   - **Interactive Gel Motion:** Fixed outer layout slot (zero sibling jitter); press scales to `1.04` (`damping = 0.55`) and releases to `1.00` (`damping = 0.72`); smooth monotonic `tanh` drag elasticity; calibrated `+0.06` Gaussian internal touch glow tracking pointer during press and fading over `260ms` on release.

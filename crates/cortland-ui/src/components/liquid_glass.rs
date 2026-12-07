@@ -312,7 +312,9 @@ impl RenderOnce for LiquidGlass {
         let dark = self.theme.mode == AppearanceMode::Dark;
         let frosted = self.clarity == GlassClarity::Frosted;
         let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
-        let glass_tint = if self.active {
+        let glass_tint = if frosted {
+            self.theme.glass_frosted
+        } else if self.active {
             self.theme.accent
         } else {
             self.theme.glass_dock
