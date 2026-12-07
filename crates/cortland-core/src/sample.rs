@@ -240,15 +240,6 @@ fn lizzy_mcalpine() -> Artist {
                 collection_id: None,
             },
             ArtistReleaseSummary {
-                id: "when-the-world-stopped-moving".into(),
-                title: "When the World Stopped Moving: The Live EP".into(),
-                release_year: 2021,
-                release_date: Some("Apr 21, 2021".into()),
-                track_count: 8,
-                explicit: false,
-                collection_id: None,
-            },
-            ArtistReleaseSummary {
                 id: "give-me-a-minute".into(),
                 title: "Give Me A Minute".into(),
                 release_year: 2020,
@@ -258,6 +249,15 @@ fn lizzy_mcalpine() -> Artist {
                 collection_id: None,
             },
         ],
+        singles_and_eps: vec![ArtistReleaseSummary {
+            id: "when-the-world-stopped-moving".into(),
+            title: "When the World Stopped Moving: The Live EP".into(),
+            release_year: 2021,
+            release_date: Some("Apr 21, 2021".into()),
+            track_count: 8,
+            explicit: false,
+            collection_id: None,
+        }],
     }
 }
 
@@ -925,6 +925,11 @@ mod tests {
         assert_eq!(artist.birth_date.as_deref(), Some("Sep 21, 1999"));
         assert_eq!(artist.latest_release.as_ref().unwrap().title, "Angel");
         assert!(artist.top_songs.len() >= 6);
-        assert_eq!(artist.albums.len(), 5);
+        assert_eq!(artist.albums.len(), 4);
+        assert_eq!(artist.singles_and_eps.len(), 1);
+        assert_eq!(
+            artist.singles_and_eps[0].id,
+            "when-the-world-stopped-moving"
+        );
     }
 }

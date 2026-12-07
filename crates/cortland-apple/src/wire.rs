@@ -329,6 +329,7 @@ impl Resource {
             latest_release: None,
             top_songs: Vec::new(),
             albums: Vec::new(),
+            singles_and_eps: Vec::new(),
         }
     }
 
@@ -392,6 +393,11 @@ impl Resource {
             explicit: track.explicit,
             track_id: Some(track.id.clone()),
         }
+    }
+
+    pub fn is_single_or_ep(&self) -> bool {
+        let name = self.attributes.name.trim();
+        self.attributes.is_single || name.ends_with(" - Single") || name.ends_with(" - EP")
     }
 
     pub fn release(&self) -> ArtistReleaseSummary {

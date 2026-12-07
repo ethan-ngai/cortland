@@ -124,7 +124,14 @@ impl AppleCatalog {
             tracks: Vec::new(),
             top_songs_complete: true,
         };
-        append_artist_albums(&mut page, albums);
+        // Library artists provide one mixed albums relationship.
+        let (singles, albums) = albums.into_iter().partition(Resource::is_single_or_ep);
+        append_artist_releases(&mut page.artist.albums, &mut page.collections, albums);
+        append_artist_releases(
+            &mut page.artist.singles_and_eps,
+            &mut page.collections,
+            singles,
+        );
         Ok(page)
     }
 }

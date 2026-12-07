@@ -520,9 +520,7 @@ impl CortlandApp {
             StageView::Collection if !self.active_collection_id.is_empty() => {
                 self.load_collection(self.active_collection_id.clone(), cx);
             }
-            StageView::Artist | StageView::TopSongs | StageView::Albums
-                if !self.active_artist_id.is_empty() =>
-            {
+            stage if stage.is_artist() && !self.active_artist_id.is_empty() => {
                 if self.stage_view == StageView::Artist {
                     self.load_artist_hero(cx);
                 }
@@ -1269,9 +1267,7 @@ impl CortlandApp {
         let live = self.live.as_ref()?;
         let state = match self.stage_view {
             StageView::Collection => live.collections.get(&self.active_collection_id),
-            StageView::Artist | StageView::TopSongs | StageView::Albums => {
-                live.artists.get(&self.active_artist_id)
-            }
+            stage if stage.is_artist() => live.artists.get(&self.active_artist_id),
             _ => None,
         };
         match state {
@@ -1322,7 +1318,7 @@ impl CortlandApp {
             StageView::Collection => {
                 live.collections.remove(&self.active_collection_id);
             }
-            StageView::Artist | StageView::TopSongs | StageView::Albums => {
+            stage if stage.is_artist() => {
                 live.artists.remove(&self.active_artist_id);
             }
             _ => {
@@ -1621,7 +1617,7 @@ impl CortlandApp {
     pub(super) fn start_artwork(&mut self, cx: &mut Context<Self>) {
         let stage_id = match self.stage_view {
             StageView::Collection => Some(self.active_collection_id.as_str()),
-            StageView::Artist | StageView::TopSongs | StageView::Albums => self
+            stage if stage.is_artist() => self
                 .active_artist()
                 .map(|artist| artist.portrait_id.as_str()),
             _ => None,

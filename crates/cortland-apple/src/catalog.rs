@@ -394,12 +394,13 @@ fn append_artist_songs(page: &mut ArtistPage, songs: Vec<Resource>) {
     }
 }
 
-fn append_artist_albums(page: &mut ArtistPage, albums: Vec<Resource>) {
-    page.artist
-        .albums
-        .extend(albums.iter().map(Resource::release));
-    page.collections
-        .extend(albums.iter().map(|album| album.collection(Vec::new())));
+fn append_artist_releases(
+    releases: &mut Vec<cortland_core::ArtistReleaseSummary>,
+    collections: &mut Vec<Collection>,
+    albums: Vec<Resource>,
+) {
+    releases.extend(albums.iter().map(Resource::release));
+    collections.extend(albums.iter().map(|album| album.collection(Vec::new())));
 }
 
 impl CatalogProvider for AppleCatalog {
@@ -712,12 +713,13 @@ impl CatalogProvider for AppleCatalog {
         let mut resource = self.resource(
             &["artists", id],
             &[
-                ("views", "top-songs,full-albums,latest-release"),
+                ("views", "top-songs,full-albums,singles,latest-release"),
                 album_credits[0],
             ],
         )?;
         let songs = resource.views.remove("top-songs").unwrap_or_default();
         let albums = resource.views.remove("full-albums").unwrap_or_default();
+        let singles = resource.views.remove("singles").unwrap_or_default();
         let latest = resource
             .views
             .remove("latest-release")
@@ -732,40 +734,48 @@ impl CatalogProvider for AppleCatalog {
             top_songs_complete: songs.next.is_none(),
         };
         append_artist_songs(&mut page, songs.data);
-        append_artist_albums(&mut page, albums.data);
-        if songs.next.is_some() || albums.next.is_some() {
+        append_artist_releases(&mut page.artist.albums, &mut page.collections, albums.data);
+        append_artist_releases(
+            &mut page.artist.singles_and_eps,
+            &mut page.collections,
+            singles.data,
+        );
+        if songs.next.is_some() || albums.next.is_some() || singles.next.is_some() {
             let mut initial = page.clone();
             initial
                 .collections
                 .extend(latest.iter().map(|album| album.collection(Vec::new())));
             preview(initial);
             // Apple's artist views start at ten songs. Larger continuation pages reduce round trips.
-            let (songs, albums) = std::thread::scope(|scope| {
-                let albums = scope.spawn(|| {
-                    self.pages_with_query(
-                        Page {
-                            next: albums.next,
-                            ..Default::default()
-                        },
-                        None,
-                        &album_credits,
-                    )
-                });
-                let songs = self.pages_with_query(
+            let load = |next, query: &[(&str, &str)]| {
+                self.pages_with_query(
                     Page {
-                        next: songs.next,
+                        next,
                         ..Default::default()
                     },
                     None,
-                    &[("limit", "100")],
-                );
+                    query,
+                )
+            };
+            let (songs, albums, singles) = std::thread::scope(|scope| {
+                let albums = scope.spawn(|| load(albums.next, &album_credits));
+                let singles = scope.spawn(|| load(singles.next, &album_credits));
+                let songs = load(songs.next, &[("limit", "100")]);
                 let albums = albums
                     .join()
-                    .map_err(|_| CoreError::Network("Album loading worker failed".into()))?;
-                Ok::<_, CoreError>((songs, albums))
+                    .map_err(|_| CoreError::Network("Album loading worker failed".into()));
+                let singles = singles
+                    .join()
+                    .map_err(|_| CoreError::Network("Singles loading worker failed".into()));
+                Ok::<_, CoreError>((songs?, albums??, singles??))
             })?;
-            append_artist_songs(&mut page, songs?);
-            append_artist_albums(&mut page, albums?);
+            append_artist_songs(&mut page, songs);
+            append_artist_releases(&mut page.artist.albums, &mut page.collections, albums);
+            append_artist_releases(
+                &mut page.artist.singles_and_eps,
+                &mut page.collections,
+                singles,
+            );
             page.top_songs_complete = true;
         }
         page.collections

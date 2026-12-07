@@ -86,6 +86,7 @@ pub enum StageView {
     Artist,
     TopSongs,
     Albums,
+    SinglesAndEps,
     Search,
     SearchSection(SearchSection),
     Discovery(DiscoveryPage),
@@ -124,7 +125,10 @@ impl StageView {
     }
 
     fn is_artist(self) -> bool {
-        matches!(self, Self::Artist | Self::TopSongs | Self::Albums)
+        matches!(
+            self,
+            Self::Artist | Self::TopSongs | Self::Albums | Self::SinglesAndEps
+        )
     }
 
     fn is_search(self) -> bool {
@@ -426,7 +430,7 @@ impl CortlandApp {
             if let Some(hero) = load_artist_portrait_hero(&artist.portrait_id) {
                 artist_portrait_cache.insert(artist.portrait_id.clone(), hero);
             }
-            for album in &artist.albums {
+            for album in artist.releases() {
                 cover_cache
                     .entry(album.id.clone())
                     .or_insert_with(|| load_cover_image(&album.id, artist.palette));
@@ -1040,7 +1044,7 @@ impl CortlandApp {
                     };
                 (collection.id.clone(), palette)
             }),
-            StageView::Artist | StageView::TopSongs | StageView::Albums => self
+            stage if stage.is_artist() => self
                 .active_artist()
                 .map(|a| (a.portrait_id.clone(), a.palette)),
             _ => None,
@@ -1219,9 +1223,7 @@ impl CortlandApp {
                     .library
                     .collection(&destination.collection_id)
                     .is_some(),
-                StageView::Artist | StageView::TopSongs | StageView::Albums => {
-                    self.library.artist(&destination.artist_id).is_some()
-                }
+                stage if stage.is_artist() => self.library.artist(&destination.artist_id).is_some(),
                 _ => true,
             };
             if !available {
@@ -2533,7 +2535,7 @@ impl Render for CortlandApp {
                                 StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => self.render_playlist_page(window, cx),
                                 _ if !self.stage_ready() => self.render_catalog_status(window, cx),
                                 StageView::Artist => render_artist_stage(self, window, cx).into_any_element(),
-                                StageView::TopSongs | StageView::Albums => render_artist_section(self, cx),
+                                StageView::TopSongs | StageView::Albums | StageView::SinglesAndEps => render_artist_section(self, cx),
                                 StageView::Search | StageView::SearchSection(_) => render_search_results(self, window, cx),
                             }))
                             .child(render_toolbar(self, window, cx))

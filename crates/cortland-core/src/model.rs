@@ -209,6 +209,14 @@ pub struct Artist {
     pub latest_release: Option<ArtistReleaseSummary>,
     pub top_songs: Vec<ArtistTopSong>,
     pub albums: Vec<ArtistReleaseSummary>,
+    #[serde(default)]
+    pub singles_and_eps: Vec<ArtistReleaseSummary>,
+}
+
+impl Artist {
+    pub fn releases(&self) -> impl Iterator<Item = &ArtistReleaseSummary> + Clone {
+        self.albums.iter().chain(&self.singles_and_eps)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

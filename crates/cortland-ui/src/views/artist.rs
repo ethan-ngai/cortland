@@ -27,7 +27,7 @@ use crate::{
         release_date::release_date_label,
     },
 };
-use cortland_core::SearchResultId;
+use cortland_core::{Artist, SearchResultId};
 use cortland_core::{ArtistConcerts, ArtistReleaseSummary, ArtistTopSong};
 use gpui_kit::{
     base::{Spring, spring},
@@ -92,7 +92,6 @@ pub fn render_artist_stage(
         cx,
     )
     .clamp(0., 1.);
-    let has_albums = !artist.albums.is_empty();
     let concerts = app.artist_concerts();
     let concerts_opacity = spring(
         ("artist-concerts", artist.id.clone()),
@@ -228,9 +227,7 @@ pub fn render_artist_stage(
         narrow_stage,
     );
     songs_layout.left_inset = 0.;
-    let mut albums_layout = ShelfLayout::cards(stage_w, stage_px, narrow_stage);
-    albums_layout.vertical_padding = 18.;
-    let album_card_w = albums_layout.column_width;
+
     let top_songs_section = Shelf {
         id: format!("artist-{}-top-songs", artist.id).into(),
         title: "Top Songs".into(),
@@ -260,45 +257,51 @@ pub fn render_artist_stage(
     .w_auto()
     .flex_1()
     .opacity(songs_opacity);
-    let albums_section = Shelf {
-        id: format!("artist-{}-albums", artist.id).into(),
-        title: "Albums".into(),
-        layout: albums_layout,
-        collection_targets: artist
-            .albums
-            .iter()
-            .map(|album| album.collection_id.clone())
-            .collect(),
-        columns: artist
-            .albums
-            .into_iter()
-            .map(|album| {
-                let cover = app.cover_for(&album.id);
-                let target_collection = album.collection_id.clone();
-                SpringAlbumCard::new(
-                    album,
-                    cover,
-                    album_card_w,
+    let release_shelves = [StageView::Albums, StageView::SinglesAndEps]
+        .into_iter()
+        .filter_map(|stage| {
+            let (key, title, releases) = release_section(&artist, stage)?;
+            let visible = !releases.is_empty();
+            let id = format!("artist-{}-{key}", artist.id);
+            let opacity = spring(
+                ("artist-releases-visible", id.clone()),
+                f32::from(visible),
+                CARD_HOVER_SPRING.with_travel(!theme.reduce_motion),
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            visible.then(|| {
+                let mut layout = ShelfLayout::cards(stage_w, stage_px, narrow_stage);
+                layout.vertical_padding = 18.;
+                let card_width = layout.column_width;
+                Shelf {
+                    id: id.into(),
+                    title: title.into(),
+                    layout,
+                    collection_targets: releases
+                        .iter()
+                        .map(|release| release.collection_id.clone())
+                        .collect(),
+                    columns: releases
+                        .iter()
+                        .map(|release| {
+                            SpringAlbumCard::new(release, card_width, app, cx).into_any_element()
+                        })
+                        .collect(),
+                }
+                .render(
                     theme,
-                    cx.weak_entity(),
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(cid) = &target_collection {
-                            this.select_collection(cid, cx);
-                        }
-                    }),
+                    app.displayed_ambient_stops(),
+                    cx.listener(move |this, _, _, cx| this.open_section(stage, cx)),
+                    window,
+                    cx,
                 )
-                .into_any_element()
+                .gap_1()
+                .opacity(opacity)
             })
-            .collect(),
-    }
-    .render(
-        theme,
-        app.displayed_ambient_stops(),
-        cx.listener(|this, _, _, cx| this.open_section(StageView::Albums, cx)),
-        window,
-        cx,
-    )
-    .gap_1();
+        })
+        .collect::<Vec<_>>();
 
     div()
         .flex_1()
@@ -534,7 +537,7 @@ pub fn render_artist_stage(
                         })
                         .when(has_songs, |row| row.child(top_songs_section)),
                 )
-                .when(has_albums, |page| page.child(albums_section))
+                .children(release_shelves)
                 .when_some(concerts, |page, concerts| {
                     page.child(
                         render_concerts(
@@ -796,12 +799,26 @@ pub fn render_artist_bio_sheet(
         .into_any_element()
 }
 
+fn release_section(
+    artist: &Artist,
+    stage: StageView,
+) -> Option<(&'static str, &'static str, &[ArtistReleaseSummary])> {
+    match stage {
+        StageView::Albums => Some(("albums", "Albums", &artist.albums)),
+        StageView::SinglesAndEps => {
+            Some(("singles-and-eps", "Singles & EPs", &artist.singles_and_eps))
+        }
+        _ => None,
+    }
+}
+
 pub fn render_artist_section(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> AnyElement {
     let theme = app.theme();
     let Some(artist) = app.active_artist() else {
         return div().into_any_element();
     };
-    let songs = app.stage_view() == StageView::TopSongs;
+    let releases = release_section(artist, app.stage_view());
+    let title = releases.map_or("Top Songs", |(_, title, _)| title);
     let mut page = div()
         .id("artist-expanded-section")
         .size_full()
@@ -813,17 +830,21 @@ pub fn render_artist_section(app: &CortlandApp, cx: &mut Context<CortlandApp>) -
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().font(display_font()).text_2xl().child(if songs {
-            "Top Songs"
-        } else {
-            "Albums"
-        }))
+        .child(div().font(display_font()).text_2xl().child(title))
         .child(
             div()
                 .text_color(theme.text_secondary)
                 .child(artist.name.clone()),
         );
-    if songs {
+    if let Some((_, _, releases)) = releases {
+        page = page.child(
+            div().flex().flex_wrap().gap_4().children(
+                releases
+                    .iter()
+                    .map(|release| SpringAlbumCard::new(release, 148., app, cx)),
+            ),
+        );
+    } else {
         page = page.children(
             artist
                 .top_songs
@@ -834,28 +855,9 @@ pub fn render_artist_section(app: &CortlandApp, cx: &mut Context<CortlandApp>) -
                     render_top_song_row(song, index + 1 < artist.top_songs.len(), app, &theme, cx)
                 }),
         );
-    } else {
-        page = page.child(div().flex().flex_wrap().gap_4().children(
-            artist.albums.iter().cloned().map(|album| {
-                let cover = app.cover_for(&album.id);
-                let target = album.collection_id.clone();
-                SpringAlbumCard::new(
-                    album,
-                    cover,
-                    148.,
-                    theme,
-                    cx.weak_entity(),
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(id) = &target {
-                            this.select_collection(id, cx);
-                        }
-                    }),
-                )
-            }),
-        ));
     }
     let show_status = app.artist_needs_status()
-        && (!songs || artist.top_songs.is_empty() || !app.artist_songs_complete());
+        && (releases.is_some() || artist.top_songs.is_empty() || !app.artist_songs_complete());
     let error = app.stage_catalog_error().filter(|_| show_status);
     vertical_scroll_viewport(
         page.when_some(error, |page, error| {
@@ -1221,20 +1223,23 @@ struct SpringAlbumCard {
 
 impl SpringAlbumCard {
     fn new(
-        album: ArtistReleaseSummary,
-        cover: Arc<Image>,
+        release: &ArtistReleaseSummary,
         width: f32,
-        theme: CortlandTheme,
-        app: WeakEntity<CortlandApp>,
-        on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        app: &CortlandApp,
+        cx: &mut Context<CortlandApp>,
     ) -> Self {
+        let target = release.collection_id.clone();
         Self {
-            album,
-            cover,
+            album: release.clone(),
+            cover: app.cover_for(&release.id),
             width,
-            theme,
-            app,
-            on_open: Box::new(on_open),
+            theme: app.theme(),
+            app: cx.weak_entity(),
+            on_open: Box::new(cx.listener(move |this, _, _, cx| {
+                if let Some(id) = &target {
+                    this.select_collection(id, cx);
+                }
+            })),
         }
     }
 }
@@ -1253,7 +1258,7 @@ impl RenderOnce for SpringAlbumCard {
         let hover_t = spring(
             ("album-card-ht", self.album.id.clone()),
             if hovered { 1.0_f32 } else { 0.0 },
-            CARD_HOVER_SPRING,
+            CARD_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )

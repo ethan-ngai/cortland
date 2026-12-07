@@ -162,7 +162,7 @@ fn album_mention<'a>(
         .map(|album| (album.id.as_str(), album.title.as_str()));
     let releases = artist
         .into_iter()
-        .flat_map(|artist| artist.albums.iter().chain(&artist.latest_release));
+        .flat_map(|artist| artist.releases().chain(&artist.latest_release));
     unique_title(
         title,
         current.chain(releases.filter_map(|release| {
