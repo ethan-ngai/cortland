@@ -399,8 +399,8 @@ impl CortlandTheme {
 
     pub(crate) fn sheet_stops(self, artwork_tones: [Hsla; 2]) -> [Hsla; 2] {
         let limits = match self.mode {
-            AppearanceMode::Dark => [(0.22, 0.026), (0.19, 0.022)],
-            AppearanceMode::Light => [(0.968, 0.018), (0.95, 0.023)],
+            AppearanceMode::Dark => [(0.211, 0.011), (0.199, 0.009)],
+            AppearanceMode::Light => [(0.963, 0.008), (0.955, 0.010)],
         };
         std::array::from_fn(|index| {
             let Rgba { r, g, b, .. } = artwork_tones[index].to_rgb();
