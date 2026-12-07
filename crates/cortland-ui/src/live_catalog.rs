@@ -31,6 +31,7 @@ const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
 const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
+const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
@@ -69,7 +70,7 @@ pub(super) struct LiveCatalog {
     artwork_cards: CardArtworkCache,
     artwork_wordmarks: HashMap<Arc<str>, ArtworkWithBleed>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
-    artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
+    artwork_backdrops: BackdropArtworkCache,
     artwork_scale: f32,
     artwork_in_flight: usize,
     artwork_intent: Option<(String, Option<Task<()>>)>,
@@ -179,6 +180,72 @@ struct CachedCardArtwork {
     art: CoverArt,
     bytes: usize,
     last_used: Cell<(u64, u64)>,
+}
+
+#[derive(Default)]
+struct BackdropArtworkCache {
+    entries: HashMap<Arc<str>, CachedBackdropArtwork>,
+    bytes: usize,
+    access: Cell<u64>,
+}
+
+struct CachedBackdropArtwork {
+    assets: [BackdropAsset; 2],
+    bytes: usize,
+    last_used: Cell<u64>,
+}
+
+impl BackdropArtworkCache {
+    fn stamp(&self) -> u64 {
+        let access = self.access.get() + 1;
+        self.access.set(access);
+        access
+    }
+
+    fn get(&self, source: &str) -> Option<&[BackdropAsset; 2]> {
+        let entry = self.entries.get(source)?;
+        entry.last_used.set(self.stamp());
+        Some(&entry.assets)
+    }
+
+    fn insert(
+        &mut self,
+        source: Arc<str>,
+        assets: [BackdropAsset; 2],
+        requested_at: u64,
+        active: Option<&str>,
+    ) {
+        let bytes = assets
+            .iter()
+            .map(|asset| size_of_val(asset.rgb.as_slice()))
+            .sum();
+        let last_used = self.entries.get(&source).map_or(requested_at, |entry| {
+            requested_at.max(entry.last_used.get())
+        });
+        if let Some(previous) = self.entries.insert(
+            source,
+            CachedBackdropArtwork {
+                assets,
+                bytes,
+                last_used: Cell::new(last_used),
+            },
+        ) {
+            self.bytes -= previous.bytes;
+        }
+        self.bytes += bytes;
+
+        while self.bytes > BACKDROP_ARTWORK_BUDGET {
+            // Delayed completions compete at dispatch recency and cannot displace the active field.
+            let coldest = self
+                .entries
+                .iter()
+                .filter(|(source, _)| Some(source.as_ref()) != active)
+                .min_by_key(|(_, entry)| entry.last_used.get())
+                .map(|(source, _)| source.clone());
+            let Some(coldest) = coldest else { break };
+            self.bytes -= self.entries.remove(&coldest).unwrap().bytes;
+        }
+    }
 }
 
 impl CardArtworkCache {
@@ -368,7 +435,7 @@ impl LiveCatalog {
             artwork_cards: CardArtworkCache::default(),
             artwork_wordmarks: HashMap::new(),
             artwork_portraits: HashMap::new(),
-            artwork_backdrops: HashMap::new(),
+            artwork_backdrops: BackdropArtworkCache::default(),
             artwork_scale: 2.,
             artwork_in_flight: 0,
             artwork_intent: None,
@@ -457,7 +524,7 @@ impl LiveCatalog {
                 .is_some_and(|(existing, _)| *existing >= side),
             ArtworkKind::Card(_) => self.artwork_cards.cards.contains_key(request),
             ArtworkKind::Wordmark => self.artwork_wordmarks.contains_key(&request.source),
-            ArtworkKind::Backdrop(_) => self.artwork_backdrops.contains_key(&request.source),
+            ArtworkKind::Backdrop(_) => self.artwork_backdrops.get(&request.source).is_some(),
             ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
         }
     }
@@ -2091,6 +2158,8 @@ impl CortlandApp {
             let requested_location = location.clone();
             live.artwork_in_flight += 1;
             let artwork_epoch = self.navigation_epoch;
+            let backdrop_requested_at = matches!(item.kind, ArtworkKind::Backdrop(_))
+                .then(|| live.artwork_backdrops.stamp());
             self.catalog_request(
                 cx,
                 move |provider| {
@@ -2173,7 +2242,16 @@ impl CortlandApp {
                             live.artwork_portraits.insert(item.source, portrait);
                         }
                         (_, Ok(BakedArtwork::Backdrops(backdrops))) => {
-                            live.artwork_backdrops.insert(item.source, *backdrops);
+                            let active = (app.stage_view == StageView::Collection)
+                                .then(|| live.artwork_sources.get(&app.active_collection_id))
+                                .flatten()
+                                .map(AsRef::as_ref);
+                            live.artwork_backdrops.insert(
+                                item.source,
+                                *backdrops,
+                                backdrop_requested_at.unwrap(),
+                                active,
+                            );
                         }
                         _ => {}
                     }
@@ -2217,10 +2295,88 @@ fn combine_search_results(
 
 #[cfg(test)]
 mod artwork_tests {
-    use super::{ArtworkKind, CARD_ARTWORK_BUDGET, CoverUse, LiveCatalog};
-    use crate::{artwork::load_cover_image, theme::SEARCH_PALETTE};
+    use super::{ArtworkKind, BACKDROP_ARTWORK_BUDGET, CARD_ARTWORK_BUDGET, CoverUse, LiveCatalog};
+    use crate::{
+        artwork::{bake_remote_backdrops, load_cover_image},
+        theme::SEARCH_PALETTE,
+    };
     use cortland_core::SampleCatalogProvider;
     use std::sync::Arc;
+
+    #[test]
+    fn collection_backdrop_budget_keeps_active_fields_and_reloads_cold_revisits() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let bytes = include_bytes!("../assets/artwork/angel.jpg");
+        let sample = bake_remote_backdrops(bytes).unwrap();
+        let pair_bytes: usize = sample
+            .iter()
+            .map(|asset| size_of_val(asset.rgb.as_slice()))
+            .sum();
+        let capacity = BACKDROP_ARTWORK_BUDGET / pair_bytes;
+        let kind = ArtworkKind::Backdrop(480);
+        let active_url = "https://example.test/active.jpg";
+        let active = live.request_artwork("active", active_url, kind).unwrap();
+        let active_source = Some(active.source.as_ref());
+        let active_stamp = live.artwork_backdrops.stamp();
+        let outgoing = sample[0].clone();
+        live.artwork_backdrops.insert(
+            active.source.clone(),
+            sample.clone(),
+            active_stamp,
+            active_source,
+        );
+        live.artwork.clear();
+        live.artwork_pending.clear();
+        let late_stamp = live.artwork_backdrops.stamp();
+        let independent_pair = || {
+            sample.clone().map(|mut asset| {
+                asset.rgb = Arc::new((*asset.rgb).clone());
+                asset
+            })
+        };
+
+        for index in 0..capacity + 8 {
+            let url = format!("https://example.test/{index}.jpg");
+            let (request, _) = live.artwork_request(&url, kind);
+            let stamp = live.artwork_backdrops.stamp();
+            live.artwork_backdrops
+                .insert(request.source, independent_pair(), stamp, active_source);
+        }
+        let late = "https://example.test/late.jpg";
+        let (late_request, _) = live.artwork_request(late, kind);
+        live.artwork_backdrops.insert(
+            late_request.source.clone(),
+            independent_pair(),
+            late_stamp,
+            active_source,
+        );
+        assert!(
+            !live
+                .artwork_backdrops
+                .entries
+                .contains_key(&late_request.source)
+        );
+        assert!(live.artwork_backdrops.entries.contains_key(&active.source));
+        assert_eq!(live.artwork_backdrops.bytes, capacity * pair_bytes);
+
+        let revisit_url = "https://example.test/0.jpg";
+        let revisit = live.request_artwork("revisit", revisit_url, kind).unwrap();
+        let revisit_stamp = live.artwork_backdrops.stamp();
+        live.artwork_pending.remove(&revisit);
+        let baked = bake_remote_backdrops(bytes).unwrap();
+        live.artwork_backdrops.insert(
+            revisit.source.clone(),
+            baked,
+            revisit_stamp,
+            Some(revisit.source.as_ref()),
+        );
+        let current = &live.artwork_backdrops.get(&revisit.source).unwrap()[0];
+        assert!(!live.artwork_backdrops.entries.contains_key(&active.source));
+        assert_eq!(outgoing.id, current.id);
+        assert_eq!(outgoing.rgb, current.rgb);
+        assert_eq!(live.artwork_backdrops.bytes, capacity * pair_bytes);
+        assert!(live.request_artwork("revisit", revisit_url, kind).is_none());
+    }
 
     #[test]
     fn discovery_card_budget_protects_active_art_and_requeues_evicted_cards() {
