@@ -89,7 +89,6 @@ fn lizzy_mcalpine() -> Artist {
              her records favor lived-in acoustic rooms and luminous vocal restraint."
                 .into(),
         ),
-        has_upcoming_concerts: true,
         artwork_url: None,
         portrait_id: "lizzy-mcalpine-portrait".into(),
         palette: ArtworkPalette {

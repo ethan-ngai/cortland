@@ -1,5 +1,5 @@
 use crate::model::{
-    ArtistHeroArtwork, ArtistPage, CatalogResults, Collection, CollectionKind, LyricLine,
+    ArtistPage, ArtistPresentation, CatalogResults, Collection, CollectionKind, LyricLine,
     PlaybackState, SearchResultId,
 };
 use crate::{LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
@@ -117,8 +117,8 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Artist details"))
     }
 
-    fn artist_hero_artwork(&self, _id: &str) -> CoreResult<ArtistHeroArtwork> {
-        Ok(ArtistHeroArtwork::default())
+    fn artist_presentation(&self, _id: &str) -> CoreResult<ArtistPresentation> {
+        Ok(ArtistPresentation::default())
     }
 
     /// Returns the silent motion artwork as a fragmented MP4.

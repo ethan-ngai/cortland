@@ -3,6 +3,7 @@ use crate::{
     artwork::PORTRAIT_ASPECT_RATIO,
     assets::CortlandIcon,
     components::{
+        destination_link::destination_link,
         explicit_badge::explicit_badge,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
         image_replacement::image_replacement,
@@ -27,13 +28,13 @@ use crate::{
     },
 };
 use cortland_core::SearchResultId;
-use cortland_core::{ArtistReleaseSummary, ArtistTopSong};
+use cortland_core::{ArtistConcerts, ArtistReleaseSummary, ArtistTopSong};
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
-use std::{sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const CARD_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(200)).with_damping(0.80);
@@ -92,6 +93,15 @@ pub fn render_artist_stage(
     )
     .clamp(0., 1.);
     let has_albums = !artist.albums.is_empty();
+    let concerts = app.artist_concerts();
+    let concerts_opacity = spring(
+        ("artist-concerts", artist.id.clone()),
+        f32::from(concerts.is_some()),
+        CARD_HOVER_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
     let show_status = app.artist_needs_status();
     let error = app.stage_catalog_error().filter(|_| show_status);
     let songs_opacity = spring(
@@ -381,9 +391,9 @@ pub fn render_artist_stage(
                                 .flex_col()
                                 .justify_end()
                                 .gap_3()
-                                .when(artist.has_upcoming_concerts, |el| {
+                                .when_some(concerts.and_then(|concerts| concerts.all_url.clone()), |el, url| {
                                     el.child(
-                                        div().flex().child(
+                                        div().flex().opacity(concerts_opacity).child(
                                             LiquidGlass::new(
                                                 "artist-concerts-pill",
                                                 GlassKind::Pill,
@@ -396,9 +406,7 @@ pub fn render_artist_stage(
                                             .items_center()
                                             .justify_center()
                                             .gap_1p5()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_artist_bio(cx)
-                                            }))
+                                            .on_click(move |_, _, cx| cx.open_url(&url))
                                             .child(icon(
                                                 CortlandIcon::Calendar,
                                                 px(12.5),
@@ -527,6 +535,19 @@ pub fn render_artist_stage(
                         .when(has_songs, |row| row.child(top_songs_section)),
                 )
                 .when(has_albums, |page| page.child(albums_section))
+                .when_some(concerts, |page, concerts| {
+                    page.child(
+                        render_concerts(
+                            app,
+                            &artist.id,
+                            concerts,
+                            ShelfLayout::rows(stage_w, stage_px, narrow_stage),
+                            window,
+                            cx,
+                        )
+                        .opacity(concerts_opacity),
+                    )
+                })
                 .when_some(error, |page, error| {
                     page.child(app.catalog_error_status(error, cx))
                 }),
@@ -540,6 +561,83 @@ pub fn render_artist_stage(
         .when(show_status && error.is_none(), |stage| {
             stage.child(app.catalog_loading_status())
         })
+}
+
+fn render_concerts(
+    app: &CortlandApp,
+    artist_id: &str,
+    concerts: &ArtistConcerts,
+    layout: ShelfLayout,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let theme = app.theme();
+    let columns = concerts
+        .events
+        .iter()
+        .map(|event| {
+            let label = format!(
+                "Open concert in {}, {} in Apple Music",
+                event.city, event.details
+            );
+            let content = div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap_3()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.row_divider)
+                .child(div().flex_none().pt_0p5().child(icon(
+                    CortlandIcon::Calendar,
+                    rems(1.).to_pixels(window.rem_size()),
+                    theme.accent_text,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_primary)
+                                .child(event.city.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.text_secondary)
+                                .child(event.details.clone()),
+                        ),
+                );
+            let url = event.url.clone();
+            destination_link(
+                format!("artist-{artist_id}-concert-{}", event.id),
+                content,
+                Some((Rc::new(move |_, _, cx| cx.open_url(&url)), label)),
+                &theme,
+                window,
+                cx,
+            )
+        })
+        .collect();
+    Shelf {
+        id: format!("artist-{artist_id}-concerts").into(),
+        title: "Upcoming Concerts".into(),
+        layout,
+        columns,
+        collection_targets: Vec::new(),
+    }
+    .render_optional(
+        theme,
+        app.displayed_ambient_stops(),
+        concerts
+            .all_url
+            .clone()
+            .map(|url| move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url)),
+        window,
+        cx,
+    )
 }
 
 pub fn render_artist_bio_sheet(

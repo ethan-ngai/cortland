@@ -307,7 +307,6 @@ impl Resource {
                 .artist_bio
                 .clone()
                 .or_else(|| a.editorial_notes.as_ref().and_then(Notes::text)),
-            has_upcoming_concerts: false,
             artwork_url,
             palette,
             latest_release: None,

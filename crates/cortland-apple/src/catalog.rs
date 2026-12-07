@@ -3,7 +3,7 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::{
-    Artist, ArtistHeroArtwork, ArtistPage, CatalogProvider, CatalogResults, Collection,
+    Artist, ArtistPage, ArtistPresentation, CatalogProvider, CatalogResults, Collection,
     CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate,
     PlaylistPage, SearchResultId, TokenProvider, Track,
 };
@@ -16,8 +16,8 @@ use std::{
 };
 use url::Url;
 
-#[path = "artist_artwork.rs"]
-mod artist_artwork;
+#[path = "artist_presentation.rs"]
+mod artist_presentation;
 #[path = "library.rs"]
 mod library;
 
@@ -672,8 +672,8 @@ impl CatalogProvider for AppleCatalog {
         self.fetch_artist_progressively(id, &mut |_| {})
     }
 
-    fn artist_hero_artwork(&self, id: &str) -> CoreResult<ArtistHeroArtwork> {
-        self.fetch_artist_hero_artwork(id)
+    fn artist_presentation(&self, id: &str) -> CoreResult<ArtistPresentation> {
+        self.fetch_artist_presentation(id)
     }
 
     fn artwork_video(&self, url: &str) -> CoreResult<Vec<u8>> {

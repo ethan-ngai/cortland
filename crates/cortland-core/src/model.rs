@@ -202,7 +202,6 @@ pub struct Artist {
     pub origin: Option<String>,
     pub birth_date: Option<String>,
     pub bio: Option<String>,
-    pub has_upcoming_concerts: bool,
     pub portrait_id: String,
     #[serde(default)]
     pub artwork_url: Option<String>,
@@ -399,9 +398,24 @@ pub struct ArtistPage {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ArtistHeroArtwork {
+pub struct ArtistPresentation {
     pub logo_url: Option<String>,
     pub wide_image: Option<String>,
     pub motion_poster: Option<String>,
     pub motion_url: Option<String>,
+    pub concerts: ArtistConcerts,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArtistConcerts {
+    pub events: Vec<ArtistConcert>,
+    pub all_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistConcert {
+    pub id: String,
+    pub city: String,
+    pub details: String,
+    pub url: String,
 }

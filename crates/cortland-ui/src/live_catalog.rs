@@ -12,7 +12,8 @@ use crate::{
     },
 };
 use cortland_core::{
-    ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError, CoreResult, PlaylistPage,
+    ArtistConcerts, ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError,
+    CoreResult, PlaylistPage,
 };
 use std::collections::VecDeque;
 
@@ -30,6 +31,7 @@ pub(super) struct LiveCatalog {
     artists: HashMap<String, LoadState>,
     artist_heroes: HashMap<String, ArtistHeroLoad>,
     artist_logo_urls: HashMap<String, String>,
+    artist_concerts: HashMap<String, ArtistConcerts>,
     artist_songs_incomplete: HashSet<String>,
     editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
     pending_editorial_artist_credits: HashSet<String>,
@@ -159,6 +161,7 @@ impl LiveCatalog {
             artists: HashMap::new(),
             artist_heroes: HashMap::new(),
             artist_logo_urls: HashMap::new(),
+            artist_concerts: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
             editorial_artist_credits: HashMap::new(),
             pending_editorial_artist_credits: HashSet::new(),
@@ -807,8 +810,8 @@ impl CortlandApp {
         self.catalog_request_progressively(
             cx,
             move |provider, preview| {
-                let artwork = provider.artist_hero_artwork(&request)?;
-                preview((request, artwork.logo_url));
+                let artwork = provider.artist_presentation(&request)?;
+                preview((request, artwork.logo_url, artwork.concerts));
                 let mut stills = [artwork.motion_poster, artwork.wide_image]
                     .into_iter()
                     .flatten()
@@ -828,16 +831,18 @@ impl CortlandApp {
                     motion_url: artwork.motion_url,
                 }))
             },
-            |app, (id, logo_url), cx| {
+            |app, (id, logo_url, concerts), cx| {
                 if let Some(url) = &logo_url {
                     app.enqueue_artwork(url, Some(url), ArtworkKind::Wordmark);
                 }
-                let logos = &mut app.live.as_mut().unwrap().artist_logo_urls;
+                let live = app.live.as_mut().unwrap();
+                let logos = &mut live.artist_logo_urls;
                 if let Some(url) = logo_url {
-                    logos.insert(id, url);
+                    logos.insert(id.clone(), url);
                 } else {
                     logos.remove(&id);
                 }
+                live.artist_concerts.insert(id, concerts);
                 app.start_artwork(cx);
             },
             move |app, result, cx| {
@@ -854,6 +859,14 @@ impl CortlandApp {
                 }
             },
         );
+    }
+
+    pub(crate) fn artist_concerts(&self) -> Option<&ArtistConcerts> {
+        self.live
+            .as_ref()?
+            .artist_concerts
+            .get(&self.active_artist_id)
+            .filter(|concerts| !concerts.events.is_empty())
     }
 
     pub(crate) fn artist_hero(&self) -> Option<&ArtistHero> {

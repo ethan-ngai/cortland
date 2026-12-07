@@ -1,23 +1,27 @@
 use super::{AppleCatalog, map_http_error};
-use cortland_core::{ArtistHeroArtwork, CoreError, CoreResult};
+use cortland_core::{ArtistConcert, ArtistConcerts, ArtistPresentation, CoreError, CoreResult};
 use m3u8_rs::{MediaPlaylist, parse_master_playlist_res, parse_media_playlist_res};
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 use url::Url;
 
 const UNAVAILABLE: CoreError = CoreError::Unavailable("Artist artwork");
+const ARTIST_PAGE_UNAVAILABLE: CoreError = CoreError::Unavailable("Artist page");
 const PAGE_LIMIT: u64 = 4 * 1024 * 1024;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const MANIFEST_LIMIT: u64 = 128 * 1024;
 const VIDEO_LIMIT: u64 = 12 * 1024 * 1024;
 
 impl AppleCatalog {
-    pub(super) fn fetch_artist_hero_artwork(&self, id: &str) -> CoreResult<ArtistHeroArtwork> {
+    pub(super) fn fetch_artist_presentation(&self, id: &str) -> CoreResult<ArtistPresentation> {
         if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Ok(ArtistHeroArtwork::default());
+            return Ok(ArtistPresentation::default());
         }
 
-        // Wide variants are published in the public artist page's header data.
+        // The public artist page carries both the wide artwork and concert shelf.
         let mut url = Url::parse("https://music.apple.com").unwrap();
         let storefront = self.storefront()?;
         url.path_segments_mut()
@@ -44,7 +48,7 @@ impl AppleCatalog {
                 .filter(|target| {
                     target.path_segments().and_then(|mut path| path.next_back()) == Some(id)
                 })
-                .ok_or(UNAVAILABLE)?;
+                .ok_or(ARTIST_PAGE_UNAVAILABLE)?;
             response = get(&location)?;
         }
         let html = response
@@ -52,8 +56,8 @@ impl AppleCatalog {
             .into_with_config()
             .limit(PAGE_LIMIT)
             .read_to_string()
-            .map_err(|_| UNAVAILABLE)?;
-        hero_from_page(&html, id).ok_or(UNAVAILABLE)
+            .map_err(|_| ARTIST_PAGE_UNAVAILABLE)?;
+        artist_from_page(&html, &storefront, id).ok_or(ARTIST_PAGE_UNAVAILABLE)
     }
 
     pub(super) fn download_artwork_video(&self, url: &str) -> CoreResult<Vec<u8>> {
@@ -128,12 +132,12 @@ struct Sections {
 struct Section {
     item_kind: String,
     items: Vec<serde_json::Value>,
+    header: Option<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Header {
-    id: String,
     artist_logo: Option<serde_json::Value>,
     wide_artwork: Option<Dictionary<Photo>>,
     wide_video_artwork: Option<Dictionary<WideMotion>>,
@@ -202,21 +206,23 @@ struct Motion {
     preview_frame: Option<Photo>,
 }
 
-fn hero_from_page(html: &str, id: &str) -> Option<ArtistHeroArtwork> {
+fn artist_from_page(html: &str, storefront: &str, id: &str) -> Option<ArtistPresentation> {
     let json = html
         .split_once("id=\"serialized-server-data\">")?
         .1
         .split_once("</script>")?
         .0;
     let pages: ArtistData<Vec<ArtistData<Sections>>> = serde_json::from_str(json).ok()?;
-    let header = pages
-        .data
-        .into_iter()
-        .flat_map(|page| page.data.sections)
-        .filter(|section| section.item_kind == "artistDetailHeader")
-        .flat_map(|section| section.items)
-        .filter_map(|item| serde_json::from_value::<Header>(item).ok())
-        .find(|header| header.id == id)?;
+    let (header, sections) = pages.data.into_iter().find_map(|page| {
+        let sections = page.data.sections;
+        let header = sections
+            .iter()
+            .filter(|section| section.item_kind == "artistDetailHeader")
+            .flat_map(|section| &section.items)
+            .find(|item| item["id"].as_str() == Some(id))?;
+        let header = Header::deserialize(header).unwrap_or_default();
+        Some((header, sections))
+    })?;
     let wide_image = header
         .wide_artwork
         .and_then(|artwork| artwork.dictionary.rendition(artwork.crop_style.as_deref()));
@@ -224,9 +230,10 @@ fn hero_from_page(html: &str, id: &str) -> Option<ArtistHeroArtwork> {
         .artist_logo
         .and_then(|logo| serde_json::from_value::<Dictionary<Photo>>(logo).ok())
         .and_then(|logo| logo.dictionary.logo_rendition(logo.crop_style.as_deref()));
-    let mut hero = ArtistHeroArtwork {
+    let mut hero = ArtistPresentation {
         logo_url,
         wide_image,
+        concerts: artist_concerts(sections, storefront, id),
         ..Default::default()
     };
     if let Some(artwork) = header.wide_video_artwork
@@ -243,12 +250,75 @@ fn hero_from_page(html: &str, id: &str) -> Option<ArtistHeroArtwork> {
     Some(hero)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConcertLockup {
+    id: String,
+    title: String,
+    subtitle: String,
+    content_descriptor: ConcertDestination,
+}
+
+#[derive(Deserialize)]
+struct ConcertDestination {
+    url: String,
+}
+
+fn artist_concerts(sections: Vec<Section>, storefront: &str, id: &str) -> ArtistConcerts {
+    let base = format!("/{storefront}/concerts");
+    let all_path = format!("{base}/artist/{id}");
+    let mut concerts = ArtistConcerts::default();
+    let mut seen = HashSet::new();
+    for section in sections
+        .into_iter()
+        .filter(|section| section.item_kind == "calendarEventLockup")
+    {
+        concerts.all_url = concerts.all_url.or_else(|| {
+            let header = section.header?;
+            concert_url(header.pointer("/item/titleLink/url")?.as_str()?, &all_path)
+        });
+        concerts
+            .events
+            .extend(section.items.into_iter().filter_map(|item| {
+                let event: ConcertLockup = serde_json::from_value(item).ok()?;
+                if !event.id.starts_with("ce.")
+                    || event.title.trim().is_empty()
+                    || event.subtitle.trim().is_empty()
+                {
+                    return None;
+                }
+                let url = concert_url(
+                    &event.content_descriptor.url,
+                    &format!("{base}/{}", event.id),
+                )?;
+                seen.insert(event.id.clone()).then_some(ArtistConcert {
+                    id: event.id,
+                    city: event.title,
+                    details: event.subtitle,
+                    url,
+                })
+            }));
+    }
+    concerts
+}
+
+fn concert_url(raw: &str, path: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.host_str() == Some("music.apple.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == path)
+        .then(|| url.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn hero_for(fields: serde_json::Value) -> ArtistHeroArtwork {
+    fn hero_for(fields: serde_json::Value) -> ArtistPresentation {
         let mut header = json!({ "id": "123" });
         header
             .as_object_mut()
@@ -258,7 +328,59 @@ mod tests {
             "itemKind": "artistDetailHeader", "items": [header],
         }] } }] });
         let page = format!(r#"<script id="serialized-server-data">{data}</script>"#);
-        hero_from_page(&page, "123").unwrap()
+        artist_from_page(&page, "us", "123").unwrap()
+    }
+
+    #[test]
+    fn concerts_are_scoped_to_the_artist_and_skip_unusable_events() {
+        let event = json!({
+            "id": "ce.show",
+            "title": "Iztacalco",
+            "subtitle": "Puerta 9 Estadio GNP Seguros · Mon, Dec 7 · 9 PM",
+            "contentDescriptor": { "url": "https://music.apple.com/us/concerts/ce.show" },
+        });
+        let data = json!({ "data": [
+            { "data": { "sections": [
+                { "itemKind": "artistDetailHeader", "items": [{ "id": "456" }] }
+            ] } },
+            { "data": { "sections": [
+                { "itemKind": "artistDetailHeader", "items": [{ "id": "123", "wideArtwork": {} }] },
+                {
+                    "itemKind": "calendarEventLockup",
+                    "header": { "item": { "titleLink": { "url": "https://music.apple.com/us/concerts/artist/123" } } },
+                    "items": [
+                        {},
+                        {
+                            "id": "ce.other",
+                            "title": "Elsewhere",
+                            "subtitle": "Another show",
+                            "contentDescriptor": { "url": "https://example.com/us/concerts/ce.other" }
+                        },
+                        event,
+                        event
+                    ]
+                }
+            ] } }
+        ] });
+        let page = format!(r#"<script id="serialized-server-data">{data}</script>"#);
+        let artist = artist_from_page(&page, "us", "123").unwrap();
+        assert_eq!(
+            artist.concerts.all_url.as_deref(),
+            Some("https://music.apple.com/us/concerts/artist/123")
+        );
+        assert_eq!(
+            artist.concerts.events,
+            [ArtistConcert {
+                id: "ce.show".into(),
+                city: "Iztacalco".into(),
+                details: "Puerta 9 Estadio GNP Seguros · Mon, Dec 7 · 9 PM".into(),
+                url: "https://music.apple.com/us/concerts/ce.show".into(),
+            }]
+        );
+        assert_eq!(
+            artist_from_page(&page, "us", "456").unwrap().concerts,
+            ArtistConcerts::default()
+        );
     }
 
     #[test]
@@ -274,7 +396,7 @@ mod tests {
             Some("https://is1-ssl.mzstatic.com/banner/1600x800sr.jpg")
         );
         assert!(hero.motion_url.is_none());
-        assert_eq!(hero_for(json!({})), ArtistHeroArtwork::default());
+        assert_eq!(hero_for(json!({})), ArtistPresentation::default());
     }
 
     #[test]
@@ -327,9 +449,17 @@ mod logo_tests {
         });
         let html = format!(r#"<script id="serialized-server-data">{page}</script>"#);
         assert_eq!(
-            hero_from_page(&html, "123").unwrap().logo_url.as_deref(),
+            artist_from_page(&html, "us", "123")
+                .unwrap()
+                .logo_url
+                .as_deref(),
             Some("https://is1-ssl.mzstatic.com/image/thumb/logo/1200x300bb.png")
         );
-        assert!(hero_from_page(&html, "456").unwrap().logo_url.is_none());
+        assert!(
+            artist_from_page(&html, "us", "456")
+                .unwrap()
+                .logo_url
+                .is_none()
+        );
     }
 }
