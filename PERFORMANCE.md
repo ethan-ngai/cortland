@@ -29,6 +29,11 @@ Measure paired runs from release builds on the same device, display, output, cat
 - Matching placeholder palettes share one 320 × 200 backdrop field per appearance. Bundled artwork keeps its own field. A tracklist uses one density spring across its rows while retaining individual interaction and reveal springs.
 - Playing Next preparation for 1,000 rows fell from 122.5 to 45.0 ms over 500 synthetic preparations. Playlist row metadata projection for 10,000 rows fell from 113.5 to 30.3 ms in narrow layouts and 113.4 to 42.9 ms in wide layouts over 100 preparations.
 - Two signed-in Lossless tracks had 68–80 ms warm first-segment downloads and 70–88 ms warm midpoint downloads. The existing client fetches initialization and the first segment concurrently. These were read-only CDN measurements without device output or playback.
+- Fragment parsing packs decryption ranges per segment. Synthetic release parse and drop medians fell from 2.254 to 0.777 µs for 128 ALAC samples and from 3.784 to 1.509 µs for 200 EC-3 samples.
+- Bounded buffering for compressed catalog pages lowered release gzip loopback body and parse medians from 144 to 33 µs at 10 KB and from 1,047 to 202 µs at 76 KB. Large responses retain a streaming fallback and the existing response limit.
+- In a release microbenchmark, 20,000 fallback album lookups across 2,000 albums improved from 661.5 to 5.91 ms after a 4.55 ms first-use index build. Explicit album IDs still bypass this index.
+- Deferred artwork built 12 subtrees per frame instead of 500 at the top and after a jump in a native 500-row probe. The two versions produced identical RGBA pixels, row bounds, scroll extent and the same Tab advance after the jump.
+- The Metal drawable now supports the texture reads that Liquid Glass requires in release builds. A native release demo playlist passed Metal API validation after the correction.
 
 ## Next measurements and changes
 
@@ -40,6 +45,8 @@ Measure paired runs from release builds on the same device, display, output, cat
 6. Run longer unplugged trials for actual battery impact. Record thermal state and display refresh. Repeat playback and load checks with signed-in Apple Music, Windows spatial output, and Linux audio.
 
 ### Playlist virtualization
+
+Song artwork builds near the clip. Rows retain their layout and focus handles while whole-row virtualization is pending.
 
 1. Model the hero, disc headers, track occurrences, status, and footer as one ordered `ListState`. Keep the toolbar and blur over the viewport. Verify shorter and appended pages, duplicate tracks, and history restoration with logical item offsets.
 2. Add support for replacing offscreen height estimates when track density changes. Use the same density spring for visible geometry and offscreen estimates. Keep variable hero and footer heights measured, and verify playback jumps at both ends and under Reduce Motion.
