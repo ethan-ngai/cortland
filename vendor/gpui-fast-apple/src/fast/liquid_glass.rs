@@ -10,14 +10,14 @@ use crate::metal_renderer::{
     GlobalInputIndex, InstanceBindings, MetalRenderer, QuadInputIndex, build_pipeline_state,
 };
 use anyhow::{Context as _, Result};
-use gpui::{DevicePixels, Quad, Scene, Size};
+use gpui::{DevicePixels, Quad, ScaledPixels, Scene, Size};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLDevice, MTLLibrary,
     MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSize,
-    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLScissorRect,
+    MTLSize, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 use std::{mem, ops::Range, ptr};
 
@@ -44,6 +44,62 @@ pub(crate) fn is_liquid_glass_quad(quad: &Quad) -> bool {
 
 fn is_tinted_glass_quad(quad: &Quad) -> bool {
     glass_angle(quad).is_some_and(|angle| angle < -7338.5)
+}
+
+fn glass_blur_scissors(
+    quads: &[Quad],
+    viewport: Size<DevicePixels>,
+    width: usize,
+    height: usize,
+) -> Option<(MTLScissorRect, MTLScissorRect)> {
+    let mut bounds = None;
+    for quad in quads {
+        let angle = glass_angle(quad)?;
+        let mut clipped = quad.bounds.intersect(&quad.content_mask.bounds);
+        if angle > -7334.5 {
+            // Refraction moves a ray by at most 102 px, frost adds 24 px,
+            // and the shader clamps its UVs 0.001 inside the viewport.
+            let uv_inset = viewport.width.0.max(viewport.height.0) as f32 * 0.001;
+            clipped = clipped.dilate(ScaledPixels(126.0 + uv_inset));
+        }
+        bounds = Some(bounds.map_or(clipped, |bounds: gpui::Bounds<_>| bounds.union(&clipped)));
+    }
+    let bounds = bounds?;
+    let scale_x = width as f32 / viewport.width.0.max(1) as f32;
+    let scale_y = height as f32 / viewport.height.0.max(1) as f32;
+    let x = ((bounds.origin.x.0 * scale_x).floor() as usize)
+        .saturating_sub(1)
+        .min(width);
+    let y = ((bounds.origin.y.0 * scale_y).floor() as usize)
+        .saturating_sub(1)
+        .min(height);
+    let right = ((bounds.right().0 * scale_x).ceil() as usize)
+        .saturating_add(1)
+        .min(width);
+    let bottom = ((bounds.bottom().0 * scale_y).ceil() as usize)
+        .saturating_add(1)
+        .min(height);
+    if x >= right || y >= bottom {
+        return None;
+    }
+
+    // The viewport and texture UVs stay unchanged. Allow bilinear taps and
+    // the vertical pass's 5.54-texel kernel beyond the final scissor.
+    let vertical = MTLScissorRect {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    };
+    let x = x.saturating_sub(1);
+    let y = y.saturating_sub(7);
+    let horizontal = MTLScissorRect {
+        x,
+        y,
+        width: (right + 1).min(width) - x,
+        height: (bottom + 7).min(height) - y,
+    };
+    Some((horizontal, vertical))
 }
 
 pub(crate) struct LiquidGlassState {
@@ -191,6 +247,7 @@ fn encode_blur_pass(
     pipeline: &ProtocolObject<dyn MTLRenderPipelineState>,
     src: &ProtocolObject<dyn MTLTexture>,
     dst: &ProtocolObject<dyn MTLTexture>,
+    scissor: Option<MTLScissorRect>,
 ) -> Result<()> {
     let desc = MTLRenderPassDescriptor::new();
     // SAFETY: Index zero is within the render pass color attachment array.
@@ -210,6 +267,9 @@ fn encode_blur_pass(
         znear: 0.0,
         zfar: 1.0,
     });
+    if let Some(scissor) = scissor {
+        enc.setScissorRect(scissor);
+    }
     enc.setRenderPipelineState(pipeline);
     // SAFETY: Texture slot 0 matches `src_tex [[texture(0)]]` in the blur shader.
     unsafe {
@@ -351,17 +411,29 @@ pub(crate) fn draw_quads_or_glass(
             blit.endEncoding();
 
             // 4. Two-pass separable GPU Gaussian blur (half-res).
+            let scissors = if needs_diffuse_blur {
+                None
+            } else {
+                glass_blur_scissors(
+                    &scene.quads[i..j],
+                    viewport_size,
+                    blur_b.width(),
+                    blur_b.height(),
+                )
+            };
             encode_blur_pass(
                 command_buffer,
                 &renderer.liquid_glass.blur_h_pipeline,
                 &snap,
                 &blur_a,
+                scissors.map(|(horizontal, _)| horizontal),
             )?;
             encode_blur_pass(
                 command_buffer,
                 &renderer.liquid_glass.blur_v_pipeline,
                 &blur_a,
                 &blur_b,
+                scissors.map(|(_, vertical)| vertical),
             )?;
 
             let glass = &renderer.liquid_glass;
@@ -369,7 +441,7 @@ pub(crate) fn draw_quads_or_glass(
                 let axes = [&glass.blur_h_pipeline, &glass.blur_v_pipeline];
                 let mut source = &blur_b;
                 for (axis, target) in axes.into_iter().cycle().zip(&passes[..4]) {
-                    encode_blur_pass(command_buffer, axis, source, target)?;
+                    encode_blur_pass(command_buffer, axis, source, target, None)?;
                     source = target;
                 }
                 for _ in 0..2 {
@@ -378,12 +450,14 @@ pub(crate) fn draw_quads_or_glass(
                         &glass.blur_h_pipeline,
                         &passes[3],
                         &passes[4],
+                        None,
                     )?;
                     encode_blur_pass(
                         command_buffer,
                         &glass.blur_v_pipeline,
                         &passes[4],
                         &passes[3],
+                        None,
                     )?;
                 }
                 &passes[3]
