@@ -9,6 +9,11 @@ fn alac_fixture() -> &'static Path {
     // and (-16384, 20480) into:
     // ffmpeg -f s16le -ar 48000 -ac 2 -i pipe: -map_metadata -1 \
     //   -fflags +bitexact -flags:a +bitexact -c:a alac stereo.alac.m4a
+    let relative = Path::new("src/native/testdata/stereo.alac.m4a");
+    // Cargo runs unit tests from the crate root, including when reusing build outputs.
+    if relative.is_file() {
+        return relative;
+    }
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/native/testdata/stereo.alac.m4a"

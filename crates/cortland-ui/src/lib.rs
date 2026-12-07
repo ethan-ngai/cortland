@@ -35,9 +35,16 @@ mod tests {
     /// than raw instant `.hover(...)` styling (unless explicitly annotated `// motion-ok:`).
     #[test]
     fn no_unanimated_raw_hover_styles() {
-        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let relative = Path::new("src");
+        let fallback = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src_dir = if relative.join("lib.rs").is_file() {
+            relative
+        } else {
+            &fallback
+        };
         let mut files = Vec::new();
-        collect_rs_files(&src_dir, &mut files);
+        collect_rs_files(src_dir, &mut files);
+        assert!(!files.is_empty(), "could not find Cortland UI sources");
 
         let mut violations = Vec::new();
         for path in files {
