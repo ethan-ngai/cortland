@@ -1,26 +1,412 @@
-use cortland_ui::{CortlandApp, CortlandAssets, register_fonts};
-use gpui_kit::*;
+mod connect;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod media_session;
+mod preferences;
+mod session;
 
-fn main() {
-    application().with_assets(CortlandAssets).run(|cx| {
+use cortland_apple::{AppleCatalog, StaticTokenProvider};
+use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preference};
+use cortland_audio::streaming::{ProfileStatus, SignIn, StreamConfig, check_profile};
+use cortland_core::{AppSettings, CoreError, CoreResult, PlaybackEngine, TokenProvider};
+use cortland_ui::{CortlandApp, CortlandAssets, register_fonts, theme::TRAFFIC_LIGHT_INSET};
+use gpui_kit::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let first = args.next();
+    let startup = match (first.as_deref(), args.next()) {
+        (None, None) => configure_services(),
+        (Some(flag), None) if flag == "--demo" => Services::demo().map(Startup::Player),
+        (Some(flag), None) if flag == "--connect" => configure_connect_only(),
+        (Some(flag), None) if flag == "--connect-fixture" => Ok(Startup::Connect(ConnectLaunch {
+            setup: None,
+            notice: None,
+            reauth: false,
+            fixture: true,
+        })),
+        (Some(flag), None) if flag == "--help" || flag == "-h" => {
+            println!(
+                "Usage: cortland-desktop [--demo | --connect | --connect-fixture]\n\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
+            );
+            return ExitCode::SUCCESS;
+        }
+        _ => Err(CoreError::Settings(
+            "Usage: cortland-desktop [--demo | --connect | --connect-fixture]".into(),
+        )),
+    };
+    let startup = match startup {
+        Ok(startup) => startup,
+        Err(error) => {
+            eprintln!("Cortland could not start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    application().with_assets(CortlandAssets).run(move |cx| {
         init(cx);
         register_fonts(cx);
         gpui_kit::component::Theme::global_mut(cx).font_family = "Cortland Sans UI".into();
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Cortland".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(16.))),
-            }),
-            window_background: WindowBackgroundAppearance::Blurred,
-            window_min_size: Some(size(px(960.), px(620.))),
-            ..WindowOptions::default()
-        };
-
-        open_window(options, cx, |_, cx| cx.new(CortlandApp::new))
-            .expect("failed to open Cortland window");
+        match startup {
+            Startup::Player(services) => open_player(services, cx),
+            Startup::Connect(setup) => connect::open(setup, cx),
+        }
+        .expect("failed to open Cortland window");
         cx.activate(true);
     });
+    ExitCode::SUCCESS
+}
+
+fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Cortland".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(TRAFFIC_LIGHT_INSET, TRAFFIC_LIGHT_INSET)),
+        }),
+        window_background: WindowBackgroundAppearance::Blurred,
+        window_min_size: Some(size(px(960.), px(620.))),
+        ..WindowOptions::default()
+    };
+    open_window(options, cx, |_window, cx| {
+        let session_path = services.session_path.clone();
+        let restore = services.settings.general.startup_behavior
+            == cortland_core::StartupBehavior::RestoreLastSession;
+        let app = cx.new(|cx| create_app(services, cx));
+        app.update(cx, |app, cx| {
+            session::attach(app, session_path, restore, cx)
+        });
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        media_session::attach(&app, _window, cx);
+        app
+    })?;
+    Ok(())
+}
+
+enum Startup {
+    Player(Services),
+    Connect(ConnectLaunch),
+}
+
+#[derive(Clone)]
+pub(crate) struct ConnectLaunch {
+    pub(crate) setup: Option<AppleSetup>,
+    pub(crate) notice: Option<String>,
+    pub(crate) reauth: bool,
+    pub(crate) fixture: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct AppleSetup {
+    pub(crate) helper: PathBuf,
+    pub(crate) runtime: PathBuf,
+    pub(crate) profile: PathBuf,
+    pub(crate) storefront: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account_email: Option<String>,
+}
+
+impl AppleSetup {
+    pub(crate) fn sign_in(&self) -> CoreResult<SignIn> {
+        SignIn::new(
+            self.helper.clone(),
+            self.runtime.clone(),
+            self.profile.clone(),
+        )
+    }
+
+    pub(crate) fn runtime_available(&self) -> bool {
+        self.helper.is_file() && self.runtime.is_dir()
+    }
+
+    pub(crate) fn services(&self) -> CoreResult<Services> {
+        let config = StreamConfig::for_desktop(
+            self.helper.clone(),
+            self.runtime.clone(),
+            self.profile.clone(),
+            storefront_override().or_else(|| self.storefront.clone()),
+        )?;
+        let tokens = config.tokens();
+        let mut engine = NativePlaybackEngine::stream(config)?;
+        let legacy_playback_path = Some(self.profile.join("cortland-playback.json"));
+        let (settings, settings_path) = load_settings(legacy_playback_path)?;
+        engine.set_playback_settings(settings.playback)?;
+        let connection = preferences::connection_path()?;
+        if preferences::load::<Self>(&connection)
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(self)
+        {
+            preferences::save(&connection, self)?;
+        }
+        Ok(Services {
+            tokens: Some(tokens),
+            engine: Some(Box::new(engine)),
+            storefront: storefront_override().or_else(|| self.storefront.clone()),
+            settings,
+            settings_path,
+            session_path: self.profile.join("cortland-session.json").into(),
+            streaming: true,
+        })
+    }
+}
+
+pub(crate) struct Services {
+    tokens: Option<Arc<dyn TokenProvider>>,
+    engine: Option<Box<dyn PlaybackEngine>>,
+    storefront: Option<String>,
+    settings: AppSettings,
+    settings_path: PathBuf,
+    session_path: Arc<Path>,
+    streaming: bool,
+}
+
+impl Services {
+    pub(crate) fn demo() -> CoreResult<Self> {
+        let (settings, settings_path) = load_settings(None)?;
+        let session_path = settings_path.with_file_name("demo-session.json").into();
+        Ok(Self {
+            tokens: None,
+            engine: None,
+            storefront: None,
+            settings,
+            settings_path,
+            session_path,
+            streaming: false,
+        })
+    }
+}
+
+fn load_settings(legacy_playback_path: Option<PathBuf>) -> CoreResult<(AppSettings, PathBuf)> {
+    let app_path = preferences::app_settings_path()?;
+    let legacy_playback_path = legacy_playback_path.or_else(|| {
+        let profile = env::var_os("CORTLAND_APPLE_PROFILE_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let connection = preferences::connection_path().ok()?;
+                preferences::load::<AppleSetup>(&connection)
+                    .ok()
+                    .flatten()
+                    .map(|setup| setup.profile)
+            })?;
+        Some(profile.join("cortland-playback.json"))
+    });
+    let settings = preferences::load_app_settings(&app_path, legacy_playback_path.as_deref())?;
+    Ok((settings, app_path))
+}
+
+fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp {
+    let path = services.settings_path;
+    let save = move |settings| preferences::save_app_settings(&path, &settings);
+    let Some(tokens) = services.tokens else {
+        return CortlandApp::with_demo_settings(services.settings, save, cx);
+    };
+    let cache = dirs::cache_dir().map(|directory| directory.join("Cortland").join("artwork-v1"));
+    let catalog =
+        Arc::new(AppleCatalog::new(tokens, services.storefront).with_artwork_cache(cache));
+    match (services.streaming, services.engine) {
+        (true, Some(engine)) => {
+            CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx)
+        }
+        (_, engine) => CortlandApp::with_catalog(catalog, engine, services.settings, save, cx),
+    }
+}
+
+fn storefront_override() -> Option<String> {
+    env::var("CORTLAND_APPLE_STOREFRONT")
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+fn configure_connect_only() -> CoreResult<Startup> {
+    let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
+    let setup = match (
+        env::var_os("CORTLAND_APPLE_RUNTIME_HELPER"),
+        env::var_os("CORTLAND_APPLE_RUNTIME_DIR"),
+        env::var_os("CORTLAND_APPLE_PROFILE_DIR"),
+    ) {
+        (Some(helper), Some(runtime), Some(profile)) => {
+            let cwd = env::current_dir().map_err(setup_error)?;
+            Some(AppleSetup {
+                helper: cwd.join(helper),
+                runtime: cwd.join(runtime),
+                profile: cwd.join(profile),
+                storefront: storefront_override(),
+                account_email: saved.and_then(|s| s.account_email),
+            })
+        }
+        _ => saved,
+    };
+    let reauth = setup
+        .as_ref()
+        .is_some_and(|s| check_profile(&s.profile) != ProfileStatus::Missing);
+    Ok(Startup::Connect(ConnectLaunch {
+        setup,
+        notice: None,
+        reauth,
+        fixture: false,
+    }))
+}
+
+fn configure_services() -> CoreResult<Startup> {
+    let manifest = env::var_os("CORTLAND_NATIVE_MEDIA_LIBRARY");
+    let streaming = (
+        env::var_os("CORTLAND_APPLE_RUNTIME_HELPER"),
+        env::var_os("CORTLAND_APPLE_RUNTIME_DIR"),
+        env::var_os("CORTLAND_APPLE_PROFILE_DIR"),
+    );
+    let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
+    let setup = match streaming {
+        (Some(helper), Some(runtime), Some(profile)) if manifest.is_none() => {
+            let cwd = env::current_dir().map_err(setup_error)?;
+            Some(AppleSetup {
+                helper: cwd.join(helper),
+                runtime: cwd.join(runtime),
+                profile: cwd.join(profile),
+                storefront: storefront_override(),
+                account_email: saved.and_then(|s| s.account_email),
+            })
+        }
+        (None, None, None) if manifest.is_none() => saved,
+        (None, None, None) => None,
+        _ => {
+            return Err(CoreError::Settings(
+                "Set all three Apple Music runtime paths and clear CORTLAND_NATIVE_MEDIA_LIBRARY"
+                    .into(),
+            ));
+        }
+    };
+    if let Some(setup) = setup {
+        if !setup.runtime_available() {
+            return Ok(Startup::Connect(ConnectLaunch {
+                setup: Some(setup),
+                notice: Some(
+                    "The configured Apple Music helper or runtime folder wasn't found. Update the paths below."
+                        .into(),
+                ),
+                reauth: false,
+                fixture: false,
+            }));
+        }
+        match check_profile(&setup.profile) {
+            ProfileStatus::Valid => match setup.services() {
+                Ok(services) => return Ok(Startup::Player(services)),
+                Err(CoreError::AuthRequired(message)) => {
+                    return Ok(Startup::Connect(ConnectLaunch {
+                        setup: Some(setup),
+                        notice: Some(message),
+                        reauth: true,
+                        fixture: false,
+                    }));
+                }
+                Err(error) => return Err(error),
+            },
+            ProfileStatus::Expired => {
+                return Ok(Startup::Connect(ConnectLaunch {
+                    setup: Some(setup),
+                    notice: Some(
+                        "Your Apple Music session expired. Sign in again to refresh it.".into(),
+                    ),
+                    reauth: true,
+                    fixture: false,
+                }));
+            }
+            ProfileStatus::Invalid => {
+                return Ok(Startup::Connect(ConnectLaunch {
+                    setup: Some(setup),
+                    notice: Some(
+                        "Your saved Apple Music profile needs to be refreshed. Sign in again."
+                            .into(),
+                    ),
+                    reauth: true,
+                    fixture: false,
+                }));
+            }
+            ProfileStatus::Missing => {
+                return Ok(Startup::Connect(ConnectLaunch {
+                    setup: Some(setup),
+                    notice: None,
+                    reauth: false,
+                    fixture: false,
+                }));
+            }
+        }
+    }
+
+    let tokens = env::var("CORTLAND_APPLE_DEVELOPER_TOKEN")
+        .ok()
+        .filter(|token| !token.trim().is_empty())
+        .map(|token| {
+            Arc::new(StaticTokenProvider::new(
+                token,
+                env::var("CORTLAND_APPLE_MUSIC_USER_TOKEN")
+                    .ok()
+                    .filter(|token| !token.trim().is_empty()),
+            )) as Arc<dyn TokenProvider>
+        });
+    if tokens.is_none() && manifest.is_none() {
+        return Ok(Startup::Connect(ConnectLaunch {
+            setup: None,
+            notice: None,
+            reauth: false,
+            fixture: false,
+        }));
+    }
+    let preference = match env::var("CORTLAND_NATIVE_QUALITY") {
+        Ok(quality) => Some(parse_preference(&quality)?),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err(CoreError::Settings(
+                "CORTLAND_NATIVE_QUALITY must be valid UTF-8".into(),
+            ));
+        }
+    };
+    let engine = if let Some(manifest) = manifest {
+        if tokens.is_none() {
+            return Err(CoreError::Playback(
+                "CORTLAND_NATIVE_MEDIA_LIBRARY requires CORTLAND_APPLE_DEVELOPER_TOKEN for catalog track IDs".into(),
+            ));
+        }
+        let mut engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
+        engine.set_preference(preference.unwrap_or_default())?;
+        Some(Box::new(engine) as Box<dyn PlaybackEngine>)
+    } else if preference.is_some() {
+        return Err(CoreError::Playback(
+            "CORTLAND_NATIVE_QUALITY requires a configured playback source".into(),
+        ));
+    } else {
+        None
+    };
+
+    let (settings, settings_path) = load_settings(None)?;
+    let session_path = settings_path
+        .with_file_name(if engine.is_some() {
+            "local-session.json"
+        } else {
+            "catalog-session.json"
+        })
+        .into();
+    Ok(Startup::Player(Services {
+        tokens,
+        engine,
+        storefront: storefront_override(),
+        settings,
+        settings_path,
+        session_path,
+        streaming: false,
+    }))
+}
+
+fn setup_error(error: std::io::Error) -> CoreError {
+    CoreError::Settings(format!(
+        "Could not access the Apple Music configuration: {error}"
+    ))
 }

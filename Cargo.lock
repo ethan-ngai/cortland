@@ -1206,8 +1206,18 @@ dependencies = [
 name = "cortland-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "cortland-apple",
+ "cortland-audio",
+ "cortland-core",
+ "cortland-platform",
  "cortland-ui",
+ "dirs 6.0.0",
  "gpui-kit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]

@@ -10,5 +10,17 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+async-channel = "2"
 cortland-ui.workspace = true
+cortland-core.workspace = true
 gpui-kit.workspace = true
+cortland-apple = { path = "../../crates/cortland-apple" }
+cortland-audio = { path = "../../crates/cortland-audio" }
+dirs = "6"
+serde.workspace = true
+serde_json = "1"
+tempfile = "3"
+zeroize = "1"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+cortland-platform = { path = "../../crates/cortland-platform" }
