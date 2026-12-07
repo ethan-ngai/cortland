@@ -197,7 +197,7 @@ fn footer(album: &Collection, theme: &CortlandTheme, window: &Window, cx: &App) 
                         .items_center()
                         .gap_1()
                         .child(icon(
-                            CortlandIcon::AudioLines,
+                            CortlandIcon::AppleDigitalMaster,
                             ALBUM_METADATA_SIZE.to_pixels(window.rem_size()),
                             theme.text_muted,
                         ))
