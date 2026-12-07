@@ -11,7 +11,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
-const BUFFER_SECONDS: usize = 2;
+pub(super) fn refill_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / 4).max(1)
+}
 
 pub(super) enum Output {
     Pcm(PcmOutput),
@@ -326,14 +328,10 @@ pub(super) struct PcmQueue {
 impl PcmQueue {
     fn new(format: StreamFormat, volume: u8) -> CoreResult<Self> {
         let channels = usize::from(format.channels);
-        let slots = (format.sample_rate as usize)
-            .checked_mul(BUFFER_SECONDS)
-            .and_then(|capacity| capacity.checked_add(1));
-        let (slots, samples) = slots
-            .and_then(|slots| Some((slots, slots.checked_mul(channels)?)))
-            .ok_or_else(|| {
-                CoreError::Playback("The PCM format exceeds audio buffer limits".into())
-            })?;
+        let slots = refill_frames(format.sample_rate) + 1;
+        let samples = slots.checked_mul(channels).ok_or_else(|| {
+            CoreError::Playback("The PCM format exceeds audio buffer limits".into())
+        })?;
         Ok(Self {
             samples: (0..samples).map(|_| AtomicU32::new(0)).collect(),
             channels,

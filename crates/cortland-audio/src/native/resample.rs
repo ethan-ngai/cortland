@@ -56,8 +56,8 @@ impl RateConverter {
         }))
     }
 
-    pub(super) fn convert(&mut self, samples: &[f32]) -> CoreResult<Vec<f32>> {
-        let mut converted = Vec::new();
+    pub(super) fn convert(&mut self, samples: &[f32], converted: &mut Vec<f32>) -> CoreResult<()> {
+        converted.clear();
         for frame in samples.chunks_exact(self.input.len()) {
             for (input, sample) in self.input.iter_mut().zip(frame) {
                 input[self.filled] = *sample;
@@ -65,28 +65,28 @@ impl RateConverter {
             self.filled += 1;
             self.input_frames += 1;
             if self.filled == BLOCK {
-                self.process(&mut converted, None)?;
+                self.process(converted, None)?;
                 self.filled = 0;
             }
         }
-        Ok(converted)
+        Ok(())
     }
 
-    pub(super) fn finish(&mut self) -> CoreResult<Vec<f32>> {
+    pub(super) fn finish(&mut self, tail: &mut Vec<f32>) -> CoreResult<()> {
         // Drain the samples held for sinc lookahead without emitting the padded tail.
         let frames = (u128::from(self.input_frames) * u128::from(self.device_rate)
             + u128::from(self.source_rate / 2))
             / u128::from(self.source_rate);
         let frames = frames as u64;
-        let mut tail = Vec::new();
+        tail.clear();
         while self.output_frames < frames {
             for channel in &mut self.input {
                 channel[self.filled..].fill(0.0);
             }
-            self.process(&mut tail, Some(frames))?;
+            self.process(tail, Some(frames))?;
             self.filled = 0;
         }
-        Ok(tail)
+        Ok(())
     }
 
     fn process(&mut self, output: &mut Vec<f32>, limit: Option<u64>) -> CoreResult<()> {
@@ -120,10 +120,13 @@ mod tests {
             let mut converter = RateConverter::new(source, device, 2).unwrap().unwrap();
             let input = [0.25, 0.0].repeat(input_frames);
             let mut output = Vec::new();
+            let mut packet_output = Vec::new();
             for packet in input.chunks(74) {
-                output.extend(converter.convert(packet).unwrap());
+                converter.convert(packet, &mut packet_output).unwrap();
+                output.extend_from_slice(&packet_output);
             }
-            output.extend(converter.finish().unwrap());
+            converter.finish(&mut packet_output).unwrap();
+            output.extend_from_slice(&packet_output);
             let expected = (input_frames as f64 * f64::from(device) / f64::from(source)).round();
             assert_eq!(output.len(), expected as usize * 2);
             assert!(
@@ -149,8 +152,11 @@ mod tests {
             let mut converter = RateConverter::new(source, device, 1).unwrap().unwrap();
             let mut input = vec![0.0; 1000];
             input[400] = 0.75;
-            let mut output = converter.convert(&input).unwrap();
-            output.extend(converter.finish().unwrap());
+            let mut output = Vec::new();
+            converter.convert(&input, &mut output).unwrap();
+            let mut tail = Vec::new();
+            converter.finish(&mut tail).unwrap();
+            output.extend(tail);
             let peak = output
                 .iter()
                 .enumerate()

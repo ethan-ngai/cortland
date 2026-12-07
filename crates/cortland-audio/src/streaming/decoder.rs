@@ -26,6 +26,7 @@ enum Backend {
     Standard {
         params: CodecParameters,
         codec: Box<dyn Decoder>,
+        samples: Option<SampleBuffer<f32>>,
     },
     Atmos {
         session: Box<OpenJocSession>,
@@ -57,7 +58,11 @@ impl PacketDecoder {
                 let codec = symphonia::default::get_codecs()
                     .make(&params, &DecoderOptions::default())
                     .map_err(|_| failure("Invalid Apple Music audio codec configuration"))?;
-                Backend::Standard { params, codec }
+                Backend::Standard {
+                    params,
+                    codec,
+                    samples: None,
+                }
             }
             Codec::Eac3 => Backend::Atmos {
                 session: Box::new(if speaker_bed {
@@ -96,13 +101,20 @@ impl PacketDecoder {
         mut emit: impl FnMut(StreamFormat, Vec<f32>) -> CoreResult<()>,
     ) -> CoreResult<()> {
         match &mut self.decoder {
-            Backend::Standard { params, codec } => {
+            Backend::Standard {
+                params,
+                codec,
+                samples,
+            } => {
                 let audio = codec
                     .decode(&Packet::new_from_slice(0, 0, u64::from(duration), bytes))
                     .map_err(|_| failure("Apple Music packet decoding failed"))?;
                 let spec = *audio.spec();
                 let channels = spec.channels.count();
-                if channels == 0 || spec.rate == 0 || audio.capacity() > (1 << 20) / channels {
+                if channels == 0
+                    || spec.rate == 0
+                    || audio.capacity() > decode::MAX_PACKET_SAMPLES / channels
+                {
                     return Err(failure("Invalid decoded audio packet"));
                 }
                 let frames = if duration == 0 {
@@ -122,15 +134,14 @@ impl PacketDecoder {
                 if frames == 0 {
                     return Ok(());
                 }
-                let mut buffer = SampleBuffer::<f32>::new(audio.capacity() as u64, spec);
-                buffer.copy_interleaved_ref(audio);
+                let pcm = decode::interleave(samples, audio);
                 let format = StreamFormat {
                     sample_rate: spec.rate,
                     channels: channels as u16,
                     duration: self.duration,
                     quality: decode::quality(codec.codec_params(), params, spec.rate),
                 };
-                emit(format, buffer.samples()[..frames * channels].to_vec())
+                emit(format, pcm[..frames * channels].to_vec())
             }
             Backend::Atmos {
                 session,

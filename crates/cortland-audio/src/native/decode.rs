@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use cortland_core::{AudioQuality, CoreError, CoreResult};
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{
     CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CodecParameters, Decoder as CodecDecoder,
     DecoderOptions,
@@ -20,7 +20,7 @@ use symphonia::core::units::TimeBase;
 use super::StreamFormat;
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
-const MAX_PACKET_SAMPLES: usize = 1 << 20;
+pub(crate) const MAX_PACKET_SAMPLES: usize = 1 << 20;
 
 pub(super) struct Decoder {
     reader: Box<dyn FormatReader>,
@@ -30,6 +30,7 @@ pub(super) struct Decoder {
     time_base: TimeBase,
     start_ts: u64,
     seek_target: Option<u128>,
+    samples: Option<SampleBuffer<f32>>,
 }
 
 impl Decoder {
@@ -100,6 +101,7 @@ impl Decoder {
             codec,
             time_base,
             seek_target: None,
+            samples: None,
         })
     }
 
@@ -158,10 +160,9 @@ impl Decoder {
                 ));
             }
 
-            let mut samples = SampleBuffer::<f32>::new(audio.capacity() as u64, spec);
-            samples.copy_interleaved_ref(audio);
             self.seek_target = None;
-            return Ok(Some(samples.samples()[skip_frames * channels..].to_vec()));
+            let samples = interleave(&mut self.samples, audio);
+            return Ok(Some(samples[skip_frames * channels..].to_vec()));
         }
     }
 
@@ -191,6 +192,20 @@ impl Decoder {
         }
         Ok(())
     }
+}
+
+pub(crate) fn interleave<'a>(
+    samples: &'a mut Option<SampleBuffer<f32>>,
+    audio: AudioBufferRef<'_>,
+) -> &'a [f32] {
+    let spec = *audio.spec();
+    let capacity = audio.capacity();
+    let buffer = samples.get_or_insert_with(|| SampleBuffer::new(capacity as u64, spec));
+    if buffer.capacity() < capacity * spec.channels.count() {
+        *buffer = SampleBuffer::new(capacity as u64, spec);
+    }
+    buffer.copy_interleaved_ref(audio);
+    buffer.samples()
 }
 
 pub(crate) fn oversized_alac_config(params: &CodecParameters) -> bool {

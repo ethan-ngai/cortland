@@ -280,7 +280,14 @@ impl Worker {
                 self.state.pcm_rate = None;
                 self.fault = Some(error);
             }
-            let request = match work.recv_timeout(REFILL_INTERVAL) {
+            // Keep checking output faults while a paused session owns the device.
+            let next =
+                if self.session.is_some() || self.opening.is_some() || self.switching.is_some() {
+                    work.recv_timeout(REFILL_INTERVAL)
+                } else {
+                    work.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
+            let request = match next {
                 Ok(request) => request,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -930,7 +937,7 @@ impl Session {
             return Ok(());
         }
         let format = self.format;
-        let target = (self.output.sample_rate() as usize / 4).max(1);
+        let target = output::refill_frames(self.output.sample_rate());
         let channels = usize::from(format.channels);
         // Yield between blocks even if a slow decoder cannot fill the queue.
         for _ in 0..32 {
@@ -963,10 +970,10 @@ impl Session {
                     streaming::Packet::Pending => break,
                     streaming::Packet::End => {
                         self.eof = true;
-                        self.pending = match &mut self.converter {
-                            Some(converter) => converter.finish()?,
+                        match &mut self.converter {
+                            Some(converter) => converter.finish(&mut self.pending)?,
                             None => break,
-                        };
+                        }
                         self.offset = 0;
                         continue;
                     }
@@ -976,10 +983,10 @@ impl Session {
                         "Decoder returned an invalid PCM packet".into(),
                     ));
                 }
-                self.pending = match &mut self.converter {
-                    Some(converter) => converter.convert(&next)?,
-                    None => next,
-                };
+                match &mut self.converter {
+                    Some(converter) => converter.convert(&next, &mut self.pending)?,
+                    None => self.pending = next,
+                }
                 self.offset = 0;
             }
             let queue_room = target.saturating_sub(self.output.queued_frames()) * channels;
