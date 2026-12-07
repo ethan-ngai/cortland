@@ -1229,6 +1229,7 @@ impl CortlandApp {
         let requested = id.clone();
         self.catalog_request_progressively(
             cx,
+            None,
             move |provider, preview| provider.fetch_artist_progressively(&requested, preview),
             Self::apply_artist_page,
             move |app, result, cx| {
@@ -1255,6 +1256,7 @@ impl CortlandApp {
         let request = id.clone();
         self.catalog_request_progressively(
             cx,
+            None,
             move |provider, preview| {
                 let artwork = provider.artist_presentation(&request)?;
                 preview((request, artwork.clone()));
