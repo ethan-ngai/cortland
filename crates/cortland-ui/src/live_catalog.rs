@@ -1891,6 +1891,15 @@ impl CortlandApp {
     }
 
     pub(super) fn start_artwork(&mut self, cx: &mut Context<Self>) {
+        let live = self.live.as_ref().unwrap();
+        let can_prefetch = live.artwork_in_flight < BACKGROUND_ARTWORK_CONCURRENCY
+            && (live.artwork_prefetch.is_some() || matches!(live.artwork_intent, Some((_, None))));
+        // Artwork callbacks also reach this path when the last queued item finishes.
+        if live.artwork_in_flight >= ARTWORK_CONCURRENCY
+            || (live.artwork.is_empty() && !can_prefetch)
+        {
+            return;
+        }
         let stage_id = match self.stage_view {
             StageView::Collection => Some(self.active_collection_id.as_str()),
             stage if stage.is_artist() => self
@@ -1898,7 +1907,6 @@ impl CortlandApp {
                 .map(|artist| artist.portrait_id.as_str()),
             _ => None,
         };
-        let live = self.live.as_ref().unwrap();
         let stage_source = stage_id
             .and_then(|id| live.artwork_sources.get(id))
             .cloned();
