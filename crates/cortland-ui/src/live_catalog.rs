@@ -21,7 +21,11 @@ use cortland_core::{
 use std::{
     cell::Cell,
     collections::VecDeque,
-    sync::atomic::{AtomicU8, Ordering},
+    ops::ControlFlow,
+    sync::{
+        Weak,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 const BACKGROUND_ARTWORK_CONCURRENCY: usize = 3;
@@ -147,6 +151,7 @@ struct PlaylistScan {
     seen: HashSet<String>,
     published: HashSet<String>,
     favorite: Option<String>,
+    active: Arc<()>,
 }
 
 enum LoadState {
@@ -657,6 +662,7 @@ impl CortlandApp {
     fn catalog_request_progressively<T: Send + 'static, U: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
+        active: Option<Weak<()>>,
         request: impl FnOnce(&dyn CatalogProvider, &mut dyn FnMut(T)) -> CoreResult<U> + Send + 'static,
         mut preview: impl FnMut(&mut Self, T, &mut Context<Self>) + 'static,
         complete: impl FnOnce(&mut Self, CoreResult<U>, &mut Context<Self>) + 'static,
@@ -670,12 +676,24 @@ impl CortlandApp {
                 })
             });
             while let Ok(page) = incoming.recv().await {
+                if active
+                    .as_ref()
+                    .is_some_and(|active| active.strong_count() == 0)
+                {
+                    return;
+                }
                 let _ = this.update(cx, |app, cx| {
                     preview(app, page, cx);
                     cx.notify();
                 });
             }
             let result = task.await;
+            if active
+                .as_ref()
+                .is_some_and(|active| active.strong_count() == 0)
+            {
+                return;
+            }
             let _ = this.update(cx, |app, cx| {
                 complete(app, result, cx);
                 cx.notify();
@@ -694,9 +712,27 @@ impl CortlandApp {
         };
         live.playlists_error = None;
         let request = live.playlists_request;
+        let active = Arc::downgrade(&live.playlist_scan.active);
         self.catalog_request_progressively(
             cx,
-            |provider, publish| provider.fetch_personal_playlists(publish),
+            Some(active.clone()),
+            move |provider, publish| {
+                // Replacing or dropping the scan invalidates the worker's weak marker.
+                let still_active = || active.strong_count() != 0;
+                if !still_active() {
+                    return Ok(());
+                }
+                provider.fetch_personal_playlists_while(&mut |page| {
+                    if still_active() {
+                        publish(page);
+                    }
+                    if still_active() {
+                        ControlFlow::Continue(())
+                    } else {
+                        ControlFlow::Break(())
+                    }
+                })
+            },
             move |app, page, cx| app.append_personal_playlists(request, page, cx),
             move |app, result, cx| {
                 let live = app.live.as_mut().unwrap();
@@ -885,6 +921,7 @@ impl CortlandApp {
             let mut pending_preview: Option<Collection> = None;
             self.catalog_request_progressively(
                 cx,
+                None,
                 move |provider, preview| {
                     provider.fetch_playlist_progressively(&requested, personal, preview)
                 },

@@ -13,6 +13,7 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     io::Read,
+    ops::ControlFlow,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -345,7 +346,10 @@ impl AppleCatalog {
         include: &[(&str, &str)],
     ) -> CoreResult<Vec<Resource>> {
         let mut data = page.data;
-        self.visit_continuation(page.next, token, include, |page, _| data.extend(page))?;
+        self.visit_continuation(page.next, token, include, |page, _| {
+            data.extend(page);
+            ControlFlow::Continue(())
+        })?;
         Ok(data)
     }
 
@@ -354,7 +358,7 @@ impl AppleCatalog {
         mut next: Option<String>,
         token: Option<&str>,
         include: &[(&str, &str)],
-        mut visit: impl FnMut(Vec<Resource>, bool),
+        mut visit: impl FnMut(Vec<Resource>, bool) -> ControlFlow<()>,
     ) -> CoreResult<()> {
         let mut seen = HashSet::new();
         while let Some(path) = next {
@@ -366,7 +370,9 @@ impl AppleCatalog {
             let url = continuation_url(&path, include)?;
             let page = self.request::<Page>(&url, token)?.resolve_resources();
             next = page.next;
-            visit(page.data, next.is_some());
+            if visit(page.data, next.is_some()).is_break() {
+                break;
+            }
         }
         Ok(())
     }
@@ -495,7 +501,10 @@ impl AppleCatalog {
                 .resolve_resources();
             let mut resources = page.data;
             // Optional shelves keep their loaded results if a continuation fails.
-            let _ = self.visit_continuation(page.next, None, &[], |page, _| resources.extend(page));
+            let _ = self.visit_continuation(page.next, None, &[], |page, _| {
+                resources.extend(page);
+                ControlFlow::Continue(())
+            });
             resources
         };
         let playlists = view("appears-on");
@@ -619,6 +628,16 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn fetch_personal_playlists(&self, publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {
+        self.fetch_personal_playlists_while(&mut |page| {
+            publish(page);
+            ControlFlow::Continue(())
+        })
+    }
+
+    fn fetch_personal_playlists_while(
+        &self,
+        publish: &mut dyn FnMut(PlaylistPage) -> ControlFlow<()>,
+    ) -> CoreResult<()> {
         let Some(token) = self.tokens.media_user_token()? else {
             return Ok(());
         };
@@ -627,14 +646,14 @@ impl CatalogProvider for AppleCatalog {
         let page = self
             .request::<Page>(&url, Some(&token))?
             .resolve_resources();
-        publish(Resource::playlist_page(page.data));
+        if publish(Resource::playlist_page(page.data)).is_break() {
+            return Ok(());
+        }
         self.visit_continuation(
             page.next,
             Some(&token),
             LIBRARY_PLAYLIST_OPTIONS,
-            |data, _| {
-                publish(Resource::playlist_page(data));
-            },
+            |data, _| publish(Resource::playlist_page(data)),
         )
     }
 
@@ -843,6 +862,7 @@ impl CatalogProvider for AppleCatalog {
             if !added.is_empty() && (has_more || needs_enrichment) {
                 preview(PlaylistPreview::Append(added.to_vec()));
             }
+            ControlFlow::Continue(())
         })?;
         if personal {
             self.enrich_library_tracks(&mut tracks);
@@ -963,7 +983,10 @@ impl CatalogProvider for AppleCatalog {
                             Some(next),
                             None,
                             &album_credits,
-                            |resources, _| items.extend(resources),
+                            |resources, _| {
+                                items.extend(resources);
+                                ControlFlow::Continue(())
+                            },
                         );
                         items
                     });

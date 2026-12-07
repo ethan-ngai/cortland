@@ -3,7 +3,7 @@ use crate::model::{
     LyricLine, PlaybackState, SearchResultId, Track,
 };
 use crate::{AlbumDiscovery, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
-use std::{sync::Arc, time::Duration};
+use std::{ops::ControlFlow, sync::Arc, time::Duration};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -86,6 +86,19 @@ pub trait CatalogProvider: Send + Sync {
 
     fn fetch_personal_playlists(&self, _publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {
         Ok(())
+    }
+
+    /// Stops publishing when the caller breaks. Paged providers can also stop fetching.
+    fn fetch_personal_playlists_while(
+        &self,
+        publish: &mut dyn FnMut(PlaylistPage) -> ControlFlow<()>,
+    ) -> CoreResult<()> {
+        let mut status = ControlFlow::Continue(());
+        self.fetch_personal_playlists(&mut |page| {
+            if status.is_continue() {
+                status = publish(page);
+            }
+        })
     }
 
     /// Returns immediate children of a folder, or of the library root without an ID.
