@@ -2,6 +2,7 @@ use crate::{
     app::{CortlandApp, StageView},
     assets::CortlandIcon,
     components::{
+        explicit_badge::explicit_badge,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
@@ -1166,22 +1167,7 @@ impl RenderOnce for SpringAlbumCard {
                                     .text_color(theme.text_primary)
                                     .child(self.album.title),
                             )
-                            .when(self.album.explicit, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .size(px(13.))
-                                        .rounded(px(3.))
-                                        .bg(theme.explicit_badge_bg)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(8.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(theme.explicit_badge_fg)
-                                        .child("E"),
-                                )
-                            }),
+                            .when(self.album.explicit, |el| el.child(explicit_badge(theme))),
                     )
                     .child(
                         div()

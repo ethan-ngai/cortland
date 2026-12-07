@@ -1,4 +1,5 @@
 pub(crate) mod destination_link;
+pub(crate) mod explicit_badge;
 pub mod glass;
 pub(crate) mod item_menu;
 pub mod liquid_glass;

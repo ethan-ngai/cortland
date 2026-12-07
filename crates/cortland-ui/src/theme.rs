@@ -42,9 +42,7 @@ pub(crate) const SONG_ROW_TITLE_SIZE: f32 = 0.84375;
 pub(crate) const SONG_ROW_SUBTITLE_SIZE: f32 = 0.75;
 pub(crate) const SONG_ROW_TEXT_LINE_HEIGHT: f32 = 1.15;
 pub(crate) const SONG_ROW_TEXT_TOP_PADDING: f32 = 0.25;
-pub(crate) const SONG_ROW_EXPLICIT_SIZE: f32 = 0.8125;
-pub(crate) const SONG_ROW_EXPLICIT_RADIUS: f32 = 0.15625;
-pub(crate) const SONG_ROW_EXPLICIT_TEXT_SIZE: f32 = 0.5625;
+pub(crate) const EXPLICIT_BADGE_SIZE: Rems = rems(0.625);
 pub(crate) const RADIUS_FULL: Pixels = px(9999.);
 pub(crate) const TOOLTIP_TEXT_SIZE: Pixels = px(12.0);
 pub(crate) const LOADING_INDICATOR_COMPACT: f32 = 0.875;
@@ -144,8 +142,7 @@ pub struct CortlandTheme {
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
-    pub explicit_badge_bg: Hsla,
-    pub explicit_badge_fg: Hsla,
+    pub explicit_badge_fill: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
     pub accent_text: Hsla,
@@ -243,12 +240,7 @@ impl CortlandTheme {
         let text_primary = oklch(pick(0.95, 0.16), pick(0.004, 0.008), 260.);
         let text_secondary = oklch(pick(0.68, 0.45), pick(0.006, 0.008), 260.);
         let text_muted = oklch(pick(0.54, 0.56), pick(0.006, 0.008), 260.);
-        let explicit_badge_bg = hsla(0., 0., pick(0.58, 0.46), 0.86);
-        let explicit_badge_fg = if dark {
-            oklch(0.14, 0.004, 260.)
-        } else {
-            white.alpha(0.96)
-        };
+        let explicit_badge_fill = hsla(0., 0., pick(0.68, 0.40), 0.86);
 
         let accent = vivid.color(pick(0.75, 0.52), pick(0.14, 0.17));
         let accent_text = vivid.color(pick(0.84, 0.42), pick(0.13, 0.15));
@@ -304,8 +296,7 @@ impl CortlandTheme {
             text_primary,
             text_secondary,
             text_muted,
-            explicit_badge_bg,
-            explicit_badge_fg,
+            explicit_badge_fill,
             accent,
             accent_soft,
             accent_text,

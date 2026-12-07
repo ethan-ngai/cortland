@@ -3,11 +3,12 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
+        explicit_badge::explicit_badge,
         glass::icon_wh,
         settings_controls::{
             SelectOption, SettingsActionButton, SettingsKeycap, SettingsOptionPill,
-            SettingsSegmented, SettingsSelect, SettingsToggle, explicit_badge, settings_card,
-            settings_row, settings_row_rich, settings_section_header,
+            SettingsSegmented, SettingsSelect, SettingsToggle, settings_card, settings_row,
+            settings_row_rich, settings_section_header,
         },
     },
     theme::{CortlandTheme, tabular_sans_font, ui_font},

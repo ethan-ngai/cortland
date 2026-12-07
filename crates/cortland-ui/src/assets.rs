@@ -121,6 +121,10 @@ const CUSTOM_ICONS: &[(&str, &[u8])] = &[
         "cortland/star-square.svg",
         include_bytes!("../assets/icons/star-square.svg"),
     ),
+    (
+        "cortland/explicit.svg",
+        include_bytes!("../assets/icons/explicit.svg"),
+    ),
 ];
 
 impl AssetSource for CortlandAssets {
@@ -153,6 +157,7 @@ pub enum CortlandIcon {
     RepeatOne,
     HeartFilled,
     HeartOutline,
+    Explicit,
     DolbyAtmos,
     DolbyMark,
     LosslessWave,
@@ -229,6 +234,7 @@ impl CortlandIcon {
             Self::SkipForward => "cortland/skip-forward-filled.svg".into(),
             Self::HeartFilled => "cortland/heart-filled.svg".into(),
             Self::HeartOutline => "cortland/heart-outline.svg".into(),
+            Self::Explicit => "cortland/explicit.svg".into(),
             Self::DolbyAtmos => "cortland/dolby-atmos.svg".into(),
             Self::DolbyMark => "cortland/dolby-mark.svg".into(),
             Self::LosslessWave => "cortland/lossless-wave.svg".into(),
@@ -317,6 +323,7 @@ mod tests {
             CortlandIcon::RepeatOne,
             CortlandIcon::HeartFilled,
             CortlandIcon::HeartOutline,
+            CortlandIcon::Explicit,
             CortlandIcon::DolbyAtmos,
             CortlandIcon::DolbyMark,
             CortlandIcon::LosslessWave,

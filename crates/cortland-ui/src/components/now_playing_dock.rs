@@ -3,6 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         destination_link::{DestinationLinkAction, destination_link},
+        explicit_badge::explicit_badge,
         glass::{
             HairlineSlider, PlayPauseButton, SpringIconButton, VolumeIconButton, cover_image,
             format_duration, icon_wh,
@@ -44,6 +45,7 @@ fn render_track_details(
 ) -> Div {
     let track = app.current_track();
     let title = SharedString::from(track.map_or("Nothing Playing", |track| track.title.as_str()));
+    let explicit = track.is_some_and(|track| track.explicit);
     let artist = SharedString::from(track.map_or("Select a song", |track| track.artist.as_str()));
     let album_link = track.and_then(|track| {
         let id = app.track_album_id(track)?.to_owned();
@@ -129,15 +131,31 @@ fn render_track_details(
         )
         .size(DOCK_COVER_SIZE)
         .flex_none();
-        let title = fade_detail("title", title, PartialEq::eq, travel, window, cx, |title| {
-            div()
-                .truncate()
-                .text_size(DOCK_TITLE_SIZE)
-                .line_height(DOCK_TITLE_LINE_HEIGHT)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_primary)
-                .child(title.clone())
-        })
+        let title = fade_detail(
+            "title",
+            (title, explicit),
+            PartialEq::eq,
+            travel,
+            window,
+            cx,
+            |(title, explicit)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(DOCK_TITLE_SIZE)
+                            .line_height(DOCK_TITLE_LINE_HEIGHT)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child(title.clone()),
+                    )
+                    .when(*explicit, |row| row.child(explicit_badge(*theme)))
+            },
+        )
         .h(DOCK_TITLE_LINE_HEIGHT);
         let artist = fade_detail(
             "artist",

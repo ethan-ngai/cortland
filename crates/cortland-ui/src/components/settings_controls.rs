@@ -170,22 +170,6 @@ pub fn settings_row(
     )
 }
 
-pub fn explicit_badge(theme: CortlandTheme) -> Div {
-    div()
-        .flex_none()
-        .size(px(13.))
-        .rounded(px(2.5))
-        .bg(theme.explicit_badge_bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(9.0))
-        .line_height(px(9.0))
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme.explicit_badge_fg)
-        .child("E")
-}
-
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]

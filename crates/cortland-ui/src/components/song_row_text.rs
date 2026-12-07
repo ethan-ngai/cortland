@@ -1,7 +1,9 @@
-use crate::theme::{
-    CortlandTheme, SONG_ROW_EXPLICIT_RADIUS, SONG_ROW_EXPLICIT_SIZE, SONG_ROW_EXPLICIT_TEXT_SIZE,
-    SONG_ROW_SUBTITLE_SIZE, SONG_ROW_TEXT_LINE_HEIGHT, SONG_ROW_TEXT_TOP_PADDING,
-    SONG_ROW_TITLE_SIZE,
+use crate::{
+    components::explicit_badge::explicit_badge,
+    theme::{
+        CortlandTheme, SONG_ROW_SUBTITLE_SIZE, SONG_ROW_TEXT_LINE_HEIGHT,
+        SONG_ROW_TEXT_TOP_PADDING, SONG_ROW_TITLE_SIZE,
+    },
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
@@ -44,23 +46,7 @@ impl SongRowText {
                             .text_color(self.title_color)
                             .child(self.title),
                     )
-                    .when(self.explicit, |title| {
-                        title.child(
-                            div()
-                                .flex_none()
-                                .size(rems(SONG_ROW_EXPLICIT_SIZE))
-                                .rounded(rems(SONG_ROW_EXPLICIT_RADIUS))
-                                .bg(theme.explicit_badge_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(rems(SONG_ROW_EXPLICIT_TEXT_SIZE))
-                                .line_height(rems(SONG_ROW_EXPLICIT_TEXT_SIZE))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.explicit_badge_fg)
-                                .child("E"),
-                        )
-                    })
+                    .when(self.explicit, |title| title.child(explicit_badge(*theme)))
                     .when_some(self.title_accessory, |title, accessory| title.child(accessory)),
             )
             .when_some(self.subtitle, |text, subtitle| text.child(subtitle))
