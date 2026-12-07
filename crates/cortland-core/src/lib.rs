@@ -1,11 +1,18 @@
 mod catalog;
+mod discovery;
 pub mod media_session;
 pub mod model;
 pub mod sample;
 mod settings;
 pub mod traits;
 
-pub use catalog::{CatalogCache, SidebarPin};
+pub use catalog::{
+    CatalogCache, LibraryItem, LibraryPage, LibrarySection, PlaylistFolder, PlaylistPage,
+};
+pub use discovery::{
+    DiscoveryFeature, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink, DiscoveryPage,
+    DiscoverySection,
+};
 pub use model::{
     Artist, ArtistCredit, ArtistPage, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette,
     AudioQuality, CatalogResults, Collection, CollectionKind, LyricLine, LyricSpan, LyricSubLine,

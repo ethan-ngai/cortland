@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    artwork::{bake_remote_backdrops, bake_remote_cover, bake_remote_portrait},
+    artwork::{bake_remote_backdrops, bake_remote_card, bake_remote_cover, bake_remote_portrait},
     components::loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
     views::{
         editorial::{editorial_credit_queries, resolve_artist_credit},
@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use cortland_core::{
-    ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError, CoreResult, SidebarPin,
+    ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError, CoreResult,
 };
 use std::collections::VecDeque;
 
@@ -19,7 +19,6 @@ const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 
 pub(super) struct LiveCatalog {
     provider: Arc<dyn CatalogProvider>,
-    featured: Option<CoreResult<()>>,
     collections: HashMap<String, LoadState>,
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
@@ -28,9 +27,11 @@ pub(super) struct LiveCatalog {
     editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
     pending_editorial_artist_credits: HashSet<String>,
     personal_playlists: Vec<String>,
+    playlists_request: u64,
     playlists_error: Option<CoreError>,
     searches: HashMap<String, SearchLoad>,
-    searched_playlists: HashSet<String>,
+    known_personal_playlists: HashSet<String>,
+    known_library_items: HashSet<SearchResultId>,
     preview_search: Option<Task<()>>,
     preview_query: String,
     tracks: HashMap<String, Track>,
@@ -41,6 +42,8 @@ pub(super) struct LiveCatalog {
     artwork_sources: HashMap<String, Arc<str>>,
     artwork_locations: HashMap<Arc<str>, Arc<str>>,
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
+    artwork_card_sizes: HashMap<String, (u32, u32)>,
+    artwork_cards: HashMap<ArtworkRequest, Arc<Image>>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
     artwork_scale: f32,
@@ -70,12 +73,13 @@ struct ArtworkRequest {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ArtworkKind {
     Cover(u32),
+    Card((u32, u32)),
     Backdrop(u32),
     Portrait,
 }
 
 #[derive(Clone, Copy)]
-enum CoverUse {
+pub(super) enum CoverUse {
     Thumbnail,
     Card,
     Hero,
@@ -99,6 +103,7 @@ impl CoverUse {
 
 enum BakedArtwork {
     Cover(Box<CoverArt>),
+    Card(Arc<Image>),
     Backdrops(Box<[BackdropAsset; 2]>),
     Portrait(Arc<Image>),
 }
@@ -107,7 +112,6 @@ impl LiveCatalog {
     pub(super) fn new(provider: Arc<dyn CatalogProvider>) -> Self {
         Self {
             provider,
-            featured: None,
             collections: HashMap::new(),
             playlist_refresh: HashSet::new(),
             restored_collection: None,
@@ -116,9 +120,11 @@ impl LiveCatalog {
             editorial_artist_credits: HashMap::new(),
             pending_editorial_artist_credits: HashSet::new(),
             personal_playlists: Vec::new(),
+            playlists_request: 0,
             playlists_error: None,
             searches: HashMap::new(),
-            searched_playlists: HashSet::new(),
+            known_personal_playlists: HashSet::new(),
+            known_library_items: HashSet::new(),
             preview_search: None,
             preview_query: String::new(),
             tracks: HashMap::new(),
@@ -129,6 +135,8 @@ impl LiveCatalog {
             artwork_sources: HashMap::new(),
             artwork_locations: HashMap::new(),
             artwork_covers: HashMap::new(),
+            artwork_card_sizes: HashMap::new(),
+            artwork_cards: HashMap::new(),
             artwork_portraits: HashMap::new(),
             artwork_backdrops: HashMap::new(),
             artwork_scale: 2.,
@@ -174,7 +182,11 @@ impl LiveCatalog {
         url: &str,
         kind: ArtworkKind,
     ) -> Option<ArtworkRequest> {
-        let location = self.provider.artwork_rendition(url, 480);
+        let location = if matches!(kind, ArtworkKind::Card(_)) {
+            url.to_owned()
+        } else {
+            self.provider.artwork_rendition(url, 480)
+        };
         let source: Arc<str> = self.provider.artwork_identity(&location).into();
         self.artwork_locations
             .insert(source.clone(), location.into());
@@ -197,6 +209,7 @@ impl LiveCatalog {
                 .artwork_covers
                 .get(&request.source)
                 .is_some_and(|(existing, _)| *existing >= side),
+            ArtworkKind::Card(_) => self.artwork_cards.contains_key(request),
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.contains_key(&request.source),
             ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
         }
@@ -224,7 +237,7 @@ impl LiveCatalog {
 
     fn is_personal_playlist(&self, id: &str) -> bool {
         self.personal_playlists.iter().any(|item| item == id)
-            || self.searched_playlists.contains(id)
+            || self.known_personal_playlists.contains(id)
             || self
                 .restored_collection(id)
                 .is_some_and(|source| source.personal)
@@ -335,74 +348,52 @@ impl CortlandApp {
         .detach();
     }
 
-    pub(super) fn load_featured(&self, cx: &mut Context<Self>) {
-        self.catalog_request(
-            cx,
-            |provider| provider.featured_collections(),
-            |app, result, cx| {
-                let result = result.and_then(|collections| {
-                    let first = collections
-                        .first()
-                        .ok_or_else(|| CoreError::NotFound("Featured albums".into()))?;
-                    if app.active_collection_id.is_empty() {
-                        app.active_collection_id = first.id.clone();
-                    }
-                    app.library.pins = collections
-                        .iter()
-                        .map(|collection| SidebarPin {
-                            collection_id: collection.id.clone(),
-                            label: collection.title.clone(),
-                            palette: collection.palette,
-                        })
-                        .collect();
-                    for collection in collections {
-                        app.cache_collection(collection, false, CoverUse::Thumbnail);
-                    }
-                    app.start_artwork(cx);
-                    app.load_current_stage(cx);
-                    Ok(())
-                });
-                app.live.as_mut().unwrap().featured = Some(result);
-            },
-        );
-    }
-
-    pub(super) fn load_personal_playlists(&self, cx: &mut Context<Self>) {
+    pub(super) fn load_personal_playlists(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = &mut self.live else { return };
+        live.playlists_request += 1;
+        let request = live.playlists_request;
         self.catalog_request(
             cx,
             |provider| provider.personal_playlists(),
-            |app, result, cx| match result {
-                Ok(items) => {
-                    let live = app.live.as_mut().unwrap();
-                    live.playlists_error = None;
-                    live.personal_playlists = items.iter().map(|item| item.id.clone()).collect();
-                    for item in items {
-                        app.cache_collection(item, false, CoverUse::Thumbnail);
-                    }
-                    app.start_artwork(cx);
+            move |app, result, cx| {
+                if app.live.as_ref().unwrap().playlists_request != request {
+                    return;
                 }
-                Err(error) => app.live.as_mut().unwrap().playlists_error = Some(error),
+                match result {
+                    Ok(page) => {
+                        let live = app.live.as_mut().unwrap();
+                        live.playlists_error = None;
+                        live.personal_playlists =
+                            page.playlists.iter().map(|item| item.id.clone()).collect();
+                        for item in page.playlists {
+                            app.cache_collection(item, false, CoverUse::Thumbnail);
+                        }
+                        app.start_artwork(cx);
+                        app.finish_personal_playlists(Ok(page.favorite_songs_id), cx);
+                    }
+                    Err(error) => {
+                        app.finish_personal_playlists(Err(error.to_string()), cx);
+                        app.live.as_mut().unwrap().playlists_error = Some(error);
+                    }
+                }
             },
         );
     }
 
-    pub(crate) fn playlist_list(&self) -> Vec<(String, String)> {
-        let collections = &self.library.collections;
-        let items: Vec<_> = match &self.live {
+    pub(super) fn personal_playlists(&self) -> Vec<&Collection> {
+        match &self.live {
             Some(live) => live
                 .personal_playlists
                 .iter()
                 .filter_map(|id| self.library.collection(id))
                 .collect(),
-            None => collections
+            None => self
+                .library
+                .collections
                 .iter()
                 .filter(|item| item.kind == CollectionKind::Playlist)
                 .collect(),
-        };
-        items
-            .into_iter()
-            .map(|item| (item.id.clone(), item.title.clone()))
-            .collect()
+        }
     }
 
     pub(crate) fn is_live(&self) -> bool {
@@ -418,10 +409,13 @@ impl CortlandApp {
     }
 
     pub(super) fn load_current_stage(&mut self, cx: &mut Context<Self>) {
-        if self.live.is_none() {
-            return;
-        }
         match self.stage_view {
+            StageView::Discovery(page) => self.load_discovery(page, cx),
+            StageView::Library(section) => self.load_library_section(section, cx),
+            StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => {
+                self.load_playlist_page(cx);
+            }
+            _ if self.live.is_none() => {}
             StageView::Collection if !self.active_collection_id.is_empty() => {
                 self.load_collection(self.active_collection_id.clone(), cx);
             }
@@ -551,13 +545,14 @@ impl CortlandApp {
 
     pub(super) fn known_library_item(&self, item: &SearchResultId) -> bool {
         self.live.as_ref().is_some_and(|live| {
-            live.searches.values().any(|search| {
-                search
-                    .catalog
-                    .as_ref()
-                    .and_then(|result| result.as_ref().ok())
-                    .is_some_and(|result| result.library_matches.contains(item))
-            })
+            live.known_library_items.contains(item)
+                || live.searches.values().any(|search| {
+                    search
+                        .catalog
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .is_some_and(|result| result.library_matches.contains(item))
+                })
         })
     }
 
@@ -821,7 +816,7 @@ impl CortlandApp {
             .as_ref()
             .and_then(|result| result.as_ref().ok());
         if let Some(results) = results {
-            live.searched_playlists
+            live.known_personal_playlists
                 .extend(results.library_playlist_ids.iter().cloned());
             for artist in &results.artists {
                 upsert(
@@ -985,9 +980,6 @@ impl CortlandApp {
     pub(super) fn stage_loading(&self) -> Option<&CoreResult<()>> {
         let live = self.live.as_ref()?;
         let state = match self.stage_view {
-            StageView::Collection if self.active_collection_id.is_empty() => {
-                return live.featured.as_ref();
-            }
             StageView::Collection => live.collections.get(&self.active_collection_id),
             StageView::Artist | StageView::TopSongs | StageView::Albums => {
                 live.artists.get(&self.active_artist_id)
@@ -1029,12 +1021,16 @@ impl CortlandApp {
     }
 
     pub(crate) fn retry_catalog(&mut self, cx: &mut Context<Self>) {
+        match self.stage_view {
+            StageView::Discovery(page) => return self.retry_discovery(page, cx),
+            StageView::Library(section) => return self.refresh_library_section(section, cx),
+            StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => {
+                return self.retry_playlist_page(cx);
+            }
+            _ => {}
+        }
         let Some(live) = &mut self.live else { return };
         match self.stage_view {
-            StageView::Collection if self.active_collection_id.is_empty() => {
-                live.featured = None;
-                self.load_featured(cx);
-            }
             StageView::Collection => {
                 live.collections.remove(&self.active_collection_id);
             }
@@ -1047,6 +1043,51 @@ impl CortlandApp {
         }
         self.load_current_stage(cx);
         cx.notify();
+    }
+
+    pub(super) fn cache_browse_results(&mut self, results: CatalogResults, cx: &mut Context<Self>) {
+        let Some(live) = &mut self.live else { return };
+        live.known_personal_playlists
+            .extend(results.library_playlist_ids);
+        live.known_library_items.extend(results.library_matches);
+        for collection in results.collections {
+            self.cache_collection(collection, false, CoverUse::Hero);
+        }
+        for artist in results.artists {
+            self.enqueue_cover(
+                &artist.portrait_id,
+                artist.artwork_url.as_deref(),
+                CoverUse::Hero,
+            );
+            self.cache_artist(artist, false);
+        }
+        for track in results.tracks {
+            self.cache_track(track);
+        }
+        self.start_artwork(cx);
+    }
+
+    pub(super) fn cache_browse_artwork(&mut self, id: &str, url: &str, cx: &mut Context<Self>) {
+        if self.live.is_some() {
+            self.enqueue_cover(id, Some(url), CoverUse::Card);
+            self.start_artwork(cx);
+        }
+    }
+
+    pub(super) fn enqueue_browse_card_artwork(&mut self, id: &str, url: &str, size: (u32, u32)) {
+        if let Some(live) = &mut self.live {
+            live.artwork_card_sizes.insert(id.to_owned(), size);
+            live.request_artwork(id, url, ArtworkKind::Card(size));
+        }
+    }
+
+    pub(super) fn browse_card_image(&self, id: &str) -> Option<Arc<Image>> {
+        let live = self.live.as_ref()?;
+        let request = ArtworkRequest {
+            source: live.artwork_sources.get(id)?.clone(),
+            kind: ArtworkKind::Card(*live.artwork_card_sizes.get(id)?),
+        };
+        live.artwork_cards.get(&request).cloned()
     }
 
     fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
@@ -1098,7 +1139,7 @@ impl CortlandApp {
         remember_track(&mut self.live.as_mut().unwrap().tracks, &track);
     }
 
-    fn enqueue_cover(&mut self, id: &str, url: Option<&str>, usage: CoverUse) {
+    pub(super) fn enqueue_cover(&mut self, id: &str, url: Option<&str>, usage: CoverUse) {
         let side = usage.side(self.live.as_ref().unwrap().artwork_scale);
         self.enqueue_artwork(id, url, ArtworkKind::Cover(side));
     }
@@ -1233,7 +1274,7 @@ impl CortlandApp {
         self.start_artwork(cx);
     }
 
-    fn start_artwork(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_artwork(&mut self, cx: &mut Context<Self>) {
         let stage_id = match self.stage_view {
             StageView::Collection => Some(self.active_collection_id.as_str()),
             StageView::Artist | StageView::TopSongs | StageView::Albums => self
@@ -1299,7 +1340,7 @@ impl CortlandApp {
                     is_stage(item) && !matches!(item.kind, ArtworkKind::Backdrop(_))
                 })
                 .max_by_key(|(_, item)| match item.kind {
-                    ArtworkKind::Cover(side) => side,
+                    ArtworkKind::Cover(side) | ArtworkKind::Card((side, _)) => side,
                     ArtworkKind::Portrait => u32::MAX,
                     ArtworkKind::Backdrop(_) => 0,
                 })
@@ -1341,14 +1382,20 @@ impl CortlandApp {
             self.catalog_request(
                 cx,
                 move |provider| {
-                    let side = match request.kind {
-                        ArtworkKind::Cover(side) | ArtworkKind::Backdrop(side) => side,
-                        ArtworkKind::Portrait => 640,
+                    let location = match request.kind {
+                        ArtworkKind::Cover(side) | ArtworkKind::Backdrop(side) => {
+                            provider.artwork_rendition(&location, side)
+                        }
+                        ArtworkKind::Portrait => provider.artwork_rendition(&location, 640),
+                        ArtworkKind::Card(_) => location.to_string(),
                     };
-                    let bytes = provider.artwork(&provider.artwork_rendition(&location, side))?;
+                    let bytes = provider.artwork(&location)?;
                     match request.kind {
                         ArtworkKind::Cover(side) => bake_remote_cover(&bytes, side)
                             .map(|cover| BakedArtwork::Cover(Box::new(cover))),
+                        ArtworkKind::Card(size) => {
+                            bake_remote_card(&bytes, size).map(BakedArtwork::Card)
+                        }
                         ArtworkKind::Backdrop(_) => bake_remote_backdrops(&bytes)
                             .map(|backdrops| BakedArtwork::Backdrops(Box::new(backdrops))),
                         ArtworkKind::Portrait => {
@@ -1392,6 +1439,9 @@ impl CortlandApp {
                             {
                                 live.artwork_covers.insert(item.source, (side, *cover));
                             }
+                        }
+                        (_, Ok(BakedArtwork::Card(image))) => {
+                            live.artwork_cards.insert(item, image);
                         }
                         (_, Ok(BakedArtwork::Portrait(portrait))) => {
                             live.artwork_portraits.insert(item.source, portrait);

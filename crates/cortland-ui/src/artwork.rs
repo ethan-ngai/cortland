@@ -195,6 +195,19 @@ pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
     Some(bake_squircle_cover(&decode_remote_artwork(bytes)?, side))
 }
 
+pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Option<Arc<Image>> {
+    let mut rgba = decode_remote_artwork(bytes)?
+        .resize_to_fill(width, height, FilterType::Lanczos3)
+        .into_rgba8();
+    for (pixel, coverage) in rgba.pixels_mut().zip(squircle_coverage(width, height)) {
+        pixel[3] = (f32::from(pixel[3]) * coverage).round() as u8;
+    }
+    Some(Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        encode_rgba_png(width, height, rgba.as_raw()),
+    )))
+}
+
 pub(crate) fn bake_remote_backdrops(bytes: &[u8]) -> Option<[BackdropAsset; 2]> {
     let decoded = decode_remote_artwork(bytes)?;
     let field = blurred_backdrop_field(&decoded);
@@ -226,6 +239,19 @@ struct SquircleMask {
     shade: Arc<Image>,
 }
 
+fn squircle_coverage(width: u32, height: u32) -> impl Iterator<Item = f32> {
+    let half_width = width as f32 * 0.5;
+    let half_height = height as f32 * 0.5;
+    let radius = width.min(height) as f32 * ARTWORK_CORNER_FRACTION;
+    let shape = ContinuousRect::new(half_width, half_height, radius);
+    (0..width * height).map(move |index| {
+        let x = (index % width) as f32 + 0.5 - half_width;
+        let y = (index / width) as f32 + 0.5 - half_height;
+        let (distance, _, _) = shape.distance_and_normal(x, y);
+        (0.5 - distance / 1.2).clamp(0.0, 1.0)
+    })
+}
+
 fn cover_mask(size: u32) -> Arc<SquircleMask> {
     use std::{collections::HashMap, sync::Mutex};
 
@@ -234,18 +260,16 @@ fn cover_mask(size: u32) -> Arc<SquircleMask> {
     masks
         .entry(size)
         .or_insert_with(|| {
-            let half = size as f32 * 0.5;
-            let shape = ContinuousRect::new(half, half, size as f32 * ARTWORK_CORNER_FRACTION);
             let side = size as usize;
             let mut alpha = Vec::with_capacity(side * side);
             let mut shade = vec![0; side * side * 4];
 
-            for (index, pixel) in shade.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let x = (index % side) as f32;
-                let y = (index / side) as f32;
-                let (distance, _, _) = shape.distance_and_normal(x + 0.5 - half, y + 0.5 - half);
-
-                let coverage = (0.5 - distance / 1.2).clamp(0.0, 1.0);
+            for (pixel, coverage) in shade
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(squircle_coverage(size, size))
+            {
                 pixel[3] = (coverage * 255.0).round() as u8;
                 alpha.push(pixel[3]);
             }

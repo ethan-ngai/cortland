@@ -13,10 +13,8 @@ workspace = true
 cortland-core.workspace = true
 roxmltree = "0.21.2"
 serde.workspace = true
+serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 ureq = { version = "3", features = ["json"] }
 url = "2"
-
-[dev-dependencies]
-serde_json = "1"

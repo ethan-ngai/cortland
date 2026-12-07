@@ -20,6 +20,7 @@ pub fn render_toolbar(
     let (backdrop, backdrop_id) = app.active_backdrop();
     let can_go_back = app.can_go_back();
     let stage = app.stage_view();
+    let browse = stage.is_browse();
     let metrics = app.viewport_metrics(window);
     #[cfg(target_os = "macos")]
     let navigation_offset = (TRAFFIC_LIGHT_CLEAR_RIGHT + TRAFFIC_LIGHT_CLEAR_GAP
@@ -94,40 +95,44 @@ pub fn render_toolbar(
         )
         .child(
             LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
-                .glass_size(98., 34.)
+                .glass_size(if browse { 34. } else { 98. }, 34.)
                 .backdrop(backdrop.clone(), backdrop_id)
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_around()
-                .child(SpringIconButton::new(
-                    "toolbar-share",
-                    CortlandIcon::Share,
-                    26.,
-                    14.,
-                    false,
-                    theme.text_primary,
-                    theme.accent_soft,
-                    theme.row_hover,
-                    cx.listener(move |this, _, _, cx| {
-                        if stage == StageView::Artist {
-                            this.toggle_artist_bio(cx);
-                        } else {
-                            this.cycle_collection(true, cx);
-                        }
-                    }),
-                ))
-                .child(SpringIconButton::new(
-                    "toolbar-more",
-                    CortlandIcon::Ellipsis,
-                    26.,
-                    14.,
-                    false,
-                    theme.text_primary,
-                    theme.accent_soft,
-                    theme.row_hover,
-                    cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
-                ))
+                .children((!browse).then(|| {
+                    SpringIconButton::new(
+                        "toolbar-share",
+                        CortlandIcon::Share,
+                        26.,
+                        14.,
+                        false,
+                        theme.text_primary,
+                        theme.accent_soft,
+                        theme.row_hover,
+                        cx.listener(move |this, _, _, cx| {
+                            if stage == StageView::Artist {
+                                this.toggle_artist_bio(cx);
+                            } else {
+                                this.cycle_collection(true, cx);
+                            }
+                        }),
+                    )
+                }))
+                .children((!browse).then(|| {
+                    SpringIconButton::new(
+                        "toolbar-more",
+                        CortlandIcon::Ellipsis,
+                        26.,
+                        14.,
+                        false,
+                        theme.text_primary,
+                        theme.accent_soft,
+                        theme.row_hover,
+                        cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
+                    )
+                }))
                 .child(
                     SpringIconButton::new(
                         "toolbar-settings",

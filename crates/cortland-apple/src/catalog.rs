@@ -4,7 +4,8 @@ use crate::{
 };
 use cortland_core::{
     Artist, ArtistPage, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
-    CoreResult, LibraryUpdate, SearchResultId, TokenProvider, Track,
+    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, SearchResultId,
+    TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -15,12 +16,23 @@ use std::{
 };
 use url::Url;
 
-const API: &str = "https://api.music.apple.com";
+#[path = "library.rs"]
+mod library;
+
+pub(crate) const API: &str = "https://api.music.apple.com";
 pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
 // JPEG decodes faster and stays smaller at icon sizes on Apple's CDN.
 const WEBP_MIN_SIDE: u32 = 144;
 const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,durationInMillis,isrc,name,trackNumber";
 const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,durationInMillis,isrc,name,trackNumber";
+const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
+const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
+
+enum LibraryWrite {
+    Post,
+    Put,
+    Delete,
+}
 
 const PLAYLIST_TRACK_OPTIONS: &[(&str, &str)] = &[
     ("relate[songs]", "albums,artists"),
@@ -77,7 +89,7 @@ impl AppleCatalog {
             .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
     }
 
-    fn storefront(&self) -> CoreResult<String> {
+    pub(crate) fn storefront(&self) -> CoreResult<String> {
         if let Some(storefront) = &self.storefront_override {
             return Ok(storefront.clone());
         }
@@ -106,7 +118,7 @@ impl AppleCatalog {
         Ok(url)
     }
 
-    fn request<T: DeserializeOwned>(
+    pub(crate) fn request<T: DeserializeOwned>(
         &self,
         url: &Url,
         music_user_token: Option<&str>,
@@ -151,7 +163,7 @@ impl AppleCatalog {
         segments: &[&str],
         query: Option<(&str, &str)>,
         body: Option<impl serde::Serialize>,
-        put: bool,
+        method: LibraryWrite,
     ) -> CoreResult<()> {
         let user_token = self.tokens.media_user_token()?.ok_or_else(|| {
             CoreError::AuthRequired("Connect Apple Music to modify your library".into())
@@ -165,10 +177,10 @@ impl AppleCatalog {
             url.query_pairs_mut().append_pair(name, value);
         }
         let token = self.tokens.developer_or_web_token()?;
-        let request = if put {
-            self.agent.put(url.as_str())
-        } else {
-            self.agent.post(url.as_str())
+        let request = match method {
+            LibraryWrite::Post => self.agent.post(url.as_str()),
+            LibraryWrite::Put => self.agent.put(url.as_str()),
+            LibraryWrite::Delete => self.agent.delete(url.as_str()).force_send_body(),
         }
         .header("Authorization", format!("Bearer {token}"))
         .header("Music-User-Token", user_token);
@@ -267,27 +279,29 @@ impl AppleCatalog {
     ) -> CoreResult<()> {
         let mut seen = HashSet::new();
         while let Some(path) = next {
-            let prefix = if token.is_some() {
-                "/v1/me/library/"
-            } else {
-                "/v1/catalog/"
-            };
-            if !path.starts_with(prefix) || !seen.insert(path.clone()) {
+            let allowed = path.starts_with("/v1/catalog/")
+                || (token.is_some() && path.starts_with("/v1/me/library/"));
+            if !allowed || !seen.insert(path.clone()) {
                 return Err(CoreError::Network("Invalid Apple Music pagination".into()));
             }
-            let mut url = Url::parse(&format!("{API}{path}"))
-                .map_err(|_| CoreError::Network("Invalid Apple Music pagination URL".into()))?;
-            for &(key, value) in include {
-                if !url.query_pairs().any(|(existing, _)| existing == key) {
-                    url.query_pairs_mut().append_pair(key, value);
-                }
-            }
-            let page: Page = self.request(&url, token)?;
+            let url = continuation_url(&path, include)?;
+            let page = self.request::<Page>(&url, token)?.resolve_resources();
             next = page.next;
             visit(page.data, next.is_some());
         }
         Ok(())
     }
+}
+
+fn continuation_url(path: &str, options: &[(&str, &str)]) -> CoreResult<Url> {
+    let mut url = Url::parse(&format!("{API}{path}"))
+        .map_err(|_| CoreError::Network("Invalid Apple Music pagination URL".into()))?;
+    for &(key, value) in options {
+        if !url.query_pairs().any(|(existing, _)| existing == key) {
+            url.query_pairs_mut().append_pair(key, value);
+        }
+    }
+    Ok(url)
 }
 
 fn needs_catalog_links(track: &Track) -> bool {
@@ -312,6 +326,13 @@ fn append_artist_albums(page: &mut ArtistPage, albums: Vec<Resource>) {
 }
 
 impl CatalogProvider for AppleCatalog {
+    fn discovery(
+        &self,
+        page: cortland_core::DiscoveryPage,
+    ) -> CoreResult<cortland_core::DiscoveryFeed> {
+        self.discovery_feed(page)
+    }
+
     fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {
         self.synced_lyrics(track_id)
     }
@@ -336,6 +357,9 @@ impl CatalogProvider for AppleCatalog {
         if kind == CollectionKind::Playlist {
             return self.fetch_playlist_progressively(id, false, &mut |_| {});
         }
+        if id.starts_with("l.") {
+            return self.library_album(id);
+        }
         let mut query = vec![("include", "artists,tracks"), ("extend", "audioVariants")];
         query.extend_from_slice(ALBUM_TRACK_OPTIONS);
         let mut collection = self.resource(&["albums", id], &query)?;
@@ -350,33 +374,79 @@ impl CatalogProvider for AppleCatalog {
         Ok(collection.collection_with_tracks(&songs))
     }
 
-    fn featured_collections(&self) -> CoreResult<Vec<Collection>> {
-        let mut url = self.catalog_url(&["charts"])?;
-        url.query_pairs_mut()
-            .append_pair("types", "albums")
-            .append_pair("limit", "12");
-        let response: Response<HashMap<String, Vec<Page>>> = self.get(&url)?;
-        Ok(response
-            .results
-            .get("albums")
-            .into_iter()
-            .flatten()
-            .flat_map(|page| &page.data)
-            .map(|item| item.collection(Vec::new()))
-            .collect())
+    fn personal_playlists(&self) -> CoreResult<PlaylistPage> {
+        let Some(token) = self.tokens.media_user_token()? else {
+            return Ok(PlaylistPage::default());
+        };
+        let mut url = Url::parse(&format!("{API}/v1/me/library/playlists")).unwrap();
+        url.query_pairs_mut().extend_pairs(LIBRARY_PLAYLIST_OPTIONS);
+        let page = self
+            .request::<Page>(&url, Some(&token))?
+            .resolve_resources();
+        let resources = self.pages_with_query(page, Some(&token), LIBRARY_PLAYLIST_OPTIONS)?;
+        Ok(Resource::playlist_page(resources))
     }
 
-    fn personal_playlists(&self) -> CoreResult<Vec<Collection>> {
+    fn playlist_folder(&self, id: Option<&str>) -> CoreResult<PlaylistPage> {
+        let Some(token) = self.tokens.media_user_token()? else {
+            return Ok(PlaylistPage::default());
+        };
+        let mut url = Url::parse(&format!("{API}/v1/me/library/playlist-folders")).unwrap();
+        url.path_segments_mut()
+            .unwrap()
+            .push(id.unwrap_or("p.playlistsroot"));
+        let mut folder_title = None;
+        let mut relationship = None;
+        if let Some(id) = id {
+            let mut detail = url.clone();
+            detail
+                .query_pairs_mut()
+                .append_pair("include", "children")
+                .extend_pairs(LIBRARY_PLAYLIST_OPTIONS);
+            let page = self
+                .request::<Page>(&detail, Some(&token))?
+                .resolve_resources();
+            let mut folder = first(page, id)?;
+            folder_title = Some(folder.named_playlist_folder().title);
+            relationship = folder.relationships.remove("children");
+        }
+        let children = match relationship {
+            Some(children) => children,
+            None => {
+                url.path_segments_mut().unwrap().push("children");
+                url.query_pairs_mut().extend_pairs(LIBRARY_PLAYLIST_OPTIONS);
+                self.request(&url, Some(&token))?
+            }
+        };
+        let resources = self.pages_with_query(
+            children.resolve_resources(),
+            Some(&token),
+            LIBRARY_PLAYLIST_OPTIONS,
+        )?;
+        let mut page = Resource::playlist_page(resources);
+        page.folder_title = folder_title;
+        Ok(page)
+    }
+
+    fn pinned_playlists(&self) -> CoreResult<Vec<Collection>> {
         let Some(token) = self.tokens.media_user_token()? else {
             return Ok(Vec::new());
         };
-        let url = Url::parse(&format!("{API}/v1/me/library/playlists")).unwrap();
-        let page = self.request(&url, Some(&token))?;
-        Ok(self
-            .pages(page, Some(&token))?
-            .iter()
-            .map(|item| item.collection(Vec::new()))
-            .collect())
+        let mut url = Url::parse(&format!("{API}/v1/me/library/pins")).unwrap();
+        url.query_pairs_mut().extend_pairs(LIBRARY_PIN_OPTIONS);
+        let page = self
+            .request::<Page>(&url, Some(&token))?
+            .resolve_resources();
+        let resources = self.pages_with_query(page, Some(&token), LIBRARY_PIN_OPTIONS)?;
+        Ok(Resource::playlist_page(resources).playlists)
+    }
+
+    fn fetch_library_page(
+        &self,
+        section: LibrarySection,
+        cursor: Option<&str>,
+    ) -> CoreResult<LibraryPage> {
+        self.library_page(section, cursor)
     }
 
     fn update_library(&self, update: LibraryUpdate) -> CoreResult<()> {
@@ -387,7 +457,7 @@ impl CatalogProvider for AppleCatalog {
                     &["library"],
                     Some((&format!("ids[{kind}]"), id)),
                     None::<()>,
-                    false,
+                    LibraryWrite::Post,
                 )
             }
             LibraryUpdate::Favorite(item) => {
@@ -396,7 +466,7 @@ impl CatalogProvider for AppleCatalog {
                     &["favorites"],
                     Some((&format!("ids[{kind}]"), id)),
                     None::<()>,
-                    false,
+                    LibraryWrite::Post,
                 )
             }
             LibraryUpdate::SuggestLess(item, personal) => {
@@ -409,9 +479,19 @@ impl CatalogProvider for AppleCatalog {
                         r#type: "rating",
                         attributes: RatingAttributes { value: -1 },
                     }),
-                    true,
+                    LibraryWrite::Put,
                 )
             }
+            LibraryUpdate::SetPlaylistPin { id, pinned } => self.write_library(
+                &["library", "pins", &id],
+                None,
+                None::<()>,
+                if pinned {
+                    LibraryWrite::Post
+                } else {
+                    LibraryWrite::Delete
+                },
+            ),
             LibraryUpdate::AppendTracks { playlist, songs } => self.write_library(
                 &["library", "playlists", &playlist, "tracks"],
                 None,
@@ -424,7 +504,7 @@ impl CatalogProvider for AppleCatalog {
                         })
                         .collect(),
                 }),
-                false,
+                LibraryWrite::Post,
             ),
         }
     }
@@ -464,11 +544,25 @@ impl CatalogProvider for AppleCatalog {
         } else {
             let mut query = vec![("include", "tracks")];
             query.extend_from_slice(PLAYLIST_TRACK_OPTIONS);
-            (
-                self.resource(&["playlists", id], &query)?,
-                None,
-                PLAYLIST_TRACK_OPTIONS,
-            )
+            if id.starts_with("pl.pm-") {
+                // Personalized mixes live in the catalog but belong to the signed-in listener.
+                let token = self.tokens.media_user_token()?.ok_or_else(|| {
+                    CoreError::AuthRequired("Connect Apple Music to view your mixes".into())
+                })?;
+                let mut url = self.catalog_url(&["playlists", id])?;
+                url.query_pairs_mut().extend_pairs(query.iter().copied());
+                (
+                    first(self.request(&url, Some(&token))?, id)?,
+                    Some(token),
+                    PLAYLIST_TRACK_OPTIONS,
+                )
+            } else {
+                (
+                    self.resource(&["playlists", id], &query)?,
+                    None,
+                    PLAYLIST_TRACK_OPTIONS,
+                )
+            }
         };
         let page = playlist.relationships.remove("tracks").unwrap_or_default();
         let playable = |song: &Resource| {
@@ -506,6 +600,9 @@ impl CatalogProvider for AppleCatalog {
         id: &str,
         preview: &mut dyn FnMut(ArtistPage),
     ) -> CoreResult<ArtistPage> {
+        if id.starts_with("r.") {
+            return self.library_artist(id);
+        }
         let album_credits = [("include[albums]", "artists")];
         let mut resource = self.resource(
             &["artists", id],

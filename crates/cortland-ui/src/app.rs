@@ -1,9 +1,17 @@
+#[path = "browse_page.rs"]
+mod browse_page;
+#[path = "discovery.rs"]
+mod discovery;
 #[path = "item_actions.rs"]
 mod item_actions;
+#[path = "library_pages.rs"]
+mod library_pages;
 #[path = "live_catalog.rs"]
 mod live_catalog;
 #[path = "player.rs"]
 mod player;
+#[path = "playlist_pages.rs"]
+mod playlist_pages;
 #[path = "queue.rs"]
 mod queue;
 #[path = "settings.rs"]
@@ -34,9 +42,10 @@ use crate::{
 };
 use cortland_core::{
     AppSettings, Artist, ArtistTopSong, ArtworkPalette, CatalogCache, CatalogProvider, Collection,
-    CollectionKind, CompanionDefaultTab, CoreResult, LyricLine, PlaybackCollection, PlaybackEngine,
-    PlaybackSession, PlaybackState, QueuePlacement, QueuedTrack, RepeatMode, SearchResultId,
-    SidebarDefaultState, ThemePreference, Track, TrackClickBehavior, sample_library,
+    CollectionKind, CompanionDefaultTab, CoreResult, DiscoveryPage, LibrarySection, LyricLine,
+    PlaybackCollection, PlaybackEngine, PlaybackSession, PlaybackState, QueuePlacement,
+    QueuedTrack, RepeatMode, SearchResultId, SidebarDefaultState, ThemePreference, Track,
+    TrackClickBehavior, sample_library,
 };
 use gpui_kit::{
     base::{
@@ -78,9 +87,41 @@ pub enum StageView {
     Albums,
     Search,
     SearchSection(SearchSection),
+    Discovery(DiscoveryPage),
+    Library(LibrarySection),
+    AllPlaylists,
+    FavoriteSongs,
+    PlaylistFolder,
 }
 
 impl StageView {
+    fn from_sidebar(nav: SidebarNav) -> Self {
+        match nav {
+            SidebarNav::Home => Self::Discovery(DiscoveryPage::Home),
+            SidebarNav::New => Self::Discovery(DiscoveryPage::New),
+            SidebarNav::Radio => Self::Discovery(DiscoveryPage::Radio),
+            SidebarNav::MadeForYou => Self::Discovery(DiscoveryPage::MadeForYou),
+            SidebarNav::RecentlyAdded => Self::Library(LibrarySection::RecentlyAdded),
+            SidebarNav::Artists => Self::Library(LibrarySection::Artists),
+            SidebarNav::Albums => Self::Library(LibrarySection::Albums),
+            SidebarNav::Songs => Self::Library(LibrarySection::Songs),
+            SidebarNav::AllPlaylists => Self::AllPlaylists,
+            SidebarNav::FavoriteSongs => Self::FavoriteSongs,
+            SidebarNav::Collection => Self::Collection,
+        }
+    }
+
+    pub(crate) fn is_browse(self) -> bool {
+        matches!(
+            self,
+            Self::Discovery(_)
+                | Self::Library(_)
+                | Self::AllPlaylists
+                | Self::FavoriteSongs
+                | Self::PlaylistFolder
+        )
+    }
+
     fn is_artist(self) -> bool {
         matches!(self, Self::Artist | Self::TopSongs | Self::Albums)
     }
@@ -95,6 +136,8 @@ struct Destination {
     stage: StageView,
     collection_id: String,
     artist_id: String,
+    #[serde(default)]
+    playlist_folder_id: String,
     nav: SidebarNav,
 }
 
@@ -140,6 +183,9 @@ impl TrackJump {
 pub struct CortlandApp {
     library: CatalogCache,
     live: Option<LiveCatalog>,
+    discovery: discovery::DiscoveryState,
+    library_pages: library_pages::LibraryPages,
+    playlist_pages: playlist_pages::PlaylistPages,
     live_player: Option<LivePlayer>,
     playback_error: Option<String>,
     preferences: SettingsState,
@@ -151,6 +197,7 @@ pub struct CortlandApp {
     stage_view: StageView,
     active_collection_id: String,
     active_artist_id: String,
+    active_playlist_folder_id: String,
     active_nav: SidebarNav,
     history: Vec<NavigationEntry>,
     navigation_epoch: u64,
@@ -479,9 +526,12 @@ impl CortlandApp {
             CompanionDefaultTab::Lyrics | CompanionDefaultTab::RememberLast => CompanionTab::Lyrics,
         };
 
-        let app = Self {
+        let mut app = Self {
             library,
             live,
+            discovery: Default::default(),
+            library_pages: Default::default(),
+            playlist_pages: Default::default(),
             live_player,
             preferences: SettingsState::new(settings, demo, save, cx),
             playback_error: None,
@@ -490,10 +540,19 @@ impl CortlandApp {
             artist_portrait_cache,
             backdrop_cache,
             ambient_gradient: None,
-            stage_view: StageView::Collection,
+            stage_view: if demo {
+                StageView::Collection
+            } else {
+                StageView::Discovery(DiscoveryPage::Home)
+            },
             active_collection_id: default_collection_id,
             active_artist_id: default_artist_id,
-            active_nav: SidebarNav::Collection,
+            active_playlist_folder_id: String::new(),
+            active_nav: if demo {
+                SidebarNav::Collection
+            } else {
+                SidebarNav::Home
+            },
             history: Vec::new(),
             navigation_epoch: 0,
             stage_scroll: ScrollHandle::new(),
@@ -584,8 +643,9 @@ impl CortlandApp {
         .detach();
 
         if app.live.is_some() {
-            app.load_featured(cx);
+            app.load_current_stage(cx);
             app.load_personal_playlists(cx);
+            app.load_playlist_pins(cx);
             return app;
         }
 
@@ -975,7 +1035,7 @@ impl CortlandApp {
             StageView::Artist | StageView::TopSongs | StageView::Albums => self
                 .active_artist()
                 .map(|a| (a.portrait_id.clone(), a.palette)),
-            StageView::Search | StageView::SearchSection(_) => None,
+            _ => None,
         }
         .unwrap_or_else(|| (SEARCH_BACKDROP_ID.to_owned(), SEARCH_PALETTE))
     }
@@ -1092,6 +1152,7 @@ impl CortlandApp {
             stage: self.stage_view,
             collection_id: self.active_collection_id.clone(),
             artist_id: self.active_artist_id.clone(),
+            playlist_folder_id: self.active_playlist_folder_id.clone(),
             nav: self.active_nav,
         }
     }
@@ -1117,7 +1178,16 @@ impl CortlandApp {
         }
     }
 
-    pub fn restore_page(&mut self, page: SavedPage, cx: &mut Context<Self>) {
+    pub fn restore_page(&mut self, mut page: SavedPage, cx: &mut Context<Self>) {
+        if page.destination.stage == StageView::Collection {
+            if page.destination.nav == SidebarNav::Collection
+                && page.destination.collection_id.is_empty()
+            {
+                page.destination.nav = SidebarNav::Home;
+            }
+            // Older sidebar shortcuts saved the collection that happened to be open.
+            page.destination.stage = StageView::from_sidebar(page.destination.nav);
+        }
         if let Some(live) = &mut self.live {
             live.restore_collection_source(page.collection);
         } else {
@@ -1130,7 +1200,7 @@ impl CortlandApp {
                 StageView::Artist | StageView::TopSongs | StageView::Albums => {
                     self.library.artist(&destination.artist_id).is_some()
                 }
-                StageView::Search | StageView::SearchSection(_) => true,
+                _ => true,
             };
             if !available {
                 return;
@@ -1184,6 +1254,7 @@ impl CortlandApp {
         self.stage_view = destination.stage;
         self.active_collection_id = destination.collection_id;
         self.active_artist_id = destination.artist_id;
+        self.active_playlist_folder_id = destination.playlist_folder_id;
         self.active_nav = destination.nav;
         self.stage_scroll = entry.scroll;
         if let Some(query) = entry.search_query {
@@ -1390,22 +1461,32 @@ impl CortlandApp {
     }
 
     pub fn select_nav(&mut self, nav: SidebarNav, cx: &mut Context<Self>) {
-        if nav == SidebarNav::Artists {
-            let artist_id = if self.active_artist_id.is_empty() {
-                self.active_collection()
-                    .and_then(|collection| self.artist_id_for(collection))
-                    .unwrap_or_default()
-            } else {
-                self.active_artist_id.clone()
-            };
-            self.select_artist(&artist_id, cx);
+        if nav == SidebarNav::FavoriteSongs && self.active_nav == nav {
             return;
         }
         self.navigate(
             Destination {
-                stage: StageView::Collection,
+                stage: StageView::from_sidebar(nav),
                 nav,
                 ..self.destination()
+            },
+            cx,
+        );
+    }
+
+    fn open_favorite_playlist(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.stage_view != StageView::FavoriteSongs {
+            return;
+        }
+        self.apply_navigation(
+            NavigationEntry {
+                destination: Destination {
+                    stage: StageView::Collection,
+                    collection_id: id.to_owned(),
+                    ..self.destination()
+                },
+                scroll: self.stage_scroll.clone(),
+                search_query: None,
             },
             cx,
         );
@@ -2422,6 +2503,9 @@ impl Render for CortlandApp {
                             .flex()
                             .child(div().size_full().flex().opacity(stage_opacity).child(match self.stage_view {
                                 StageView::Collection => render_collection_stage(self, &self.active_collection_id, window, cx),
+                                StageView::Discovery(page) => self.render_discovery(page, window, cx),
+                                StageView::Library(section) => library_pages::render(self, section, window, cx),
+                                StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => self.render_playlist_page(window, cx),
                                 _ if !self.stage_ready() => self.render_catalog_status(window, cx),
                                 StageView::Artist => render_artist_stage(self, window, cx).into_any_element(),
                                 StageView::TopSongs | StageView::Albums => render_artist_section(self, cx),

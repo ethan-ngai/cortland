@@ -159,7 +159,7 @@ pub fn render_artist_stage(
     let album_card_w = albums_layout.column_width;
     let top_songs_section = Shelf {
         id: format!("artist-{}-top-songs", artist.id).into(),
-        title: "Top Songs",
+        title: "Top Songs".into(),
         layout: songs_layout,
         collection_targets: Vec::new(),
         columns: artist
@@ -188,7 +188,7 @@ pub fn render_artist_stage(
     .opacity(songs_opacity);
     let albums_section = Shelf {
         id: format!("artist-{}-albums", artist.id).into(),
-        title: "Albums",
+        title: "Albums".into(),
         layout: albums_layout,
         collection_targets: artist
             .albums

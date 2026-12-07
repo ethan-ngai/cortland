@@ -2,8 +2,7 @@
 
 use crate::{
     Artist, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality, CatalogCache,
-    CatalogProvider, Collection, CollectionKind, CoreError, CoreResult, LyricLine, SidebarPin,
-    Track,
+    CatalogProvider, Collection, CollectionKind, CoreError, CoreResult, LyricLine, Track,
 };
 use std::{collections::HashMap, time::Duration};
 
@@ -58,19 +57,9 @@ pub fn sample_library() -> SampleLibrary {
         guts(),
         late_night_drive(),
     ];
-    let pins = collections
-        .iter()
-        .map(|collection| SidebarPin {
-            collection_id: collection.id.clone(),
-            label: collection.title.clone(),
-            palette: collection.palette,
-        })
-        .collect();
-
     SampleLibrary {
         collections,
         artists: vec![lizzy_mcalpine()],
-        pins,
         lyrics_by_track: sample_lyrics(),
     }
 }
@@ -863,7 +852,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_collections_and_pins_match() {
+    fn sample_collection_track_counts() {
         let library = sample_library();
         let expected = [
             ("angel", 14),
@@ -873,14 +862,10 @@ mod tests {
             ("late-night-drive", 6),
         ];
         assert_eq!(library.collections.len(), expected.len());
-        assert_eq!(library.pins.len(), expected.len());
         assert_eq!(library.default_collection().id, "angel");
 
-        for (pin, (id, track_count)) in library.pins.iter().zip(expected) {
-            assert_eq!(pin.collection_id, id);
-            let collection = library.collection(&pin.collection_id).unwrap();
-            assert_eq!(pin.label, collection.title);
-            assert_eq!(pin.palette, collection.palette);
+        for (collection, (id, track_count)) in library.collections.iter().zip(expected) {
+            assert_eq!(collection.id, id);
             assert_eq!(collection.tracks.len(), track_count);
         }
     }

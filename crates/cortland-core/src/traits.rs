@@ -1,8 +1,8 @@
-use crate::PlaybackSettings;
 use crate::model::{
     ArtistPage, CatalogResults, Collection, CollectionKind, LyricLine, PlaybackState,
     SearchResultId,
 };
+use crate::{LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -41,6 +41,10 @@ pub enum LibraryUpdate {
     Add(SearchResultId),
     Favorite(SearchResultId),
     SuggestLess(SearchResultId, bool),
+    SetPlaylistPin {
+        id: String,
+        pinned: bool,
+    },
     AppendTracks {
         playlist: String,
         songs: Vec<String>,
@@ -48,6 +52,10 @@ pub enum LibraryUpdate {
 }
 
 pub trait CatalogProvider: Send + Sync {
+    fn discovery(&self, _page: crate::DiscoveryPage) -> CoreResult<crate::DiscoveryFeed> {
+        Err(CoreError::Unavailable("Music discovery"))
+    }
+
     fn fetch_collection(&self, id: &str) -> CoreResult<Collection>;
     fn fetch_lyrics(&self, _track_id: &str) -> CoreResult<Vec<LyricLine>> {
         Err(CoreError::Unavailable("Synced lyrics"))
@@ -57,12 +65,25 @@ pub trait CatalogProvider: Send + Sync {
         self.fetch_collection(id)
     }
 
-    fn featured_collections(&self) -> CoreResult<Vec<Collection>> {
-        Err(CoreError::Unavailable("Featured collections"))
+    fn personal_playlists(&self) -> CoreResult<PlaylistPage> {
+        Ok(PlaylistPage::default())
     }
 
-    fn personal_playlists(&self) -> CoreResult<Vec<Collection>> {
+    /// Returns immediate children of a folder, or of the library root without an ID.
+    fn playlist_folder(&self, _id: Option<&str>) -> CoreResult<PlaylistPage> {
+        Err(CoreError::Unavailable("Playlist folders"))
+    }
+
+    fn pinned_playlists(&self) -> CoreResult<Vec<Collection>> {
         Ok(Vec::new())
+    }
+
+    fn fetch_library_page(
+        &self,
+        _section: LibrarySection,
+        _cursor: Option<&str>,
+    ) -> CoreResult<LibraryPage> {
+        Err(CoreError::Unavailable("Apple Music library"))
     }
 
     fn update_library(&self, _update: LibraryUpdate) -> CoreResult<()> {

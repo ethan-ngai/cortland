@@ -78,6 +78,19 @@ impl CortlandApp {
         if target.collection_id().is_some() {
             rows.push(MenuRow::action("Shuffle Play", Shuffle, tracks_ready));
         }
+        if let Some(id) = target.collection_id()
+            && self.playlist_can_pin(id)
+        {
+            let pinned = self.playlist_pin_ids().iter().any(|pin| pin == id);
+            rows.push(MenuRow::new(
+                if pinned {
+                    "Unpin Playlist"
+                } else {
+                    "Pin Playlist"
+                },
+                PinPlaylist(!pinned),
+            ));
+        }
         if !matches!(item, SearchResultId::Artist(_)) {
             let can_queue = tracks_ready && !self.playback_pending();
             if self.contextual_queue_placement() == QueuePlacement::Next {
@@ -251,6 +264,18 @@ impl CortlandApp {
                     .collection_id()
                     .is_some_and(|id| self.is_personal_playlist(id)),
             ),
+            MenuAction::PinPlaylist(pinned) => {
+                let Some(id) = target
+                    .collection_id()
+                    .filter(|id| self.playlist_can_pin(id))
+                else {
+                    return;
+                };
+                LibraryUpdate::SetPlaylistPin {
+                    id: id.to_owned(),
+                    pinned: *pinned,
+                }
+            }
             MenuAction::AppendTo(playlist) => {
                 if !self.editable_playlists().any(|item| item.id == *playlist) {
                     return;
@@ -305,6 +330,7 @@ impl CortlandApp {
         target: &MenuTarget,
         cx: &mut Context<Self>,
     ) {
+        let library_changed = matches!(action, MenuAction::AddToLibrary | MenuAction::Favorite);
         match action {
             MenuAction::AddToLibrary => {
                 self.added_items.insert(target.item.clone());
@@ -313,12 +339,14 @@ impl CortlandApp {
                 }
                 if self.is_live() && matches!(target.item, SearchResultId::Playlist(_)) {
                     self.load_personal_playlists(cx);
+                    self.refresh_playlist_root(cx);
                 }
             }
             MenuAction::Favorite => match &target.item {
                 SearchResultId::Song(id) => {
                     if self.is_live() {
                         self.favorite_tracks.insert(id.clone());
+                        self.refresh_favorite_songs(cx);
                     } else {
                         self.toggle_favorite_track(id, cx);
                     }
@@ -337,6 +365,11 @@ impl CortlandApp {
             MenuAction::SuggestLess => {
                 self.suggested_less.insert(target.item.clone());
             }
+            MenuAction::PinPlaylist(pinned) => {
+                if let Some(id) = target.collection_id() {
+                    self.set_playlist_pin(id, pinned, cx);
+                }
+            }
             MenuAction::AppendTo(playlist) => {
                 if self.is_live() {
                     self.refresh_edited_playlist(playlist, cx);
@@ -353,6 +386,9 @@ impl CortlandApp {
                 }
             }
             _ => {}
+        }
+        if library_changed {
+            self.invalidate_library_sections(cx);
         }
         cx.notify();
     }

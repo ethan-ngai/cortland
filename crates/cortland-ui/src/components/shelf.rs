@@ -89,6 +89,14 @@ impl ShelfLayout {
         }
     }
 
+    pub(crate) fn editorial(width: f32, card_width: f32) -> Self {
+        Self {
+            column_width: card_width.min(width.max(1.)),
+            columns_per_step: 1.,
+            ..Self::cards(width, 0., false)
+        }
+    }
+
     pub(crate) fn rows(width: f32, inset: f32, compact: bool) -> Self {
         let natural_width: f32 = if compact { 268. } else { 304. };
         Self {
@@ -105,7 +113,7 @@ impl ShelfLayout {
 
 pub(crate) struct Shelf {
     pub(crate) id: SharedString,
-    pub(crate) title: &'static str,
+    pub(crate) title: SharedString,
     pub(crate) layout: ShelfLayout,
     pub(crate) columns: Vec<AnyElement>,
     pub(crate) collection_targets: Vec<Option<String>>,
@@ -117,6 +125,17 @@ impl Shelf {
         theme: CortlandTheme,
         surface: [Hsla; 2],
         open_section: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<CortlandApp>,
+    ) -> Div {
+        self.render_optional(theme, surface, Some(open_section), window, cx)
+    }
+
+    pub(crate) fn render_optional(
+        self,
+        theme: CortlandTheme,
+        surface: [Hsla; 2],
+        open_section: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
         window: &mut Window,
         cx: &mut Context<CortlandApp>,
     ) -> Div {
@@ -182,8 +201,9 @@ impl Shelf {
         )
         .clamp(0.0, 1.0);
 
-        let heading = section_heading(title, &theme);
-        let heading = if content > 2.0 * viewport {
+        let heading = section_heading(&title, &theme);
+        let heading = if let Some(open_section) = open_section.filter(|_| content > 2.0 * viewport)
+        {
             let hover = window.use_keyed_state(
                 (ElementId::from(id.clone()), "heading-hover"),
                 cx,
@@ -359,14 +379,14 @@ impl Shelf {
     }
 }
 
-pub(crate) fn section_heading(title: &'static str, theme: &CortlandTheme) -> Div {
+pub(crate) fn section_heading(title: impl Into<SharedString>, theme: &CortlandTheme) -> Div {
     div()
         .font(display_font())
         .text_size(px(18.))
         .line_height(relative(1.2))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text_primary)
-        .child(title)
+        .child(title.into())
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 mod artwork_cache;
 mod catalog;
+mod discovery;
 mod lyrics;
 mod wire;
 

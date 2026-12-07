@@ -10,7 +10,7 @@ use crate::{
     theme::{CortlandTheme, RADIUS_FULL, STAGE_SCROLL_EDGE_LENGTHS},
     views::search::render_search_box,
 };
-use cortland_core::{Collection, SidebarPin};
+use cortland_core::Collection;
 use gpui_kit::{
     base::{Placement, Spring, spring},
     prelude::FluentBuilder as _,
@@ -60,32 +60,28 @@ pub fn render_sidebar(
         .map(|collection| collection.id.clone())
         .unwrap_or_default();
     let pins_expanded = app.pins_expanded();
-    let pins_action = if pins_expanded {
-        "Hide pins"
-    } else {
-        "Show pins"
-    };
-    let pins: Vec<SidebarPin> = app.library().pins.clone();
-    let pins_count = pins.len() as f32;
+    let pins: Vec<_> = app.pinned_playlists().collect();
+    let pin_motion = PINS_SPRING.with_travel(!theme.reduce_motion);
     let pins_open_t = spring(
         "sidebar-pins-open",
-        if pins_expanded { 1.0_f32 } else { 0.0 },
-        PINS_SPRING,
+        f32::from(pins_expanded && !pins.is_empty()),
+        pin_motion,
         window,
         cx,
     )
-    .clamp(0.0, 1.0);
-    let pins_hover_state = window.use_keyed_state("sidebar-pins-hover-st", cx, |_, _| false);
-    let pins_hovered = *pins_hover_state.read(cx);
-    let pins_hover_t = spring(
-        "sidebar-pins-hover",
-        if pins_hovered { 1.0_f32 } else { 0.0 },
-        ITEM_HOVER_SPRING,
+    .clamp(0., 1.);
+    let pins_height = spring(
+        "sidebar-pins-height",
+        if pins_expanded {
+            pins.len() as f32 * 34.
+        } else {
+            0.
+        },
+        pin_motion,
         window,
         cx,
     )
-    .clamp(0.0, 1.0);
-    let playlists = app.playlist_list();
+    .max(0.);
     let scroll = scroll_handle("sidebar-scroll-handle", window, cx);
 
     let metrics = app.viewport_metrics(window);
@@ -210,102 +206,44 @@ pub fn render_sidebar(
                         .flex_col()
                         .gap(px(2.))
                         .child(section_label("Library", &theme, expansion))
-                        .child(
-                            div()
-                                .id("pins-toggle")
-                                .aria_label(pins_action)
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0 + 3.0 * expansion))
-                                .px_2()
-                                .py(px(5.))
-                                .rounded(px(9.))
-                                .cursor_pointer()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_primary.alpha(0.9))
-                                .bg(theme
-                                    .sidebar_item_hover
-                                    .alpha(theme.sidebar_item_hover.a * pins_hover_t))
-                                .map(|row| {
-                                    hover_with_tooltip(
-                                        row,
-                                        (expansion == 0.0).then(|| {
-                                            TooltipHint::new(pins_action, theme, Placement::Right)
-                                        }),
-                                        pins_hovered,
-                                        move |entered, _, cx| {
-                                            pins_hover_state.update(cx, |h, cx| {
-                                                if *h != *entered {
-                                                    *h = *entered;
-                                                    cx.notify();
-                                                }
-                                            });
-                                        },
-                                    )
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_pins(cx)))
-                                .child(
-                                    div()
-                                        .w(px(12. * expansion))
-                                        .flex_none()
-                                        .overflow_hidden()
-                                        .opacity(expansion)
-                                        .child(icon(
-                                            if pins_expanded {
-                                                CortlandIcon::ChevronDown
-                                            } else {
-                                                CortlandIcon::ChevronRight
-                                            },
-                                            px(12.),
-                                            theme.text_muted,
-                                        )),
-                                )
-                                .child(
-                                    icon(CortlandIcon::Pin, px(13.5), theme.accent_text)
-                                        .flex_none(),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .opacity(expansion)
-                                        .whitespace_nowrap()
-                                        .child(if app.is_live() { "Top Albums" } else { "Pins" }),
-                                ),
+                        .children(
+                            SpringNavRow::new(
+                                "pins-toggle",
+                                "Pins",
+                                CortlandIcon::Pin,
+                                false,
+                                theme,
+                                expansion,
+                                cx.listener(|this, _, _, cx| this.toggle_pins(cx)),
+                            )
+                            .with_disclosure(pins_open_t)
+                            .visible(!pins.is_empty(), window, cx),
                         )
-                        .when(pins_open_t > 0.01, |parent| {
+                        .when(pins_height > 0. && pins_open_t > 0., |parent| {
                             parent.child(
                                 div()
                                     .overflow_hidden()
-                                    .h(px(pins_count * 34.0 * pins_open_t))
+                                    .h(px(pins_height))
                                     .opacity(pins_open_t)
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.))
-                                    .pl(px(12. * expansion))
+                                    .gap_0p5()
                                     .children(pins.into_iter().map(|pin| {
                                         let is_active = active_nav == SidebarNav::Collection
-                                            && active_collection_id == pin.collection_id;
-                                        let pin_id = pin.collection_id.clone();
-                                        let cover = app.cover_for(&pin.collection_id);
-
+                                            && active_collection_id == pin.id;
+                                        let id = pin.id.clone();
                                         SidebarCoverRow::new(
-                                            SharedString::from(format!(
-                                                "pin-{}",
-                                                pin.collection_id
-                                            )),
-                                            pin.label,
-                                            (cover, app.placeholder_cover()),
+                                            SharedString::from(format!("pin-{}", pin.id)),
+                                            pin.title.clone(),
+                                            (app.cover_for(&pin.id), app.placeholder_cover()),
                                             is_active,
                                             theme,
                                             expansion,
                                             cx.listener(move |this, _, _, cx| {
-                                                this.select_collection(&pin_id, cx);
+                                                this.select_collection(&id, cx);
                                             }),
                                         )
-                                        .for_collection(app.library().collection(&pin.collection_id), cx.weak_entity())
+                                        .for_collection(Some(pin), cx.weak_entity())
                                     })),
                             )
                         })
@@ -394,17 +332,6 @@ pub fn render_sidebar(
                         .flex_col()
                         .gap(px(2.))
                         .child(section_label("Playlists", &theme, expansion))
-                        .when_some(app.personal_playlists_error(), |list, message| {
-                            list.when(expansion > 0.5, |list| {
-                                list.child(
-                                    div()
-                                        .px_3()
-                                        .text_xs()
-                                        .text_color(theme.text_secondary)
-                                        .child(message),
-                                )
-                            })
-                        })
                         .children(
                             SpringNavRow::new(
                                 "nav-all-playlists",
@@ -441,23 +368,6 @@ pub fn render_sidebar(
                                 cx,
                             ),
                         )
-                        .children(playlists.into_iter().map(|(id, title)| {
-                            let is_active =
-                                active_nav == SidebarNav::Collection && active_collection_id == id;
-                            let target_id = id.clone();
-                            SidebarCoverRow::new(
-                                SharedString::from(format!("pl-{id}")),
-                                title,
-                                (app.cover_for(&id), app.placeholder_cover()),
-                                is_active,
-                                theme,
-                                expansion,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_collection(&target_id, cx);
-                                }),
-                            )
-                            .for_collection(app.library().collection(&id), cx.weak_entity())
-                        })),
                 )
                 .map(|viewport| {
                     vertical_scroll_viewport(
@@ -529,6 +439,7 @@ struct SpringNavRow {
     theme: CortlandTheme,
     labels: f32,
     on_click: ClickHandler,
+    disclosure: Option<f32>,
 }
 
 impl SpringNavRow {
@@ -549,8 +460,15 @@ impl SpringNavRow {
             theme,
             labels,
             on_click: Box::new(on_click),
+            disclosure: None,
         }
     }
+
+    fn with_disclosure(mut self, open: f32) -> Self {
+        self.disclosure = Some(open);
+        self
+    }
+
     fn visible(mut self, visible: bool, window: &mut Window, cx: &mut App) -> Option<Div> {
         let progress = spring(
             ("sidebar-row-visibility", self.id.clone()),
@@ -584,7 +502,7 @@ impl RenderOnce for SpringNavRow {
         let hover_t = spring(
             ("sb-nav-ht", self.id.clone()),
             if hovered { 1.0_f32 } else { 0.0 },
-            ITEM_HOVER_SPRING,
+            ITEM_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -592,7 +510,7 @@ impl RenderOnce for SpringNavRow {
         let active_t = spring(
             ("sb-nav-at", self.id.clone()),
             if self.active { 1.0_f32 } else { 0.0 },
-            ITEM_ACTIVE_SPRING,
+            ITEM_ACTIVE_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -613,6 +531,7 @@ impl RenderOnce for SpringNavRow {
 
         div()
             .id(self.id)
+            .role(Role::Button)
             .aria_label(self.label.clone())
             .flex()
             .items_center()
@@ -641,6 +560,33 @@ impl RenderOnce for SpringNavRow {
                 )
             })
             .on_click(self.on_click)
+            .when_some(self.disclosure, |row, open| {
+                row.relative().child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .flex()
+                        .items_center()
+                        .opacity(self.labels)
+                        .child(
+                            div()
+                                .relative()
+                                .size(px(9.))
+                                .child(div().absolute().opacity(1. - open).child(icon(
+                                    CortlandIcon::ChevronRight,
+                                    px(9.),
+                                    self.theme.text_muted,
+                                )))
+                                .child(div().absolute().opacity(open).child(icon(
+                                    CortlandIcon::ChevronDown,
+                                    px(9.),
+                                    self.theme.text_muted,
+                                ))),
+                        ),
+                )
+            })
             .child(
                 icon(
                     self.glyph,
@@ -731,7 +677,7 @@ impl RenderOnce for SidebarCoverRow {
         let hover_t = spring(
             ("sb-pin-ht", self.id.clone()),
             if hovered { 1.0_f32 } else { 0.0 },
-            ITEM_HOVER_SPRING,
+            ITEM_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -739,7 +685,7 @@ impl RenderOnce for SidebarCoverRow {
         let active_t = spring(
             ("sb-pin-at", self.id.clone()),
             if self.active { 1.0_f32 } else { 0.0 },
-            ITEM_ACTIVE_SPRING,
+            ITEM_ACTIVE_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -767,13 +713,15 @@ impl RenderOnce for SidebarCoverRow {
         );
         div()
             .id(self.id)
+            .role(Role::Button)
             .aria_label(self.label.clone())
             .h(px(32.))
+            .flex_none()
             .flex()
             .items_center()
-            .gap_2p5()
-            .pl(px(8.0 + (1.0 - self.labels) * 1.0 + nudge_x))
-            .pr_2()
+            .gap(px(5.5))
+            .pl(px(5.5 + (1.0 - self.labels) * 4.0 + nudge_x))
+            .pr_2p5()
             .rounded(px(9.))
             .bg(bg)
             .cursor_pointer()

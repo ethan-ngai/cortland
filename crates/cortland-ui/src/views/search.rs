@@ -13,11 +13,12 @@ use crate::{
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
+        staggered_reveal::StaggeredReveal,
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
         SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
-        display_font,
+        browse_page_inset, display_font,
     },
 };
 use cortland_core::{
@@ -104,7 +105,7 @@ impl SearchSection {
 }
 
 #[derive(Clone, Copy)]
-enum SearchHit<'a> {
+pub(crate) enum SearchHit<'a> {
     Artist(&'a Artist),
     Collection(&'a Collection),
     Song(&'a Track, &'a str),
@@ -159,6 +160,8 @@ impl<'a> SearchHit<'a> {
 
     fn playback_id(self) -> Option<&'a str> {
         match self {
+            // Imported library tracks can appear in the library without a catalog stream.
+            Self::Song(track, _) if track.id.starts_with("i.") => None,
             Self::Song(track, _) => Some(&track.id),
             Self::ArtistSong(_, song) => Some(song.playback_id()),
             _ => None,
@@ -782,7 +785,7 @@ pub fn render_search_results(
             page = page.child(
                 Shelf {
                     id: format!("search-{group:?}-{query}").into(),
-                    title: group.title(),
+                    title: group.title().into(),
                     layout,
                     collection_targets: matching
                         .chunks(rows_per_column)
@@ -847,30 +850,124 @@ fn search_result_item(
             window,
             cx,
         )),
-        _ => {
-            let portrait = matches!(hit, SearchHit::Artist(_));
-            let artwork = app.cover_for(hit.artwork_id());
-            let size = width - px(16.);
-            let radius = if portrait { RADIUS_FULL } else { px(9.) };
-            link.child(
-                div()
-                    .p_2()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(ArtworkReveal::new(
-                        id,
-                        artwork,
-                        app.placeholder_cover(),
-                        size,
-                        radius,
-                        theme,
-                    ))
-                    .child(hit_text(hit, &theme, false)),
-            )
-        }
+        _ => link.child(artwork_card(app, hit, id, width, false)),
     }
+}
+
+fn artwork_card(
+    app: &CortlandApp,
+    hit: SearchHit<'_>,
+    id: SharedString,
+    width: Pixels,
+    show_kind: bool,
+) -> Div {
+    let theme = app.theme();
+    let radius = if matches!(hit, SearchHit::Artist(_)) {
+        RADIUS_FULL
+    } else {
+        px(9.)
+    };
+    div()
+        .p_2()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(ArtworkReveal::new(
+            id,
+            app.cover_for(hit.artwork_id()),
+            app.placeholder_cover(),
+            (width - px(16.)).max(px(1.)),
+            radius,
+            theme,
+        ))
+        .child(hit_text(hit, &theme, show_kind))
+}
+
+pub(crate) fn artwork_grid<'a>(
+    app: &CortlandApp,
+    id: &'static str,
+    hits: impl IntoIterator<Item = SearchHit<'a>>,
+    show_kind: bool,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let hits: Vec<_> = hits.into_iter().collect();
+    let theme = app.theme();
+    artwork_tile_grid(
+        app,
+        id,
+        hits.len(),
+        window,
+        cx,
+        |index, width, window, cx| {
+            let hit = hits[index];
+            let (link, _, key) = hit_link(id, hit, false, theme, window, cx);
+            link.w_full()
+                .child(artwork_card(app, hit, key, width, show_kind))
+                .into_any_element()
+        },
+    )
+}
+
+pub(crate) fn artwork_tile_grid(
+    app: &CortlandApp,
+    id: &'static str,
+    count: usize,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+    mut tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
+) -> Div {
+    let width = app.viewport_metrics(window).stage_w;
+    let inset = browse_page_inset(width).to_pixels(window.rem_size());
+    let gap = f32::from(rems(1.).to_pixels(window.rem_size()));
+    let available = (width - 2. * f32::from(inset)).max(1.);
+    let columns = ((available + gap) / (if width < 600. { 148. } else { 190. } + gap))
+        .floor()
+        .max(1.);
+    let width = px(((available + gap) / columns - gap).floor().clamp(1., 260.));
+    let reveal = StaggeredReveal::sample(id.into(), count, app.theme().reduce_motion, window, cx);
+    let tiles: Vec<_> = (0..count)
+        .map(|index| {
+            div()
+                .w(width)
+                .flex_none()
+                .opacity(reveal.read(cx).opacity(index))
+                .child(tile(index, width, window, cx))
+        })
+        .collect();
+    div().flex().flex_wrap().gap(px(gap)).children(tiles)
+}
+
+pub(crate) fn library_song_rows(
+    app: &CortlandApp,
+    hits: &[SearchHit<'_>],
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let theme = app.theme();
+    let reveal = StaggeredReveal::sample(
+        "library-song-rows".into(),
+        hits.len(),
+        theme.reduce_motion,
+        window,
+        cx,
+    );
+    div()
+        .flex()
+        .flex_col()
+        .children(hits.iter().copied().enumerate().map(|(index, hit)| {
+            let row = search_result_item(
+                app,
+                hit,
+                SearchSection::Songs,
+                Pixels::ZERO,
+                index + 1 < hits.len(),
+                window,
+                cx,
+            );
+            div().opacity(reveal.read(cx).opacity(index)).child(row)
+        }))
 }
 
 enum SearchAction {
@@ -919,14 +1016,19 @@ fn hit_link(
         SearchHit::Song(track, _) => MenuTarget::song(&track.id),
         SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),
     };
+    let available = hit.playback_id().is_some() || !matches!(hit, SearchHit::Song(..));
     (
-        link.on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), target)),
+        link.accessibility_label(hit.title().to_owned())
+            .disabled(!available)
+            .when(available, |link| {
+                link.on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), target))
+            }),
         hovered,
         key,
     )
 }
 
-fn result_link(
+pub(crate) fn result_link(
     id: SharedString,
     theme: CortlandTheme,
     card: bool,

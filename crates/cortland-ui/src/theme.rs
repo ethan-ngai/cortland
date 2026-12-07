@@ -8,6 +8,15 @@ use std::sync::{Arc, LazyLock};
 pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 64.0;
 pub(crate) const AMBIENT_GRADIENT_ANGLE: f32 = 155.;
 pub(crate) const STAGE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(58.), px(92.)];
+pub(crate) const BROWSE_PAGE_TITLE_SIZE: Rems = rems(2.);
+
+pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {
+    if stage_width < 600. {
+        rems(1.125)
+    } else {
+        rems(2.)
+    }
+}
 pub(crate) const COMPANION_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(96.)];
 pub(crate) const SHELF_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(36.), px(48.)];
 pub(crate) const COMPACT_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(24.); 2];

@@ -1,6 +1,6 @@
 use cortland_core::{
     Artist, ArtistCredit, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality,
-    Collection, CollectionKind, SearchResultId, Track,
+    Collection, CollectionKind, PlaylistFolder, PlaylistPage, SearchResultId, Track,
 };
 use serde::Deserialize;
 use std::{
@@ -13,6 +13,22 @@ use std::{
 pub(crate) struct Page {
     pub data: Vec<Resource>,
     pub next: Option<String>,
+    pub resources: HashMap<String, HashMap<String, Resource>>,
+}
+
+impl Page {
+    pub fn resolve_resources(mut self) -> Self {
+        for item in &mut self.data {
+            if let Some(resource) = self
+                .resources
+                .get_mut(&item.kind)
+                .and_then(|group| group.remove(&item.id))
+            {
+                *item = resource;
+            }
+        }
+        self
+    }
 }
 
 #[derive(Deserialize)]
@@ -36,10 +52,16 @@ pub(crate) struct Resource {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Attributes {
-    name: String,
-    artist_name: String,
+    pub(crate) name: String,
+    pub(crate) artist_name: String,
     curator_name: String,
+    pub(crate) url: String,
+    pub(crate) playlist_type: String,
+    pub(crate) kind: String,
+    pub(crate) title: Option<LocalizedText>,
+    pub(crate) reason: Option<LocalizedText>,
     can_edit: bool,
+    tags: Option<Vec<String>>,
     album_name: String,
     isrc: Option<String>,
     is_compilation: bool,
@@ -57,6 +79,12 @@ pub(crate) struct Attributes {
     composer_name: Option<String>,
     audio_variants: Vec<String>,
     play_params: Option<PlayParameters>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LocalizedText {
+    #[serde(rename = "stringForDisplay", alias = "string", default)]
+    pub(crate) string: String,
 }
 
 #[derive(Deserialize)]
@@ -78,9 +106,40 @@ struct Artwork {
 struct Notes {
     standard: Option<String>,
     short: Option<String>,
+    tagline: Option<String>,
 }
 
 impl Resource {
+    pub fn named_playlist_folder(&self) -> PlaylistFolder {
+        PlaylistFolder {
+            id: self.id.clone(),
+            title: self.attributes.name.clone(),
+        }
+    }
+
+    pub fn playlist_page(resources: Vec<Self>) -> PlaylistPage {
+        let mut page = PlaylistPage::default();
+        for item in resources {
+            match item.kind.as_str() {
+                "library-playlist-folders" => page.folders.push(item.named_playlist_folder()),
+                "library-playlists" => {
+                    // Apple tags the system playlist independently of its localized name.
+                    if item
+                        .attributes
+                        .tags
+                        .as_ref()
+                        .is_some_and(|tags| tags.iter().any(|tag| tag == "favorited"))
+                    {
+                        page.favorite_songs_id = Some(item.id.clone());
+                    }
+                    page.playlists.push(item.collection(Vec::new()));
+                }
+                _ => {}
+            }
+        }
+        page
+    }
+
     pub fn search_id(&self) -> Option<SearchResultId> {
         Some(match self.kind.as_str() {
             "artists" => SearchResultId::Artist(self.id.clone()),
@@ -99,8 +158,13 @@ impl Resource {
         Some(catalog.swap_remove(index))
     }
 
-    fn relationship_id(&self, key: &str) -> Option<String> {
+    pub(crate) fn relationship_id(&self, key: &str) -> Option<String> {
         Some(self.relationships.get(key)?.data.first()?.id.clone())
+    }
+
+    pub(crate) fn catalog_id(&self) -> Option<String> {
+        self.relationship_id("catalog")
+            .or_else(|| self.attributes.play_params.as_ref()?.catalog_id.clone())
     }
 
     pub fn related(&self, key: &str) -> impl Iterator<Item = &Self> {
@@ -228,19 +292,20 @@ impl Resource {
         collection
     }
 
-    pub fn artist(self) -> Artist {
-        let a = self.attributes;
+    pub fn artist(&self) -> Artist {
+        let a = &self.attributes;
         let artwork_url = a.artwork_url(640);
         let palette = a.palette();
         Artist {
             portrait_id: self.id.clone(),
-            id: self.id,
-            name: a.name,
-            genre: a.genre_names.into_iter().next(),
+            id: self.id.clone(),
+            name: a.name.clone(),
+            genre: a.genre_names.first().cloned(),
             origin: None,
             birth_date: None,
             bio: a
                 .artist_bio
+                .clone()
                 .or_else(|| a.editorial_notes.as_ref().and_then(Notes::text)),
             has_upcoming_concerts: false,
             artwork_url,
@@ -293,9 +358,7 @@ impl Resource {
                     return Some(song.track());
                 }
                 let mut track = self.track();
-                track.id = self
-                    .relationship_id("catalog")
-                    .or_else(|| self.attributes.play_params.as_ref()?.catalog_id.clone())?;
+                track.id = self.catalog_id()?;
                 Some(track)
             }
             _ => None,
@@ -336,11 +399,19 @@ impl Notes {
 }
 
 impl Attributes {
+    pub(crate) fn editorial_summary(&self) -> Option<String> {
+        let notes = self
+            .editorial_notes
+            .as_ref()
+            .or(self.description.as_ref())?;
+        notes.short.clone().or_else(|| notes.tagline.clone())
+    }
+
     fn release_year(&self) -> Option<u16> {
         self.release_date.as_deref()?.get(..4)?.parse().ok()
     }
 
-    fn artwork_url(&self, side: u32) -> Option<String> {
+    pub(crate) fn artwork_url(&self, side: u32) -> Option<String> {
         let artwork = self.artwork.as_ref()?;
         let side = side.to_string();
         Some(
@@ -397,6 +468,34 @@ fn rgb(value: Option<&str>) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifies_favorite_songs_by_tag_and_resolves_mixed_pin_resources() {
+        let page: Page = serde_json::from_str(
+            r#"{
+                "data": [
+                    {"id":"p.folder","type":"library-playlist-folders","attributes":{"name":"Weekend"}},
+                    {"id":"p.user","type":"library-playlists","attributes":{"name":"Favorite Songs","canEdit":true}},
+                    {"id":"i.pin","type":"library-albums"},
+                    {"id":"p.system","type":"library-playlists"}
+                ],
+                "resources": {
+                    "library-playlists": {
+                        "p.system": {
+                            "id":"p.system","type":"library-playlists",
+                            "attributes":{"name":"Favoritos","tags":["favorited"]}
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let result = Resource::playlist_page(page.resolve_resources().data);
+        assert_eq!(result.favorite_songs_id.as_deref(), Some("p.system"));
+        assert_eq!(result.folders[0].id, "p.folder");
+        assert_eq!(result.playlists.len(), 2);
+        assert_eq!(result.playlists[1].title, "Favoritos");
+    }
 
     #[test]
     fn album_keeps_named_album_and_track_artist_credits() {

@@ -1,0 +1,191 @@
+use super::*;
+use cortland_core::LibraryItem;
+
+const CATALOG_OPTIONS: &[(&str, &str)] = &[("include", "catalog")];
+const SONG_OPTIONS: &[(&str, &str)] = &[
+    ("include", "catalog"),
+    ("relate[songs]", "albums,artists"),
+    ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
+];
+const RECENT_OPTIONS: &[(&str, &str)] = &[
+    ("include[library-albums]", "catalog"),
+    ("include[library-artists]", "catalog"),
+    ("include[library-songs]", "catalog"),
+    ("relate[songs]", "albums,artists"),
+];
+const ALBUM_TRACKS_OPTIONS: &[(&str, &str)] = &[
+    ("include[library-songs]", "catalog"),
+    ("relate[songs]", "albums,artists"),
+    ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
+];
+
+impl AppleCatalog {
+    fn library_token(&self) -> CoreResult<String> {
+        self.tokens.media_user_token()?.ok_or_else(|| {
+            CoreError::AuthRequired("Connect Apple Music to browse your library".into())
+        })
+    }
+
+    fn library_url(segments: &[&str], options: &[(&str, &str)]) -> Url {
+        let mut url = Url::parse(API).unwrap();
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["v1", "me", "library"])
+            .extend(segments);
+        url.query_pairs_mut().extend_pairs(options.iter().copied());
+        url
+    }
+
+    pub(super) fn library_page(
+        &self,
+        section: LibrarySection,
+        cursor: Option<&str>,
+    ) -> CoreResult<LibraryPage> {
+        let token = self.library_token()?;
+        let (endpoint, options) = match section {
+            LibrarySection::RecentlyAdded => ("recently-added", RECENT_OPTIONS),
+            LibrarySection::Artists => ("artists", CATALOG_OPTIONS),
+            LibrarySection::Albums => ("albums", CATALOG_OPTIONS),
+            LibrarySection::Songs => ("songs", SONG_OPTIONS),
+        };
+        let url = if let Some(path) = cursor {
+            if !path.starts_with(&format!("/v1/me/library/{endpoint}?")) {
+                return Err(CoreError::Network(
+                    "Invalid Apple Music library cursor".into(),
+                ));
+            }
+            continuation_url(path, options)?
+        } else {
+            Self::library_url(&[endpoint], options)
+        };
+        let page: Page = self.request(&url, Some(&token))?;
+        let mut items = library_items(page.data);
+        let song_needs_links = |item: &LibraryItem| matches!(item, LibraryItem::Song(track) if !track.id.starts_with("i.") && needs_catalog_links(track));
+        let mut tracks: Vec<_> = items
+            .iter()
+            .filter(|item| song_needs_links(item))
+            .filter_map(|item| match item {
+                LibraryItem::Song(track) => Some(track.clone()),
+                _ => None,
+            })
+            .collect();
+        self.enrich_library_tracks(&mut tracks);
+        for (item, track) in items
+            .iter_mut()
+            .filter(|item| song_needs_links(item))
+            .zip(tracks)
+        {
+            *item = LibraryItem::Song(track);
+        }
+        Ok(LibraryPage {
+            items,
+            next: page.next,
+        })
+    }
+
+    pub(super) fn library_album(&self, id: &str) -> CoreResult<Collection> {
+        let token = self.library_token()?;
+        let mut options = vec![("include", "catalog,tracks")];
+        options.extend_from_slice(ALBUM_TRACKS_OPTIONS);
+        let url = Self::library_url(&["albums", id], &options);
+        let mut album = first(self.request(&url, Some(&token))?, id)?;
+        let songs = self.pages_with_query(
+            album.relationships.remove("tracks").unwrap_or_default(),
+            Some(&token),
+            ALBUM_TRACKS_OPTIONS,
+        )?;
+        let mut tracks: Vec<_> = songs.iter().filter_map(Resource::playable_track).collect();
+        self.enrich_library_tracks(&mut tracks);
+        Ok(library_album_summary(&album, tracks))
+    }
+
+    pub(super) fn library_artist(&self, id: &str) -> CoreResult<ArtistPage> {
+        let token = self.library_token()?;
+        let url = Self::library_url(&["artists", id], &[("include", "albums")]);
+        let mut resource = first(self.request(&url, Some(&token))?, id)?;
+        let albums = self.pages(
+            resource.relationships.remove("albums").unwrap_or_default(),
+            Some(&token),
+        )?;
+        let mut page = ArtistPage {
+            artist: resource.artist(),
+            collections: Vec::new(),
+            tracks: Vec::new(),
+            top_songs_complete: true,
+        };
+        append_artist_albums(&mut page, albums);
+        Ok(page)
+    }
+}
+
+fn library_items(resources: Vec<Resource>) -> Vec<LibraryItem> {
+    resources
+        .into_iter()
+        .filter_map(|mut item| match item.kind.as_str() {
+            "library-albums" => Some(LibraryItem::Collection(library_album_summary(
+                &item,
+                Vec::new(),
+            ))),
+            "library-playlists" => Some(LibraryItem::Collection(item.collection(Vec::new()))),
+            "library-artists" => Some(LibraryItem::Artist(
+                item.take_catalog().unwrap_or(item).artist(),
+            )),
+            "library-songs" => Some(LibraryItem::Song(
+                item.playable_track().unwrap_or_else(|| item.track()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn library_album_summary(album: &Resource, tracks: Vec<Track>) -> Collection {
+    let mut collection = album.collection(tracks);
+    if let Some(catalog_resource) = album.related("catalog").find(|item| item.kind == "albums") {
+        let catalog = catalog_resource.collection(Vec::new());
+        collection.artist_id = catalog.artist_id.or(collection.artist_id);
+        collection.artist_credits = catalog.artist_credits;
+        collection.release_year = catalog.release_year.or(collection.release_year);
+        collection.release_date = catalog.release_date.or(collection.release_date);
+        collection.editorial_notes = catalog.editorial_notes;
+        collection.qualities = catalog.qualities;
+        if collection.artwork_url.is_none() && catalog.artwork_url.is_some() {
+            collection.artwork_url = catalog.artwork_url;
+            collection.palette = catalog.palette;
+        }
+    }
+    collection
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_items_keep_mixed_addition_order_and_library_album_identity() {
+        let page: Page = serde_json::from_str(
+            r#"{"data":[
+                {"id":"p.favorite","type":"library-playlists","attributes":{"name":"Playlist"}},
+                {"id":"i.saved","type":"library-songs","attributes":{"name":"Song","playParams":{"catalogId":"123"}}},
+                {"id":"l.saved","type":"library-albums","attributes":{"name":"Album"},"relationships":{
+                    "catalog":{"data":[{"id":"456","type":"albums","attributes":{"releaseDate":"2024-10-28"}}]}
+                }},
+                {"id":"i.imported","type":"library-songs","attributes":{"name":"Imported song"}}
+            ]}"#,
+        )
+        .unwrap();
+        let items = library_items(page.data);
+        assert!(matches!(
+            items.as_slice(),
+            [
+                LibraryItem::Collection(playlist),
+                LibraryItem::Song(song),
+                LibraryItem::Collection(album),
+                LibraryItem::Song(imported)
+            ] if playlist.kind == CollectionKind::Playlist
+                && song.id == "123"
+                && album.id == "l.saved"
+                && album.release_year == Some(2024)
+                && imported.id == "i.imported"
+        ));
+    }
+}

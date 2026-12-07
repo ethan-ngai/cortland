@@ -68,6 +68,7 @@ pub(crate) enum MenuAction {
     AppendTo(String),
     Back,
     RemoveFromPlaylist,
+    PinPlaylist(bool),
     SuggestLess,
     Favorite,
 }

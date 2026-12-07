@@ -1,18 +1,58 @@
-use crate::{Artist, ArtworkPalette, Collection, LyricLine};
+use crate::{Artist, Collection, LyricLine, Track};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SidebarPin {
-    pub collection_id: String,
-    pub label: String,
-    pub palette: ArtworkPalette,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySection {
+    RecentlyAdded,
+    Artists,
+    Albums,
+    Songs,
+}
+
+impl LibrarySection {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "Recently Added",
+            Self::Artists => "Artists",
+            Self::Albums => "Albums",
+            Self::Songs => "Songs",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum LibraryItem {
+    Collection(Collection),
+    Artist(Artist),
+    Song(Track),
+}
+
+#[derive(Debug)]
+pub struct LibraryPage {
+    pub items: Vec<LibraryItem>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlaylistFolder {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Default)]
+pub struct PlaylistPage {
+    pub folder_title: Option<String>,
+    pub folders: Vec<PlaylistFolder>,
+    pub playlists: Vec<Collection>,
+    pub favorite_songs_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogCache {
     pub collections: Vec<Collection>,
     pub artists: Vec<Artist>,
-    pub pins: Vec<SidebarPin>,
     pub lyrics_by_track: HashMap<String, Vec<LyricLine>>,
 }
 
