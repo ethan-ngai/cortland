@@ -990,9 +990,15 @@ pub fn render_editorial_sheet(
                                                 .text_color(theme.text_secondary)
                                                 .child(summary),
                                         ))
-                                        .children(album_details.map(|details| {
-                                            album_details::catalog_metadata(details, open, &theme, window, cx)
-                                        })),
+                                        .children(
+                                            album_details
+                                                .and_then(|details| album_details::copyright(details, cx))
+                                                .map(|notice| {
+                                                    notice
+                                                        .text_size(rems(0.71875))
+                                                        .text_color(theme.text_secondary)
+                                                }),
+                                        ),
                                 ),
                         ),
                 )

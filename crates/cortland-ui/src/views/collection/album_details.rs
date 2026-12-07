@@ -2,7 +2,6 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        destination_link::{DestinationLinkAction, destination_link},
         glass::icon,
         shelf::{Shelf, ShelfLayout},
         staggered_reveal::StaggeredReveal,
@@ -15,7 +14,6 @@ use crate::{
 };
 use cortland_core::{AlbumDetails, AlbumListing, Collection, DiscoveryLink};
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use std::rc::Rc;
 
 enum AlbumShelf<'a> {
     OtherVersions(&'a [AlbumListing]),
@@ -213,7 +211,7 @@ fn footer(album: &Collection, theme: &CortlandTheme, window: &Window, cx: &App) 
         .children(details.and_then(|details| copyright(details, cx)))
 }
 
-fn copyright(details: &AlbumDetails, cx: &App) -> Option<Div> {
+pub(super) fn copyright(details: &AlbumDetails, cx: &App) -> Option<Div> {
     let notice = details.copyright.as_ref()?;
     if !notice.contains('℗') {
         return Some(div().child(notice.clone()));
@@ -231,58 +229,4 @@ fn copyright(details: &AlbumDetails, cx: &App) -> Option<Div> {
         )
         .with_font_family_overrides(symbols.map(|range| (range, family.into())));
     Some(div().child(text))
-}
-
-pub(super) fn catalog_metadata(
-    details: &AlbumDetails,
-    interactive: bool,
-    theme: &CortlandTheme,
-    window: &mut Window,
-    cx: &mut Context<CortlandApp>,
-) -> Div {
-    let label = details.record_label.as_ref().map(|name| {
-        let target = details
-            .record_label_url
-            .as_deref()
-            .filter(|_| interactive)
-            .map(|url| external_link(url, format!("Open {name} in Apple Music")));
-        destination_link(
-            "record-label",
-            div().child(name.clone()),
-            target,
-            theme,
-            window,
-            cx,
-        )
-    });
-    let share = details.url.as_deref().map(|url| {
-        destination_link(
-            "album-apple-music",
-            div().child("Open in Apple Music"),
-            interactive.then(|| external_link(url, "Open in Apple Music".into())),
-            theme,
-            window,
-            cx,
-        )
-    });
-    div()
-        .flex()
-        .flex_col()
-        .items_start()
-        .text_size(rems(0.71875))
-        .text_color(theme.text_secondary)
-        .children(copyright(details, cx))
-        .children(label)
-        .when(details.complete == Some(false), |metadata| {
-            metadata.child("Incomplete album")
-        })
-        .when_some(details.upc.as_ref(), |metadata, upc| {
-            metadata.child(format!("UPC {upc}"))
-        })
-        .children(share)
-}
-
-fn external_link(url: &str, label: String) -> (DestinationLinkAction, String) {
-    let url = url.to_owned();
-    (Rc::new(move |_, _, cx| cx.open_url(&url)), label)
 }
