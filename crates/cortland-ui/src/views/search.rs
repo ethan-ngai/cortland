@@ -929,6 +929,7 @@ fn artwork_card(
             ),
         }
         .revealed(placeholder)
+        .into_any_element()
     } else {
         ArtworkReveal::new(
             id,
@@ -938,6 +939,7 @@ fn artwork_card(
             radius,
             theme,
         )
+        .into_any_element()
     };
     div()
         .p_2()
@@ -1258,6 +1260,7 @@ fn hit_row(
             ),
         }
         .revealed(placeholder)
+        .into_any_element()
     } else {
         ArtworkReveal::new(
             id,
@@ -1267,6 +1270,7 @@ fn hit_row(
             px(7.),
             theme,
         )
+        .into_any_element()
     };
     div()
         .relative()

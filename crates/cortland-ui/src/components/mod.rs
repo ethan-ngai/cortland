@@ -26,3 +26,4 @@ pub(crate) mod tooltip;
 
 pub(crate) mod loading_indicator;
 pub(crate) mod viewport_intent;
+pub(crate) mod viewport_visual;

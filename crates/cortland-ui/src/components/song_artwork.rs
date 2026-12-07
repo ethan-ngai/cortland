@@ -1,6 +1,7 @@
 use super::{
     glass::{ArtworkReveal, cover_image},
     playback_glyph::{PlaybackGlyph, PlaybackIndicator},
+    viewport_visual::viewport_visual,
 };
 use crate::{
     artwork::{CoverArt, CoverImage},
@@ -23,16 +24,19 @@ pub(crate) struct SongArtwork {
 }
 
 impl SongArtwork {
-    pub(crate) fn revealed(self, placeholder: CoverImage) -> ArtworkReveal {
-        ArtworkReveal::new(
-            self.id.clone(),
-            self.cover.image.clone(),
-            placeholder,
-            self.size,
-            px(7.),
-            self.theme,
-        )
-        .content(self)
+    pub(crate) fn revealed(self, placeholder: CoverImage) -> impl IntoElement {
+        viewport_visual(self.size, move || {
+            ArtworkReveal::new(
+                self.id.clone(),
+                self.cover.image.clone(),
+                placeholder,
+                self.size,
+                px(7.),
+                self.theme,
+            )
+            .content(self)
+            .into_any_element()
+        })
     }
 }
 
