@@ -1,12 +1,27 @@
+mod catalog;
+pub mod media_session;
 pub mod model;
 pub mod sample;
+mod settings;
 pub mod traits;
 
+pub use catalog::{CatalogCache, SidebarPin};
 pub use model::{
-    Artist, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality, Collection,
-    CollectionKind, LyricLine, PlaybackState, RepeatMode, Track,
+    Artist, ArtistCredit, ArtistPage, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette,
+    AudioQuality, CatalogResults, Collection, CollectionKind, LyricLine, LyricSpan, LyricSubLine,
+    LyricVocalist, PcmRate, PlaybackCollection, PlaybackSession, PlaybackState, QueuedTrack,
+    RepeatMode, SearchResultId, Track,
 };
-pub use sample::{SampleCatalogProvider, SampleLibrary, SidebarPin, sample_library};
+pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};
+pub use settings::{
+    AccentMode, AppSettings, AppearanceSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab,
+    EqPreset, ExplicitContentMode, GeneralSettings, IntegrationsSettings, KeybindingSettings,
+    LibrarySettings, LibrarySortOrder, LyricAlignment, LyricHighlightMode, LyricTextSize,
+    LyricsSettings, NotificationMode, OutputDspSettings, PlaybackBehaviorSettings,
+    PlaybackSettings, SearchScope, SettingsSection, SidebarDefaultState, SidebarVisibility,
+    StartupBehavior, StereoQuality, StorageSettings, ThemePreference, TrackClickBehavior,
+};
 pub use traits::{
-    CatalogProvider, CoreError, CoreResult, PlaybackEngine, SecretStore, TokenProvider,
+    CatalogProvider, CoreError, CoreResult, PlaybackEngine, PlaybackPreference, SecretStore,
+    TokenProvider,
 };

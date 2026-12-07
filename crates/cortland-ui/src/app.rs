@@ -214,6 +214,7 @@ impl CortlandApp {
                 shuffle: false,
                 repeat: RepeatMode::Off,
                 active_quality: initial_quality,
+                ..PlaybackState::default()
             },
             last_nonzero_volume: 80,
             scrub_slider,
@@ -567,16 +568,20 @@ impl CortlandApp {
         let artist_name = self.active_artist().name.clone();
         let track = Track {
             id: song.id.clone(),
+            isrc: None,
             number: 1,
             title: song.title.clone(),
             artist: artist_name,
+            artist_id: None,
             album: song.album_title.clone(),
+            album_id: Some(song.album_id.clone()),
+            artwork_url: None,
             duration: song.duration,
             explicit: song.explicit,
             is_popular: true,
             qualities: vec![AudioQuality::Lossless {
-                sample_rate_hz: 48_000,
-                bit_depth: 24,
+                sample_rate_hz: Some(48_000),
+                bit_depth: Some(24),
             }],
             writers: Vec::new(),
         };

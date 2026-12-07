@@ -1,4 +1,7 @@
-use crate::model::{Collection, LyricLine, PlaybackState};
+use crate::PlaybackSettings;
+use crate::model::{
+    ArtistPage, CatalogResults, Collection, CollectionKind, LyricLine, PlaybackState,
+};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -10,8 +13,14 @@ pub enum CoreError {
     Network(String),
     #[error("playback backend error: {0}")]
     Playback(String),
+    #[error("Could not switch playback format: {0}")]
+    PlaybackSwitch(String),
+    #[error("settings error: {0}")]
+    Settings(String),
     #[error("secret storage error: {0}")]
     SecretStore(String),
+    #[error("{0} is unavailable")]
+    Unavailable(&'static str),
     #[error("item not found: {0}")]
     NotFound(String),
 }
@@ -23,9 +32,92 @@ pub trait TokenProvider: Send + Sync {
     fn media_user_token(&self) -> CoreResult<Option<String>>;
 }
 
+pub const ARTWORK_RENDITION_SIDES: &[u32] = &[
+    48, 64, 80, 96, 112, 128, 144, 176, 224, 240, 288, 352, 384, 480, 544, 640, 720,
+];
+
 pub trait CatalogProvider: Send + Sync {
     fn fetch_collection(&self, id: &str) -> CoreResult<Collection>;
-    fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<LyricLine>>;
+    fn fetch_lyrics(&self, _track_id: &str) -> CoreResult<Vec<LyricLine>> {
+        Err(CoreError::Unavailable("Synced lyrics"))
+    }
+
+    fn fetch_collection_of_kind(&self, id: &str, _kind: CollectionKind) -> CoreResult<Collection> {
+        self.fetch_collection(id)
+    }
+
+    fn featured_collections(&self) -> CoreResult<Vec<Collection>> {
+        Err(CoreError::Unavailable("Featured collections"))
+    }
+
+    fn personal_playlists(&self) -> CoreResult<Vec<Collection>> {
+        Ok(Vec::new())
+    }
+
+    fn fetch_personal_playlist(&self, _id: &str) -> CoreResult<Collection> {
+        Err(CoreError::Unavailable("Personal playlists"))
+    }
+
+    /// Publishes the first playable tracks while playlist pagination or enrichment runs.
+    fn fetch_playlist_progressively(
+        &self,
+        id: &str,
+        personal: bool,
+        _preview: &mut dyn FnMut(Collection),
+    ) -> CoreResult<Collection> {
+        if personal {
+            self.fetch_personal_playlist(id)
+        } else {
+            self.fetch_collection_of_kind(id, CollectionKind::Playlist)
+        }
+    }
+
+    fn fetch_artist(&self, _id: &str) -> CoreResult<ArtistPage> {
+        Err(CoreError::Unavailable("Artist details"))
+    }
+
+    /// Publishes the artist and top songs while the rest of the discography loads.
+    fn fetch_artist_progressively(
+        &self,
+        id: &str,
+        _preview: &mut dyn FnMut(ArtistPage),
+    ) -> CoreResult<ArtistPage> {
+        self.fetch_artist(id)
+    }
+
+    fn search(&self, _query: &str) -> CoreResult<CatalogResults> {
+        Err(CoreError::Unavailable("Catalog search"))
+    }
+
+    fn search_artists(&self, query: &str) -> CoreResult<Vec<crate::Artist>> {
+        self.search(query).map(|results| results.artists)
+    }
+
+    fn search_library(&self, _query: &str) -> CoreResult<CatalogResults> {
+        Ok(CatalogResults::default())
+    }
+
+    fn recording_album(&self, _isrc: &str) -> CoreResult<Option<Collection>> {
+        Ok(None)
+    }
+
+    fn artwork(&self, _url: &str) -> CoreResult<Vec<u8>> {
+        Err(CoreError::Unavailable("Remote artwork"))
+    }
+
+    fn artwork_rendition(&self, url: &str, _side: u32) -> String {
+        url.to_owned()
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackPreference {
+    #[default]
+    Automatic,
+    Stereo,
+    Lossless,
+    HiResLossless,
+    DolbyAtmos,
 }
 
 pub trait PlaybackEngine: Send + Sync {
@@ -35,6 +127,43 @@ pub trait PlaybackEngine: Send + Sync {
     fn seek(&mut self, position: Duration) -> CoreResult<()>;
     fn set_volume(&mut self, volume: u8) -> CoreResult<()>;
     fn state(&self) -> PlaybackState;
+
+    fn play_track_at(
+        &mut self,
+        track_id: &str,
+        position: Duration,
+        playing: bool,
+    ) -> CoreResult<()> {
+        self.play_track(track_id)?;
+        if !playing {
+            self.pause()?;
+        }
+        self.seek(position)
+    }
+
+    fn refresh(&mut self) -> CoreResult<PlaybackState> {
+        Ok(self.state())
+    }
+
+    fn supports_volume(&self) -> bool {
+        true
+    }
+
+    fn set_playback_settings(&mut self, _settings: PlaybackSettings) -> CoreResult<()> {
+        Err(CoreError::Unavailable("Playback settings"))
+    }
+
+    fn supported_preferences(&self) -> &[PlaybackPreference] {
+        &[PlaybackPreference::Automatic]
+    }
+
+    fn set_preference(&mut self, preference: PlaybackPreference) -> CoreResult<()> {
+        if preference == PlaybackPreference::Automatic {
+            Ok(())
+        } else {
+            Err(CoreError::Unavailable("Selecting this audio format"))
+        }
+    }
 }
 
 pub trait SecretStore: Send + Sync {

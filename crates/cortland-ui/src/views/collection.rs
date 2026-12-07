@@ -524,6 +524,9 @@ fn metadata_quality_item(quality: AudioQuality, theme: &CortlandTheme) -> Div {
             px(12.6),
             theme.text_secondary,
         )),
+        AudioQuality::LossyStereo | AudioQuality::DolbyAudio => {
+            metadata_text_item(quality.badge_label().into(), theme)
+        }
         AudioQuality::Lossless { .. }
         | AudioQuality::HiResLossless { .. }
         | AudioQuality::Aac256 => div()

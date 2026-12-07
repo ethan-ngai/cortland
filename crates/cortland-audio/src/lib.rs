@@ -30,8 +30,8 @@ impl MockPlaybackEngine {
             state: PlaybackState {
                 volume: 80,
                 active_quality: Some(AudioQuality::Lossless {
-                    sample_rate_hz: 48_000,
-                    bit_depth: 24,
+                    sample_rate_hz: Some(48_000),
+                    bit_depth: Some(24),
                 }),
                 ..PlaybackState::default()
             },

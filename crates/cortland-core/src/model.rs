@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CollectionKind {
@@ -10,8 +10,16 @@ pub enum CollectionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AudioQuality {
     Aac256,
-    Lossless { sample_rate_hz: u32, bit_depth: u8 },
-    HiResLossless { sample_rate_hz: u32, bit_depth: u8 },
+    LossyStereo,
+    DolbyAudio,
+    Lossless {
+        sample_rate_hz: Option<u32>,
+        bit_depth: Option<u8>,
+    },
+    HiResLossless {
+        sample_rate_hz: Option<u32>,
+        bit_depth: Option<u8>,
+    },
     DolbyAtmos,
 }
 
@@ -19,6 +27,8 @@ impl AudioQuality {
     pub fn badge_label(&self) -> &'static str {
         match self {
             Self::Aac256 => "AAC",
+            Self::LossyStereo => "Stereo",
+            Self::DolbyAudio => "Dolby Audio",
             Self::Lossless { .. } => "Lossless",
             Self::HiResLossless { .. } => "Hi-Res Lossless",
             Self::DolbyAtmos => "Dolby Atmos",
@@ -46,10 +56,18 @@ impl Default for ArtworkPalette {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
     pub number: u32,
     pub title: String,
     pub artist: String,
+    #[serde(default)]
+    pub artist_id: Option<String>,
     pub album: String,
+    #[serde(default)]
+    pub album_id: Option<String>,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
     pub duration: Duration,
     pub explicit: bool,
     pub is_popular: bool,
@@ -59,6 +77,14 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn same_recording(&self, other: &Self) -> bool {
+        self.id == other.id
+            || self
+                .isrc
+                .as_deref()
+                .is_some_and(|code| !code.is_empty() && other.isrc.as_deref() == Some(code))
+    }
+
     pub fn formatted_duration(&self) -> String {
         let total_secs = self.duration.as_secs();
         let mins = total_secs / 60;
@@ -67,11 +93,47 @@ impl Track {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LyricVocalist {
+    #[default]
+    Primary,
+    Secondary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricSubLine {
+    pub text: String,
+    #[serde(default)]
+    pub start: Option<Duration>,
+    #[serde(default)]
+    pub end: Option<Duration>,
+    #[serde(default)]
+    pub spans: Vec<LyricSpan>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricLine {
     pub start: Duration,
     pub end: Option<Duration>,
     pub text: String,
+    #[serde(default)]
+    pub spans: Vec<LyricSpan>,
+    #[serde(default)]
+    pub vocalist: LyricVocalist,
+    #[serde(default)]
+    pub background: Vec<LyricSubLine>,
+    #[serde(default)]
+    pub romanization: Option<LyricSubLine>,
+    #[serde(default)]
+    pub translation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricSpan {
+    /// UTF-8 byte range in the containing line.
+    pub range: std::ops::Range<usize>,
+    pub start: Duration,
+    pub end: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +142,10 @@ pub struct Collection {
     pub kind: CollectionKind,
     pub title: String,
     pub subtitle: String,
+    #[serde(default)]
+    pub artist_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_credits: Vec<ArtistCredit>,
     pub genre: Option<String>,
     pub release_year: Option<u16>,
     #[serde(default)]
@@ -92,6 +158,12 @@ pub struct Collection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistCredit {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistTopSong {
     pub id: String,
     pub title: String,
@@ -101,6 +173,12 @@ pub struct ArtistTopSong {
     pub duration: Duration,
     pub explicit: bool,
     pub track_id: Option<String>,
+}
+
+impl ArtistTopSong {
+    pub fn playback_id(&self) -> &str {
+        self.track_id.as_deref().unwrap_or(&self.id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,9 +198,12 @@ pub struct Artist {
     pub name: String,
     pub genre: Option<String>,
     pub origin: Option<String>,
+    pub birth_date: Option<String>,
     pub bio: Option<String>,
     pub has_upcoming_concerts: bool,
     pub portrait_id: String,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
     pub palette: ArtworkPalette,
     pub latest_release: Option<ArtistReleaseSummary>,
     pub top_songs: Vec<ArtistTopSong>,
@@ -137,16 +218,60 @@ pub enum RepeatMode {
     One,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedTrack {
+    pub id: String,
+    pub source_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackCollection {
+    pub id: String,
+    pub kind: CollectionKind,
+    pub personal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackSession {
+    pub track_id: String,
+    pub position: Duration,
+    pub playing: bool,
+    pub volume: u8,
+    pub last_nonzero_volume: u8,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub queue: Vec<QueuedTrack>,
+    pub cursor: Option<usize>,
+    #[serde(default)]
+    pub collection: Option<PlaybackCollection>,
+    #[serde(default)]
+    pub loading_playlist_queue: bool,
+    pub tracks: Vec<Track>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PlaybackState {
     pub current_track_id: Option<String>,
     pub is_playing: bool,
+    #[serde(default)]
+    pub is_buffering: bool,
+    #[serde(default)]
+    pub finished: bool,
     pub position: Duration,
     pub duration: Duration,
     pub volume: u8,
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub active_quality: Option<AudioQuality>,
+    #[serde(default)]
+    pub pcm_rate: Option<PcmRate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcmRate {
+    pub source_hz: u32,
+    pub output_hz: u32,
 }
 
 #[cfg(test)]
@@ -154,13 +279,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn matches_recordings_across_editions_with_catalog_evidence() {
+        let mut original = crate::sample::sample_library()
+            .collections
+            .remove(0)
+            .tracks
+            .remove(0);
+        let mut deluxe = original.clone();
+        deluxe.id = "deluxe".into();
+        assert!(!original.same_recording(&deluxe));
+        original.isrc = Some("USABC2600001".into());
+        deluxe.isrc.clone_from(&original.isrc);
+        assert!(original.same_recording(&deluxe));
+        deluxe.isrc = Some("USABC2600002".into());
+        assert!(!original.same_recording(&deluxe));
+        deluxe.id.clone_from(&original.id);
+        deluxe.isrc = None;
+        assert!(original.same_recording(&deluxe));
+    }
+
+    #[test]
     fn formats_track_duration_with_zero_padded_seconds() {
         let track = Track {
             id: "1".into(),
+            isrc: None,
             number: 1,
             title: "The light in the painting".into(),
             artist: "Lizzy McAlpine".into(),
+            artist_id: None,
             album: "Angel".into(),
+            album_id: None,
+            artwork_url: None,
             duration: Duration::from_secs(225),
             explicit: false,
             is_popular: true,
@@ -170,4 +319,69 @@ mod tests {
 
         assert_eq!(track.formatted_duration(), "3:45");
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CatalogResults {
+    pub collections: Vec<Collection>,
+    pub artists: Vec<Artist>,
+    pub tracks: Vec<Track>,
+    pub top_results: Vec<SearchResultId>,
+    pub library_matches: HashSet<SearchResultId>,
+    pub library_playlist_ids: HashSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SearchResultId {
+    Artist(String),
+    Album(String),
+    Playlist(String),
+    Song(String),
+}
+
+impl CatalogResults {
+    pub fn apply_library_prior(&mut self, library: Self) {
+        for artist in library.artists {
+            self.library_matches
+                .insert(SearchResultId::Artist(artist.id.clone()));
+        }
+        for collection in library.collections {
+            self.library_matches
+                .insert(SearchResultId::collection(&collection));
+            if library.library_playlist_ids.contains(&collection.id)
+                && !self
+                    .collections
+                    .iter()
+                    .any(|item| item.kind == collection.kind && item.id == collection.id)
+            {
+                self.collections.push(collection);
+            }
+        }
+        for track in library.tracks {
+            self.library_matches.insert(SearchResultId::Song(track.id));
+        }
+        self.library_playlist_ids
+            .extend(library.library_playlist_ids);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.collections.is_empty() && self.artists.is_empty() && self.tracks.is_empty()
+    }
+}
+
+impl SearchResultId {
+    pub fn collection(collection: &Collection) -> Self {
+        match collection.kind {
+            CollectionKind::Album => Self::Album(collection.id.clone()),
+            CollectionKind::Playlist => Self::Playlist(collection.id.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ArtistPage {
+    pub artist: Artist,
+    pub collections: Vec<Collection>,
+    pub tracks: Vec<Track>,
+    pub top_songs_complete: bool,
 }

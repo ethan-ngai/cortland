@@ -1,59 +1,13 @@
 //! Offline catalog fixtures with original placeholder lyrics.
 
 use crate::{
-    Artist, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality, CatalogProvider,
-    Collection, CollectionKind, CoreError, CoreResult, LyricLine, Track,
+    Artist, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality, CatalogCache,
+    CatalogProvider, Collection, CollectionKind, CoreError, CoreResult, LyricLine, SidebarPin,
+    Track,
 };
 use std::{collections::HashMap, time::Duration};
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SidebarPin {
-    pub collection_id: String,
-    pub label: String,
-    pub palette: ArtworkPalette,
-}
-
-#[derive(Debug, Clone)]
-pub struct SampleLibrary {
-    pub collections: Vec<Collection>,
-    pub artists: Vec<Artist>,
-    pub pins: Vec<SidebarPin>,
-    pub lyrics_by_track: HashMap<String, Vec<LyricLine>>,
-}
-
-impl SampleLibrary {
-    pub fn collection(&self, id: &str) -> Option<&Collection> {
-        self.collections
-            .iter()
-            .find(|collection| collection.id == id)
-    }
-
-    pub fn artist(&self, id: &str) -> Option<&Artist> {
-        self.artists.iter().find(|artist| artist.id == id)
-    }
-
-    pub fn artist_by_name(&self, name: &str) -> Option<&Artist> {
-        self.artists
-            .iter()
-            .find(|artist| artist.name.eq_ignore_ascii_case(name))
-    }
-
-    /// Returns the first artist. The library must contain at least one.
-    pub fn default_artist(&self) -> &Artist {
-        &self.artists[0]
-    }
-
-    pub fn lyrics_for(&self, track_id: &str) -> &[LyricLine] {
-        self.lyrics_by_track
-            .get(track_id)
-            .map_or(&[], Vec::as_slice)
-    }
-
-    /// Returns the first collection. The library must contain at least one.
-    pub fn default_collection(&self) -> &Collection {
-        &self.collections[0]
-    }
-}
+pub type SampleLibrary = CatalogCache;
 
 #[derive(Debug, Clone)]
 pub struct SampleCatalogProvider {
@@ -137,6 +91,7 @@ fn lizzy_mcalpine() -> Artist {
         name: "Lizzy McAlpine".into(),
         genre: Some("Alternative".into()),
         origin: Some("Philadelphia, Pennsylvania".into()),
+        birth_date: Some("Sep 21, 1999".into()),
         bio: Some(
             "Raised outside Philadelphia, Lizzy McAlpine writes intimate folk-inflected \
              alternative songs built around close-mic guitar, unhurried strings, and sharp \
@@ -146,6 +101,7 @@ fn lizzy_mcalpine() -> Artist {
                 .into(),
         ),
         has_upcoming_concerts: true,
+        artwork_url: None,
         portrait_id: "lizzy-mcalpine-portrait".into(),
         palette: ArtworkPalette {
             dominant_rgb: [122, 86, 68],
@@ -318,12 +274,12 @@ fn lizzy_mcalpine() -> Artist {
 }
 
 const LOSSLESS: AudioQuality = AudioQuality::Lossless {
-    sample_rate_hz: 48_000,
-    bit_depth: 24,
+    sample_rate_hz: Some(48_000),
+    bit_depth: Some(24),
 };
 const HI_RES: AudioQuality = AudioQuality::HiResLossless {
-    sample_rate_hz: 192_000,
-    bit_depth: 24,
+    sample_rate_hz: Some(192_000),
+    bit_depth: Some(24),
 };
 
 fn angel() -> Collection {
@@ -332,6 +288,8 @@ fn angel() -> Collection {
             id: "angel".into(),
             kind: CollectionKind::Album,
             title: "Angel".into(),
+            artist_id: None,
+            artist_credits: Vec::new(),
             subtitle: "Lizzy McAlpine".into(),
             genre: Some("Alternative".into()),
             release_year: Some(2026),
@@ -351,8 +309,8 @@ fn angel() -> Collection {
             qualities: vec![
                 AudioQuality::DolbyAtmos,
                 AudioQuality::Lossless {
-                    sample_rate_hz: 96_000,
-                    bit_depth: 24,
+                    sample_rate_hz: Some(96_000),
+                    bit_depth: Some(24),
                 },
             ],
             tracks: Vec::new(),
@@ -397,6 +355,8 @@ fn secret_of_us() -> Collection {
             id: "secret-of-us".into(),
             kind: CollectionKind::Album,
             title: "The Secret of Us".into(),
+            artist_id: None,
+            artist_credits: Vec::new(),
             subtitle: "Gracie Abrams".into(),
             genre: Some("Pop".into()),
             release_year: Some(2024),
@@ -434,6 +394,8 @@ fn found_heaven() -> Collection {
             id: "found-heaven".into(),
             kind: CollectionKind::Album,
             title: "Found Heaven".into(),
+            artist_id: None,
+            artist_credits: Vec::new(),
             subtitle: "Conan Gray".into(),
             genre: Some("Synth-Pop".into()),
             release_year: Some(2024),
@@ -467,6 +429,8 @@ fn guts() -> Collection {
             id: "guts".into(),
             kind: CollectionKind::Album,
             title: "GUTS".into(),
+            artist_id: None,
+            artist_credits: Vec::new(),
             subtitle: "Olivia Rodrigo".into(),
             genre: Some("Alternative Rock".into()),
             release_year: Some(2023),
@@ -500,6 +464,8 @@ fn late_night_drive() -> Collection {
             id: "late-night-drive".into(),
             kind: CollectionKind::Playlist,
             title: "Late Night Drive".into(),
+            artist_id: None,
+            artist_credits: Vec::new(),
             subtitle: "Cortland Curated".into(),
             genre: Some("Atmospheric".into()),
             release_year: Some(2026),
@@ -598,6 +564,10 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
                 |list| list.iter().map(|w| (*w).into()).collect(),
             );
             Track {
+                isrc: None,
+                artist_id: None,
+                album_id: None,
+                artwork_url: None,
                 id: format!("{}-{number}", collection.id),
                 number,
                 title: seed.title.into(),
@@ -870,6 +840,11 @@ fn sample_lyrics() -> HashMap<String, Vec<LyricLine>> {
                         start: Duration::from_millis(start_ms),
                         end: Some(Duration::from_millis(end_ms)),
                         text: text.into(),
+                        spans: Vec::new(),
+                        vocalist: crate::LyricVocalist::Primary,
+                        background: Vec::new(),
+                        romanization: None,
+                        translation: None,
                     }
                 })
                 .collect();
@@ -958,6 +933,7 @@ mod tests {
             .artist_by_name("Lizzy McAlpine")
             .expect("Lizzy McAlpine artist fixture");
         assert_eq!(artist.id, "lizzy-mcalpine");
+        assert_eq!(artist.birth_date.as_deref(), Some("Sep 21, 1999"));
         assert_eq!(artist.latest_release.as_ref().unwrap().title, "Angel");
         assert!(artist.top_songs.len() >= 6);
         assert_eq!(artist.albums.len(), 5);
