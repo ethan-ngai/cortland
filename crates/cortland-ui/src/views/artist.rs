@@ -14,7 +14,10 @@ use crate::{
         song_row_text::{SongRowText, song_row_subtitle},
     },
     theme::{CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font},
-    views::editorial::{Editorial, editorial_prose},
+    views::{
+        editorial::{Editorial, editorial_prose},
+        release_date::release_date_label,
+    },
 };
 use cortland_core::SearchResultId;
 use cortland_core::{ArtistReleaseSummary, ArtistTopSong};
@@ -780,13 +783,11 @@ impl RenderOnce for SpringLatestReleaseCard {
         let menu = prefetch
             .clone()
             .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
-        let date_label = self
-            .release
-            .release_date
-            .or_else(|| {
-                (self.release.release_year > 0).then(|| self.release.release_year.to_string())
-            })
-            .unwrap_or_default();
+        let date_label = release_date_label(
+            self.release.release_date.as_deref(),
+            Some(self.release.release_year),
+        )
+        .unwrap_or_default();
         let song_word = if self.release.track_count == 1 {
             "Song"
         } else {

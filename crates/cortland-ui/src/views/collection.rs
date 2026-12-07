@@ -22,7 +22,10 @@ use crate::{
         CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
         tabular_sans_font,
     },
-    views::editorial::{Editorial, editorial_prose},
+    views::{
+        editorial::{Editorial, editorial_prose},
+        release_date::release_date_label,
+    },
 };
 use cortland_core::{AudioQuality, Collection, CollectionKind, Track};
 use gpui_kit::{
@@ -764,12 +767,7 @@ pub fn render_editorial_sheet(
         .then_some(collection.genre.as_ref())
         .flatten();
     let release_label = (collection.kind == CollectionKind::Album)
-        .then(|| {
-            collection
-                .release_date
-                .clone()
-                .or_else(|| collection.release_year.map(|year| year.to_string()))
-        })
+        .then(|| release_date_label(collection.release_date.as_deref(), collection.release_year))
         .flatten();
 
     let (sheet, scroll_surface) = opaque_sheet(theme, artwork.artwork_tones);

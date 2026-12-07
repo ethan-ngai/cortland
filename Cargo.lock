@@ -1234,6 +1234,7 @@ name = "cortland-ui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "chrono",
  "cortland-core",
  "gpui-kit",
  "html5ever",

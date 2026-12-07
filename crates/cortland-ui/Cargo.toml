@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 async-channel = "2"
+chrono = { version = "0.4", default-features = false }
 cortland-core.workspace = true
 gpui-kit.workspace = true
 html5ever = "0.27"
