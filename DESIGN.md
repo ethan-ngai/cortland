@@ -148,7 +148,8 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Floating Dock & Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).
 - **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.
 - **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.
-- **Primary Play Pill & Toolbar Controls:** `rounded.full`. Global search uses Liquid Glass squircles for its field and preview, with a coral caret and a centered icon on the collapsed rail.
+- **Primary Play Pill & Toolbar Controls:** `rounded.full`.
+- **Global Search:** Use Liquid Glass squircles for the field and preview. Give the field a `0.875rem` corner extent, a coral caret, and a centered icon on the collapsed rail.
 
 ## Navigation & Playback
 

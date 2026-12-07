@@ -14,7 +14,8 @@ use crate::{
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
-        SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS, display_font,
+        SEARCH_FIELD_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
+        display_font,
     },
 };
 use cortland_core::{
@@ -331,9 +332,9 @@ pub(crate) fn render_search_box(
 
     LiquidGlass::new("sidebar-search", GlassKind::Pill, theme)
         .glass_size(f32::from(width), f32::from(SEARCH_HEIGHT.to_pixels(rem)))
-        .radius(rems(0.6875).to_pixels(rem))
+        .radius(SEARCH_FIELD_RADIUS.to_pixels(rem))
         .backdrop(backdrop, backdrop_id)
-        .rounded(rems(0.6875))
+        .rounded(SEARCH_FIELD_RADIUS)
         .border_1()
         .border_color(theme.glass_border.blend(theme.accent.alpha(focus_t * 0.65)))
         .flex()
