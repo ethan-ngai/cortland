@@ -118,6 +118,14 @@ const CUSTOM_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/queue-list.svg"),
     ),
     (
+        "cortland/play-next.svg",
+        include_bytes!("../assets/icons/play-next.svg"),
+    ),
+    (
+        "cortland/add-to-queue.svg",
+        include_bytes!("../assets/icons/add-to-queue.svg"),
+    ),
+    (
         "cortland/star-square.svg",
         include_bytes!("../assets/icons/star-square.svg"),
     ),
@@ -241,8 +249,8 @@ impl CortlandIcon {
             Self::LyricsFilled => "cortland/lyrics-filled.svg".into(),
             Self::LyricsOutline => "cortland/lyrics-outline.svg".into(),
             Self::QueueList => "cortland/queue-list.svg".into(),
-            Self::PlayNext => "icons/list-start.svg".into(),
-            Self::AddToQueue => "icons/list-plus.svg".into(),
+            Self::PlayNext => "cortland/play-next.svg".into(),
+            Self::AddToQueue => "cortland/add-to-queue.svg".into(),
             Self::VolumeHigh => "cortland/volume-high.svg".into(),
             Self::VolumeLow => "cortland/volume-low.svg".into(),
             Self::VolumeMute => "cortland/volume-mute.svg".into(),
