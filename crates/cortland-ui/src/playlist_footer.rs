@@ -336,17 +336,11 @@ impl CortlandApp {
             .flex()
             .flex_col()
             .gap_2()
-            .rounded_xl()
-            .border_1()
-            .border_color(theme.row_divider)
-            .px_3()
-            .py_2()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pl_2()
                     .child(
                         div()
                             .flex()
@@ -378,20 +372,15 @@ impl CortlandApp {
             .when(
                 footer.add_failed || failed || (!pending && songs.is_empty()),
                 |section| {
-                    section.child(
-                        div()
-                            .px_2()
-                            .pb_2()
-                            .text_sm()
-                            .text_color(theme.text_secondary)
-                            .child(if footer.add_failed {
-                                "Couldn’t add song. Try again."
-                            } else if failed {
-                                "Couldn’t load suggested songs."
-                            } else {
-                                "No suggested songs."
-                            }),
-                    )
+                    section.child(div().text_sm().text_color(theme.text_secondary).child(
+                        if footer.add_failed {
+                            "Couldn’t add song. Try again."
+                        } else if failed {
+                            "Couldn’t load suggested songs."
+                        } else {
+                            "No suggested songs."
+                        },
+                    ))
                 },
             )
             .child(
