@@ -6,7 +6,8 @@ use playwire::{Capabilities, Event, MediaControls, PlaybackState, PlayerConfig, 
 
 pub struct MediaSession {
     controls: MediaControls,
-    last_state: Option<PlaybackState>,
+    state: PlaybackState,
+    needs_publish: bool,
 }
 
 impl MediaSession {
@@ -34,21 +35,27 @@ impl MediaSession {
         })?;
         Ok(Self {
             controls,
-            last_state: None,
+            state: PlaybackState::default(),
+            needs_publish: true,
         })
     }
 
     pub fn publish(&mut self, state: MediaSessionState<'_>) -> playwire::Result<()> {
-        let track = state.track.map(|track| Track {
-            id: track.id.clone(),
-            title: track.title.clone(),
-            artists: vec![track.artist.clone()],
-            album: track.album.clone(),
-            artwork_url: state.artwork_url.unwrap_or_default().to_owned(),
-            ..Track::default()
-        });
-        let state = PlaybackState {
-            track,
+        let artwork_url = state.artwork_url.unwrap_or_default();
+        let old_track = self.state.track.take();
+        let same_track = match (old_track.as_ref(), state.track) {
+            (Some(old), Some(new)) => {
+                old.id == new.id
+                    && old.title == new.title
+                    && old.primary_artist() == new.artist
+                    && old.album == new.album
+                    && old.artwork_url == artwork_url
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let mut next = PlaybackState {
+            track: None,
             playing: state.playing,
             position: state.position,
             duration: (!state.duration.is_zero()).then_some(state.duration),
@@ -65,9 +72,23 @@ impl MediaSession {
                 can_seek: state.can_seek,
             },
         };
-        if self.last_state.as_ref() != Some(&state) {
-            self.controls.set_state(&state)?;
-            self.last_state = Some(state);
+        self.needs_publish |= !same_track || self.state != next;
+        next.track = if same_track {
+            old_track
+        } else {
+            state.track.map(|track| Track {
+                id: track.id.clone(),
+                title: track.title.clone(),
+                artists: vec![track.artist.clone()],
+                album: track.album.clone(),
+                artwork_url: artwork_url.to_owned(),
+                ..Track::default()
+            })
+        };
+        self.state = next;
+        if self.needs_publish {
+            self.controls.set_state(&self.state)?;
+            self.needs_publish = false;
         }
         Ok(())
     }
