@@ -28,6 +28,14 @@ const DISPERSION: f32 = 0.018;
 const LIGHT_X: f32 = -0.348_96;
 const LIGHT_Y: f32 = -0.937_14;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum GlassClarity {
+    #[default]
+    Clear,
+    Frosted,
+    Tinted,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlassLensKey {
     pub width: u32,
@@ -35,9 +43,9 @@ pub struct GlassLensKey {
     pub radius_x2: u32,
     pub dark: bool,
     pub active: bool,
-    pub frosted: bool,
+    pub clarity: GlassClarity,
     pub reduce_transparency: bool,
-    pub tint_rgb: [u8; 3],
+    pub tint_rgba: [u8; 4],
     /// Quantized normalized window position (u0, v0, uw, vh in 0..100) for backdrop sampling
     pub region: [u16; 4],
     pub backdrop_id: u64,
@@ -50,7 +58,7 @@ pub struct GlassLensParams {
     pub radius: f32,
     pub dark: bool,
     pub active: bool,
-    pub frosted: bool,
+    pub clarity: GlassClarity,
     pub reduce_transparency: bool,
     pub tint: Hsla,
     /// Normalized window UV rect `[u0, v0, uw, vh]` where the glass surface sits.
@@ -61,20 +69,16 @@ pub struct GlassLensParams {
 static LENS_CACHE: OnceLock<Mutex<HashMap<GlassLensKey, Arc<Image>>>> = OnceLock::new();
 
 pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>) -> Arc<Image> {
-    let Rgba { r, g, b, .. } = params.tint.into();
+    let Rgba { r, g, b, a } = params.tint.into();
     let key = GlassLensKey {
         width: params.width.max(4),
         height: params.height.max(4),
         radius_x2: (params.radius * 2.0).round() as u32,
         dark: params.dark,
         active: params.active,
-        frosted: params.frosted,
+        clarity: params.clarity,
         reduce_transparency: params.reduce_transparency,
-        tint_rgb: [
-            (r * 255.0).round() as u8,
-            (g * 255.0).round() as u8,
-            (b * 255.0).round() as u8,
-        ],
+        tint_rgba: [r, g, b, a].map(|channel| (channel * 255.0).round() as u8),
         region: params
             .uv_rect
             .map(|v| (v.clamp(0.0, 1.0) * 2.0).round() as u16),
@@ -128,6 +132,9 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
         ..
     } = params.tint.into();
     let tint_rgb = [tr, tg, tb];
+    let frosted = params.clarity == GlassClarity::Frosted;
+    let tinted = params.clarity == GlassClarity::Tinted;
+    let soft_edges = frosted || tinted;
     let default_ground = if params.dark {
         [0.09, 0.09, 0.11]
     } else {
@@ -178,7 +185,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let sharp = [r_col, g_col, b_col];
 
             // Soft interior scatter (5-tap local frost weighted toward interior)
-            let blur_r = if params.frosted {
+            let blur_r = if soft_edges {
                 9.0 * scale
             } else {
                 (3.0 * e * scale).max(0.75)
@@ -190,7 +197,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 sample_bg(px, py + blur_r),
                 sample_bg(px, py - blur_r),
             );
-            let rim_crispness = (1.0 - e).powi(2) * if params.frosted { 0.22 } else { 1.0 };
+            let rim_crispness = (1.0 - e).powi(2) * if soft_edges { 0.22 } else { 1.0 };
             let mut color = mix3(soft, sharp, rim_crispness);
 
             // 3 — Mirrored edge band (broad soft reflection of surrounding content)
@@ -205,13 +212,15 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             // 4 — Per-pixel adaptive tone-mapped tinting
             let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
-            let base_tint_strength = if params.frosted {
+            let base_tint_strength = if frosted {
                 color = [luma; 3];
                 if params.reduce_transparency {
                     0.94
                 } else {
                     0.78
                 }
+            } else if tinted {
+                params.tint.a
             } else if params.reduce_transparency {
                 if params.dark { 0.78 } else { 0.82 }
             } else if params.active {
@@ -222,7 +231,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 0.56
             };
 
-            let adaptive_tint = if params.frosted {
+            let adaptive_tint = if soft_edges {
                 tint_rgb
             } else if params.active {
                 // Tone-map active accent glass per pixel against backdrop brightness
@@ -258,7 +267,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             // Crisp 1.25-logical-px outer specular hairline + omnidirectional floor
             let edge_px = (1.0 - smoothstep(0.0, 1.35 * scale, depth)).clamp(0.0, 1.0);
-            let dir_edge = if params.frosted {
+            let dir_edge = if soft_edges {
                 0.0
             } else {
                 edge_px * (0.10 + 0.56 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0))
@@ -268,6 +277,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let fresnel = (F0 + (1.0 - F0) * (1.0 - cos_theta).powi(5)) * bevel_band;
 
             let spec_gain = if params.dark { 0.46 } else { 0.68 };
+            let spec_gain = spec_gain * if tinted { 0.5 } else { 1.0 };
             let specular =
                 ((key_lobe + counter_lobe) * bevel_band * 0.42 + dir_edge * 0.68 + fresnel * 0.32)
                     * spec_gain;
@@ -280,8 +290,10 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let out_alpha = if params.reduce_transparency {
                 aa_alpha * 0.96
             } else {
-                let base_a = if params.frosted {
+                let base_a = if frosted {
                     0.92
+                } else if tinted {
+                    0.89
                 } else if params.dark {
                     0.72
                 } else {
@@ -372,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn frosted_lens_has_a_distinct_cache_entry_and_a_denser_neutral_center() {
+    fn glass_materials_have_distinct_cache_entries_and_center_colors() {
         let theme = crate::theme::CortlandTheme::from_palette(
             crate::theme::AppearanceMode::Dark,
             cortland_core::ArtworkPalette::default(),
@@ -383,7 +395,7 @@ mod tests {
             radius: 16.0,
             dark: true,
             active: false,
-            frosted: false,
+            clarity: GlassClarity::Clear,
             reduce_transparency: false,
             tint: theme.glass_frosted,
             uv_rect: [0.2, 0.8, 0.5, 0.1],
@@ -392,12 +404,21 @@ mod tests {
         let clear = cached_glass_lens(params, None);
         let frosted = cached_glass_lens(
             GlassLensParams {
-                frosted: true,
+                clarity: GlassClarity::Frosted,
+                ..params
+            },
+            None,
+        );
+        let tinted = cached_glass_lens(
+            GlassLensParams {
+                clarity: GlassClarity::Tinted,
                 ..params
             },
             None,
         );
         assert!(!Arc::ptr_eq(&clear, &frosted));
+        assert!(!Arc::ptr_eq(&clear, &tinted));
+        assert!(!Arc::ptr_eq(&frosted, &tinted));
         let center_pixel = |lens: &Image| {
             let image = image::load_from_memory(lens.bytes())
                 .expect("glass lens encodes to PNG")
@@ -407,5 +428,16 @@ mod tests {
         let [red, green, blue, alpha] = center_pixel(&frosted);
         assert!(alpha > center_pixel(&clear)[3]);
         assert_eq!([red, green, blue], [red; 3]);
+        let [red, green, _, alpha] = center_pixel(&cached_glass_lens(
+            GlassLensParams {
+                clarity: GlassClarity::Tinted,
+                tint: theme.glass_tinted,
+                ..params
+            },
+            None,
+        ));
+        assert!(red > green);
+        assert!(alpha > center_pixel(&clear)[3]);
+        assert!(alpha < center_pixel(&frosted)[3]);
     }
 }

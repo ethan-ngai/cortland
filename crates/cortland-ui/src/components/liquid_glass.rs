@@ -11,6 +11,7 @@
 //! - Calibrated `+0.06` Gaussian internal touch illumination (`sigma = min(w, h)`)
 //!   that tracks while pressed and freezes while fading out (`260ms`) on release
 
+pub use crate::liquid_glass_optics::GlassClarity;
 #[cfg(not(target_os = "macos"))]
 use crate::liquid_glass_optics::{GlassLensParams, cached_glass_lens};
 use crate::{
@@ -35,13 +36,6 @@ pub enum GlassKind {
     Pill,
     Dock,
     PrimaryPill,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum GlassClarity {
-    #[default]
-    Clear,
-    Frosted,
 }
 
 #[derive(Clone, Copy)]
@@ -301,32 +295,33 @@ impl RenderOnce for LiquidGlass {
         };
 
         let dark = self.theme.mode == AppearanceMode::Dark;
-        let frosted = self.clarity == GlassClarity::Frosted;
         let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
-        let glass_tint = if frosted {
-            self.theme.glass_frosted
-        } else if self.active {
-            self.theme.accent
-        } else {
-            self.theme.glass_dock
+        let glass_tint = match self.clarity {
+            GlassClarity::Tinted => self.theme.glass_tinted,
+            GlassClarity::Frosted => self.theme.glass_frosted,
+            GlassClarity::Clear if self.active => self.theme.accent,
+            GlassClarity::Clear => self.theme.glass_dock,
         };
 
         // On macOS, our patched `gpui-fast-apple` Metal renderer executes a real-time
         // GPU framebuffer snapshot + 13-tap separable Gaussian blur + Snell refraction
         // pass directly on the GPU for any quad tagged with the Liquid Glass sentinel
-        // (angles -7331 through -7334), blurring & refracting live
-        // underlying UI (tracklist, covers, text) with zero CPU PNG baking.
+        // angles, blurring and refracting the live UI without baking textures.
         #[cfg(target_os = "macos")]
         let (lens_image, gpu_glass_bg) = {
             let _ = (uv_rect, effective_radius);
             let bg = if self.kind != GlassKind::PrimaryPill {
-                let sentinel_angle = match (frosted, dark) {
-                    (false, true) => -7331.0,
-                    (false, false) => -7332.0,
-                    (true, true) => -7333.0,
-                    (true, false) => -7334.0,
+                let sentinel_angle = match (self.clarity, dark) {
+                    (GlassClarity::Clear, true) => -7331.0,
+                    (GlassClarity::Clear, false) => -7332.0,
+                    (GlassClarity::Frosted, true) => -7333.0,
+                    (GlassClarity::Frosted, false) => -7334.0,
+                    (GlassClarity::Tinted, true) => -7339.0,
+                    (GlassClarity::Tinted, false) => -7340.0,
                 };
-                let tint_strength = if frosted {
+                let tint_strength = if self.clarity == GlassClarity::Tinted {
+                    glass_tint.a
+                } else if self.clarity == GlassClarity::Frosted {
                     if self.theme.reduce_transparency {
                         0.94
                     } else {
@@ -371,7 +366,7 @@ impl RenderOnce for LiquidGlass {
                         radius: lens_radius,
                         dark,
                         active: self.active,
-                        frosted,
+                        clarity: self.clarity,
                         reduce_transparency: self.theme.reduce_transparency,
                         tint: glass_tint,
                         uv_rect: lens_uv,

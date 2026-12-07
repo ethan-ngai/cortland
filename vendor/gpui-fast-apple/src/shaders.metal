@@ -1459,12 +1459,12 @@ fragment float4 lg_glass_fragment(
   // Decode sentinel mode:
   // -7331.0/-7332.0 = clear dark/light glass, -7333.0/-7334.0 = frosted dark/light glass,
   // -7335.0/-7336.0 = top/bottom scroll-edge blur,
-  // -7337.0/-7338.0 = left/right scroll-edge blur
+  // -7337.0/-7338.0 = left/right scroll-edge blur, -7339.0/-7340.0 = tinted dark/light glass
   float sentinel = quad.background.gradient_angle_or_pattern_height;
   float2 inv_vp = 1.0 / max(float2(float(viewport_size->width), float(viewport_size->height)), float2(1.0));
   float2 base_uv = input.position.xy * inv_vp;
 
-  if (sentinel < -7334.5) {
+  if (sentinel < -7334.5 && sentinel > -7338.5) {
     bool horizontal = sentinel < -7336.5;
     bool leading = horizontal ? sentinel > -7337.5 : sentinel > -7335.5;
     float2 local = saturate((input.position.xy - q_origin) / max(q_size, float2(1.0)));
@@ -1472,7 +1472,7 @@ fragment float4 lg_glass_fragment(
     float edge_t = leading ? 1.0 - progress : progress;
     float frost = smoothstep(0.0, 1.0, edge_t);
 
-    // Opaque surfaces supply their actual gradient. Frosted popovers reserve a
+    // Opaque surfaces supply their actual gradient. Glass popovers reserve a
     // clear gutter inside the glass so the effect never samples neighboring chrome.
     Background surface = quad.background;
     float placement = surface.colors[1].percentage;
@@ -1507,8 +1507,11 @@ fragment float4 lg_glass_fragment(
   float aa_alpha = smoothstep(0.75, -0.75, d);
   float depth = max(-d, 0.0);
 
-  bool frosted = sentinel < -7332.5;
-  bool dark = sentinel > -7331.5 || (frosted && sentinel > -7333.5);
+  bool tinted = sentinel < -7338.5;
+  bool frosted = !tinted && sentinel < -7332.5;
+  bool soft_edges = frosted || tinted;
+  bool dark = tinted ? sentinel > -7339.5
+                     : sentinel > -7331.5 || (frosted && sentinel > -7333.5);
   float tint_strength = clamp(quad.background.colors[0].percentage, 0.0, 0.96);
   bool active = quad.background.colors[1].percentage > 0.5;
   float4 tint_rgba = hsla_to_rgba(quad.background.colors[0].color);
@@ -1556,7 +1559,7 @@ fragment float4 lg_glass_fragment(
     backdrop_blur.sample(linear_clamp, uv_b).b
   );
 
-  if (frosted) {
+  if (soft_edges) {
     float2 scatter = clamp(radius * 0.55, 8.0, 24.0) * inv_vp;
     float2 dx = float2(scatter.x, 0.0);
     float2 dy = float2(0.0, scatter.y);
@@ -1566,7 +1569,7 @@ fragment float4 lg_glass_fragment(
       + backdrop_blur.sample(linear_clamp, uv_g + dy).rgb
       + backdrop_blur.sample(linear_clamp, uv_g - dy).rgb) / 6.0;
   }
-  float rim_crispness = pow(1.0 - t, 1.45) * (frosted ? 0.18 : 0.82);
+  float rim_crispness = pow(1.0 - t, 1.45) * (soft_edges ? 0.18 : 0.82);
   float3 color = mix(blur_col, sharp_col, rim_crispness);
 
   // 2. Optical glass vibrancy: refracted colors retain richness instead of washing out
@@ -1592,6 +1595,8 @@ fragment float4 lg_glass_fragment(
   float3 adaptive_tint;
   if (frosted) {
     color = float3(luma);
+  }
+  if (soft_edges) {
     adaptive_tint = tint_rgba.rgb;
   } else if (active) {
     float lift = dark ? 0.10 : 0.0;
@@ -1606,7 +1611,7 @@ fragment float4 lg_glass_fragment(
     float bright = 0.95 + luma * 0.04;
     adaptive_tint = float3(bright);
   }
-  color = mix(color, adaptive_tint, frosted ? tint_strength : beer_tint);
+  color = mix(color, adaptive_tint, soft_edges ? tint_strength : beer_tint);
 
   // 4b. Luminance-adaptive readability shoulder (matching native Apple Liquid Glass):
   //     Leaves dark backdrops crystal clear (zero dark smoked tint!) while smoothly
@@ -1644,14 +1649,14 @@ fragment float4 lg_glass_fragment(
   float key_lobe = pow(max(ndotl, 0.0), 5.0);
   float counter_lobe = pow(max(-ndotl, 0.0), 7.0) * 0.42;
   float edge_px = 1.0 - smoothstep(0.0, 2.2, depth);
-  if (!frosted && dark && cur_luma > 0.48) {
+  if (!soft_edges && dark && cur_luma > 0.48) {
     float outer_hair = (1.0 - smoothstep(0.0, 1.3, depth)) * smoothstep(0.48, 0.85, cur_luma) * 0.22;
     color *= (1.0 - outer_hair);
   }
-  float dir_edge = frosted ? 0.0 : edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
+  float dir_edge = soft_edges ? 0.0 : edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
   float fresnel = fresnel_raw * bevel_band;
 
-  float spec_gain = dark ? 0.60 : 0.78;
+  float spec_gain = (dark ? 0.60 : 0.78) * (tinted ? 0.5 : 1.0);
   float specular = ((key_lobe + counter_lobe) * bevel_band * 0.36 + dir_edge * 0.78 + fresnel * 0.30) * spec_gain;
   color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.90)), 0.0, 1.0);
 

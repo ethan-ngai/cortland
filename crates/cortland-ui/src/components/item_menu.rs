@@ -1,7 +1,7 @@
 use crate::{
     app::CortlandApp,
     components::{
-        liquid_glass::{GlassKind, LiquidGlass},
+        liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         loading_indicator::{delayed_loading_opacity, loading_indicator},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
     },
@@ -299,6 +299,7 @@ pub(crate) fn render_item_menu(
         })
         .child(
             LiquidGlass::new("item-menu-glass", GlassKind::Dock, theme)
+                .clarity(GlassClarity::Tinted)
                 .glass_size(width.into(), height.into())
                 .animate_height(OPEN_SPRING, window.viewport_size().height - 2. * inset)
                 .radius(ITEM_MENU_RADIUS.to_pixels(rem))
@@ -309,7 +310,7 @@ pub(crate) fn render_item_menu(
                             content,
                             &menu.scroll,
                             ScrollEdgeSurface::Glass {
-                                fallback: theme.glass_dock,
+                                fallback: theme.glass_tinted,
                             },
                             COMPACT_SCROLL_EDGE_LENGTHS,
                         )
