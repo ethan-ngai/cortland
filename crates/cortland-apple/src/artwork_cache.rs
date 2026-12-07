@@ -39,12 +39,10 @@ impl ArtworkCache {
         cached_alternatives: impl IntoIterator<Item = String>,
         fetch: impl FnOnce() -> CoreResult<Vec<u8>>,
     ) -> CoreResult<Arc<Vec<u8>>> {
-        let download = {
-            let mut recent = self.recent.lock().unwrap();
-            recent.order.retain(|key| key != url);
-            recent.order.push_back(url.to_owned());
-            recent.downloads.entry(url.to_owned()).or_default().clone()
-        };
+        let download = self.recent.lock().unwrap().touch(url);
+        if let Some(Ok(bytes)) = download.get() {
+            return Ok(bytes.clone());
+        }
         let result = download.get_or_init(|| {
             let directory = self.directory.as_deref().filter(|_| public);
             for candidate in cached_alternatives {
@@ -126,6 +124,23 @@ impl ArtworkCache {
 }
 
 impl RecentDownloads {
+    fn touch(&mut self, url: &str) -> Download {
+        if let Some(download) = self.downloads.get(url).cloned() {
+            if self.order.back().is_some_and(|key| key != url)
+                && let Some(index) = self.order.iter().position(|key| key == url)
+                && let Some(key) = self.order.remove(index)
+            {
+                self.order.push_back(key);
+            }
+            return download;
+        }
+        let key = url.to_owned();
+        let download = Download::default();
+        self.order.push_back(key.clone());
+        self.downloads.insert(key, download.clone());
+        download
+    }
+
     fn prune(&mut self) {
         let mut bytes: usize = self
             .downloads
@@ -234,6 +249,24 @@ impl DiskIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_hits_preserve_recent_order_without_refetching() {
+        let cache = ArtworkCache::default();
+        let fetch = || Ok(vec![1, 2, 3]);
+        for index in 0..MAX_RECENT {
+            cache.load(&index.to_string(), false, 0, [], fetch).unwrap();
+        }
+        cache
+            .load("0", false, 0, [], || panic!("already cached"))
+            .unwrap();
+        cache.load("new", false, 0, [], fetch).unwrap();
+
+        let recent = cache.recent.lock().unwrap();
+        assert_eq!(recent.downloads.len(), MAX_RECENT);
+        assert!(recent.downloads.contains_key("0"));
+        assert!(!recent.downloads.contains_key("1"));
+    }
 
     #[test]
     fn reuses_a_larger_disk_rendition_in_a_new_session() {

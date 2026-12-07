@@ -10,6 +10,7 @@ use cortland_core::{
 };
 use serde::de::DeserializeOwned;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -1057,23 +1058,30 @@ impl CatalogProvider for AppleCatalog {
         let limit = artwork_limit(&url)
             .ok_or_else(|| CoreError::Network("Invalid Apple artwork host".into()))?;
         let public = public_artwork_url(&url);
-        let side = public
-            .then(|| artwork_suffix(&url).map(|(width, ..)| width))
-            .flatten();
+        let rendition = public.then(|| artwork_suffix(&url)).flatten();
         let jpeg = public
             .then(|| jpeg_artwork_alternative(url.as_str()))
             .flatten();
         let cached_alternatives = cortland_core::traits::ARTWORK_RENDITION_SIDES
             .iter()
             .rev()
-            .filter(|&&candidate| side.is_some_and(|side| candidate > side))
-            .filter_map(|&candidate| sized_artwork_url(url.as_str(), candidate))
+            .filter_map(|&candidate| {
+                let suffix = rendition?;
+                if candidate <= suffix.0 {
+                    return None;
+                }
+                resize_artwork_url(&url, suffix, candidate)
+            })
             .flat_map(|candidate| {
                 let jpeg = jpeg_artwork_alternative(&candidate);
                 std::iter::once(candidate).chain(jpeg)
             })
             .chain(jpeg.iter().cloned());
-        let identity = self.artwork_identity(url.as_str());
+        let identity = if public {
+            Cow::Borrowed(url.as_str())
+        } else {
+            Cow::Owned(self.artwork_identity(url.as_str()))
+        };
         self.artwork
             .load(&identity, public, limit, cached_alternatives, || {
                 match (self.download_artwork(&url, limit), jpeg.as_deref()) {
@@ -1207,11 +1215,18 @@ fn jpeg_artwork_alternative(url: &str) -> Option<String> {
 }
 
 fn sized_artwork_url(url: &str, side: u32) -> Option<String> {
-    let mut url = Url::parse(url).ok()?;
+    let url = Url::parse(url).ok()?;
     if !public_artwork_url(&url) || artwork_limit(&url).is_none() {
         return None;
     }
-    let (width, height, crop, extension) = artwork_suffix(&url)?;
+    resize_artwork_url(&url, artwork_suffix(&url)?, side)
+}
+
+fn resize_artwork_url(
+    url: &Url,
+    (width, height, crop, extension): (u32, u32, &str, &str),
+    side: u32,
+) -> Option<String> {
     if !matches!(extension, "jpg" | "jpeg" | "png" | "webp") {
         return None;
     }
@@ -1223,6 +1238,7 @@ fn sized_artwork_url(url: &str, side: u32) -> Option<String> {
     // Keep distinct crops distinct and preserve non-square artwork.
     let output_height = (u64::from(side) * u64::from(height) / u64::from(width.max(1))).max(1);
     let filename = format!("{side}x{output_height}{crop}.{extension}");
+    let mut url = url.clone();
     url.path_segments_mut().ok()?.pop().push(&filename);
     Some(url.into())
 }
