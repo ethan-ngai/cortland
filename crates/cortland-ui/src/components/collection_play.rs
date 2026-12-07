@@ -17,6 +17,7 @@ pub(crate) struct CollectionPlay {
     app: WeakEntity<CortlandApp>,
     hovered: bool,
     theme: CortlandTheme,
+    bottom: Rems,
 }
 
 impl CollectionPlay {
@@ -35,7 +36,13 @@ impl CollectionPlay {
             app,
             hovered,
             theme,
+            bottom: rems(0.625),
         }
+    }
+
+    pub(crate) fn with_bottom(mut self, bottom: Rems) -> Self {
+        self.bottom = bottom;
+        self
     }
 }
 
@@ -81,7 +88,7 @@ impl RenderOnce for CollectionPlay {
             .id(key)
             .absolute()
             .right(rems(0.625))
-            .bottom(rems(0.625))
+            .bottom(self.bottom)
             .child(glass)
     }
 }

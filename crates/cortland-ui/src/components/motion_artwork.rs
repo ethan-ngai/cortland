@@ -21,6 +21,7 @@ use std::{
 pub(crate) struct MotionArtwork {
     frame: Option<Arc<RenderImage>>,
     playing: bool,
+    radius: Pixels,
     _playback: Task<()>,
     _release: Subscription,
 }
@@ -29,6 +30,7 @@ impl MotionArtwork {
     pub(crate) fn new(
         provider: Arc<dyn CatalogProvider>,
         url: String,
+        radius: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -76,9 +78,50 @@ impl MotionArtwork {
         Self {
             frame: None,
             playing: false,
+            radius,
             _playback: playback,
             _release: release,
         }
+    }
+
+    pub(crate) fn in_viewport(
+        id: ElementId,
+        provider: Arc<dyn CatalogProvider>,
+        url: String,
+        radius: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        // Retain the decoder only while this element is rendered and mostly on-screen.
+        let state = window.use_keyed_state((id, "motion"), cx, |_, _| None::<Entity<Self>>);
+        let motion = state.read(cx).clone();
+        let running = motion.is_some();
+        let visibility = canvas(
+            move |bounds, window, cx| {
+                let visible = bounds.intersect(&window.content_mask().bounds);
+                let play = visible.size.width >= bounds.size.width * 0.5
+                    && visible.size.height >= bounds.size.height * 0.5;
+                if play != running {
+                    let (state, provider, url) = (state.clone(), provider.clone(), url.clone());
+                    window.defer(cx, move |window, cx| {
+                        state.update(cx, |motion, cx| {
+                            let next = play
+                                .then(|| cx.new(|cx| Self::new(provider, url, radius, window, cx)));
+                            *motion = next;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .absolute()
+            .inset_0()
+            .child(visibility)
+            .children(motion)
     }
 }
 
@@ -92,11 +135,15 @@ impl Render for MotionArtwork {
             cx,
         )
         .clamp(0., 1.);
-        div().size_full().opacity(opacity).children(
-            self.frame
-                .iter()
-                .map(|frame| img(frame.clone()).size_full().object_fit(ObjectFit::Cover)),
-        )
+        div()
+            .size_full()
+            .opacity(opacity)
+            .children(self.frame.iter().map(|frame| {
+                img(frame.clone())
+                    .size_full()
+                    .rounded(self.radius)
+                    .object_fit(ObjectFit::Cover)
+            }))
     }
 }
 
@@ -173,7 +220,7 @@ fn append_annex_b(mut data: &[u8], length_size: usize, packet: &mut Vec<u8>) -> 
 
 async fn send_frame(frame: &DecodedYUV<'_>, duration: Duration, frames: &Frames) -> Option<()> {
     let (width, height) = frame.dimensions();
-    if width == 0 || height == 0 || width > 864 || height > 486 {
+    if width.min(height) == 0 || width.max(height) > 864 || width.min(height) > 486 {
         return None;
     }
     let mut pixels = vec![0; width * height * 4];

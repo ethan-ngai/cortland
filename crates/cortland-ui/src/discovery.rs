@@ -2,16 +2,19 @@ use super::*;
 use crate::{
     assets::CortlandIcon,
     components::{
+        artwork_caption::artwork_caption,
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
         glass::icon,
+        motion_artwork::MotionArtwork,
         playback_glyph::PlaybackGlyph,
         shelf::{Shelf, ShelfLayout},
         song_artwork::{PlaybackArtworkOverlay, playback_glyph_size},
     },
     theme::{
-        ARTWORK_CORNER_FRACTION, CortlandTheme, MUSIC_VIDEO_ARTWORK_SIZE, browse_page_inset,
-        display_font,
+        ARTWORK_CAPTION_INSET, ARTWORK_CAPTION_LINE_HEIGHT, ARTWORK_CAPTION_LINES,
+        ARTWORK_CORNER_FRACTION, CortlandTheme, MIX_ARTWORK_SIZE, MUSIC_VIDEO_ARTWORK_SIZE,
+        browse_page_inset, display_font,
     },
 };
 use cortland_core::{
@@ -347,11 +350,23 @@ impl CortlandApp {
         };
         let key = format!("{card_key}:{id}");
         let discovery_layout = section.map(|section| section.layout);
+        let mix = match item {
+            DiscoveryItem::Collection {
+                collection,
+                mix: Some(mix),
+                ..
+            } if discovery_layout != Some(DiscoveryLayout::Rows) => Some((mix, collection)),
+            _ => None,
+        };
         let video_aspect = MUSIC_VIDEO_ARTWORK_SIZE.0 as f32 / MUSIC_VIDEO_ARTWORK_SIZE.1 as f32;
         let size = match (discovery_layout, is_video) {
             (Some(DiscoveryLayout::Rows), true) => size(px(46. * video_aspect), px(46.)),
             (Some(DiscoveryLayout::Rows), false) => size(px(46.), px(46.)),
             (_, true) => size(px(width), px(width / video_aspect)),
+            _ if mix.is_some() => size(
+                px(width),
+                px(width * MIX_ARTWORK_SIZE.1 as f32 / MIX_ARTWORK_SIZE.0 as f32),
+            ),
             (Some(DiscoveryLayout::Feature), false) => size(px(width), px(width * 0.5625)),
             (Some(DiscoveryLayout::Portrait), false) => size(px(width), px(width * 1.16)),
             _ => size(px(width), px(width)),
@@ -369,7 +384,8 @@ impl CortlandApp {
         } else {
             id
         };
-        let feature_card = is_video
+        let feature_card = mix.is_some()
+            || is_video
             || matches!(
                 discovery_layout,
                 Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait)
@@ -378,14 +394,18 @@ impl CortlandApp {
             DiscoveryItem::Collection { feature, .. } => feature.as_ref(),
             _ => None,
         };
-        let editorial_art = match discovery_layout {
+        let editorial_art = match (mix, discovery_layout) {
+            (Some((mix, _)), _) => mix
+                .artwork_url
+                .as_deref()
+                .map(|url| (url, MIX_ARTWORK_SIZE)),
             _ if is_video => {
                 discovery_item_artwork(item).map(|url| (url, MUSIC_VIDEO_ARTWORK_SIZE))
             }
-            Some(DiscoveryLayout::Portrait) => {
+            (_, Some(DiscoveryLayout::Portrait)) => {
                 discovery_item_artwork(item).map(|url| (url, (384, 448)))
             }
-            Some(DiscoveryLayout::Feature) => feature
+            (_, Some(DiscoveryLayout::Feature)) => feature
                 .and_then(|feature| feature.artwork_url.as_deref())
                 .map(|url| (url, (576, 324))),
             _ => None,
@@ -398,6 +418,9 @@ impl CortlandApp {
         let baked = feature_card
             .then(|| self.browse_card_art(&artwork_key))
             .flatten();
+        let fallback_intent = (mix.is_some() && editorial_art.is_some() && baked.is_none())
+            .then(|| self.demand_cover(cover_key, discovery_item_artwork(item), size.width, cx))
+            .flatten();
         let artwork = baked.or_else(|| (!is_video).then(|| self.cached_cover(cover_key)).flatten());
         let image_t = spring(
             (ElementId::from(key.clone()), "artwork"),
@@ -409,16 +432,40 @@ impl CortlandApp {
         )
         .clamp(0., 1.);
         let radius = size.width.min(size.height) * ARTWORK_CORNER_FRACTION;
+        let caption = mix.and_then(|(mix, collection)| {
+            mix.description
+                .as_deref()
+                .or(collection.editorial_notes.as_deref())
+        });
+        let caption_overlay = caption
+            .map(|caption| artwork_caption(key.clone().into(), caption, radius, theme, window, cx));
+        let motion = mix
+            .filter(|_| !theme.reduce_motion && !cx.reduce_motion())
+            .and_then(|(mix, _)| {
+                Some(MotionArtwork::in_viewport(
+                    key.clone().into(),
+                    self.live.as_ref()?.provider.clone(),
+                    mix.motion_url.clone()?,
+                    radius,
+                    window,
+                    cx,
+                ))
+            });
         let placeholder_glyph_size = rems(1.25).to_pixels(window.rem_size());
         let artwork_frame = div()
             .relative()
             .children(artwork_intent)
+            .children(fallback_intent)
             .flex_none()
             .w(size.width)
             .h(size.height)
             .flex()
             .justify_center()
-            .items_center();
+            .when_else(
+                mix.is_some(),
+                |frame| frame.items_start().rounded(radius).bg(theme.glass_frosted),
+                |frame| frame.items_center(),
+            );
         let image_size = if feature_card && baked.is_none() && artwork.is_some() {
             let side = size.width.min(size.height);
             gpui_kit::size(side, side)
@@ -455,7 +502,7 @@ impl CortlandApp {
                         |label| label.font(display_font()).text_size(rems(1.25)),
                     ),
             )
-            .when(!subtitle.is_empty(), |label| {
+            .when(mix.is_none() && !subtitle.is_empty(), |label| {
                 label.child(
                     div()
                         .text_sm()
@@ -558,10 +605,35 @@ impl CortlandApp {
                         },
                     );
                 let play = collection.map(|collection| {
-                    CollectionPlay::new(key, &collection.id, &collection.title, app, hovered, theme)
+                    let play = CollectionPlay::new(
+                        key,
+                        &collection.id,
+                        &collection.title,
+                        app,
+                        hovered,
+                        theme,
+                    );
+                    if caption.is_some() {
+                        play.with_bottom(
+                            ARTWORK_CAPTION_INSET
+                                + rems(
+                                    ARTWORK_CAPTION_LINE_HEIGHT * ARTWORK_CAPTION_LINES as f32
+                                        + 0.25,
+                                ),
+                        )
+                    } else {
+                        play
+                    }
                 });
                 content
-                    .child(artwork_frame.child(placeholder).child(thumb).children(play))
+                    .child(
+                        artwork_frame
+                            .child(placeholder)
+                            .child(thumb)
+                            .children(motion)
+                            .children(caption_overlay)
+                            .children(play),
+                    )
                     .child(label)
             },
             Some((action, accessible_label)),

@@ -27,7 +27,7 @@ const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 
 pub(super) struct LiveCatalog {
-    provider: Arc<dyn CatalogProvider>,
+    pub(super) provider: Arc<dyn CatalogProvider>,
     collections: HashMap<String, LoadState>,
     pending_collection_play: Option<(String, u64)>,
     album_discovery: HashMap<String, Option<AlbumDiscovery>>,
@@ -1067,7 +1067,8 @@ impl CortlandApp {
         }
         self.artist_motion = motion_url.map(|url| {
             let provider = self.live.as_ref().unwrap().provider.clone();
-            let motion = cx.new(|cx| MotionArtwork::new(provider, url.clone(), window, cx));
+            let motion =
+                cx.new(|cx| MotionArtwork::new(provider, url.clone(), Pixels::ZERO, window, cx));
             (url.clone(), motion)
         });
     }

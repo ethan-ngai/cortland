@@ -36,7 +36,7 @@ pub(crate) struct Prose {
 
 impl Prose {
     pub(crate) fn cached(
-        id: &'static str,
+        id: impl Into<ElementId>,
         source: &str,
         window: &mut Window,
         cx: &mut App,
