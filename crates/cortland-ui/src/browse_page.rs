@@ -12,12 +12,25 @@ impl CortlandApp {
         window: &mut Window,
     ) -> AnyElement {
         let inset = browse_page_inset(self.viewport_metrics(window).stage_w);
+        self.browse_page_full_width(
+            title,
+            div().px(inset).child(content).into_any_element(),
+            window,
+        )
+    }
+
+    pub(super) fn browse_page_full_width(
+        &self,
+        title: impl Into<SharedString>,
+        content: AnyElement,
+        window: &mut Window,
+    ) -> AnyElement {
+        let inset = browse_page_inset(self.viewport_metrics(window).stage_w);
         let page = div()
             .id("browse-stage")
             .size_full()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
-            .px(inset)
             .pt_16()
             .pb_24()
             .flex()
@@ -26,6 +39,7 @@ impl CortlandApp {
             .child(
                 div()
                     .flex_none()
+                    .px(inset)
                     .font(display_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(BROWSE_PAGE_TITLE_SIZE)

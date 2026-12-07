@@ -89,11 +89,11 @@ impl ShelfLayout {
         }
     }
 
-    pub(crate) fn editorial(width: f32, card_width: f32) -> Self {
+    pub(crate) fn editorial(width: f32, inset: f32, card_width: f32) -> Self {
         Self {
-            column_width: card_width.min(width.max(1.)),
+            column_width: card_width.min((width - 2. * inset).max(1.)),
             columns_per_step: 1.,
-            ..Self::cards(width, 0., false)
+            ..Self::cards(width, inset, false)
         }
     }
 
@@ -146,7 +146,7 @@ impl Shelf {
             columns,
             collection_targets,
         } = self;
-        let viewport = layout.width - layout.left_inset;
+        let viewport = layout.width - layout.left_inset - layout.right_inset;
         let content = columns.len() as f32 * layout.column_width
             + columns.len().saturating_sub(1) as f32 * layout.gap;
         let scroll = window
@@ -246,11 +246,7 @@ impl Shelf {
         let step = (layout.column_width + layout.gap) * layout.columns_per_step;
         let app = cx.weak_entity();
         let prefetch_edge = Rc::new(move |offset: f32, moving_right: bool, cx: &mut App| {
-            let edge = if moving_right {
-                viewport - layout.right_inset
-            } else {
-                0.
-            };
+            let edge = if moving_right { viewport } else { 0. };
             let column = ((edge - offset) / (layout.column_width + layout.gap)) as usize;
             if let Some(Some(id)) =
                 collection_targets.get(column.min(collection_targets.len().saturating_sub(1)))
@@ -356,7 +352,7 @@ impl Shelf {
                                 }
                             })
                             .pl(px(layout.left_inset))
-                            .when(overflow, |el| el.pr(px(layout.right_inset)))
+                            .pr(px(layout.right_inset))
                             .py(px(layout.vertical_padding))
                             .flex()
                             .items_start()

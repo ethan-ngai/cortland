@@ -82,7 +82,7 @@ pub(super) fn render(
             }
             let layout = if matches!(section, AlbumShelf::MusicVideos(_)) {
                 let width_limit = f32::from(MUSIC_VIDEO_CARD_WIDTH.to_pixels(window.rem_size()));
-                ShelfLayout::editorial(width, width_limit)
+                ShelfLayout::editorial(width, 0., width_limit)
             } else {
                 ShelfLayout::cards(width, 0., compact)
             };

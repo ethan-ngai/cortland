@@ -123,9 +123,12 @@ impl CortlandApp {
             cx,
         )
         .clamp(0., 1.);
+        let stage = self.viewport_metrics(window).stage_w;
+        let inset = browse_page_inset(stage).to_pixels(window.rem_size());
         let content = match self.discovery.pages.get(&page) {
             None if self.live.is_none() => {
                 discovery_message("Connect Apple Music to explore this page.", theme)
+                    .px(inset)
                     .into_any_element()
             }
             None | Some(DiscoveryLoad::Loading) => {
@@ -136,11 +139,11 @@ impl CortlandApp {
                     .child(self.catalog_loading_status())
                     .into_any_element();
             }
-            Some(DiscoveryLoad::Failed(error)) => self.catalog_error_status(error, cx),
+            Some(DiscoveryLoad::Failed(error)) => div()
+                .px(inset)
+                .child(self.catalog_error_status(error, cx))
+                .into_any_element(),
             Some(DiscoveryLoad::Ready(feed)) => {
-                let stage = self.viewport_metrics(window).stage_w;
-                let inset = browse_page_inset(stage);
-                let width = stage - 2. * f32::from(inset.to_pixels(window.rem_size()));
                 let mut content = div()
                     .w_full()
                     .min_w_0()
@@ -152,13 +155,13 @@ impl CortlandApp {
                 for (index, section) in feed.sections.iter().enumerate() {
                     let id = format!("discovery-section:{title}:{index}:{}", section.id);
                     content = content
-                        .child(self.render_discovery_section(id, section, width, window, cx));
+                        .child(self.render_discovery_section(id, section, stage, window, cx));
                 }
                 if feed.account_required {
-                    content = content.child(discovery_message(
-                        "Connect Apple Music for personalized listening.",
-                        theme,
-                    ));
+                    content = content.child(
+                        discovery_message("Connect Apple Music for personalized listening.", theme)
+                            .px(inset),
+                    );
                 } else if feed.sections.is_empty() {
                     content = content.child(discovery_message(
                         match page {
@@ -168,36 +171,39 @@ impl CortlandApp {
                             _ => "Apple Music has no content for this page right now.",
                         },
                         theme,
-                    ));
+                    ).px(inset));
                 }
                 if feed.incomplete {
-                    content = content.child(self.catalog_error_status(
+                    content = content.child(div().px(inset).child(self.catalog_error_status(
                         &CoreError::Network("Some Apple Music sections couldn’t load".into()),
                         cx,
-                    ));
+                    )));
                 }
                 content.into_any_element()
             }
         };
-        self.browse_page(title, content, window)
+        self.browse_page_full_width(title, content, window)
     }
 
     fn render_discovery_section(
         &self,
         section_key: String,
         section: &DiscoverySection,
-        width: f32,
+        stage: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let inset = browse_page_inset(stage).to_pixels(window.rem_size());
+        let gutter = f32::from(inset);
+        let inner = stage - 2. * gutter;
         let layout = match section.layout {
-            DiscoveryLayout::Covers => ShelfLayout::cards(width, 0., width < 600.),
-            DiscoveryLayout::Portrait => ShelfLayout::editorial(width, 224.),
+            DiscoveryLayout::Covers => ShelfLayout::cards(stage, gutter, inner < 600.),
+            DiscoveryLayout::Portrait => ShelfLayout::editorial(stage, gutter, 224.),
             DiscoveryLayout::Feature => {
-                ShelfLayout::editorial(width, (width * 0.68).clamp(340., 540.))
+                ShelfLayout::editorial(stage, gutter, (inner * 0.68).clamp(340., 540.))
             }
-            DiscoveryLayout::Stations => ShelfLayout::editorial(width, 164.),
-            DiscoveryLayout::Rows => ShelfLayout::rows(width, 0., width < 600.),
+            DiscoveryLayout::Stations => ShelfLayout::editorial(stage, gutter, 164.),
+            DiscoveryLayout::Rows => ShelfLayout::rows(stage, gutter, inner < 600.),
         };
         let rows = if section.layout == DiscoveryLayout::Rows {
             3
@@ -248,7 +254,7 @@ impl CortlandApp {
             .min_w_0()
             .flex_none()
             .when_some(section.detail.clone(), |parent, detail| {
-                parent.child(discovery_message(detail, self.theme).pb_2())
+                parent.child(discovery_message(detail, self.theme).px(inset).pb_2())
             })
             .child(shelf)
     }
