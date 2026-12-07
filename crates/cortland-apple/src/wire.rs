@@ -1,3 +1,4 @@
+use crate::artwork_motion::Motion;
 use cortland_core::{
     AlbumDetails, AlbumListing, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary,
     ArtistTopSong, ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink,
@@ -66,6 +67,7 @@ pub(crate) struct Attributes {
     curator_name: String,
     pub(crate) url: String,
     pub(crate) playlist_type: String,
+    pub(crate) editorial_video: Option<EditorialVideo>,
     pub(crate) kind: String,
     pub(crate) title: Option<LocalizedText>,
     pub(crate) reason: Option<LocalizedText>,
@@ -122,6 +124,21 @@ struct Notes {
     standard: Option<String>,
     short: Option<String>,
     tagline: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EditorialVideo {
+    motion_tall_video3x4: Option<Motion>,
+    motion_detail_tall: Option<Motion>,
+}
+
+impl EditorialVideo {
+    pub(crate) fn portrait(&self) -> Option<&Motion> {
+        self.motion_tall_video3x4
+            .as_ref()
+            .or(self.motion_detail_tall.as_ref())
+    }
 }
 
 fn nonempty_text(value: &str) -> Option<String> {

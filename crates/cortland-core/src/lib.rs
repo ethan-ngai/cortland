@@ -11,8 +11,8 @@ pub use catalog::{
     PlaylistFolder, PlaylistPage,
 };
 pub use discovery::{
-    DiscoveryFeature, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink, DiscoveryPage,
-    DiscoverySection,
+    DiscoveryFeature, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink, DiscoveryMix,
+    DiscoveryPage, DiscoverySection,
 };
 pub use model::{
     AlbumDetails, Artist, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation,

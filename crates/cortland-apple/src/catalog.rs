@@ -93,7 +93,7 @@ impl AppleCatalog {
         self
     }
 
-    fn download_artwork(&self, url: &Url, limit: u64) -> CoreResult<Vec<u8>> {
+    pub(crate) fn download_artwork(&self, url: &Url, limit: u64) -> CoreResult<Vec<u8>> {
         // Artwork requests never carry Apple Music credentials.
         self.agent
             .get(url.as_str())
@@ -143,7 +143,7 @@ impl AppleCatalog {
         self.request_with_timeout(url, music_user_token, None)
     }
 
-    fn request_with_timeout<T: DeserializeOwned>(
+    pub(crate) fn request_with_timeout<T: DeserializeOwned>(
         &self,
         url: &Url,
         music_user_token: Option<&str>,
@@ -1066,6 +1066,7 @@ fn resource_parts(item: &SearchResultId) -> (&'static str, &str) {
         SearchResultId::Artist(id) => ("artists", id),
         SearchResultId::Playlist(id) => ("playlists", id),
         SearchResultId::Song(id) => ("songs", id),
+        SearchResultId::MusicVideo(id) => ("music-videos", id),
     }
 }
 

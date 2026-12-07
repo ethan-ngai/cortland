@@ -1,13 +1,16 @@
 use crate::{
     AppleCatalog,
-    catalog::API,
+    catalog::{API, WEB_API_HOST},
     wire::{Chart, Page, Resource, Response},
 };
 use cortland_core::{
-    CoreError, CoreResult, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryPage,
-    DiscoverySection,
+    CoreError, CoreResult, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryMix,
+    DiscoveryPage, DiscoverySection,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use url::Url;
 
 #[path = "discovery_web.rs"]
@@ -208,7 +211,39 @@ impl AppleCatalog {
 
     fn recommendations(&self, token: &str, mixes_only: bool) -> Sections {
         let page = self.discovery_account(&["recommendations"], &[], token)?;
-        Ok(recommendation_sections(page, mixes_only))
+        let mut sections = recommendation_sections(page, mixes_only);
+        let mixes: HashSet<_> = sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .filter_map(|item| match item {
+                DiscoveryItem::Collection {
+                    collection,
+                    mix: Some(_),
+                    ..
+                } => Some(collection.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !mixes.is_empty() {
+            let ids = mixes.into_iter().collect::<Vec<_>>().join(",");
+            if let Ok(page) = self.mix_card_resources(token, &ids) {
+                apply_mix_card_resources(&mut sections, page);
+            }
+        }
+        Ok(sections)
+    }
+
+    fn mix_card_resources(&self, token: &str, ids: &str) -> CoreResult<Page> {
+        let mut url = self.catalog_url(&["playlists"])?;
+        // AMP supplies the portrait motion variants for personalized mixes.
+        url.set_host(Some(WEB_API_HOST)).unwrap();
+        url.query_pairs_mut().extend_pairs([
+            ("ids", ids),
+            ("extend", "editorialVideo"),
+            ("views", "featured-artists"),
+            ("omit[relationship]", "tracks"),
+        ]);
+        self.request_with_timeout(&url, Some(token), Some(Duration::from_secs(2)))
     }
 
     fn history_shelf(
@@ -328,6 +363,70 @@ impl AppleCatalog {
     }
 }
 
+fn apply_mix_card_resources(sections: &mut [DiscoverySection], page: Page) {
+    let mixes: HashMap<_, _> = page
+        .resolve_resources()
+        .data
+        .into_iter()
+        .map(|mut playlist| {
+            let motion = playlist
+                .attributes
+                .editorial_video
+                .as_ref()
+                .and_then(|video| video.portrait());
+            let mix = DiscoveryMix {
+                motion_url: motion.and_then(|motion| motion.url()),
+                artwork_url: motion
+                    .and_then(|motion| motion.preview_frame.as_ref())
+                    .and_then(|photo| photo.rendition(480, Some("bb"))),
+                description: playlist
+                    .views
+                    .remove("featured-artists")
+                    .and_then(featured_artist_caption),
+            };
+            (playlist.id, mix)
+        })
+        .collect();
+    for item in sections.iter_mut().flat_map(|section| &mut section.items) {
+        if let DiscoveryItem::Collection {
+            collection,
+            mix: Some(mix),
+            ..
+        } = item
+            && let Some(details) = mixes.get(&collection.id)
+        {
+            mix.description.clone_from(&details.description);
+            mix.artwork_url.clone_from(&details.artwork_url);
+            mix.motion_url.clone_from(&details.motion_url);
+        }
+    }
+}
+
+fn featured_artist_caption(page: Page) -> Option<String> {
+    const LIMIT: usize = 6;
+    let has_next = page.next.is_some();
+    let page = page.resolve_resources();
+    let mut seen = HashSet::new();
+    let mut names: Vec<_> = page
+        .data
+        .iter()
+        .filter_map(|artist| {
+            let name = artist.attributes.name.trim();
+            (!name.is_empty() && seen.insert(name)).then_some(name)
+        })
+        .take(LIMIT + 1)
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    if has_next || names.len() > LIMIT {
+        names.truncate(LIMIT);
+        Some(format!("{}, and more", names.join(", ")))
+    } else {
+        Some(names.join(", "))
+    }
+}
+
 fn recommendation_sections(page: Page, mixes_only: bool) -> Vec<DiscoverySection> {
     let mut sections = Vec::new();
     let mut mixes = Vec::new();
@@ -413,6 +512,7 @@ fn discovery_item(resource: &Resource) -> Option<DiscoveryItem> {
                 collection: resource.collection(Vec::new()),
                 personal: resource.kind == "library-playlists",
                 feature: None,
+                mix: (attributes.playlist_type == "personal-mix").then(DiscoveryMix::default),
             }
         }
         "artists" => DiscoveryItem::Artist(resource.artist()),
@@ -503,7 +603,54 @@ mod tests {
         let personal = recommendation_sections(page(), true);
         assert_eq!(personal[0].items.len(), 1);
         assert!(matches!(&personal[0].items[0], DiscoveryItem::Collection {
-            personal: false, collection, ..
+            personal: false, collection, mix: Some(_), ..
         } if collection.id == "pl.pm-mix"));
+
+        let mut home = home;
+        let details = serde_json::from_value(serde_json::json!({
+            "data": [{
+                "id": "pl.pm-mix",
+                "type": "playlists",
+                "attributes": {
+                    "editorialVideo": {
+                        "motionTallVideo3x4": {
+                            "video": "https://mvod.itunes.apple.com/mix.m3u8",
+                            "previewFrame": {
+                                "url": "https://example.mzstatic.com/{w}x{h}bb.jpg",
+                                "width": 2048,
+                                "height": 2732
+                            }
+                        }
+                    }
+                },
+                "views": {
+                    "featured-artists": {
+                        "data": [{
+                            "id": "artist",
+                            "type": "artists",
+                            "attributes": { "name": "Featured Performer" }
+                        }],
+                        "next": "/more"
+                    }
+                }
+            }]
+        }))
+        .unwrap();
+        apply_mix_card_resources(&mut home, details);
+        let DiscoveryItem::Collection { mix: Some(mix), .. } = &home[0].items[0] else {
+            panic!("expected personal mix");
+        };
+        assert_eq!(
+            mix.description.as_deref(),
+            Some("Featured Performer, and more")
+        );
+        assert_eq!(
+            mix.artwork_url.as_deref(),
+            Some("https://example.mzstatic.com/480x640bb.jpg")
+        );
+        assert_eq!(
+            mix.motion_url.as_deref(),
+            Some("https://mvod.itunes.apple.com/mix.m3u8")
+        );
     }
 }

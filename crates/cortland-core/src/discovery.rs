@@ -34,6 +34,7 @@ pub enum DiscoveryItem {
         collection: Collection,
         personal: bool,
         feature: Option<DiscoveryFeature>,
+        mix: Option<DiscoveryMix>,
     },
     Artist(Artist),
     Song(Track),
@@ -46,6 +47,13 @@ pub struct DiscoveryFeature {
     pub heading: Option<String>,
     pub description: Option<String>,
     pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct DiscoveryMix {
+    pub description: Option<String>,
+    pub artwork_url: Option<String>,
+    pub motion_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
