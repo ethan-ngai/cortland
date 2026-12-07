@@ -14,6 +14,8 @@ use openh264::{
     formats::YUVSource,
 };
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -23,6 +25,7 @@ pub(crate) struct MotionArtwork {
     playing: bool,
     radius: Pixels,
     _playback: Task<()>,
+    _visibility: Subscription,
     _release: Subscription,
 }
 
@@ -34,21 +37,42 @@ impl MotionArtwork {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (frames, incoming) = async_channel::bounded(2);
-        let download = cx.background_executor().spawn(async move {
-            let Ok(bytes) = provider.artwork_video(&url) else {
-                return;
-            };
-            while decode_loop(&bytes, &frames).await.is_some() {}
+        let visible = Rc::new(Cell::new(window.is_visible()));
+        let (resume, resumed) = async_channel::bounded(1);
+        let visibility = window.observe_window_visibility({
+            let visible = visible.clone();
+            move |visibility, _, _| {
+                visible.set(visibility.is_visible());
+                if visible.get() {
+                    let _ = resume.try_send(());
+                }
+            }
         });
         let playback = cx.spawn_in(window, async move |this, cx| {
-            let _download = download;
+            wait_until_visible(&visible, &resumed).await;
+            let (frames, incoming) = async_channel::bounded(2);
+            let _download = cx.background_executor().spawn(async move {
+                let Ok(bytes) = provider.artwork_video(&url) else {
+                    return;
+                };
+                while decode_loop(&bytes, &frames).await.is_some() {}
+            });
             let mut next_frame = Instant::now();
-            while let Ok((frame, duration)) = incoming.recv().await {
+            loop {
+                // Backpressure parks the decoder while preserving its current loop position.
+                if wait_until_visible(&visible, &resumed).await {
+                    next_frame = Instant::now();
+                }
+                let Ok((frame, duration)) = incoming.recv().await else {
+                    break;
+                };
                 let executor = cx.background_executor();
                 let wait = next_frame.saturating_duration_since(Instant::now());
                 if !wait.is_zero() {
                     executor.timer(wait).await;
+                }
+                if wait_until_visible(&visible, &resumed).await {
+                    next_frame = Instant::now();
                 }
                 if this
                     .update_in(cx, |motion, window, cx| {
@@ -80,6 +104,7 @@ impl MotionArtwork {
             playing: false,
             radius,
             _playback: playback,
+            _visibility: visibility,
             _release: release,
         }
     }
@@ -123,6 +148,12 @@ impl MotionArtwork {
             .child(visibility)
             .children(motion)
     }
+}
+
+async fn wait_until_visible(visible: &Cell<bool>, resumed: &async_channel::Receiver<()>) -> bool {
+    let paused = !visible.get();
+    while !visible.get() && resumed.recv().await.is_ok() {}
+    paused
 }
 
 impl Render for MotionArtwork {
@@ -225,12 +256,38 @@ async fn send_frame(frame: &DecodedYUV<'_>, duration: Duration, frames: &Frames)
     }
     let mut pixels = vec![0; width * height * 4];
     frame.write_rgba8(&mut pixels);
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2); // GPUI uploads BGRA.
+    for [red, _, blue, _] in pixels.as_chunks_mut::<4>().0 {
+        std::mem::swap(red, blue); // GPUI uploads BGRA.
     }
     let image = RgbaImage::from_raw(width as u32, height as u32, pixels)?;
     frames
         .send((Arc::new(RenderImage::new([Frame::new(image)])), duration))
         .await
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_until_visible;
+    use std::{
+        cell::Cell,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    #[test]
+    fn playback_waits_for_visibility_even_after_a_stale_resume_signal() {
+        let visible = Cell::new(false);
+        let (resume, resumed) = async_channel::bounded(1);
+        let mut task_context = Context::from_waker(Waker::noop());
+        resume.try_send(()).unwrap();
+        let mut wait = pin!(wait_until_visible(&visible, &resumed));
+        assert_eq!(wait.as_mut().poll(&mut task_context), Poll::Pending);
+
+        visible.set(true);
+        resume.try_send(()).unwrap();
+        assert_eq!(wait.as_mut().poll(&mut task_context), Poll::Ready(true));
+        let mut wait = pin!(wait_until_visible(&visible, &resumed));
+        assert_eq!(wait.as_mut().poll(&mut task_context), Poll::Ready(false));
+    }
 }

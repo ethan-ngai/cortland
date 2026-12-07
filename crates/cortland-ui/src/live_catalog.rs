@@ -1081,9 +1081,11 @@ impl CortlandApp {
     }
 
     pub(super) fn sync_artist_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let motion_url = (self.stage_view == StageView::Artist && !self.theme.reduce_motion)
-            .then(|| self.artist_hero()?.motion_url.as_ref())
-            .flatten();
+        let motion_url = (self.stage_view == StageView::Artist
+            && !self.theme.reduce_motion
+            && !cx.reduce_motion())
+        .then(|| self.artist_hero()?.motion_url.as_ref())
+        .flatten();
         if motion_url == self.artist_motion.as_ref().map(|(url, _)| url) {
             return;
         }

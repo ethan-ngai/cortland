@@ -713,10 +713,6 @@ impl RenderOnce for AnimatedWaveform {
         )
         .clamp(0.0, 1.0);
 
-        if self.playing && !self.reduce_motion {
-            window.request_animation_frame();
-        }
-
         // Alcove-proportioned 6-bar waveform scaled cleanly for the 22px track-number slot:
         // 1.75pt bars with 1.6pt gaps (18.5pt total width), 2.5pt dot floor up to 16.5pt peaks.
         // Every bar swings independently (no rigid pyramid cap) so outer and inner bars alike
@@ -734,6 +730,7 @@ impl RenderOnce for AnimatedWaveform {
         ];
 
         let mut container = div()
+            .relative()
             .w(px(19.))
             .h(px(17.))
             .flex()
@@ -772,7 +769,22 @@ impl RenderOnce for AnimatedWaveform {
             );
         }
 
-        container
+        container.when(self.playing && !self.reduce_motion, |container| {
+            container.child(
+                canvas(
+                    |bounds, window, _| {
+                        // Rows remain rendered beyond the clipped scroll viewport.
+                        let visible = bounds.intersect(&window.content_mask().bounds);
+                        if visible.size.width > Pixels::ZERO && visible.size.height > Pixels::ZERO {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
     }
 }
 
