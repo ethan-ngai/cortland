@@ -3,6 +3,7 @@ use crate::{
     artwork::{bake_remote_backdrops, bake_remote_card, bake_remote_cover, bake_remote_portrait},
     components::{
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
+        motion_artwork::MotionArtwork,
         viewport_intent::viewport_intent,
     },
     views::{
@@ -27,6 +28,7 @@ pub(super) struct LiveCatalog {
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
+    artist_heroes: HashMap<String, Option<ArtistHero>>,
     artist_songs_incomplete: HashSet<String>,
     editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
     pending_editorial_artist_credits: HashSet<String>,
@@ -57,6 +59,18 @@ pub(super) struct LiveCatalog {
     artwork_intent: Option<(String, Option<Task<()>>)>,
     artwork_prefetch: Option<ArtworkRequest>,
     artwork_search_focus: (String, HashSet<String>),
+}
+
+pub(crate) struct ArtistHero {
+    pub still: Arc<Image>,
+    motion_url: Option<String>,
+    backdrops: [BackdropAsset; 2],
+}
+
+impl ArtistHero {
+    pub(super) fn backdrop(&self, mode: AppearanceMode) -> &BackdropAsset {
+        &self.backdrops[usize::from(mode == AppearanceMode::Light)]
+    }
 }
 
 #[derive(Default)]
@@ -132,6 +146,7 @@ impl LiveCatalog {
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
+            artist_heroes: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
             editorial_artist_credits: HashMap::new(),
             pending_editorial_artist_credits: HashSet::new(),
@@ -489,6 +504,9 @@ impl CortlandApp {
             StageView::Artist | StageView::TopSongs | StageView::Albums
                 if !self.active_artist_id.is_empty() =>
             {
+                if self.stage_view == StageView::Artist {
+                    self.load_artist_hero(cx);
+                }
                 self.load_artist(self.active_artist_id.clone(), cx);
             }
             StageView::Search | StageView::SearchSection(_) => {
@@ -757,6 +775,73 @@ impl CortlandApp {
                     .insert(id, LoadState::Complete(status));
             },
         );
+    }
+
+    fn load_artist_hero(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_artist_id.clone();
+        let heroes = &mut self.live.as_mut().unwrap().artist_heroes;
+        if heroes.contains_key(&id) {
+            return;
+        }
+        heroes.insert(id.clone(), None);
+        let request = id.clone();
+        self.catalog_request(
+            cx,
+            move |provider| {
+                let artwork = provider.artist_hero_artwork(&request)?;
+                let mut stills = [artwork.motion_poster, artwork.wide_image]
+                    .into_iter()
+                    .flatten()
+                    .peekable();
+                if stills.peek().is_none() {
+                    return Ok(None);
+                }
+                let (still, backdrops) = stills
+                    .find_map(|url| {
+                        let bytes = provider.artwork(&url).ok()?;
+                        crate::artwork::bake_remote_hero(&bytes)
+                    })
+                    .ok_or(CoreError::Unavailable("Artist artwork"))?;
+                Ok(Some(ArtistHero {
+                    still,
+                    backdrops,
+                    motion_url: artwork.motion_url,
+                }))
+            },
+            move |app, result, _| {
+                let heroes = &mut app.live.as_mut().unwrap().artist_heroes;
+                match result {
+                    Ok(hero) => {
+                        heroes.insert(id, hero);
+                    }
+                    Err(_) => {
+                        heroes.remove(&id);
+                    }
+                }
+            },
+        );
+    }
+
+    pub(crate) fn artist_hero(&self) -> Option<&ArtistHero> {
+        self.live
+            .as_ref()?
+            .artist_heroes
+            .get(&self.active_artist_id)?
+            .as_ref()
+    }
+
+    pub(super) fn sync_artist_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let motion_url = (self.stage_view == StageView::Artist && !self.theme.reduce_motion)
+            .then(|| self.artist_hero()?.motion_url.as_ref())
+            .flatten();
+        if motion_url == self.artist_motion.as_ref().map(|(url, _)| url) {
+            return;
+        }
+        self.artist_motion = motion_url.map(|url| {
+            let provider = self.live.as_ref().unwrap().provider.clone();
+            let motion = cx.new(|cx| MotionArtwork::new(provider, url.clone(), window, cx));
+            (url.clone(), motion)
+        });
     }
 
     fn enqueue_artist_portrait(&mut self, id: &str, url: Option<&str>) {

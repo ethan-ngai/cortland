@@ -25,6 +25,7 @@ use crate::{
     components::{
         item_menu::{ItemMenu, render_item_menu},
         lyrics_panel::{CompanionTab, render_companion_panel},
+        motion_artwork::MotionArtwork,
         now_playing_dock::render_now_playing_dock,
         sidebar::{SidebarNav, render_sidebar},
         toolbar::render_toolbar,
@@ -192,6 +193,7 @@ pub struct CortlandApp {
     fallback_cover: CoverArt,
     cover_cache: HashMap<String, CoverArt>,
     artist_portrait_cache: HashMap<String, Arc<Image>>,
+    artist_motion: Option<(String, Entity<MotionArtwork>)>,
     backdrop_cache: HashMap<(String, AppearanceMode), (ArtworkPalette, BackdropAsset)>,
     ambient_gradient: Option<AmbientGradient>,
     stage_view: StageView,
@@ -538,6 +540,7 @@ impl CortlandApp {
             fallback_cover: load_cover_image("", SEARCH_PALETTE),
             cover_cache,
             artist_portrait_cache,
+            artist_motion: None,
             backdrop_cache,
             ambient_gradient: None,
             stage_view: if demo {
@@ -706,6 +709,12 @@ impl CortlandApp {
             .and_then(|live| live.portrait(portrait_id))
             .or_else(|| self.artist_portrait_cache.get(portrait_id))
             .cloned()
+    }
+
+    pub(crate) fn artist_motion(&self) -> Option<Entity<MotionArtwork>> {
+        self.artist_motion
+            .as_ref()
+            .map(|(_, motion)| motion.clone())
     }
 
     pub fn artist_bio_open(&self) -> bool {
@@ -1047,7 +1056,9 @@ impl CortlandApp {
         }
 
         let (source_id, palette) = self.active_backdrop_source();
-        let mut asset = if self.stage_view == StageView::Collection
+        let mut asset = if let Some(backdrop) = self.artist_stage_backdrop() {
+            backdrop.clone()
+        } else if self.stage_view == StageView::Collection
             && let Some(live) = &self.live
         {
             live.backdrop(&self.active_collection_id, self.theme.mode)
@@ -1100,6 +1111,9 @@ impl CortlandApp {
     }
 
     fn ensure_backdrop(&mut self) -> BackdropAsset {
+        if let Some(backdrop) = self.artist_stage_backdrop() {
+            return backdrop.clone();
+        }
         let (source_id, palette) = self.active_backdrop_source();
         let key = (source_id.clone(), self.theme.mode);
         if let Some(existing) = self
@@ -1115,6 +1129,15 @@ impl CortlandApp {
         self.backdrop_cache
             .insert(key, (palette, generated.clone()));
         generated
+    }
+
+    fn artist_stage_backdrop(&self) -> Option<&BackdropAsset> {
+        (self.stage_view == StageView::Artist)
+            .then(|| {
+                self.artist_hero()
+                    .map(|hero| hero.backdrop(self.theme.mode))
+            })
+            .flatten()
     }
 
     pub(crate) fn displayed_ambient_stops(&self) -> [Hsla; 2] {
@@ -2414,6 +2437,7 @@ mod ambient_gradient_tests {
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_sliders(window, cx);
+        self.sync_artist_motion(window, cx);
         let first_render = self.search_input.is_none();
         if self
             .live

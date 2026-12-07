@@ -210,13 +210,22 @@ pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Opt
 
 pub(crate) fn bake_remote_backdrops(bytes: &[u8]) -> Option<[BackdropAsset; 2]> {
     let decoded = decode_remote_artwork(bytes)?;
-    let field = blurred_backdrop_field(&decoded);
-    let waveform = waveform_field(&decoded);
-    Some([true, false].map(|dark| grade_backdrop(&field, &waveform, dark)))
+    Some(artwork_backdrops(&decoded))
 }
 
 pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<Arc<Image>> {
     Some(bake_feathered_portrait(&decode_remote_artwork(bytes)?))
+}
+
+pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(Arc<Image>, [BackdropAsset; 2])> {
+    let decoded = decode_remote_artwork(bytes)?;
+    let backdrops = artwork_backdrops(&decoded);
+    let decoded = decoded.into_rgba8();
+    let image = Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        encode_rgba_png(decoded.width(), decoded.height(), decoded.as_raw()),
+    ));
+    Some((image, backdrops))
 }
 
 fn decode_remote_artwork(bytes: &[u8]) -> Option<image::DynamicImage> {
@@ -351,6 +360,12 @@ fn artwork_backdrop(decoded: &image::DynamicImage, dark: bool) -> BackdropAsset 
         &waveform_field(decoded),
         dark,
     )
+}
+
+fn artwork_backdrops(decoded: &image::DynamicImage) -> [BackdropAsset; 2] {
+    let field = blurred_backdrop_field(decoded);
+    let waveform = waveform_field(decoded);
+    [true, false].map(|dark| grade_backdrop(&field, &waveform, dark))
 }
 
 const BACKDROP_WIDTH: usize = 96;

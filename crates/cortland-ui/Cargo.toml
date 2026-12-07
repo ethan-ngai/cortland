@@ -23,3 +23,5 @@ markup5ever_rcdom = "0.3"
 rand = "0.9"
 serde.workspace = true
 unicode-segmentation = "1"
+mp4-demux = { package = "shiguredo_mp4", version = "2026.3" }
+openh264 = "0.9"

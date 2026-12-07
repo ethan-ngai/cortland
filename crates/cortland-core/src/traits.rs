@@ -1,6 +1,6 @@
 use crate::model::{
-    ArtistPage, CatalogResults, Collection, CollectionKind, LyricLine, PlaybackState,
-    SearchResultId,
+    ArtistHeroArtwork, ArtistPage, CatalogResults, Collection, CollectionKind, LyricLine,
+    PlaybackState, SearchResultId,
 };
 use crate::{LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
 use std::time::Duration;
@@ -115,6 +115,15 @@ pub trait CatalogProvider: Send + Sync {
 
     fn fetch_artist(&self, _id: &str) -> CoreResult<ArtistPage> {
         Err(CoreError::Unavailable("Artist details"))
+    }
+
+    fn artist_hero_artwork(&self, _id: &str) -> CoreResult<ArtistHeroArtwork> {
+        Ok(ArtistHeroArtwork::default())
+    }
+
+    /// Returns the silent motion artwork as a fragmented MP4.
+    fn artwork_video(&self, _url: &str) -> CoreResult<Vec<u8>> {
+        Err(CoreError::Unavailable("Motion artwork"))
     }
 
     /// Publishes the artist and top songs while the rest of the discography loads.

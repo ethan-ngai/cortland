@@ -3,9 +3,9 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::{
-    Artist, ArtistPage, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
-    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, SearchResultId,
-    TokenProvider, Track,
+    Artist, ArtistHeroArtwork, ArtistPage, CatalogProvider, CatalogResults, Collection,
+    CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate,
+    PlaylistPage, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -16,6 +16,8 @@ use std::{
 };
 use url::Url;
 
+#[path = "artist_artwork.rs"]
+mod artist_artwork;
 #[path = "library.rs"]
 mod library;
 
@@ -668,6 +670,14 @@ impl CatalogProvider for AppleCatalog {
 
     fn fetch_artist(&self, id: &str) -> CoreResult<ArtistPage> {
         self.fetch_artist_progressively(id, &mut |_| {})
+    }
+
+    fn artist_hero_artwork(&self, id: &str) -> CoreResult<ArtistHeroArtwork> {
+        self.fetch_artist_hero_artwork(id)
+    }
+
+    fn artwork_video(&self, url: &str) -> CoreResult<Vec<u8>> {
+        self.download_artwork_video(url)
     }
 
     fn fetch_artist_progressively(

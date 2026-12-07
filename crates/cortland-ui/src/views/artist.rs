@@ -7,13 +7,18 @@ use crate::{
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::PlaybackGlyph,
-        scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
+        scroll_edge_blur::{
+            fixed_edge_blur, scroll_edge_blur, scroll_handle, vertical_scroll_viewport,
+        },
         shelf::{Shelf, ShelfLayout, section_heading},
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
     },
-    theme::{CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font},
+    theme::{
+        ARTIST_HERO_EDGE_LENGTH, CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET,
+        SONG_ROW_HEIGHT, display_font,
+    },
     views::{
         editorial::{Editorial, editorial_prose},
         release_date::release_date_label,
@@ -43,6 +48,24 @@ pub fn render_artist_stage(
     let (backdrop, backdrop_id) = app.active_backdrop();
     let artist = app.active_artist().expect("artist stage is ready").clone();
     let portrait = app.artist_portrait(&artist.portrait_id);
+    let wide = app.artist_hero().map(|hero| hero.still.clone());
+    let wide_ready = wide
+        .as_ref()
+        .is_some_and(|image| image.clone().use_render_image(window, cx).is_some());
+    let wide_opacity = spring(
+        ("artist-wide-artwork", artist.id.clone()),
+        f32::from(wide_ready),
+        CARD_HOVER_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let name_color = theme
+        .text_primary
+        .blend(theme.artwork_foreground.alpha(wide_opacity));
+    let meta_color = theme
+        .text_secondary
+        .blend(theme.artwork_foreground.alpha(0.82 * wide_opacity));
     let portrait_ready = portrait
         .as_ref()
         .is_some_and(|image| image.clone().use_render_image(window, cx).is_some());
@@ -98,6 +121,9 @@ pub fn render_artist_stage(
         500.0_f32
     };
     let portrait_h = (portrait_w * (640.0 / 800.0)).min(hero_h);
+    let edge_length = ARTIST_HERO_EDGE_LENGTH.to_pixels(window.rem_size());
+    let edge_space = f32::from(edge_length) * 0.65 * wide_opacity;
+    let hero_h = hero_h + ((stage_w * 0.45).min(500.) - hero_h).max(0.) * wide_opacity + edge_space;
     let name_size = if narrow_stage {
         34.0_f32
     } else if compact_stage {
@@ -250,16 +276,12 @@ pub fn render_artist_stage(
                 .flex()
                 .flex_col()
                 .gap_8()
-                // Atmospheric Editorial Portrait Hero:
-                // Full-bleed stage where the edge-feathered studio portrait sits organically
-                // on the right/upper plane melting smoothly into the portrait-derived GPU
-                // ambient canvas, while the artist identity and Liquid Glass actions anchor
-                // cleanly on the left.
                 .child(
                     div()
                         .relative()
                         .w_full()
                         .min_h(px(hero_h))
+                        .overflow_hidden()
                         .on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), MenuTarget::new(SearchResultId::Artist(artist.id.clone()))))
                         .when_some(portrait, |hero, portrait_img| {
                             hero.child(
@@ -269,7 +291,7 @@ pub fn render_artist_stage(
                                     .right_0()
                                     .w(px(portrait_w))
                                     .h(px(portrait_h))
-                                    .opacity(portrait_opacity)
+                                    .opacity(portrait_opacity * (1. - wide_opacity))
                                     .child(
                                         img(portrait_img)
                                             .size_full()
@@ -277,12 +299,42 @@ pub fn render_artist_stage(
                                     ),
                             )
                         })
+                        .when_some(wide, |hero, still| {
+                            hero.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .overflow_hidden()
+                                    .opacity(wide_opacity)
+                                    .child(img(still).size_full().object_fit(ObjectFit::Cover))
+                                    .when_some(app.artist_motion(), |layer, motion| {
+                                        layer.child(div().absolute().inset_0().child(motion))
+                                    })
+                                    .child(div().absolute().inset_0().bg(linear_gradient(
+                                        90.,
+                                        linear_color_stop(theme.artwork_scrim, 0.),
+                                        linear_color_stop(theme.artwork_scrim.alpha(0.), 0.75),
+                                    )))
+                                    .child(div().absolute().inset_0().bg(linear_gradient(
+                                        0.,
+                                        linear_color_stop(theme.artwork_scrim, 0.),
+                                        linear_color_stop(theme.artwork_scrim.alpha(0.), 0.68),
+                                    ))),
+                            )
+                        })
+                        .when(wide_ready, |hero| {
+                            hero.child(fixed_edge_blur(
+                                Axis::Vertical,
+                                app.displayed_ambient_stops(),
+                                [Pixels::ZERO, edge_length * wide_opacity],
+                            ))
+                        })
                         .child(
                             div()
                                 .relative()
                                 .px(px(stage_px))
                                 .pt(px(82.))
-                                .pb(px(12.))
+                                .pb(px(12. + edge_space))
                                 .min_h(px(hero_h))
                                 .flex()
                                 .flex_col()
@@ -328,7 +380,7 @@ pub fn render_artist_stage(
                                         .text_size(px(name_size))
                                         .line_height(relative(1.06))
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(theme.text_primary)
+                                        .text_color(name_color)
                                         .child(artist.name.clone()),
                                 )
                                 .when(!meta_line.is_empty(), |el| {
@@ -336,7 +388,7 @@ pub fn render_artist_stage(
                                         div()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text_secondary)
+                                            .text_color(meta_color)
                                             .child(meta_line),
                                     )
                                 })

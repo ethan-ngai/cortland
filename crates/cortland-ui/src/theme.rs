@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock};
 pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 64.0;
 pub(crate) const AMBIENT_GRADIENT_ANGLE: f32 = 155.;
 pub(crate) const STAGE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(58.), px(92.)];
+pub(crate) const ARTIST_HERO_EDGE_LENGTH: Rems = rems(4.5);
 pub(crate) const BROWSE_PAGE_TITLE_SIZE: Rems = rems(2.);
 
 pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {
@@ -138,6 +139,8 @@ pub struct CortlandTheme {
     pub glass_frosted: Hsla,
     pub glass_tinted: Hsla,
     pub sheet_scrim: Hsla,
+    pub artwork_scrim: Hsla,
+    pub artwork_foreground: Hsla,
     pub row_divider: Hsla,
     pub row_hover: Hsla,
     pub row_active: Hsla,
@@ -306,6 +309,8 @@ impl CortlandTheme {
             glass_frosted: oklch(pick(0.19, 0.995), 0., 0.),
             glass_tinted: dominant.color(pick(0.28, 0.955), 0.006),
             sheet_scrim: hsla(0., 0., 0., 0.52),
+            artwork_scrim: hsla(0., 0., 0., 0.82),
+            artwork_foreground: hsla(0., 0., 1., 0.97),
             row_divider: edge.alpha(pick(0.055, 0.06)),
             row_hover: edge.alpha(pick(0.065, 0.045)),
             row_active: edge.alpha(pick(0.11, 0.075)),

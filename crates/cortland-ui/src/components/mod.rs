@@ -4,6 +4,7 @@ pub mod glass;
 pub(crate) mod item_menu;
 pub mod liquid_glass;
 pub mod lyrics_panel;
+pub(crate) mod motion_artwork;
 pub mod now_playing_dock;
 pub(crate) mod playback_glyph;
 pub(crate) mod prose;

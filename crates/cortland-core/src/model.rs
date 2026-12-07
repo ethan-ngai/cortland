@@ -397,3 +397,10 @@ pub struct ArtistPage {
     pub tracks: Vec<Track>,
     pub top_songs_complete: bool,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArtistHeroArtwork {
+    pub wide_image: Option<String>,
+    pub motion_poster: Option<String>,
+    pub motion_url: Option<String>,
+}

@@ -1,0 +1,189 @@
+use cortland_core::CatalogProvider;
+use gpui_kit::{
+    base::{Spring, spring},
+    *,
+};
+use image::{Frame, RgbaImage};
+use mp4_demux::{
+    boxes::SampleEntry,
+    demux::{DemuxError, Fmp4FileDemuxer, Input},
+};
+use openh264::{
+    OpenH264API,
+    decoder::{DecodedYUV, Decoder, DecoderConfig, Flush},
+    formats::YUVSource,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub(crate) struct MotionArtwork {
+    frame: Option<Arc<RenderImage>>,
+    playing: bool,
+    _playback: Task<()>,
+    _release: Subscription,
+}
+
+impl MotionArtwork {
+    pub(crate) fn new(
+        provider: Arc<dyn CatalogProvider>,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (frames, incoming) = async_channel::bounded(2);
+        let download = cx.background_executor().spawn(async move {
+            let Ok(bytes) = provider.artwork_video(&url) else {
+                return;
+            };
+            while decode_loop(&bytes, &frames).await.is_some() {}
+        });
+        let playback = cx.spawn_in(window, async move |this, cx| {
+            let _download = download;
+            let mut next_frame = Instant::now();
+            while let Ok((frame, duration)) = incoming.recv().await {
+                let executor = cx.background_executor();
+                let wait = next_frame.saturating_duration_since(Instant::now());
+                if !wait.is_zero() {
+                    executor.timer(wait).await;
+                }
+                if this
+                    .update_in(cx, |motion, window, cx| {
+                        if let Some(old) = motion.frame.replace(frame) {
+                            cx.drop_image(old, Some(window));
+                        }
+                        motion.playing = true;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let now = Instant::now();
+                next_frame = (next_frame + duration).max(now);
+            }
+            let _ = this.update_in(cx, |motion, _, cx| {
+                motion.playing = false;
+                cx.notify();
+            });
+        });
+        let release = cx.on_release_in(window, |motion, window, cx| {
+            if let Some(frame) = motion.frame.take() {
+                cx.drop_image(frame, Some(window));
+            }
+        });
+        Self {
+            frame: None,
+            playing: false,
+            _playback: playback,
+            _release: release,
+        }
+    }
+}
+
+impl Render for MotionArtwork {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let opacity = spring(
+            "motion-artwork",
+            f32::from(self.playing),
+            Spring::new(Duration::from_millis(200)).with_damping(1.0),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        div().size_full().opacity(opacity).children(
+            self.frame
+                .iter()
+                .map(|frame| img(frame.clone()).size_full().object_fit(ObjectFit::Cover)),
+        )
+    }
+}
+
+type Frames = async_channel::Sender<(Arc<RenderImage>, Duration)>;
+
+async fn decode_loop(bytes: &[u8], frames: &Frames) -> Option<()> {
+    let mut demux = Fmp4FileDemuxer::new();
+    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    let mut decoder = Decoder::with_api_config(OpenH264API::from_source(), config).ok()?;
+    let mut packet = Vec::new();
+    let mut length_size = None;
+    let mut duration = Duration::from_millis(33);
+    let mut decoded = false;
+
+    loop {
+        let sample = match demux.next_sample() {
+            Ok(Some(sample)) => sample,
+            Ok(None) => break,
+            Err(DemuxError::InputRequired(input)) => {
+                let rest = bytes.get(usize::try_from(input.position).ok()?..)?;
+                let data = &rest[..input.size.unwrap_or(rest.len()).min(rest.len())];
+                demux.handle_input(Input {
+                    position: input.position,
+                    data,
+                });
+                continue;
+            }
+            Err(_) => return None,
+        };
+        let start = usize::try_from(sample.data_offset).ok()?;
+        let data = bytes.get(start..start.checked_add(sample.data_size)?)?;
+        packet.clear();
+        if let Some(entry) = sample.sample_entry {
+            let SampleEntry::Avc1(avc) = entry else {
+                return None;
+            };
+            let avcc = &avc.avcc_box;
+            length_size = Some(usize::from(avcc.length_size_minus_one.get()) + 1);
+            for nal in avcc.sps_list.iter().chain(&avcc.pps_list) {
+                packet.extend_from_slice(&[0, 0, 0, 1]);
+                packet.extend_from_slice(nal);
+            }
+        }
+        append_annex_b(data, length_size?, &mut packet)?;
+        duration = Duration::from_secs_f64(
+            f64::from(sample.duration) / f64::from(sample.track.timescale.get()),
+        )
+        .clamp(Duration::from_millis(16), Duration::from_millis(100));
+        if let Some(frame) = decoder.decode(&packet).ok()? {
+            send_frame(&frame, duration, frames).await?;
+            decoded = true;
+        }
+    }
+    for frame in decoder.flush_remaining().ok()? {
+        send_frame(&frame, duration, frames).await?;
+        decoded = true;
+    }
+    decoded.then_some(())
+}
+
+fn append_annex_b(mut data: &[u8], length_size: usize, packet: &mut Vec<u8>) -> Option<()> {
+    while !data.is_empty() {
+        let (length, rest) = data.split_at_checked(length_size)?;
+        let length = length
+            .iter()
+            .fold(0usize, |size, &byte| (size << 8) | usize::from(byte));
+        let (nal, next) = rest.split_at_checked(length)?;
+        packet.extend_from_slice(&[0, 0, 0, 1]);
+        packet.extend_from_slice(nal);
+        data = next;
+    }
+    Some(())
+}
+
+async fn send_frame(frame: &DecodedYUV<'_>, duration: Duration, frames: &Frames) -> Option<()> {
+    let (width, height) = frame.dimensions();
+    if width == 0 || height == 0 || width > 864 || height > 486 {
+        return None;
+    }
+    let mut pixels = vec![0; width * height * 4];
+    frame.write_rgba8(&mut pixels);
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2); // GPUI uploads BGRA.
+    }
+    let image = RgbaImage::from_raw(width as u32, height as u32, pixels)?;
+    frames
+        .send((Arc::new(RenderImage::new([Frame::new(image)])), duration))
+        .await
+        .ok()
+}

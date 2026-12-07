@@ -1,0 +1,274 @@
+use super::{AppleCatalog, map_http_error};
+use cortland_core::{ArtistHeroArtwork, CoreError, CoreResult};
+use m3u8_rs::{MediaPlaylist, parse_master_playlist_res, parse_media_playlist_res};
+use serde::Deserialize;
+use url::Url;
+
+const UNAVAILABLE: CoreError = CoreError::Unavailable("Artist artwork");
+const PAGE_LIMIT: u64 = 4 * 1024 * 1024;
+const MANIFEST_LIMIT: u64 = 128 * 1024;
+const VIDEO_LIMIT: u64 = 12 * 1024 * 1024;
+
+impl AppleCatalog {
+    pub(super) fn fetch_artist_hero_artwork(&self, id: &str) -> CoreResult<ArtistHeroArtwork> {
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Ok(ArtistHeroArtwork::default());
+        }
+
+        // Wide variants are published in the public artist page's header data.
+        let mut url = Url::parse("https://music.apple.com").unwrap();
+        let storefront = self.storefront()?;
+        url.path_segments_mut()
+            .unwrap()
+            .extend([storefront.as_str(), "artist", id]);
+        let mut response = self
+            .agent
+            .get(url.as_str())
+            .call()
+            .map_err(map_http_error)?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| url.join(value).ok())
+                .filter(|target| target.origin() == url.origin())
+                .filter(|target| {
+                    target.path_segments().and_then(|mut path| path.next_back()) == Some(id)
+                })
+                .ok_or(UNAVAILABLE)?;
+            response = self
+                .agent
+                .get(location.as_str())
+                .call()
+                .map_err(map_http_error)?;
+        }
+        let html = response
+            .into_body()
+            .into_with_config()
+            .limit(PAGE_LIMIT)
+            .read_to_string()
+            .map_err(|_| UNAVAILABLE)?;
+        hero_from_page(&html, id).ok_or(UNAVAILABLE)
+    }
+
+    pub(super) fn download_artwork_video(&self, url: &str) -> CoreResult<Vec<u8>> {
+        let master_url = Url::parse(url).map_err(|_| UNAVAILABLE)?;
+        let master = self.motion_bytes(&master_url, MANIFEST_LIMIT)?;
+        let manifest = parse_master_playlist_res(&master).map_err(|_| UNAVAILABLE)?;
+        let variant = manifest
+            .variants
+            .iter()
+            .filter(|variant| {
+                !variant.is_i_frame
+                    && variant
+                        .codecs
+                        .as_deref()
+                        .is_some_and(|codec| codec.starts_with("avc1."))
+                    && variant
+                        .resolution
+                        .as_ref()
+                        .is_some_and(|size| size.width <= 864 && size.height <= 486)
+            })
+            .max_by_key(|variant| variant.resolution.as_ref().map(|size| size.width))
+            .ok_or(UNAVAILABLE)?;
+
+        let media_url = master_url.join(&variant.uri).map_err(|_| UNAVAILABLE)?;
+        let media = self.motion_bytes(&media_url, MANIFEST_LIMIT)?;
+        let playlist = parse_media_playlist_res(&media).map_err(|_| UNAVAILABLE)?;
+        let file = byte_range_asset(&playlist).ok_or(UNAVAILABLE)?;
+        self.motion_bytes(&media_url.join(file).map_err(|_| UNAVAILABLE)?, VIDEO_LIMIT)
+    }
+
+    fn motion_bytes(&self, url: &Url, limit: u64) -> CoreResult<Vec<u8>> {
+        if !motion_host(url) {
+            return Err(UNAVAILABLE);
+        }
+        self.download_artwork(url, limit)
+    }
+}
+
+fn motion_host(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("mvod.itunes.apple.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn byte_range_asset(playlist: &MediaPlaylist) -> Option<&str> {
+    let init = playlist.segments.first()?.map.as_ref()?;
+    // Apple's VOD renditions reference contiguous byte ranges in one MP4.
+    (playlist.end_list
+        && playlist.segments.iter().all(|segment| {
+            segment.uri == init.uri
+                && segment.byte_range.is_some()
+                && segment.key.is_none()
+                && !segment.discontinuity
+        }))
+    .then_some(init.uri.as_str())
+}
+
+#[derive(Deserialize)]
+struct ArtistData<T> {
+    data: T,
+}
+
+#[derive(Deserialize)]
+struct Sections {
+    sections: Vec<Section>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Section {
+    item_kind: String,
+    items: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Header {
+    id: String,
+    wide_artwork: Option<Dictionary<Photo>>,
+    wide_video_artwork: Option<Dictionary<WideMotion>>,
+}
+
+#[derive(Deserialize)]
+struct Dictionary<T> {
+    dictionary: T,
+    #[serde(default)]
+    crop_style: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Photo {
+    url: String,
+    width: u32,
+    height: u32,
+}
+
+impl Photo {
+    fn rendition(&self, crop: Option<&str>) -> Option<String> {
+        let width = self.width.min(1600);
+        let height = u64::from(self.height) * u64::from(width) / u64::from(self.width.max(1));
+        (width > 0 && height > 0).then(|| {
+            self.url
+                .replace("{w}", &width.to_string())
+                .replace("{h}", &height.to_string())
+                .replace("{c}", crop.unwrap_or("sr"))
+                .replace("{f}", "jpg")
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct WideMotion {
+    #[serde(rename = "motionArtistWide16x9")]
+    wide: Option<Motion>,
+    #[serde(rename = "motionArtistFullscreen16x9")]
+    fullscreen: Option<Motion>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Motion {
+    video: String,
+    preview_frame: Option<Photo>,
+}
+
+fn hero_from_page(html: &str, id: &str) -> Option<ArtistHeroArtwork> {
+    let json = html
+        .split_once("id=\"serialized-server-data\">")?
+        .1
+        .split_once("</script>")?
+        .0;
+    let pages: ArtistData<Vec<ArtistData<Sections>>> = serde_json::from_str(json).ok()?;
+    let header = pages
+        .data
+        .into_iter()
+        .flat_map(|page| page.data.sections)
+        .filter(|section| section.item_kind == "artistDetailHeader")
+        .flat_map(|section| section.items)
+        .filter_map(|item| serde_json::from_value::<Header>(item).ok())
+        .find(|header| header.id == id)?;
+    let wide_image = header
+        .wide_artwork
+        .and_then(|artwork| artwork.dictionary.rendition(artwork.crop_style.as_deref()));
+    let mut hero = ArtistHeroArtwork {
+        wide_image,
+        ..Default::default()
+    };
+    if let Some(artwork) = header.wide_video_artwork
+        && let Some(motion) = artwork.dictionary.wide.or(artwork.dictionary.fullscreen)
+    {
+        hero.motion_url = Url::parse(&motion.video)
+            .ok()
+            .filter(motion_host)
+            .map(Into::into);
+        hero.motion_poster = motion
+            .preview_frame
+            .and_then(|photo| photo.rendition(artwork.crop_style.as_deref()));
+    }
+    Some(hero)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn hero_for(fields: serde_json::Value) -> ArtistHeroArtwork {
+        let mut header = json!({ "id": "123" });
+        header
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let data = json!({ "data": [{ "data": { "sections": [{
+            "itemKind": "artistDetailHeader", "items": [header],
+        }] } }] });
+        let page = format!(r#"<script id="serialized-server-data">{data}</script>"#);
+        hero_from_page(&page, "123").unwrap()
+    }
+
+    #[test]
+    fn wide_still_is_independent_of_motion() {
+        let photo = json!({
+            "url": "https://is1-ssl.mzstatic.com/banner/{w}x{h}{c}.{f}",
+            "width": 4320,
+            "height": 2160,
+        });
+        let hero = hero_for(json!({ "wideArtwork": { "dictionary": photo, "cropStyle": "sr" } }));
+        assert_eq!(
+            hero.wide_image.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/banner/1600x800sr.jpg")
+        );
+        assert!(hero.motion_url.is_none());
+        assert_eq!(hero_for(json!({})), ArtistHeroArtwork::default());
+    }
+
+    #[test]
+    fn desktop_motion_uses_matching_preview_frame() {
+        let hero = hero_for(json!({
+            "wideVideoArtwork": { "dictionary": {
+                "motionArtistFullscreen16x9": { "video": "https://mvod.itunes.apple.com/full.m3u8" },
+                "motionArtistWide16x9": {
+                    "video": "https://mvod.itunes.apple.com/wide.m3u8",
+                    "previewFrame": {
+                        "url": "https://is1-ssl.mzstatic.com/preview/{w}x{h}{c}.{f}",
+                        "width": 3840,
+                        "height": 2160,
+                    },
+                },
+            } },
+        }));
+        assert_eq!(
+            hero.motion_url.as_deref(),
+            Some("https://mvod.itunes.apple.com/wide.m3u8")
+        );
+        assert_eq!(
+            hero.motion_poster.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/preview/1600x900sr.jpg")
+        );
+    }
+}
