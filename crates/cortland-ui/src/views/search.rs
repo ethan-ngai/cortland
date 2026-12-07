@@ -2,7 +2,7 @@ use crate::{
     app::{CortlandApp, StageView},
     assets::CortlandIcon,
     components::{
-        album_play::AlbumPlay,
+        collection_play::CollectionPlay,
         explicit_badge::explicit_badge,
         glass::{ArtworkReveal, SpringIconButton, icon},
         item_menu::{MenuTarget, menu_trigger},
@@ -869,7 +869,7 @@ fn search_result_item(
         SearchSection::TopResults => hit_row(app, hit, px(45.), false, hovered, id.clone()).py_3(),
         SearchSection::Songs => hit_row(app, hit, px(38.), show_divider, hovered, id.clone()),
         _ => {
-            let play = album_play(hit, &id, hovered, app, cx);
+            let play = collection_play(hit, &id, hovered, app, cx);
             return link.child(artwork_card(
                 app,
                 hit,
@@ -902,7 +902,7 @@ fn artwork_card(
     id: SharedString,
     width: Pixels,
     caption: ArtworkCaption,
-    play: Option<AlbumPlay>,
+    play: Option<CollectionPlay>,
 ) -> Div {
     let theme = app.theme();
     let radius = if matches!(hit, SearchHit::Artist(_)) {
@@ -938,24 +938,22 @@ fn artwork_card(
         })
 }
 
-fn album_play(
+fn collection_play(
     hit: SearchHit<'_>,
     key: &SharedString,
     hovered: bool,
     app: &CortlandApp,
     cx: &mut Context<CortlandApp>,
-) -> Option<AlbumPlay> {
+) -> Option<CollectionPlay> {
     match hit {
-        SearchHit::Collection(album) if album.kind == CollectionKind::Album => {
-            Some(AlbumPlay::new(
-                key.clone(),
-                &album.id,
-                &album.title,
-                cx.weak_entity(),
-                hovered,
-                app.theme(),
-            ))
-        }
+        SearchHit::Collection(collection) => Some(CollectionPlay::new(
+            key.clone(),
+            &collection.id,
+            &collection.title,
+            cx.weak_entity(),
+            hovered,
+            app.theme(),
+        )),
         _ => None,
     }
 }
@@ -970,7 +968,7 @@ pub(crate) fn artwork_tile(
     cx: &mut Context<CortlandApp>,
 ) -> Link {
     let (link, hovered, key) = hit_link(group, hit, false, app.theme(), window, cx);
-    let play = album_play(hit, &key, hovered, app, cx);
+    let play = collection_play(hit, &key, hovered, app, cx);
     let link = link.when(
         matches!(caption, ArtworkCaption::Custom { explicit: true, .. }),
         |link| link.accessibility_label(format!("{}, Explicit", hit.title())),

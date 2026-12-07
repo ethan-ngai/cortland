@@ -30,6 +30,7 @@ const SCALE_UP_SPRING: Spring = Spring::new(Duration::from_millis(237)).with_dam
 const GEL_SPRING: Spring = Spring::new(Duration::from_millis(270)).with_damping(0.66);
 const TOUCH_IN_SPRING: Spring = Spring::new(Duration::from_millis(90)).with_damping(1.0);
 const TOUCH_OUT_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(1.0);
+const BUTTON_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(160)).with_damping(1.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassKind {
@@ -69,6 +70,12 @@ impl Default for InteractiveGlassState {
 type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+struct EmbeddedButton {
+    focus: FocusHandle,
+    label: SharedString,
+    revealed: bool,
+}
+
 #[derive(IntoElement)]
 pub struct LiquidGlass {
     id: SharedString,
@@ -76,7 +83,7 @@ pub struct LiquidGlass {
     kind: GlassKind,
     clarity: GlassClarity,
     active: bool,
-    occludes_mouse: bool,
+    embedded_button: Option<EmbeddedButton>,
     radius: Pixels,
     width: f32,
     height: f32,
@@ -103,7 +110,7 @@ impl LiquidGlass {
             kind,
             clarity: GlassClarity::default(),
             active: false,
-            occludes_mouse: true,
+            embedded_button: None,
             radius,
             width,
             height,
@@ -127,8 +134,17 @@ impl LiquidGlass {
         self
     }
 
-    pub(crate) fn embedded(mut self) -> Self {
-        self.occludes_mouse = false;
+    pub(crate) fn embedded_button(
+        mut self,
+        focus: FocusHandle,
+        label: impl Into<SharedString>,
+        revealed: bool,
+    ) -> Self {
+        self.embedded_button = Some(EmbeddedButton {
+            focus,
+            label: label.into(),
+            revealed,
+        });
         self
     }
 
@@ -205,6 +221,21 @@ impl RenderOnce for LiquidGlass {
         }
         let menu = self.kind == GlassKind::Menu;
         let active_press = !menu && snap.pressed && !cx.has_active_drag();
+        let revealed = self.embedded_button.as_ref().is_none_or(|button| {
+            button.revealed
+                || active_press
+                || (window.last_input_was_keyboard() && button.focus.is_focused(window))
+        });
+        let opacity = self.embedded_button.as_ref().map_or(1., |_| {
+            spring(
+                ("lg-reveal", self.id.clone()),
+                f32::from(revealed),
+                BUTTON_REVEAL_SPRING.with_travel(!reduce_motion && !active_press),
+                window,
+                cx,
+            )
+            .clamp(0., 1.)
+        });
 
         // Channel 1: Press scale (1.00 -> 1.04 on pills, 1.014 on large squircle dock)
         let max_scale_delta = match self.kind {
@@ -244,17 +275,19 @@ impl RenderOnce for LiquidGlass {
                 (snap.drag_delta.1 / 52.0).tanh(),
             )
         };
+        // Keep short pulls under the pointer, then spring back from the actual displacement.
+        let pull_motion = GEL_SPRING.with_travel(self.embedded_button.is_none() || !active_press);
         let norm_x = spring(
             ("lg-nx", self.id.clone()),
             target_norm_x,
-            GEL_SPRING,
+            pull_motion,
             window,
             cx,
         );
         let norm_y = spring(
             ("lg-ny", self.id.clone()),
             target_norm_y,
-            GEL_SPRING,
+            pull_motion,
             window,
             cx,
         );
@@ -363,7 +396,7 @@ impl RenderOnce for LiquidGlass {
 
         #[cfg(not(target_os = "macos"))]
         let (lens_image, gpu_glass_bg) = {
-            let lens = if self.kind != GlassKind::PrimaryPill {
+            let lens = if opacity > 0. && self.kind != GlassKind::PrimaryPill {
                 // Stretch the target lens during resize instead of baking a texture per frame.
                 let mut lens_uv = uv_rect;
                 let mut lens_radius = effective_radius;
@@ -522,7 +555,7 @@ impl RenderOnce for LiquidGlass {
 
                 let up_st = tracker;
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                    if !phase.bubble() || event.button != MouseButton::Left {
+                    if phase.bubble() || event.button != MouseButton::Left {
                         return;
                     }
                     if up_st.read(cx).pressed {
@@ -611,19 +644,35 @@ impl RenderOnce for LiquidGlass {
         content.style().refine(&self.style);
         content = content.children(self.children);
 
+        let standalone = self.embedded_button.is_none();
         div()
             .id(self.id)
             .relative()
             .flex_none()
             .w(px(self.width))
             .h(px(self.height))
-            .when(self.occludes_mouse, |el| el.occlude())
+            .when(standalone, |el| el.occlude())
+            .when_some(self.embedded_button, |el, button| {
+                let focus = button.focus.tab_stop(true);
+                el.rounded(self.radius)
+                    .track_focus(&focus)
+                    .role(Role::Button)
+                    .aria_label(button.label)
+                    .focus_visible(|style| style.border_1().border_color(self.theme.text_primary))
+                    // Keep a pull that ends on the card from activating its link.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        focus.focus(window, cx);
+                        cx.stop_propagation();
+                    })
+            })
             .when_some(self.on_hover, |el, handler| el.on_hover(handler))
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)
             })
             .child(tracker_canvas)
-            .child(visual_surface)
-            .child(content)
+            .when(opacity > 0., |el| {
+                el.child(visual_surface.when(!standalone, |el| el.opacity(opacity)))
+                    .child(content.when(!standalone, |el| el.opacity(opacity)))
+            })
     }
 }

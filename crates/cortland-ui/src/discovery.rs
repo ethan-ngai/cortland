@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     assets::CortlandIcon,
     components::{
-        album_play::AlbumPlay,
+        collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
         glass::icon,
         shelf::{Shelf, ShelfLayout},
@@ -493,10 +493,9 @@ impl CortlandApp {
         } else {
             title.to_owned()
         };
-        let album = match item {
+        let collection = match item {
             DiscoveryItem::Collection { collection, .. }
-                if collection.kind == CollectionKind::Album
-                    && discovery_layout != Some(DiscoveryLayout::Rows) =>
+                if discovery_layout != Some(DiscoveryLayout::Rows) =>
             {
                 Some(collection)
             }
@@ -506,8 +505,9 @@ impl CortlandApp {
         destination_link_with_hover(
             key.clone(),
             |hovered| {
-                let play = album
-                    .map(|album| AlbumPlay::new(key, &album.id, &album.title, app, hovered, theme));
+                let play = collection.map(|collection| {
+                    CollectionPlay::new(key, &collection.id, &collection.title, app, hovered, theme)
+                });
                 content.child(artwork.children(play)).child(label)
             },
             Some((action, accessible_label)),

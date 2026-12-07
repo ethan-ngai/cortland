@@ -3,7 +3,7 @@ use crate::{
     artwork::PORTRAIT_ASPECT_RATIO,
     assets::CortlandIcon,
     components::{
-        album_play::AlbumPlay,
+        collection_play::CollectionPlay,
         destination_link::destination_link,
         explicit_badge::explicit_badge,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
@@ -1082,7 +1082,7 @@ impl RenderOnce for SpringLatestReleaseCard {
             .clone()
             .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
         let play = prefetch.as_deref().map(|id| {
-            AlbumPlay::new(
+            CollectionPlay::new(
                 "latest-release",
                 id,
                 &self.release.title,
@@ -1404,7 +1404,7 @@ impl RenderOnce for SpringAlbumCard {
             .clone()
             .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
         let play = prefetch.as_deref().map(|id| {
-            AlbumPlay::new(
+            CollectionPlay::new(
                 self.album.id.clone(),
                 id,
                 &self.album.title,
