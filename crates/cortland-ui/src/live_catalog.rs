@@ -502,7 +502,7 @@ impl CortlandApp {
         let was_ready = active && self.stage_ready();
         let id = collection.id.clone();
         self.cache_collection(collection, true, CoverUse::Thumbnail);
-        self.extend_playlist_queue(&id, complete);
+        self.extend_playlist_queue(&id, complete, cx);
         self.load_playing_artwork(cx);
         if active {
             let (_, palette) = self.active_backdrop_source();
@@ -520,6 +520,9 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         let status = result.map(|collection| self.apply_collection_page(collection, true, cx));
+        if status.is_err() {
+            self.extend_playlist_queue(&id, true, cx);
+        }
         self.live
             .as_mut()
             .unwrap()

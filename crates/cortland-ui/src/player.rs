@@ -238,6 +238,8 @@ impl CortlandApp {
             self.playback.position = session.position.min(self.playback.duration);
             self.playback.is_playing = session.playing;
         }
+        self.queue_generation = self.queue_generation.wrapping_add(1);
+        self.autoplay = Autoplay::Ready;
         self.playback_order = session.queue;
         self.queue_collection = session.queue_collection.or(session.collection);
         self.playlist_queue_progress = None;
@@ -502,20 +504,7 @@ impl CortlandApp {
                         .as_ref()
                         .is_some_and(|player| player.play_pending == 0)
                 {
-                    match self.playback.repeat {
-                        RepeatMode::One => {
-                            if let Some(index) = self.queue_index() {
-                                self.start_queued_track(index);
-                            }
-                        }
-                        mode => {
-                            if !self.step_queue(true, mode == RepeatMode::All)
-                                && self.playlist_queue_progress.is_some()
-                            {
-                                self.playlist_queue_progress = Some(PlaylistQueueProgress::Waiting);
-                            }
-                        }
-                    }
+                    self.advance_after_track(cx);
                 }
             }
             Err(error)
@@ -618,6 +607,9 @@ impl CortlandApp {
             };
             self.send_player(command);
         } else {
+            if self.playback.finished {
+                self.restart_track_position();
+            }
             self.playback.is_playing = !self.playback.is_playing;
         }
         cx.notify();

@@ -1,6 +1,7 @@
 use super::{
     glass::{SpringIconButton, icon},
     scroll_edge_blur::scroll_edge_blur,
+    scroll_gesture::{SCROLL_GESTURE_GAP, dominant_axis},
 };
 use crate::{
     app::CortlandApp,
@@ -22,7 +23,6 @@ const CONTROLS_VIS_SPRING: Spring = Spring::new(Duration::from_millis(200)).with
 const CHEVRON_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const PAGING_SPRING: Spring = Spring::new(Duration::from_millis(290)).with_epsilon(0.35);
 const SHELF_CONTROL_SIZE: f32 = 28.0;
-const SCROLL_GESTURE_GAP: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 struct ShelfScroll {
@@ -33,13 +33,7 @@ struct ShelfScroll {
 
 impl ShelfScroll {
     fn route(&mut self, event: &ScrollEvent, delta: Point<Pixels>, now: Instant) -> Option<Pixels> {
-        let dominant_axis = (delta != Point::default()).then(|| {
-            if delta.x.abs() > delta.y.abs() {
-                Axis::Horizontal
-            } else {
-                Axis::Vertical
-            }
-        });
+        let dominant_axis = dominant_axis(delta);
         if !event.delta.precise() {
             return (dominant_axis == Some(Axis::Horizontal)).then_some(delta.x);
         }

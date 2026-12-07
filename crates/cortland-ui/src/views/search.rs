@@ -11,6 +11,7 @@ use crate::{
         shelf::{Shelf, ShelfLayout},
         sidebar::SIDEBAR_CONTENT_TOP,
         song_artwork::SongArtwork,
+        song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
     },
     theme::{
@@ -576,11 +577,18 @@ pub(crate) fn render_search_preview(
                 .take(PREVIEW_HIT_LIMIT)
                 .map(|hit| {
                     let (link, hovered, id) = hit_link("preview", hit, false, theme, window, cx);
-                    link.h(PREVIEW_HIT_HEIGHT).flex_none().child(
-                        hit_row(app, hit, px(34.), false, hovered, id)
-                            .h_full()
-                            .py_0(),
-                    )
+                    link.h(PREVIEW_HIT_HEIGHT)
+                        .flex_none()
+                        .child(search_song_swipe(
+                            app,
+                            hit,
+                            id.clone(),
+                            hit_row(app, hit, px(34.), false, hovered, id)
+                                .h(PREVIEW_HIT_HEIGHT)
+                                .py_0(),
+                            window,
+                            cx,
+                        ))
                 })
                 .collect::<Vec<_>>(),
         );
@@ -823,10 +831,22 @@ fn search_result_item(
     );
     let link = link.w_full();
     match group {
-        SearchSection::TopResults => {
-            link.child(hit_row(app, hit, px(45.), false, hovered, id).py_3())
-        }
-        SearchSection::Songs => link.child(hit_row(app, hit, px(38.), show_divider, hovered, id)),
+        SearchSection::TopResults => link.child(search_song_swipe(
+            app,
+            hit,
+            id.clone(),
+            hit_row(app, hit, px(45.), false, hovered, id).py_3(),
+            window,
+            cx,
+        )),
+        SearchSection::Songs => link.child(search_song_swipe(
+            app,
+            hit,
+            id.clone(),
+            hit_row(app, hit, px(38.), show_divider, hovered, id),
+            window,
+            cx,
+        )),
         _ => {
             let portrait = matches!(hit, SearchHit::Artist(_));
             let artwork = app.cover_for(hit.artwork_id());
@@ -973,6 +993,28 @@ fn result_link(
         })
         .relative();
     (link, hovered)
+}
+
+fn search_song_swipe(
+    app: &CortlandApp,
+    hit: SearchHit<'_>,
+    id: SharedString,
+    row: Div,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> AnyElement {
+    let artist_song = match hit {
+        SearchHit::ArtistSong(artist, song) => Some((artist.id.clone(), song.clone())),
+        _ => None,
+    };
+    if let Some(id_to_queue) = hit.playback_id()
+        && let Some(swipe) = SongQueueSwipe::for_song(app, id_to_queue, artist_song, cx)
+    {
+        return swipe
+            .wrap(id, row, app.theme(), window, cx)
+            .into_any_element();
+    }
+    row.into_any_element()
 }
 
 fn hit_row(

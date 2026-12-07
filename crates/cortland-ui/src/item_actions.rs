@@ -205,77 +205,11 @@ impl CortlandApp {
         }
         match &target.item {
             SearchResultId::Song(id) => self
-                .library_track(id)
-                .or_else(|| self.current_track().filter(|track| &track.id == id))
-                .cloned()
-                .or_else(|| {
-                    let (artist, song) = target.artist_song.as_ref()?;
-                    self.artist_song_metadata(artist, song)
-                })
+                .queue_song_details(id, target.artist_song.as_ref())
                 .into_iter()
                 .collect(),
             _ => Vec::new(),
         }
-    }
-
-    pub(crate) fn contextual_queue_placement(&self) -> QueuePlacement {
-        if self
-            .queue_index()
-            .is_some_and(|index| index + 1 < self.playback_order.len())
-            || self.playlist_queue_progress.is_some()
-        {
-            QueuePlacement::Next
-        } else {
-            QueuePlacement::Last
-        }
-    }
-
-    pub(super) fn enqueue_item_tracks(
-        &mut self,
-        tracks: Vec<Track>,
-        placement: QueuePlacement,
-        cx: &mut Context<Self>,
-    ) {
-        if tracks.is_empty() {
-            return;
-        }
-        for track in &tracks {
-            if self.library_track(&track.id).is_none() {
-                self.queued_track_details
-                    .insert(track.id.clone(), track.clone());
-            }
-        }
-        let Some(current) = self.queue_index() else {
-            self.play_tracks(&tracks, None, None, cx);
-            return;
-        };
-        let insert_at = match placement {
-            QueuePlacement::Next => current + 1,
-            QueuePlacement::Last => self.playback_order.len(),
-        };
-        // Manually queued occurrences have their own IDs, even if the source playlist is still paging.
-        let first_id = self
-            .playback_order
-            .iter()
-            .filter(|entry| entry.placement.is_some())
-            .map(|entry| entry.source_index)
-            .min()
-            .map_or(usize::MAX, |id| id - 1);
-        self.playback_order.splice(
-            insert_at..insert_at,
-            tracks
-                .into_iter()
-                .enumerate()
-                .map(|(index, track)| QueuedTrack {
-                    id: track.id,
-                    source_index: first_id - index,
-                    placement: Some(placement),
-                }),
-        );
-        if self.playback.finished {
-            self.step_queue(true, false);
-        }
-        cx.notify();
     }
 
     fn remove_demo_playlist_row(&mut self, target: &MenuTarget) {

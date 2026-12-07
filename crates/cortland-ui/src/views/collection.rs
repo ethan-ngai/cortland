@@ -14,6 +14,7 @@ use crate::{
         prose::Prose,
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
         song_artwork::SongArtwork,
+        song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
         staggered_reveal::StaggeredReveal,
     },
@@ -639,6 +640,7 @@ fn render_tracklist(
                 menu_target.playlist_row = Some((collection.id.clone(), idx));
             }
             SpringTrackRow {
+                swipe: SongQueueSwipe::for_song(app, &track.id, None, cx),
                 on_menu: menu_trigger(cx.weak_entity(), menu_target),
                 row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
                 track: track.clone(),
@@ -902,6 +904,7 @@ struct TrackRowInteract {
 ///   heart on favorite, and remains completely hidden at rest when unfavorited.
 #[derive(IntoElement)]
 struct SpringTrackRow {
+    swipe: Option<SongQueueSwipe>,
     row_key: SharedString,
     track: Track,
     leading: TrackRowLeading,
@@ -1122,7 +1125,7 @@ impl RenderOnce for SpringTrackRow {
                 .alpha((0.55 + row_hover_t * 0.25) * popularity))
         };
 
-        div()
+        let row = div()
             .id(SharedString::from(format!("track-row-{track_key}")))
             .h(rems(height))
             .flex_none()
@@ -1281,6 +1284,12 @@ impl RenderOnce for SpringTrackRow {
                             .text_color(theme.text_secondary)
                             .child(format_duration(self.track.duration.as_secs())),
                     ),
-            )
+            );
+        match self.swipe {
+            Some(swipe) => swipe
+                .wrap(track_key, row, theme, window, cx)
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
     }
 }

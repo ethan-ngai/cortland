@@ -9,6 +9,7 @@ use crate::{
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
         shelf::{Shelf, ShelfLayout, section_heading},
         song_artwork::SongArtwork,
+        song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
     },
     theme::{CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font},
@@ -699,11 +700,15 @@ fn render_top_song_row(
     let is_playing = app.playback_state().is_playing;
     let click_song = song.clone();
 
+    let artist_id = &app.active_artist().unwrap().id;
     SpringTopSongRow {
-        on_menu: menu_trigger(
-            cx.weak_entity(),
-            MenuTarget::artist_song(&app.active_artist().unwrap().id, &song),
+        swipe: SongQueueSwipe::for_song(
+            app,
+            song.playback_id(),
+            Some((artist_id.clone(), song.clone())),
+            cx,
         ),
+        on_menu: menu_trigger(cx.weak_entity(), MenuTarget::artist_song(artist_id, &song)),
         song,
         cover,
         is_active,
@@ -889,6 +894,7 @@ impl RenderOnce for SpringLatestReleaseCard {
 
 #[derive(IntoElement)]
 struct SpringTopSongRow {
+    swipe: Option<SongQueueSwipe>,
     song: ArtistTopSong,
     cover: crate::artwork::CoverArt,
     is_active: bool,
@@ -936,7 +942,7 @@ impl RenderOnce for SpringTopSongRow {
             self.song.album_title.clone()
         };
 
-        div()
+        let row = div()
             .id(SharedString::from(format!("top-song-{}", self.song.id)))
             .h(rems(SONG_ROW_HEIGHT))
             .px_2()
@@ -999,7 +1005,19 @@ impl RenderOnce for SpringTopSongRow {
                             .justify_center()
                             .child(icon(CortlandIcon::Ellipsis, px(14.), theme.text_secondary)),
                     ),
-            )
+            );
+        match self.swipe {
+            Some(swipe) => swipe
+                .wrap(
+                    format!("top-song-{}", self.song.id).into(),
+                    row,
+                    theme,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
     }
 }
 

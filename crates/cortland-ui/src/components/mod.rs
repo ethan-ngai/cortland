@@ -7,10 +7,12 @@ pub mod now_playing_dock;
 pub(crate) mod playback_glyph;
 pub(crate) mod prose;
 pub(crate) mod scroll_edge_blur;
+mod scroll_gesture;
 pub mod settings_controls;
 pub(crate) mod shelf;
 pub mod sidebar;
 pub(crate) mod song_artwork;
+pub(crate) mod song_queue_swipe;
 pub(crate) mod song_row_text;
 pub(crate) mod staggered_reveal;
 
