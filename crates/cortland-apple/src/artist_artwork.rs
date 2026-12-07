@@ -2,10 +2,12 @@ use super::{AppleCatalog, map_http_error};
 use cortland_core::{ArtistHeroArtwork, CoreError, CoreResult};
 use m3u8_rs::{MediaPlaylist, parse_master_playlist_res, parse_media_playlist_res};
 use serde::Deserialize;
+use std::time::{Duration, Instant};
 use url::Url;
 
 const UNAVAILABLE: CoreError = CoreError::Unavailable("Artist artwork");
 const PAGE_LIMIT: u64 = 4 * 1024 * 1024;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const MANIFEST_LIMIT: u64 = 128 * 1024;
 const VIDEO_LIMIT: u64 = 12 * 1024 * 1024;
 
@@ -21,11 +23,17 @@ impl AppleCatalog {
         url.path_segments_mut()
             .unwrap()
             .extend([storefront.as_str(), "artist", id]);
-        let mut response = self
-            .agent
-            .get(url.as_str())
-            .call()
-            .map_err(map_http_error)?;
+        let deadline = Instant::now() + HEADER_TIMEOUT;
+        let get = |url: &Url| {
+            self.agent
+                .get(url.as_str())
+                .config()
+                .timeout_global(Some(deadline.saturating_duration_since(Instant::now())))
+                .build()
+                .call()
+                .map_err(map_http_error)
+        };
+        let mut response = get(&url)?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
@@ -37,11 +45,7 @@ impl AppleCatalog {
                     target.path_segments().and_then(|mut path| path.next_back()) == Some(id)
                 })
                 .ok_or(UNAVAILABLE)?;
-            response = self
-                .agent
-                .get(location.as_str())
-                .call()
-                .map_err(map_http_error)?;
+            response = get(&location)?;
         }
         let html = response
             .into_body()
@@ -156,8 +160,8 @@ impl Photo {
         }
 
         // Fit the title's 3x rendition and keep Apple's transparent edges.
-        let scale = (1560. / f64::from(self.width))
-            .min(160. / f64::from(self.height))
+        let scale = (2040. / f64::from(self.width))
+            .min(300. / f64::from(self.height))
             .min(1.);
         let width = (f64::from(self.width) * scale).round().max(1.) as u32;
         let height = (f64::from(self.height) * scale).round().max(1.) as u32;
@@ -324,7 +328,7 @@ mod logo_tests {
         let html = format!(r#"<script id="serialized-server-data">{page}</script>"#);
         assert_eq!(
             hero_from_page(&html, "123").unwrap().logo_url.as_deref(),
-            Some("https://is1-ssl.mzstatic.com/image/thumb/logo/640x160bb.png")
+            Some("https://is1-ssl.mzstatic.com/image/thumb/logo/1200x300bb.png")
         );
         assert!(hero_from_page(&html, "456").unwrap().logo_url.is_none());
     }

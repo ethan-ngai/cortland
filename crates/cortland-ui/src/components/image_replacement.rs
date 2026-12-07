@@ -8,27 +8,30 @@ use std::{sync::Arc, time::Duration};
 pub(crate) fn image_replacement(
     id: impl Into<TransitionId>,
     fallback: Div,
-    image: Option<Arc<Image>>,
+    image: Option<Arc<RenderImage>>,
     bounds: Size<Pixels>,
     reduce_motion: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let ready = image.and_then(|image| image.use_render_image(window, cx));
     let opacity = spring(
         id,
-        f32::from(ready.is_some()),
+        f32::from(image.is_some()),
         Spring::new(Duration::from_millis(175)).with_travel(!reduce_motion),
         window,
         cx,
     )
     .clamp(0., 1.);
-    let opacity = if ready.is_some() { opacity } else { 0. };
+    let opacity = if image.is_some() { opacity } else { 0. };
 
     div()
         .relative()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .min_h(bounds.height * opacity)
         .child(fallback.opacity(1. - opacity))
-        .when_some(ready, |el, image| {
+        .when_some(image, |el, image| {
             let size = image.size(0);
             let ratio = size.width.0 as f32 / size.height.0 as f32;
             let width = bounds.width.min(bounds.height * ratio);

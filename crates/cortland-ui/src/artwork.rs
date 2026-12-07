@@ -1,6 +1,6 @@
 use crate::{shape::ContinuousRect, theme::ARTWORK_CORNER_FRACTION};
 use cortland_core::ArtworkPalette;
-use gpui_kit::{Hsla, Image, ImageFormat, Rgba};
+use gpui_kit::{Hsla, Image, ImageFormat, RenderImage, Rgba};
 use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder},
@@ -219,18 +219,13 @@ pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<Arc<Image>> {
     Some(bake_feathered_portrait(&decode_remote_artwork(bytes)?))
 }
 
-pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(Arc<Image>, [BackdropAsset; 2])> {
+pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(Arc<RenderImage>, [BackdropAsset; 2])> {
     let decoded = decode_remote_artwork(bytes)?;
     let backdrops = artwork_backdrops(&decoded);
-    let decoded = decoded.into_rgba8();
-    let image = Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(decoded.width(), decoded.height(), decoded.as_raw()),
-    ));
-    Some((image, backdrops))
+    Some((render_artwork(decoded.into_rgba8()), backdrops))
 }
 
-pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<Arc<Image>> {
+pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let logo = decode_remote_artwork(bytes)?.into_rgba8();
     if !logo.pixels().any(|pixel| pixel[3] != 0) {
         return None;
@@ -251,10 +246,14 @@ pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<Arc<Image>> {
         image::Rgba([0, 0, 0, alpha.saturating_add(alpha / 2)])
     });
     image::imageops::overlay(&mut result, &logo, offset, offset);
-    Some(Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(width, height, result.as_raw()),
-    )))
+    Some(render_artwork(result))
+}
+
+fn render_artwork(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([image::Frame::new(rgba)]))
 }
 
 fn decode_remote_artwork(bytes: &[u8]) -> Option<image::DynamicImage> {

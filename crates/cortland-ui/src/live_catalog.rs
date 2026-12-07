@@ -28,7 +28,7 @@ pub(super) struct LiveCatalog {
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
-    artist_heroes: HashMap<String, Option<ArtistHero>>,
+    artist_heroes: HashMap<String, ArtistHeroLoad>,
     artist_logo_urls: HashMap<String, String>,
     artist_songs_incomplete: HashSet<String>,
     editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
@@ -53,6 +53,7 @@ pub(super) struct LiveCatalog {
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     artwork_card_sizes: HashMap<String, (u32, u32)>,
     artwork_images: HashMap<ArtworkRequest, Arc<Image>>,
+    artwork_wordmarks: HashMap<Arc<str>, Arc<RenderImage>>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
     artwork_scale: f32,
@@ -63,9 +64,16 @@ pub(super) struct LiveCatalog {
 }
 
 pub(crate) struct ArtistHero {
-    pub still: Arc<Image>,
+    pub still: Arc<RenderImage>,
     motion_url: Option<String>,
     backdrops: [BackdropAsset; 2],
+}
+
+enum ArtistHeroLoad {
+    Loading,
+    Portrait,
+    Wide(Box<ArtistHero>),
+    Failed,
 }
 
 impl ArtistHero {
@@ -136,6 +144,7 @@ fn rendition_side(target: f32) -> u32 {
 enum BakedArtwork {
     Cover(Box<CoverArt>),
     Image(Arc<Image>),
+    Wordmark(Arc<RenderImage>),
     Backdrops(Box<[BackdropAsset; 2]>),
     Portrait(Arc<Image>),
 }
@@ -173,6 +182,7 @@ impl LiveCatalog {
             artwork_covers: HashMap::new(),
             artwork_card_sizes: HashMap::new(),
             artwork_images: HashMap::new(),
+            artwork_wordmarks: HashMap::new(),
             artwork_portraits: HashMap::new(),
             artwork_backdrops: HashMap::new(),
             artwork_scale: 2.,
@@ -261,9 +271,8 @@ impl LiveCatalog {
                 .artwork_covers
                 .get(&request.source)
                 .is_some_and(|(existing, _)| *existing >= side),
-            ArtworkKind::Card(_) | ArtworkKind::Wordmark => {
-                self.artwork_images.contains_key(request)
-            }
+            ArtworkKind::Card(_) => self.artwork_images.contains_key(request),
+            ArtworkKind::Wordmark => self.artwork_wordmarks.contains_key(&request.source),
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.contains_key(&request.source),
             ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
         }
@@ -513,6 +522,8 @@ impl CortlandApp {
                     self.load_artist_hero(cx);
                 }
                 self.load_artist(self.active_artist_id.clone(), cx);
+                self.enqueue_fallback_artist_portrait();
+                self.start_artwork(cx);
             }
             StageView::Search | StageView::SearchSection(_) => {
                 self.load_search(self.search_query.to_string(), cx);
@@ -763,7 +774,7 @@ impl CortlandApp {
             .artist(&id)
             .and_then(|artist| Some((artist.portrait_id.clone(), artist.artwork_url.clone()?)))
         {
-            self.enqueue_artist_portrait(&portrait_id, Some(&url));
+            self.enqueue_cover(&portrait_id, Some(&url), CoverUse::Card);
             self.start_artwork(cx);
         }
         let requested = id.clone();
@@ -785,10 +796,13 @@ impl CortlandApp {
     fn load_artist_hero(&mut self, cx: &mut Context<Self>) {
         let id = self.active_artist_id.clone();
         let heroes = &mut self.live.as_mut().unwrap().artist_heroes;
-        if heroes.contains_key(&id) {
+        if heroes
+            .get(&id)
+            .is_some_and(|state| !matches!(state, ArtistHeroLoad::Failed))
+        {
             return;
         }
-        heroes.insert(id.clone(), None);
+        heroes.insert(id.clone(), ArtistHeroLoad::Loading);
         let request = id.clone();
         self.catalog_request_progressively(
             cx,
@@ -814,54 +828,67 @@ impl CortlandApp {
                     motion_url: artwork.motion_url,
                 }))
             },
-            |app, (id, logo_url), _| {
+            |app, (id, logo_url), cx| {
+                if let Some(url) = &logo_url {
+                    app.enqueue_artwork(url, Some(url), ArtworkKind::Wordmark);
+                }
                 let logos = &mut app.live.as_mut().unwrap().artist_logo_urls;
                 if let Some(url) = logo_url {
                     logos.insert(id, url);
                 } else {
                     logos.remove(&id);
                 }
+                app.start_artwork(cx);
             },
-            move |app, result, _| {
-                let heroes = &mut app.live.as_mut().unwrap().artist_heroes;
-                match result {
-                    Ok(hero) => {
-                        heroes.insert(id, hero);
-                    }
-                    Err(_) => {
-                        heroes.remove(&id);
-                    }
+            move |app, result, cx| {
+                let state = match result {
+                    Ok(Some(hero)) => ArtistHeroLoad::Wide(Box::new(hero)),
+                    Ok(None) => ArtistHeroLoad::Portrait,
+                    Err(_) => ArtistHeroLoad::Failed,
+                };
+                let active = app.active_artist_id == id;
+                app.live.as_mut().unwrap().artist_heroes.insert(id, state);
+                if active {
+                    app.enqueue_fallback_artist_portrait();
+                    app.start_artwork(cx);
                 }
             },
         );
     }
 
     pub(crate) fn artist_hero(&self) -> Option<&ArtistHero> {
-        self.live
+        match self
+            .live
             .as_ref()?
             .artist_heroes
             .get(&self.active_artist_id)?
-            .as_ref()
+        {
+            ArtistHeroLoad::Wide(hero) => Some(hero),
+            _ => None,
+        }
     }
 
-    pub(crate) fn artist_logo(
-        &self,
-        cx: &Context<Self>,
-    ) -> (Option<Arc<Image>>, Option<AnyElement>) {
+    pub(crate) fn artist_uses_portrait(&self) -> bool {
+        self.live.as_ref().is_none_or(|live| {
+            matches!(
+                live.artist_heroes.get(&self.active_artist_id),
+                Some(ArtistHeroLoad::Portrait | ArtistHeroLoad::Failed)
+            )
+        })
+    }
+
+    pub(crate) fn artist_logo(&self) -> (Option<Arc<RenderImage>>, bool) {
         let Some(live) = &self.live else {
-            return (None, None);
+            return (None, false);
         };
         let Some(url) = live.artist_logo_urls.get(&self.active_artist_id) else {
-            return (None, None);
+            return (None, false);
         };
-        let kind = ArtworkKind::Wordmark;
-        let (request, _) = live.artwork_request(url, kind);
-        let image = live.artwork_images.get(&request).cloned();
-        let intent = image
-            .is_none()
-            .then(|| self.demand_artwork(url, url, kind, cx))
-            .flatten();
-        (image, intent)
+        let (request, _) = live.artwork_request(url, ArtworkKind::Wordmark);
+        (
+            live.artwork_wordmarks.get(&request.source).cloned(),
+            live.artwork_pending.contains(&request),
+        )
     }
 
     pub(super) fn sync_artist_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -878,9 +905,15 @@ impl CortlandApp {
         });
     }
 
-    fn enqueue_artist_portrait(&mut self, id: &str, url: Option<&str>) {
-        self.enqueue_cover(id, url, CoverUse::Card);
-        self.enqueue_artwork(id, url, ArtworkKind::Portrait);
+    fn enqueue_fallback_artist_portrait(&mut self) {
+        if self.stage_view == StageView::Artist
+            && self.artist_uses_portrait()
+            && let Some(artist) = self.active_artist()
+            && let Some(url) = artist.artwork_url.clone()
+        {
+            let id = artist.portrait_id.clone();
+            self.enqueue_artwork(&id, Some(&url), ArtworkKind::Portrait);
+        }
     }
 
     fn apply_artist_page(&mut self, page: ArtistPage, cx: &mut Context<Self>) {
@@ -893,8 +926,15 @@ impl CortlandApp {
         } else {
             incomplete.insert(page.artist.id.clone());
         }
-        self.enqueue_artist_portrait(&page.artist.portrait_id, page.artist.artwork_url.as_deref());
+        self.enqueue_cover(
+            &page.artist.portrait_id,
+            page.artist.artwork_url.as_deref(),
+            CoverUse::Card,
+        );
         self.cache_artist(page.artist, true);
+        if active {
+            self.enqueue_fallback_artist_portrait();
+        }
         for track in page.tracks {
             self.cache_track(track);
         }
@@ -1647,7 +1687,7 @@ impl CortlandApp {
                             bake_remote_card(&bytes, size).map(BakedArtwork::Image)
                         }
                         ArtworkKind::Wordmark => {
-                            crate::artwork::bake_remote_wordmark(&bytes).map(BakedArtwork::Image)
+                            crate::artwork::bake_remote_wordmark(&bytes).map(BakedArtwork::Wordmark)
                         }
                         ArtworkKind::Backdrop(_) => bake_remote_backdrops(&bytes)
                             .map(|backdrops| BakedArtwork::Backdrops(Box::new(backdrops))),
@@ -1703,6 +1743,9 @@ impl CortlandApp {
                         }
                         (_, Ok(BakedArtwork::Image(image))) => {
                             live.artwork_images.insert(item, image);
+                        }
+                        (_, Ok(BakedArtwork::Wordmark(image))) => {
+                            live.artwork_wordmarks.insert(item.source, image);
                         }
                         (_, Ok(BakedArtwork::Portrait(portrait))) => {
                             live.artwork_portraits.insert(item.source, portrait);

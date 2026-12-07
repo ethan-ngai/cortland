@@ -18,8 +18,8 @@ use crate::{
         song_row_text::{SongRowText, song_row_subtitle},
     },
     theme::{
-        ARTIST_HERO_EDGE_LENGTH, CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET,
-        SONG_ROW_HEIGHT, display_font,
+        ARTIST_HERO_EDGE_LENGTH, ARTIST_WORDMARK_HEIGHT_RATIO, ARTIST_WORDMARK_MAX_WIDTH,
+        CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
     },
     views::{
         editorial::{Editorial, editorial_prose},
@@ -49,11 +49,13 @@ pub fn render_artist_stage(
     let theme = app.theme();
     let (backdrop, backdrop_id) = app.active_backdrop();
     let artist = app.active_artist().expect("artist stage is ready").clone();
-    let portrait = app.artist_portrait(&artist.portrait_id);
+    let (logo, logo_loading) = app.artist_logo();
+    // A cached portrait must not get ahead of the selected header artwork.
+    let portrait = (app.artist_uses_portrait() && !logo_loading)
+        .then(|| app.artist_portrait(&artist.portrait_id))
+        .flatten();
     let wide = app.artist_hero().map(|hero| hero.still.clone());
-    let wide_ready = wide
-        .as_ref()
-        .is_some_and(|image| image.clone().use_render_image(window, cx).is_some());
+    let wide_ready = wide.is_some();
     let wide_opacity = spring(
         ("artist-wide-artwork", artist.id.clone()),
         f32::from(wide_ready),
@@ -138,11 +140,12 @@ pub fn render_artist_stage(
 
     let name = artist.name.clone();
     let name_max_width = px(520.);
+    let wordmark_width = ARTIST_WORDMARK_MAX_WIDTH.to_pixels(window.rem_size());
     let name_line_height = 1.06;
-    let (logo, logo_intent) = app.artist_logo(cx);
     let title = image_replacement(
         ("artist-logo", artist.id.clone()),
         div()
+            .max_w(name_max_width)
             .font(display_font())
             .text_size(px(name_size))
             .line_height(relative(name_line_height))
@@ -151,15 +154,14 @@ pub fn render_artist_stage(
             .child(name.clone()),
         logo,
         size(
-            name_max_width.min(px(stage_w - 2. * stage_px)),
-            px(name_size * name_line_height),
+            wordmark_width.min(px(stage_w - 2. * stage_px)),
+            px(name_size * ARTIST_WORDMARK_HEIGHT_RATIO),
         ),
         theme.reduce_motion,
         window,
         cx,
     )
-    .max_w(name_max_width)
-    .children(logo_intent)
+    .max_w(wordmark_width.max(name_max_width))
     .id("artist-name")
     .role(Role::Heading)
     .aria_label(name);
@@ -322,7 +324,7 @@ pub fn render_artist_stage(
                                     .right_0()
                                     .w(px(portrait_w))
                                     .h(px(portrait_h))
-                                    .opacity(portrait_opacity * (1. - wide_opacity))
+                                    .opacity(portrait_opacity)
                                     .child(
                                         img(portrait_img)
                                             .size_full()
