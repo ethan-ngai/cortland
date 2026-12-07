@@ -237,6 +237,14 @@ pub(crate) struct ArtworkWithBleed {
     pub bleed: u32,
 }
 
+pub(crate) fn bake_remote_avatar(bytes: &[u8]) -> Option<ArtworkWithBleed> {
+    let avatar = decode_remote_artwork(bytes)?.resize_to_fill(96, 96, FilterType::Lanczos3);
+    Some(ArtworkWithBleed {
+        image: render_artwork(avatar.into_rgba8()),
+        bleed: 0,
+    })
+}
+
 pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<ArtworkWithBleed> {
     let logo = decode_remote_artwork(bytes)?.into_rgba8();
     if !logo.pixels().any(|pixel| pixel[3] != 0) {

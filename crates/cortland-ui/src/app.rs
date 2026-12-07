@@ -224,6 +224,8 @@ pub struct CortlandApp {
     music_video_playback: Option<(String, Entity<MusicVideoPlayback>)>,
     playback_error: Option<String>,
     preferences: SettingsState,
+    account_name: Option<String>,
+    account_avatar: Option<crate::artwork::ArtworkWithBleed>,
     fallback_cover: CoverArt,
     cover_cache: HashMap<String, CoverArt>,
     artist_portrait_cache: HashMap<String, Arc<Image>>,
@@ -573,6 +575,8 @@ impl CortlandApp {
             playlist_writes: HashSet::new(),
             live_player,
             preferences: SettingsState::new(settings, demo, save, cx),
+            account_name: None,
+            account_avatar: None,
             playback_error: None,
             music_video_host: None,
             music_video_playback: None,
@@ -686,6 +690,7 @@ impl CortlandApp {
         .detach();
 
         if app.live.is_some() {
+            app.load_account_profile(cx);
             app.load_personal_playlists(cx);
             app.load_playlist_pins(cx);
             return app;
@@ -945,6 +950,24 @@ impl CortlandApp {
 
     pub fn active_nav(&self) -> SidebarNav {
         self.active_nav
+    }
+
+    pub(crate) fn account_name(&self) -> Option<&str> {
+        self.account_name.as_deref()
+    }
+
+    pub(crate) fn account_label(&self) -> &'static str {
+        if self.is_live() {
+            "Apple Music"
+        } else if self.is_demo_mode() {
+            "Offline Demo"
+        } else {
+            "Local Library"
+        }
+    }
+
+    pub(crate) fn account_avatar(&self) -> Option<crate::artwork::ArtworkWithBleed> {
+        self.account_avatar.clone()
     }
 
     pub fn pins_expanded(&self) -> bool {

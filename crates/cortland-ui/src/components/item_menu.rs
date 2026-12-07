@@ -19,6 +19,7 @@ use gpui_kit::{
     *,
 };
 use std::time::Duration;
+use std::{cell::Cell, rc::Rc};
 
 const OPEN_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.84);
 const CLOSE_SPRING: Spring = Spring::new(Duration::from_millis(120)).with_damping(0.94);
@@ -93,6 +94,7 @@ pub(crate) enum MenuAction {
     PinPlaylist(bool),
     SuggestLess,
     Favorite,
+    Settings,
 }
 
 impl MenuAction {
@@ -112,6 +114,7 @@ impl MenuAction {
             Self::PinPlaylist(false) => CortlandIcon::PinOff,
             Self::SuggestLess => CortlandIcon::ThumbsDown,
             Self::Favorite => CortlandIcon::HeartOutline,
+            Self::Settings => CortlandIcon::Settings,
         }
     }
 }
@@ -144,9 +147,15 @@ impl MenuRow {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum MenuSubject {
+    Item(Rc<MenuTarget>),
+    Account(Rc<Cell<Bounds<Pixels>>>),
+}
+
 #[derive(Default)]
 pub(crate) struct ItemMenu {
-    pub target: Option<MenuTarget>,
+    pub subject: Option<MenuSubject>,
     pub position: Point<Pixels>,
     pub previous_focus: Option<FocusHandle>,
     pub open: bool,
@@ -178,27 +187,27 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(target) = self
+        let Some(subject) = self
             .item_menu
-            .target
+            .subject
             .clone()
             .filter(|_| self.item_menu.open)
         else {
             return false;
         };
         cx.stop_propagation();
-        let rows = self.item_menu_rows(&target, cx);
+        let rows = self.item_menu_rows(&subject, cx);
         let selected = self.item_menu.selected;
         match event.keystroke.key.as_str() {
             "escape" => self.close_item_menu(window, cx),
             "left" if self.item_menu.playlists => {
-                self.run_item_action(MenuAction::Back, &target, window, cx)
+                self.run_menu_action(MenuAction::Back, &subject, window, cx)
             }
             key @ ("enter" | "space" | "right") => {
                 if let Some(action) = selected.and_then(|index| rows.get(index)?.action.clone())
                     && (key != "right" || matches!(action, MenuAction::Playlists))
                 {
-                    self.run_item_action(action, &target, window, cx);
+                    self.run_menu_action(action, &subject, window, cx);
                 }
             }
             key @ ("up" | "down") => {
@@ -239,19 +248,27 @@ pub(crate) fn render_item_menu(
         cx,
     )
     .clamp(0., 1.);
-    let target = menu
-        .target
+    let subject = menu
+        .subject
         .as_ref()
         .filter(|_| menu.open || progress > 0.01)?;
-    let rows = app.item_menu_rows(target, cx);
-    let loading = menu.open && app.item_menu_loading(target);
+    let rows = app.item_menu_rows(subject, cx);
+    let account_anchor = match subject {
+        MenuSubject::Account(bounds) => Some(bounds.clone()),
+        MenuSubject::Item(_) => None,
+    };
+    let loading = menu.open && app.item_menu_loading(subject);
     let rem = window.rem_size();
     let row_height = ROW_HEIGHT.to_pixels(rem);
     let inset = ITEM_MENU_INSET.to_pixels(rem);
-    let width = WIDTH
-        .to_pixels(rem)
-        .min(window.viewport_size().width - 2. * inset)
-        .max(px(1.));
+    let width = (if account_anchor.is_some() {
+        rems(10.)
+    } else {
+        WIDTH
+    })
+    .to_pixels(rem)
+    .min(window.viewport_size().width - 2. * inset)
+    .max(px(1.));
     let footer = menu.error.as_deref().or(menu.message);
     let extra_rows = f32::from(loading) + if footer.is_some() { 2. } else { 0. };
     let height = (row_height * (rows.len() as f32 + extra_rows) + 2. * inset)
@@ -278,11 +295,13 @@ pub(crate) fn render_item_menu(
         .flex()
         .flex_col()
         .children(rows.into_iter().enumerate().map(|(index, row)| {
-            let action = row.action.filter(|_| menu.open && !menu.pending);
+            let action = row
+                .action
+                .filter(|_| menu.open && (!menu.pending || account_anchor.is_some()));
             let on_click = action.map(|action| {
-                let target = target.clone();
+                let subject = subject.clone();
                 cx.listener(move |app, _, window, cx| {
-                    app.run_item_action(action.clone(), &target, window, cx);
+                    app.run_menu_action(action.clone(), &subject, window, cx);
                 })
             });
             ItemMenuRow {
@@ -330,6 +349,7 @@ pub(crate) fn render_item_menu(
                     .child(message.to_owned()),
             )
         });
+    let outside_anchor = account_anchor.clone();
     let panel = div()
         .id("item-context-menu")
         .opacity(progress)
@@ -337,11 +357,19 @@ pub(crate) fn render_item_menu(
         .when(menu.open, |panel| {
             panel
                 .role(Role::Menu)
-                .aria_label("Music actions")
+                .aria_label(if account_anchor.is_some() {
+                    "Account"
+                } else {
+                    "Music actions"
+                })
                 .occlude()
-                .on_mouse_down_out(
-                    cx.listener(|app, _, window, cx| app.close_item_menu(window, cx)),
-                )
+                .on_mouse_down_out(cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                    if !outside_anchor.as_ref().is_some_and(|bounds| {
+                        event.button == MouseButton::Left && bounds.get().contains(&event.position)
+                    }) {
+                        app.close_item_menu(window, cx);
+                    }
+                }))
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         })
         .child(
@@ -366,16 +394,20 @@ pub(crate) fn render_item_menu(
                 ),
         );
 
+    let anchor = if let Some(bounds) = account_anchor {
+        anchored()
+            .anchor(Anchor::BottomLeft)
+            .attach(bounds.get(), Anchor::TopLeft)
+            .offset(point(px(0.), -inset + px((1. - progress) * 4.)))
+    } else {
+        anchored()
+            .position(menu.position)
+            .offset(point(px(0.), px((1. - progress) * 4.)))
+    };
     Some(
-        deferred(
-            anchored()
-                .position(menu.position)
-                .offset(point(px(0.), px((1. - progress) * 4.)))
-                .snap_to_window_with_margin(inset)
-                .child(panel),
-        )
-        .with_priority(3)
-        .into_any_element(),
+        deferred(anchor.snap_to_window_with_margin(inset).child(panel))
+            .with_priority(3)
+            .into_any_element(),
     )
 }
 

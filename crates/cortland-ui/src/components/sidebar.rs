@@ -3,6 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{ArtworkReveal, icon},
+        image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         loading_indicator::loading_indicator,
         scroll_edge_blur::{scroll_handle, vertical_scroll_viewport},
@@ -17,7 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 #[cfg(target_os = "macos")]
 use crate::theme::{TRAFFIC_LIGHT_CLEAR_BOTTOM, TRAFFIC_LIGHT_CLEAR_GAP};
@@ -122,35 +123,7 @@ pub fn render_sidebar(
                     .bg(divider),
             )
         })
-        .child(
-            div()
-                .px_3p5()
-                .pl(px(14.0 + (1.0 - expansion) * 6.0))
-                .py_3()
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .child(
-                    div()
-                        .size(px(24.))
-                        .flex_none()
-                        .rounded(RADIUS_FULL)
-                        .bg(theme.sidebar_item_active)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(CortlandIcon::User, px(13.), theme.text_secondary)),
-                )
-                .child(
-                    div()
-                        .opacity(expansion)
-                        .whitespace_nowrap()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_primary.alpha(0.88))
-                        .child("Ethan Ngai"),
-                ),
-        )
+        .child(render_account_footer(app, window, cx))
         .child(
             div()
                 .id("sidebar-scroll")
@@ -403,6 +376,147 @@ pub fn render_sidebar(
                 .px_2p5()
                 .pb_2()
                 .child(render_search_box(app, window, cx)),
+        )
+}
+
+fn render_account_footer(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let theme = app.theme();
+    let expansion = app.sidebar_expansion();
+    let open = app.account_menu_open();
+    let reduce_motion = theme.reduce_motion || cx.reduce_motion();
+    let state = window.use_keyed_state("sidebar-account-hover", cx, |_, _| false);
+    let hovered = *state.read(cx);
+    let highlight = spring(
+        "sidebar-account-highlight",
+        if open { 1. } else { 0.65 * f32::from(hovered) },
+        ITEM_HOVER_SPRING.with_travel(!reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let name = app.account_name().map(SharedString::from);
+    let fallback = app.account_label();
+    let name_opacity = spring(
+        "sidebar-account-name",
+        f32::from(name.is_some()),
+        ITEM_ACTIVE_SPRING.with_travel(!reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let bounds = window
+        .use_keyed_state("sidebar-account-bounds", cx, |_, _| {
+            Rc::new(Cell::new(Bounds::<Pixels>::default()))
+        })
+        .read(cx)
+        .clone();
+    let trigger_bounds = bounds.clone();
+    let keyboard_bounds = bounds.clone();
+    let avatar_size = rems(1.5).to_pixels(window.rem_size());
+    let avatar = image_replacement(
+        "sidebar-account-avatar",
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(
+                CortlandIcon::User,
+                rems(0.8125).to_pixels(window.rem_size()),
+                theme.text_secondary,
+            )),
+        app.account_avatar(),
+        size(avatar_size, avatar_size),
+        reduce_motion,
+        window,
+        cx,
+    );
+
+    div()
+        .flex_none()
+        .px_2p5()
+        .py_1p5()
+        .on_children_prepainted(move |children, _, _| bounds.set(children[0]))
+        .child(
+            div()
+                .id("sidebar-account")
+                .role(Role::Button)
+                .aria_label(name.clone().unwrap_or_else(|| fallback.into()))
+                .aria_expanded(open)
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(|row| row.opacity(0.76))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .pl(rems(0.25 + (1. - expansion) * 0.375))
+                .pr_1()
+                .py_1p5()
+                .rounded_md()
+                .bg(theme.sidebar_item_active.opacity(highlight))
+                .map(|row| {
+                    hover_with_tooltip(
+                        row,
+                        (expansion == 0. && !open)
+                            .then(|| TooltipHint::new("Account", theme, Placement::Right)),
+                        hovered,
+                        move |entered, _, cx| {
+                            state.update(cx, |value, cx| {
+                                *value = *entered;
+                                cx.notify();
+                            })
+                        },
+                    )
+                })
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.toggle_account_menu(trigger_bounds.clone(), window, cx);
+                }))
+                .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        if !event.is_held {
+                            app.toggle_account_menu(keyboard_bounds.clone(), window, cx);
+                        }
+                    }
+                }))
+                .child(
+                    div()
+                        .size(avatar_size)
+                        .flex_none()
+                        .rounded(RADIUS_FULL)
+                        .overflow_hidden()
+                        .bg(theme.sidebar_item_active)
+                        .child(avatar.size_full()),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .opacity(expansion)
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary.alpha(0.88))
+                        .child(div().truncate().opacity(1. - name_opacity).child(fallback))
+                        .when_some(name, |label, name| {
+                            label.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .truncate()
+                                    .opacity(name_opacity)
+                                    .child(name),
+                            )
+                        }),
+                ),
         )
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::components::item_menu::{ItemMenu, MenuAction, MenuRow, MenuTarget};
+use crate::components::item_menu::{ItemMenu, MenuAction, MenuRow, MenuSubject, MenuTarget};
 use cortland_core::{LibraryUpdate, SearchResultId};
 
 impl CortlandApp {
@@ -18,21 +18,47 @@ impl CortlandApp {
         {
             self.load_collection(id.to_owned(), cx);
         }
+        self.open_menu(MenuSubject::Item(Rc::new(target)), position, window, cx);
+    }
+
+    pub(crate) fn account_menu_open(&self) -> bool {
+        self.item_menu.open && matches!(self.item_menu.subject, Some(MenuSubject::Account(_)))
+    }
+
+    pub(crate) fn toggle_account_menu(
+        &mut self,
+        bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account_menu_open() {
+            self.close_item_menu(window, cx);
+        } else if !self.settings_open() {
+            self.open_menu(MenuSubject::Account(bounds), Point::default(), window, cx);
+        }
+    }
+
+    fn open_menu(
+        &mut self,
+        subject: MenuSubject,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tooltips.dismiss(cx);
         let previous_focus = if self.item_menu.open {
             self.item_menu.previous_focus.clone()
         } else {
             window.focused(cx)
         };
-        let pending = self.item_menu.pending;
-        let serial = self.item_menu.serial + 1;
         self.item_menu = ItemMenu {
-            target: Some(target),
+            selected: matches!(subject, MenuSubject::Account(_)).then_some(0),
+            subject: Some(subject),
             position,
             previous_focus,
             open: true,
-            pending,
-            serial,
+            pending: self.item_menu.pending,
+            serial: self.item_menu.serial + 1,
             ..ItemMenu::default()
         };
         self.focus_handle.focus(window, cx);
@@ -50,8 +76,11 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub(crate) fn item_menu_rows(&self, target: &MenuTarget, cx: &App) -> Vec<MenuRow> {
+    pub(crate) fn item_menu_rows(&self, subject: &MenuSubject, cx: &App) -> Vec<MenuRow> {
         use MenuAction::*;
+        let MenuSubject::Item(target) = subject else {
+            return vec![MenuRow::new("Settings", Settings)];
+        };
         let item = &target.item;
         let collection = target
             .collection_id()
@@ -173,14 +202,30 @@ impl CortlandApp {
         rows
     }
 
-    pub(crate) fn item_menu_loading(&self, target: &MenuTarget) -> bool {
+    pub(crate) fn item_menu_loading(&self, subject: &MenuSubject) -> bool {
+        let MenuSubject::Item(target) = subject else {
+            return false;
+        };
         self.item_menu.pending
             || target
                 .collection_id()
                 .is_some_and(|id| self.collection_loading(id))
     }
 
-    pub(crate) fn run_item_action(
+    pub(crate) fn run_menu_action(
+        &mut self,
+        action: MenuAction,
+        subject: &MenuSubject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match subject {
+            MenuSubject::Account(_) => self.open_settings(window, cx),
+            MenuSubject::Item(target) => self.run_item_action(action, target, window, cx),
+        }
+    }
+
+    fn run_item_action(
         &mut self,
         action: MenuAction,
         target: &MenuTarget,

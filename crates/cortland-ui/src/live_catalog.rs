@@ -318,6 +318,28 @@ impl LiveCatalog {
 }
 
 impl CortlandApp {
+    pub(super) fn load_account_profile(&self, cx: &mut Context<Self>) {
+        self.catalog_request(
+            cx,
+            |provider| {
+                Ok(provider.account_profile()?.map(|profile| {
+                    let avatar = profile
+                        .avatar
+                        .as_deref()
+                        .and_then(crate::artwork::bake_remote_avatar);
+                    (profile.name, avatar)
+                }))
+            },
+            |app, result, _| {
+                if let Ok(Some((name, avatar))) = result {
+                    let name = name.trim();
+                    app.account_name = (!name.is_empty()).then(|| name.to_owned());
+                    app.account_avatar = avatar;
+                }
+            },
+        );
+    }
+
     pub(super) fn load_playing_lyrics(&mut self, retry: bool, cx: &mut Context<Self>) {
         if !self.companion_open || self.companion_tab != CompanionTab::Lyrics {
             return;
