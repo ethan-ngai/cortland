@@ -225,14 +225,23 @@ pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(Arc<RenderImage>, [Backd
     Some((render_artwork(decoded.into_rgba8()), backdrops))
 }
 
-pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+#[derive(Clone)]
+pub(crate) struct ArtworkWithBleed {
+    pub image: Arc<RenderImage>,
+    /// Pixels on each edge excluded from layout.
+    pub bleed: u32,
+}
+
+pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<ArtworkWithBleed> {
     let logo = decode_remote_artwork(bytes)?.into_rgba8();
     if !logo.pixels().any(|pixel| pixel[3] != 0) {
         return None;
     }
 
-    // A soft alpha shadow keeps Apple's light logos legible on pale backdrops.
-    let inset = (logo.height() / 20).max(2);
+    let layout_padding = (logo.height() / 20).max(2);
+    let sigma = (logo.height() as f32 * 0.042).max(1.5);
+    // Leave room for the Gaussian tail without counting it toward the fitted logo size.
+    let inset = (3. * sigma).ceil() as u32;
     let (width, height) = (logo.width() + 2 * inset, logo.height() + 2 * inset);
     let offset = i64::from(inset);
     let alpha = image::GrayImage::from_fn(logo.width(), logo.height(), |x, y| {
@@ -240,13 +249,16 @@ pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     });
     let mut mask = image::GrayImage::new(width, height);
     image::imageops::replace(&mut mask, &alpha, offset, offset);
-    let shadow = image::imageops::blur(&mask, inset as f32 / 2.);
+    let shadow = image::imageops::blur(&mask, sigma);
     let mut result = image::RgbaImage::from_fn(width, height, |x, y| {
         let alpha = shadow.get_pixel(x, y)[0];
-        image::Rgba([0, 0, 0, alpha.saturating_add(alpha / 2)])
+        image::Rgba([0, 0, 0, alpha.saturating_mul(2).saturating_add(alpha / 2)])
     });
     image::imageops::overlay(&mut result, &logo, offset, offset);
-    Some(render_artwork(result))
+    Some(ArtworkWithBleed {
+        image: render_artwork(result),
+        bleed: inset - layout_padding,
+    })
 }
 
 fn render_artwork(mut rgba: image::RgbaImage) -> Arc<RenderImage> {

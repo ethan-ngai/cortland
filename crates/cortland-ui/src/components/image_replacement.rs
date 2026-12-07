@@ -3,12 +3,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 pub(crate) fn image_replacement(
     id: impl Into<TransitionId>,
     fallback: Div,
-    image: Option<Arc<RenderImage>>,
+    image: Option<ArtworkWithBleed>,
     bounds: Size<Pixels>,
     reduce_motion: bool,
     window: &mut Window,
@@ -31,10 +31,13 @@ pub(crate) fn image_replacement(
         .justify_center()
         .min_h(bounds.height * opacity)
         .child(fallback.opacity(1. - opacity))
-        .when_some(image, |el, image| {
+        .when_some(image, |el, ArtworkWithBleed { image, bleed }| {
             let size = image.size(0);
-            let ratio = size.width.0 as f32 / size.height.0 as f32;
-            let width = bounds.width.min(bounds.height * ratio);
+            let bleed = bleed as f32;
+            let width = size.width.0 as f32;
+            let height = size.height.0 as f32;
+            let scale = (f32::from(bounds.width) / (width - 2. * bleed))
+                .min(f32::from(bounds.height) / (height - 2. * bleed));
             el.child(
                 div()
                     .absolute()
@@ -44,10 +47,14 @@ pub(crate) fn image_replacement(
                     .opacity(opacity)
                     .child(
                         img(image)
-                            .w(width)
-                            .h(width / ratio)
+                            .relative()
+                            .flex_shrink_0()
+                            .left(px(-bleed * scale))
+                            .w(px(width * scale))
+                            .h(px(height * scale))
                             .object_fit(ObjectFit::Contain),
                     ),
             )
         })
 }
+use crate::artwork::ArtworkWithBleed;

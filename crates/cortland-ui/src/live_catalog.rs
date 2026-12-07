@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    artwork::{bake_remote_backdrops, bake_remote_card, bake_remote_cover, bake_remote_portrait},
+    artwork::{
+        ArtworkWithBleed, bake_remote_backdrops, bake_remote_card, bake_remote_cover,
+        bake_remote_portrait,
+    },
     components::{
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
         motion_artwork::MotionArtwork,
@@ -56,7 +59,7 @@ pub(super) struct LiveCatalog {
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     artwork_card_sizes: HashMap<String, (u32, u32)>,
     artwork_images: HashMap<ArtworkRequest, Arc<Image>>,
-    artwork_wordmarks: HashMap<Arc<str>, Arc<RenderImage>>,
+    artwork_wordmarks: HashMap<Arc<str>, ArtworkWithBleed>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
     artwork_scale: f32,
@@ -147,7 +150,7 @@ fn rendition_side(target: f32) -> u32 {
 enum BakedArtwork {
     Cover(Box<CoverArt>),
     Image(Arc<Image>),
-    Wordmark(Arc<RenderImage>),
+    Wordmark(ArtworkWithBleed),
     Backdrops(Box<[BackdropAsset; 2]>),
     Portrait(Arc<Image>),
 }
@@ -972,7 +975,7 @@ impl CortlandApp {
         })
     }
 
-    pub(crate) fn artist_logo(&self) -> (Option<Arc<RenderImage>>, bool) {
+    pub(crate) fn artist_logo(&self) -> (Option<ArtworkWithBleed>, bool) {
         let Some(live) = &self.live else {
             return (None, false);
         };
