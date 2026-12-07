@@ -569,8 +569,12 @@ fn animate_track_jump(
         if let Some(index) = request
             .index_in(&collection.tracks)
             .and_then(|track_index| {
-                tracklist_entries(collection)
-                    .position(|entry| entry == TracklistEntry::Track(track_index))
+                if collection.kind == CollectionKind::Album {
+                    tracklist_entries(collection)
+                        .position(|entry| entry == TracklistEntry::Track(track_index))
+                } else {
+                    Some(track_index)
+                }
             })
         {
             // Navigation can reach the collection before its scroll children have been laid out.
