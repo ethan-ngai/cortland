@@ -1,4 +1,4 @@
-use super::{StreamFormat, Wake, WorkerWake};
+use super::{REFILL_INTERVAL, StreamFormat, Wake, WorkerWake};
 use crate::streaming::StreamOutput;
 use cortland_core::{AudioQuality, CoreError, CoreResult};
 use cpal::{
@@ -6,10 +6,17 @@ use cpal::{
     SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
+
+const MAX_PCM_REFILL_INTERVAL: Duration = Duration::from_millis(40);
+const PCM_REFILL_RESERVE: Duration = Duration::from_millis(160);
+const MAX_ADAPTIVE_CALLBACK: Duration = Duration::from_millis(20);
 
 pub(super) fn refill_frames(sample_rate: u32) -> usize {
     (sample_rate as usize / 4).max(1)
@@ -65,6 +72,31 @@ impl Output {
             Self::Pcm(output) => output.queued_frames(),
             #[cfg(target_os = "macos")]
             Self::System(output) => output.queued_frames(),
+        }
+    }
+
+    pub(super) fn supports_adaptive_refill(&self) -> bool {
+        match self {
+            Self::Pcm(output) => match output._stream {
+                PcmStream::Cpal { .. } => true,
+                #[cfg(test)]
+                PcmStream::Test => true,
+                #[cfg(target_os = "windows")]
+                PcmStream::Windows { .. } => false,
+            },
+            #[cfg(target_os = "macos")]
+            Self::System(_) => false,
+        }
+    }
+
+    pub(super) fn refill_interval(&self) -> Duration {
+        match self {
+            Self::Pcm(output) if self.supports_adaptive_refill() => pcm_refill_interval(
+                output.rate,
+                output.queued_frames(),
+                output.queue.max_callback_frames.load(Ordering::Relaxed),
+            ),
+            _ => REFILL_INTERVAL,
         }
     }
 
@@ -132,6 +164,8 @@ pub(super) struct PcmOutput {
 }
 
 enum PcmStream {
+    #[cfg(test)]
+    Test,
     Cpal {
         _handle: Stream,
     },
@@ -295,6 +329,23 @@ impl PcmOutput {
     }
 }
 
+fn pcm_refill_interval(
+    sample_rate: u32,
+    queued_frames: usize,
+    max_callback_frames: usize,
+) -> Duration {
+    let rate = f64::from(sample_rate);
+    // Stay on the short interval for unknown callback sizes and large device bursts.
+    if max_callback_frames == 0
+        || max_callback_frames as f64 > rate * MAX_ADAPTIVE_CALLBACK.as_secs_f64()
+    {
+        return REFILL_INTERVAL;
+    }
+    Duration::from_secs_f64(queued_frames as f64 / rate)
+        .saturating_sub(PCM_REFILL_RESERVE)
+        .clamp(REFILL_INTERVAL, MAX_PCM_REFILL_INTERVAL)
+}
+
 fn channel_rank(source: u16, output: u16) -> Option<(u8, u16)> {
     match (source, output) {
         (0, _) | (_, 0) => None,
@@ -312,6 +363,7 @@ pub(super) struct PcmQueue {
     read: AtomicUsize,
     write: AtomicUsize,
     played: AtomicU64,
+    max_callback_frames: AtomicUsize,
     gain: AtomicU32,
     paused: AtomicBool,
     failed: AtomicBool,
@@ -332,6 +384,7 @@ impl PcmQueue {
             read: AtomicUsize::new(0),
             write: AtomicUsize::new(0),
             played: AtomicU64::new(0),
+            max_callback_frames: AtomicUsize::new(0),
             gain: AtomicU32::new((f32::from(volume.min(100)) / 100.0).to_bits()),
             paused: AtomicBool::new(true),
             failed: AtomicBool::new(false),
@@ -403,7 +456,12 @@ impl PcmQueue {
         let read = self.read.load(Ordering::Relaxed);
         let write = self.write.load(Ordering::Acquire);
         let gain = f32::from_bits(self.gain.load(Ordering::Relaxed));
-        let frames = self.distance(read, write).min(output.len() / channels);
+        let requested = output.len() / channels;
+        if requested > self.max_callback_frames.load(Ordering::Relaxed) {
+            self.max_callback_frames
+                .fetch_max(requested, Ordering::Relaxed);
+        }
+        let frames = self.distance(read, write).min(requested);
         let (audible, underrun) = output.split_at_mut(frames * channels);
         if channels == self.channels {
             let source = self.samples_at(read, audible.len());
@@ -469,8 +527,38 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
 }
 
 #[cfg(test)]
+pub(super) fn output_with_played_frames(format: StreamFormat, played_frames: u64) -> Output {
+    let queue = PcmQueue::new(format, 0, WorkerWake::default()).unwrap();
+    queue.played.store(played_frames, Ordering::Relaxed);
+    Output::Pcm(PcmOutput {
+        _stream: PcmStream::Test,
+        queue: Arc::new(queue),
+        rate: format.sample_rate,
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcm_refill_wait_keeps_reserve_and_respects_callback_size() {
+        assert_eq!(pcm_refill_interval(48_000, 12_000, 0), REFILL_INTERVAL);
+        assert_eq!(pcm_refill_interval(48_000, 12_000, 961), REFILL_INTERVAL);
+        assert_eq!(pcm_refill_interval(48_000, 0, 512), REFILL_INTERVAL);
+        assert_eq!(
+            pcm_refill_interval(48_000, 8_640, 512),
+            Duration::from_millis(20)
+        );
+        assert_eq!(
+            pcm_refill_interval(48_000, 12_000, 512),
+            MAX_PCM_REFILL_INTERVAL
+        );
+        assert_eq!(
+            pcm_refill_interval(96_000, 17_280, 1_024),
+            Duration::from_millis(20)
+        );
+    }
 
     #[test]
     fn unity_gain_same_channel_output_preserves_signed_24_bit_samples() {
@@ -547,5 +635,6 @@ mod tests {
         queue.render(&mut output, 2);
         assert_eq!(output, [-0.5, 0.25, 0.125, -0.25, 0.0, 0.0]);
         assert_eq!(queue.played.load(Ordering::Acquire), 6);
+        assert_eq!(queue.max_callback_frames.load(Ordering::Relaxed), 4);
     }
 }

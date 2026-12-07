@@ -67,19 +67,19 @@ fn alac_seek_trims_to_frame_and_allows_seeking_backward_after_eof() {
     );
 }
 
+struct FixtureSource;
+
+impl MediaSource for FixtureSource {
+    fn resolve(&self, id: &str, preference: PlaybackPreference) -> CoreResult<PathBuf> {
+        assert_eq!(id, "example");
+        assert_eq!(preference, PlaybackPreference::DolbyAtmos);
+        Ok(alac_fixture().to_owned())
+    }
+}
+
 #[test]
 fn mismatched_rendition_is_rejected_before_opening_audio_output() {
-    struct MismatchedSource;
-
-    impl MediaSource for MismatchedSource {
-        fn resolve(&self, id: &str, preference: PlaybackPreference) -> CoreResult<PathBuf> {
-            assert_eq!(id, "example");
-            assert_eq!(preference, PlaybackPreference::DolbyAtmos);
-            Ok(alac_fixture().to_owned())
-        }
-    }
-
-    let mut engine = NativePlaybackEngine::new(MismatchedSource).unwrap();
+    let mut engine = NativePlaybackEngine::new(FixtureSource).unwrap();
     engine
         .set_preference(PlaybackPreference::DolbyAtmos)
         .unwrap();
@@ -141,4 +141,46 @@ fn stream_open_wakes_on_unwind_before_publishing_a_result() {
         Err(mpsc::TryRecvError::Disconnected)
     ));
     assert!(producer.join().is_err());
+}
+
+#[test]
+fn refresh_samples_playing_pcm_between_refill_iterations() {
+    let format = StreamFormat {
+        sample_rate: 48_000,
+        channels: 2,
+        duration: Duration::from_secs(2),
+        quality: None,
+    };
+    let mut worker = Worker {
+        source: Source::Local(Box::new(FixtureSource)),
+        wake: WorkerWake::default(),
+        state: PlaybackState {
+            position: Duration::from_secs(1),
+            is_playing: true,
+            ..PlaybackState::default()
+        },
+        session: Some(Session {
+            path: None,
+            decoder: SessionDecoder::Draining,
+            format,
+            sound_check_gain: 1.0,
+            output: output::output_with_played_frames(format, 1_536),
+            start: Duration::from_secs(1),
+            submitted_frames: 1_536,
+            eof: false,
+            pending: Vec::new(),
+            offset: 0,
+            converter: None,
+        }),
+        opening: None,
+        switching: None,
+        play_when_ready: true,
+        preference: PlaybackPreference::Automatic,
+        settings: None,
+        active_selection: None,
+        fault: None,
+    };
+
+    worker.handle(Command::Refresh).unwrap();
+    assert_eq!(worker.state.position, Duration::from_millis(1_032));
 }

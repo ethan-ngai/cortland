@@ -310,12 +310,8 @@ impl Worker {
                 self.state.pcm_rate = None;
                 self.fault = Some(error);
             }
-            let polling = self.switching.is_some()
-                || self.session.as_ref().is_some_and(|session| {
-                    self.state.is_playing || session.output.polls_for_errors()
-                });
-            let next = if polling {
-                work.recv_timeout(REFILL_INTERVAL)
+            let next = if let Some(interval) = self.refill_interval() {
+                work.recv_timeout(interval)
             } else {
                 work.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
@@ -338,6 +334,20 @@ impl Worker {
                 break;
             }
         }
+    }
+
+    fn refill_interval(&self) -> Option<Duration> {
+        if self.switching.is_some() {
+            return Some(REFILL_INTERVAL);
+        }
+        let session = self.session.as_ref()?;
+        if !self.state.is_playing {
+            return session.output.polls_for_errors().then_some(REFILL_INTERVAL);
+        }
+        if session.eof || session.is_draining() {
+            return Some(REFILL_INTERVAL);
+        }
+        Some(session.output.refill_interval())
     }
 
     fn handle(&mut self, command: Command) -> CoreResult<()> {
@@ -461,6 +471,13 @@ impl Worker {
                     return Err(error);
                 }
             }
+        }
+        // A command can interrupt the refill wait between playback clock samples.
+        if self.state.is_playing
+            && let Some(session) = &self.session
+            && session.output.supports_adaptive_refill()
+        {
+            self.state.position = session.position();
         }
         Ok(())
     }
