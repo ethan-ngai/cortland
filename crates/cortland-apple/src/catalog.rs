@@ -456,6 +456,36 @@ fn named_resources<'a>(
     })
 }
 
+impl AppleCatalog {
+    fn album_discovery_from_views(&self, mut album: Resource) -> AlbumDiscovery {
+        let mut view = |name: &str| {
+            let page = album
+                .views
+                .remove(name)
+                .unwrap_or_default()
+                .resolve_resources();
+            let mut resources = page.data;
+            // Optional shelves keep their loaded results if a continuation fails.
+            let _ = self.visit_continuation(page.next, None, &[], |page, _| resources.extend(page));
+            resources
+        };
+        let playlists = view("appears-on");
+        let videos = view("related-videos");
+        let mut seen_videos = HashSet::new();
+        AlbumDiscovery {
+            other_versions: Resource::album_listings(&album.id, view("other-versions")),
+            related_albums: Resource::album_listings(&album.id, view("related-albums")),
+            playlists: named_resources(&playlists, "playlists")
+                .map(|playlist| playlist.collection(Vec::new()))
+                .collect(),
+            music_videos: named_resources(&videos, "music-videos")
+                .filter_map(Resource::apple_music_link)
+                .filter(|video| !video.id.is_empty() && seen_videos.insert(video.id.clone()))
+                .collect(),
+        }
+    }
+}
+
 impl CatalogProvider for AppleCatalog {
     fn discovery(
         &self,
@@ -526,31 +556,12 @@ impl CatalogProvider for AppleCatalog {
             ),
             ("relate", "tracks"),
         ];
-        let mut album = match self.resource(&["albums", id], &query) {
+        let album = match self.resource(&["albums", id], &query) {
             Ok(album) => album,
             Err(CoreError::NotFound(_)) => return Ok(AlbumDiscovery::default()),
             Err(error) => return Err(error),
         };
-        let mut view = |name: &str| {
-            let page = album
-                .views
-                .remove(name)
-                .unwrap_or_default()
-                .resolve_resources();
-            self.pages(page, None)
-        };
-        let playlists = view("appears-on")?;
-        let videos = view("related-videos")?;
-        Ok(AlbumDiscovery {
-            other_versions: Resource::album_listings(id, view("other-versions")?),
-            related_albums: Resource::album_listings(id, view("related-albums")?),
-            playlists: named_resources(&playlists, "playlists")
-                .map(|playlist| playlist.collection(Vec::new()))
-                .collect(),
-            music_videos: named_resources(&videos, "music-videos")
-                .filter_map(Resource::apple_music_link)
-                .collect(),
-        })
+        Ok(self.album_discovery_from_views(album))
     }
 
     fn fetch_personal_playlists(&self, publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {
@@ -1269,6 +1280,45 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn album_music_videos_survive_shelf_pagination_errors() {
+        let video = serde_json::json!({
+            "id": "1606839682", "type": "music-videos",
+            "attributes": {
+                "name": "DFMU", "artistName": "Ella Mai",
+                "artwork": {"url": "https://is2-ssl.mzstatic.com/image/example/{w}x{h}mv.jpg"},
+                "url": "https://music.apple.com/us/music-video/dfmu/1606839682"
+            }
+        });
+        let album = serde_json::from_value(serde_json::json!({
+            "id": "1616728060", "type": "albums",
+            "views": {
+                "appears-on": {"next": "/invalid", "data": []},
+                "related-videos": {"next": "/invalid", "data": [video.clone(), video]}
+            }
+        }))
+        .unwrap();
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(String::new(), None)),
+            Some("us".into()),
+        );
+        let discovery = catalog.album_discovery_from_views(album);
+        let [video] = discovery.music_videos.as_slice() else {
+            panic!("expected one related music video");
+        };
+        assert_eq!(video.id, "1606839682");
+        assert_eq!(video.title, "DFMU");
+        assert_eq!(video.subtitle.as_deref(), Some("Ella Mai"));
+        assert_eq!(
+            video.url,
+            "https://music.apple.com/us/music-video/dfmu/1606839682"
+        );
+        assert_eq!(
+            video.artwork_url.as_deref(),
+            Some("https://is2-ssl.mzstatic.com/image/example/576x324mv.jpg")
+        );
+    }
 
     #[test]
     fn supplemental_artist_views_keep_their_identity_and_navigation_targets() {
