@@ -258,7 +258,11 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             // Crisp 1.25-logical-px outer specular hairline + omnidirectional floor
             let edge_px = (1.0 - smoothstep(0.0, 1.35 * scale, depth)).clamp(0.0, 1.0);
-            let dir_edge = edge_px * (0.10 + 0.56 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0));
+            let dir_edge = if params.frosted {
+                0.0
+            } else {
+                edge_px * (0.10 + 0.56 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0))
+            };
 
             // Schlick Fresnel F0 + (1 - F0) * (1 - cosθ)^5
             let fresnel = (F0 + (1.0 - F0) * (1.0 - cos_theta).powi(5)) * bevel_band;

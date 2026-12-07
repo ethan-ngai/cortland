@@ -1644,11 +1644,11 @@ fragment float4 lg_glass_fragment(
   float key_lobe = pow(max(ndotl, 0.0), 5.0);
   float counter_lobe = pow(max(-ndotl, 0.0), 7.0) * 0.42;
   float edge_px = 1.0 - smoothstep(0.0, 2.2, depth);
-  if (dark && cur_luma > 0.48) {
+  if (!frosted && dark && cur_luma > 0.48) {
     float outer_hair = (1.0 - smoothstep(0.0, 1.3, depth)) * smoothstep(0.48, 0.85, cur_luma) * 0.22;
     color *= (1.0 - outer_hair);
   }
-  float dir_edge = edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
+  float dir_edge = frosted ? 0.0 : edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
   float fresnel = fresnel_raw * bevel_band;
 
   float spec_gain = dark ? 0.60 : 0.78;

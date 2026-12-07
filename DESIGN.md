@@ -149,7 +149,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.
 - **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.
 - **Primary Play Pill & Toolbar Controls:** `rounded.full`.
-- **Global Search:** Use Liquid Glass squircles for the field and preview. Give the field a `0.875rem` corner extent, a coral caret, and a centered icon on the collapsed rail.
+- **Global Search:** Use Liquid Glass squircles with a `0.875rem` corner extent for the field and `1.625rem` for the preview. Give the field a coral caret and a centered icon on the collapsed rail.
 
 ## Navigation & Playback
 
@@ -169,7 +169,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Motion & Interaction Invariant:** Every user interaction and every visible state change must animate via calibrated `gpui_kit::base::spring` transitions (structurally enforced by `no_unanimated_raw_hover_styles`), honoring `Reduce Motion` and `Reduce Transparency`. Dynamic lists (e.g., Playing Next queue) key springs by stable domain ID and reveal newly inserted items one-by-one as physical space opens.
 - **Real-Time GPU Liquid Glass Optics (macOS Metal pass + cross-platform fallback):**
   - **Framebuffer Snapshot & Light Frost:** Captures live underlying UI and applies a light `~2.5pt` separable Gaussian blur so scrolled text and covers stay softly recognizable through the glass.
-  - **Frosted Glass:** Text-dense overlays such as the search preview use broader backdrop blur, grayscale backdrop sampling, and a neutral `glass_frosted` tint. The toolbar and dock use clear glass.
+  - **Frosted Glass:** Text-dense overlays such as the search preview use broader backdrop blur, grayscale backdrop sampling, a neutral `glass_frosted` tint, and soft bevel lighting. Reserve the sharp edge highlight for clear glass.
   - **Convex Squircle Snell Refraction:** Squircle edge distance and normal with convex profile `h(t) = (1 - (1 - t)^4)^(1/4)` and **inward sampling (`base_uv - n * disp`)** using physical slab-height displacement so underlying text and artwork stretch and wrap realistically around curved edges and endcaps.
   - **Physical Optical Depth:** 3-channel Cauchy chromatic dispersion (`IOR = 1.43 / 1.50 / 1.59`), caustic light concentration along the inner bevel shoulder, Beer–Lambert path absorption, grazing-angle Fresnel environment bounce, `1.14×` optical vibrancy retention, and a crisp two-sided specular rim.
   - **Interactive Gel Motion:** Fixed outer layout slot (zero sibling jitter); press scales to `1.04` (`damping = 0.55`) and releases to `1.00` (`damping = 0.72`); smooth monotonic `tanh` drag elasticity; calibrated `+0.06` Gaussian internal touch glow tracking pointer during press and fading over `260ms` on release.

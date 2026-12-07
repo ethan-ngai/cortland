@@ -14,8 +14,8 @@ use crate::{
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
-        SEARCH_FIELD_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
-        display_font,
+        SEARCH_FIELD_RADIUS, SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS,
+        TOP_RESULT_RADIUS, display_font,
     },
 };
 use cortland_core::{
@@ -39,6 +39,7 @@ const PREVIEW_RESIZE_SPRING: Spring = Spring::new(Duration::from_millis(125))
 const PREVIEW_LOADING_SPRING: Spring = Spring::new(Duration::from_millis(125)).with_damping(1.0);
 const SEARCH_ICON_SIZE: Pixels = px(15.);
 const SEARCH_BUTTON_SIZE: Pixels = px(22.);
+const PREVIEW_PADDING: Rems = rems(0.5);
 const PREVIEW_SUGGESTION_HEIGHT: Rems = rems(2.125);
 const PREVIEW_HIT_HEIGHT: Rems = rems(3.5);
 const PREVIEW_HIT_LIMIT: usize = 5;
@@ -478,7 +479,8 @@ pub(crate) fn render_search_preview(
     } else {
         Pixels::ZERO
     };
-    let content_height = rems(1. + (row_count - 1) as f32 * 0.25).to_pixels(rem)
+    let content_height = (PREVIEW_PADDING * 2. + rems((row_count - 1) as f32 * 0.25))
+        .to_pixels(rem)
         + PREVIEW_SUGGESTION_HEIGHT.to_pixels(rem) * suggestions.len() as f32
         + PREVIEW_HIT_HEIGHT.to_pixels(rem) * hit_count as f32
         + separator_height;
@@ -490,7 +492,7 @@ pub(crate) fn render_search_preview(
     let content = div()
         .id("search-preview")
         .size_full()
-        .rounded(rems(1.125))
+        .rounded(SEARCH_PREVIEW_RADIUS - PREVIEW_PADDING)
         .when(open, |preview| {
             preview.on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 if !input_bounds.contains(&event.position) {
@@ -595,10 +597,10 @@ pub(crate) fn render_search_preview(
                 .clarity(GlassClarity::Frosted)
                 .glass_size(f32::from(rems(19.).to_pixels(rem)), f32::from(panel_height))
                 .animate_height(PREVIEW_RESIZE_SPRING, available_height)
-                .radius(rems(1.125).to_pixels(rem))
+                .radius(SEARCH_PREVIEW_RADIUS.to_pixels(rem))
                 .backdrop(backdrop, backdrop_id)
                 .child(
-                    div().size_full().p_2().child(
+                    div().size_full().p(PREVIEW_PADDING).child(
                         vertical_scroll_viewport(
                             content,
                             &scroll,
