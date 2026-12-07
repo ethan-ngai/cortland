@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    io::Read,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -34,6 +35,8 @@ const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,compose
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
+const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
+const JSON_BUFFER_LIMIT: u64 = 128 * 1024;
 const ARTIST_VIEWS: &str = concat!(
     "top-songs,full-albums,singles,latest-release,",
     "featured-albums,live-albums,compilation-albums,appears-on-albums,",
@@ -169,12 +172,14 @@ impl AppleCatalog {
                 response.status()
             )));
         }
-        response
-            .into_body()
-            .into_with_config()
-            .limit(8 * 1024 * 1024)
-            .read_json()
-            .map_err(|_| CoreError::Network("Invalid Apple Music response".into()))
+        let body = response.into_body();
+        let known_length = body.content_length().is_some();
+        let body = body.into_with_config().limit(RESPONSE_LIMIT);
+        if known_length {
+            body.read_json().map_err(|_| invalid_response())
+        } else {
+            read_unknown_length_json(body.reader())
+        }
     }
 
     fn write_library(
@@ -365,6 +370,26 @@ impl AppleCatalog {
         }
         Ok(())
     }
+}
+
+fn read_unknown_length_json<T: DeserializeOwned>(mut reader: impl Read) -> CoreResult<T> {
+    // ureq streams compressed JSON byte by byte. Buffer typical pages and cap the extra memory.
+    let mut prefix = Vec::new();
+    reader
+        .by_ref()
+        .take(JSON_BUFFER_LIMIT)
+        .read_to_end(&mut prefix)
+        .map_err(|_| invalid_response())?;
+    if prefix.len() < JSON_BUFFER_LIMIT as usize {
+        serde_json::from_slice(&prefix)
+    } else {
+        serde_json::from_reader(prefix.as_slice().chain(reader))
+    }
+    .map_err(|_| invalid_response())
+}
+
+fn invalid_response() -> CoreError {
+    CoreError::Network("Invalid Apple Music response".into())
 }
 
 fn continuation_url(path: &str, options: &[(&str, &str)]) -> CoreResult<Url> {
@@ -1349,6 +1374,19 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_length_json_checks_the_complete_body() {
+        for size in [1, JSON_BUFFER_LIMIT as usize] {
+            let id = "x".repeat(size);
+            let mut body = format!(r#"{{"data":[{{"id":"{id}","type":"songs"}}]}}"#);
+            let page = read_unknown_length_json::<Page>(body.as_bytes()).unwrap();
+            assert_eq!(page.data[0].id, id);
+
+            body.push('!');
+            assert!(read_unknown_length_json::<Page>(body.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn shared_artwork_reuses_cached_bytes_across_decoders() {
