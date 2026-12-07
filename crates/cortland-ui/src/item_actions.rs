@@ -50,7 +50,7 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub(crate) fn item_menu_rows(&self, target: &MenuTarget) -> Vec<MenuRow> {
+    pub(crate) fn item_menu_rows(&self, target: &MenuTarget, cx: &App) -> Vec<MenuRow> {
         use MenuAction::*;
         let item = &target.item;
         let collection = target
@@ -62,7 +62,7 @@ impl CortlandApp {
                 self.collection_load_complete(id)
                     && collection.is_some_and(|collection| !collection.tracks.is_empty())
             }
-            SearchResultId::Artist(_) => false,
+            SearchResultId::Artist(_) | SearchResultId::MusicVideo(_) => false,
         };
         if self.item_menu.playlists {
             let mut rows = vec![MenuRow::new("Back", Back)];
@@ -75,6 +75,17 @@ impl CortlandApp {
             return rows;
         }
         let mut rows = Vec::new();
+        if let Some(video) = &target.music_video {
+            let playing = self.music_video_playback(&video.id, cx) == MusicVideoPlayback::Playing;
+            let label = if !self.can_play_music_video() {
+                "Open in Apple Music"
+            } else if playing {
+                "Pause Video"
+            } else {
+                "Play Video"
+            };
+            rows.push(MenuRow::new(label, ToggleVideo { playing }));
+        }
         if target.collection_id().is_some() {
             rows.push(MenuRow::action("Shuffle Play", Shuffle, tracks_ready));
         }
@@ -91,7 +102,11 @@ impl CortlandApp {
                 PinPlaylist(!pinned),
             ));
         }
-        if !matches!(item, SearchResultId::Artist(_)) {
+        let has_tracks = matches!(
+            item,
+            SearchResultId::Album(_) | SearchResultId::Playlist(_) | SearchResultId::Song(_)
+        );
+        if has_tracks {
             let can_queue = tracks_ready && !self.playback_pending();
             if self.contextual_queue_placement() == QueuePlacement::Next {
                 rows.push(MenuRow::action(
@@ -105,6 +120,8 @@ impl CortlandApp {
                 Queue(QueuePlacement::Last),
                 can_queue,
             ));
+        }
+        if !matches!(item, SearchResultId::Artist(_)) {
             let in_library = self.added_items.contains(item)
                 || self.known_library_item(item)
                 || target.collection_id().is_some_and(|id| {
@@ -113,6 +130,8 @@ impl CortlandApp {
             if !in_library {
                 rows.push(MenuRow::new("Add to Library", AddToLibrary));
             }
+        }
+        if has_tracks {
             rows.push(MenuRow::action("Add to Playlist…", Playlists, tracks_ready));
         }
         if let Some((playlist, _)) = &target.playlist_row
@@ -135,6 +154,9 @@ impl CortlandApp {
             } else {
                 MenuRow::new("Suggest Less", SuggestLess)
             });
+        }
+        if target.music_video.is_some() {
+            return rows;
         }
         let favorite = match item {
             SearchResultId::Song(id) => self.is_track_favorited(id),
@@ -172,6 +194,11 @@ impl CortlandApp {
         self.item_menu.error = None;
         self.item_menu.message = None;
         match action {
+            ToggleVideo { .. } => {
+                if let Some(video) = &target.music_video {
+                    self.play_music_video(video.clone(), cx);
+                }
+            }
             Playlists | Back => {
                 self.item_menu.playlists = matches!(action, Playlists);
                 self.item_menu.selected = None;

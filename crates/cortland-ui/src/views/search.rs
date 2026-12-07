@@ -5,7 +5,7 @@ use crate::{
         collection_play::CollectionPlay,
         explicit_badge::explicit_badge,
         glass::{ArtworkReveal, SpringIconButton, icon},
-        item_menu::{MenuTarget, menu_trigger},
+        item_menu::MenuTarget,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         loading_indicator::{centered_loading_indicator, sized_loading_indicator},
         playback_glyph::PlaybackGlyph,
@@ -1128,7 +1128,7 @@ fn hit_link(
         cx,
     );
     let target = match hit {
-        SearchHit::Artist(artist) => MenuTarget::new(SearchResultId::Artist(artist.id.to_owned())),
+        SearchHit::Artist(artist) => MenuTarget::artist(artist.id),
         SearchHit::Collection(collection) => MenuTarget::collection(collection),
         SearchHit::Song(track, _) => MenuTarget::song(&track.id),
         SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),
@@ -1137,9 +1137,7 @@ fn hit_link(
     (
         link.accessibility_label(hit.title().to_owned())
             .disabled(!available)
-            .when(available, |link| {
-                link.on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), target))
-            }),
+            .when(available, |link| target.bind(link, cx.weak_entity())),
         hovered,
         key,
     )

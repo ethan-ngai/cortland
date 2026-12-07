@@ -6,6 +6,7 @@ use crate::{
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
         glass::icon,
+        item_menu::MenuTarget,
         motion_artwork::MotionArtwork,
         playback_glyph::PlaybackGlyph,
         shelf::{Shelf, ShelfLayout},
@@ -564,6 +565,15 @@ impl CortlandApp {
             }
             _ => None,
         };
+        let menu = match item {
+            DiscoveryItem::Collection { collection, .. } => {
+                Some(MenuTarget::collection(collection))
+            }
+            DiscoveryItem::Artist(artist) => Some(MenuTarget::artist(&artist.id)),
+            DiscoveryItem::Song(track) => Some(MenuTarget::song(&track.id)),
+            DiscoveryItem::MusicVideo(video) => Some(MenuTarget::music_video(video)),
+            DiscoveryItem::External(_) => None,
+        };
         let app = cx.weak_entity();
         destination_link_with_hover(
             key.clone(),
@@ -636,11 +646,13 @@ impl CortlandApp {
                     )
                     .child(label)
             },
-            Some((action, accessible_label)),
+            (action, accessible_label),
             &theme,
             window,
             cx,
         )
+        .when_some(menu, |link, target| target.bind(link, cx.weak_entity()))
+        .into_any_element()
     }
 }
 

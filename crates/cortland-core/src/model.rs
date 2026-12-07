@@ -409,6 +409,7 @@ pub enum SearchResultId {
     Album(String),
     Playlist(String),
     Song(String),
+    MusicVideo(String),
 }
 
 impl CatalogResults {

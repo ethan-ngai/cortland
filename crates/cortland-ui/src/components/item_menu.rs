@@ -12,7 +12,7 @@ use crate::{
         ITEM_MENU_RADIUS,
     },
 };
-use cortland_core::{ArtistTopSong, Collection, QueuePlacement, SearchResultId};
+use cortland_core::{ArtistTopSong, Collection, DiscoveryLink, QueuePlacement, SearchResultId};
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
@@ -31,6 +31,7 @@ pub(crate) struct MenuTarget {
     pub item: SearchResultId,
     pub playlist_row: Option<(String, usize)>,
     pub artist_song: Option<(String, ArtistTopSong)>,
+    pub music_video: Option<DiscoveryLink>,
 }
 
 impl MenuTarget {
@@ -39,11 +40,16 @@ impl MenuTarget {
             item,
             playlist_row: None,
             artist_song: None,
+            music_video: None,
         }
     }
 
     pub fn collection(collection: &Collection) -> Self {
         Self::new(SearchResultId::collection(collection))
+    }
+
+    pub fn artist(id: &str) -> Self {
+        Self::new(SearchResultId::Artist(id.to_owned()))
     }
 
     pub fn song(id: &str) -> Self {
@@ -62,10 +68,21 @@ impl MenuTarget {
             _ => None,
         }
     }
+
+    pub fn music_video(video: &DiscoveryLink) -> Self {
+        let mut target = Self::new(SearchResultId::MusicVideo(video.id.clone()));
+        target.music_video = Some(video.clone());
+        target
+    }
+
+    pub fn bind<E: InteractiveElement>(self, element: E, app: WeakEntity<CortlandApp>) -> E {
+        element.on_mouse_down(MouseButton::Right, menu_trigger(app, self))
+    }
 }
 
 #[derive(Clone)]
 pub(crate) enum MenuAction {
+    ToggleVideo { playing: bool },
     Queue(QueuePlacement),
     Shuffle,
     AddToLibrary,
@@ -81,6 +98,8 @@ pub(crate) enum MenuAction {
 impl MenuAction {
     fn icon(&self) -> CortlandIcon {
         match self {
+            Self::ToggleVideo { playing: true } => CortlandIcon::Pause,
+            Self::ToggleVideo { playing: false } => CortlandIcon::Play,
             Self::Queue(QueuePlacement::Next) => CortlandIcon::ListStart,
             Self::Queue(QueuePlacement::Last) => CortlandIcon::ListEnd,
             Self::Shuffle => CortlandIcon::Shuffle,
@@ -168,7 +187,7 @@ impl CortlandApp {
             return false;
         };
         cx.stop_propagation();
-        let rows = self.item_menu_rows(&target);
+        let rows = self.item_menu_rows(&target, cx);
         let selected = self.item_menu.selected;
         match event.keystroke.key.as_str() {
             "escape" => self.close_item_menu(window, cx),
@@ -224,7 +243,7 @@ pub(crate) fn render_item_menu(
         .target
         .as_ref()
         .filter(|_| menu.open || progress > 0.01)?;
-    let rows = app.item_menu_rows(target);
+    let rows = app.item_menu_rows(target, cx);
     let loading = menu.open && app.item_menu_loading(target);
     let rem = window.rem_size();
     let row_height = ROW_HEIGHT.to_pixels(rem);

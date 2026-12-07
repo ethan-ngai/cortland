@@ -137,6 +137,7 @@ impl CortlandApp {
                 let track = self.live.as_ref()?.track(id)?;
                 Some(SearchHit::Song(track, &track.id))
             }
+            SearchResultId::MusicVideo(_) => None,
         }
     }
 

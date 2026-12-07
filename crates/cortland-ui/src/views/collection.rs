@@ -434,10 +434,12 @@ fn collection_credit(
     let color = theme
         .accent_text
         .blend(theme.text_primary.alpha(0.28 * strength));
+    let menu = MenuTarget::artist(&artist_id);
     Some(
         Link::new(key)
             .min_w_0()
             .disabled(!interactive)
+            .when(interactive, |link| menu.bind(link, cx.weak_entity()))
             .cursor_pointer()
             .focus_visible(|style| style.opacity(0.72))
             .on_hover(move |entered, _, cx| {

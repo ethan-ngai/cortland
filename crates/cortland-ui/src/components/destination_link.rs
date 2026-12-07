@@ -15,20 +15,22 @@ pub(crate) fn destination_link(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    destination_link_with_hover(id, |_| content, target, theme, window, cx)
+    match target {
+        Some(target) => destination_link_with_hover(id, |_| content, target, theme, window, cx)
+            .into_any_element(),
+        None => content.min_w_0().max_w_full().into_any_element(),
+    }
 }
 
 pub(crate) fn destination_link_with_hover(
     id: impl Into<ElementId>,
     content: impl FnOnce(bool) -> Div,
-    target: Option<(DestinationLinkAction, String)>,
+    target: (DestinationLinkAction, String),
     theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
-    let Some((activate, label)) = target else {
-        return content(false).min_w_0().max_w_full().into_any_element();
-    };
+) -> Link {
+    let (activate, label) = target;
     let id = id.into();
     let hovered = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
     let is_hovered = *hovered.read(cx);
@@ -64,5 +66,4 @@ pub(crate) fn destination_link_with_hover(
                 .max_w_full()
                 .opacity(1.0 - 0.18 * hover_t),
         )
-        .into_any_element()
 }
