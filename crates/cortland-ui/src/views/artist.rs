@@ -1292,7 +1292,6 @@ impl RenderOnce for SpringTopSongRow {
                     })
                     .flex()
                     .items_center()
-                    .gap_2()
                     .child(
                         SongRowText {
                             title: self.song.title.into(),
@@ -1308,14 +1307,6 @@ impl RenderOnce for SpringTopSongRow {
                                 .then(|| song_row_subtitle(subtitle, &theme).into_any_element()),
                         }
                         .into_div(&theme),
-                    )
-                    .child(
-                        div()
-                            .opacity(0.42 + hover_t * 0.52)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(CortlandIcon::Ellipsis, px(14.), theme.text_secondary)),
                     ),
             );
         match self.swipe {
