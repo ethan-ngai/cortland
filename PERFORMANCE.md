@@ -34,6 +34,10 @@ Measure paired runs from release builds on the same device, display, output, cat
 - In a release microbenchmark, 20,000 fallback album lookups across 2,000 albums improved from 661.5 to 5.91 ms after a 4.55 ms first-use index build. Explicit album IDs still bypass this index.
 - Deferred artwork built 12 subtrees per frame instead of 500 at the top and after a jump in a native 500-row probe. The two versions produced identical RGBA pixels, row bounds, scroll extent and the same Tab advance after the jump.
 - The Metal drawable now supports the texture reads that Liquid Glass requires in release builds. A native release demo playlist passed Metal API validation after the correction.
+- Buffered settings and session serialization preserves file bytes and atomic replacement. With file sync included, 75 paired release trials on default settings went from 693 write calls to one and 5.88 to 4.00 ms median. A synthetic 823 KB session went from 340,034 writes to 101 and 491 to 5.0 ms across 31 pairs.
+- Personal playlist previews seed a membership index once per scan. For 10,000 IDs over 100 pages, synthetic release bookkeeping medians improved from 14.05 to 1.23 ms on initial load and from 30.09 to 1.40 ms on refresh.
+- Immediately opened streams wake the worker when the producer publishes readiness or exits. In 64 paired release channel simulations, publication-to-observation p50/p95 went from 8.13/15.02 to 0.019/0.032 ms and timed-out waits from 236 to zero. Download, decode, and device output were outside this comparison.
+- A 120-album native fixture retained 60 live collection backdrop pairs under an 8 MiB pixel budget, reducing retained RGB fields from 15.82 to 7.91 MiB. Warm revisits used no artwork reads, and aged-out revisits rebuilt in 3.25–6.18 ms from local JPEG bytes without rereading metadata. Peak process footprint did not show a reproducible decrease.
 
 ## Next measurements and changes
 
@@ -46,7 +50,7 @@ Measure paired runs from release builds on the same device, display, output, cat
 
 ### Playlist virtualization
 
-Song artwork builds near the clip. Rows retain their layout and focus handles while whole-row virtualization is pending.
+Song artwork builds near the clip. Rows retain their layout and focus handles while whole-row virtualization is pending. A native 500-row `ListState` prototype built six track rows and passed six routed Tab and Shift+Tab checks, including entry from offscreen chrome. Enter activated four tested links. The prototype used direct scrolling and focus after an explicit draw.
 
 1. Model the hero, disc headers, track occurrences, status, and footer as one ordered `ListState`. Keep the toolbar and blur over the viewport. Verify shorter and appended pages, duplicate tracks, and history restoration with logical item offsets.
 2. Add support for replacing offscreen height estimates when track density changes. Use the same density spring for visible geometry and offscreen estimates. Keep variable hero and footer heights measured, and verify playback jumps at both ends and under Reduce Motion.
@@ -57,3 +61,5 @@ Song artwork builds near the clip. Rows retain their layout and focus handles wh
 
 - Remaining baked artwork maps need a residency check across a long signed-in navigation session. Some covers depend on one-time loading paths and need reload support before eviction.
 - The vendored Metal unit-test target references fixtures and fonts from the upstream GPUI checkout. GPU pixel comparisons ran in a separate headless harness against the renderer.
+- Overlapping personal playlist refreshes discard obsolete results while their transports continue. A mutation during a refresh needs a trailing read before refreshes can share work.
+- Artist continuation chains for supplemental shelves currently start after primary shelves succeed. Overlapping them would change request behavior when the primary data fails and needs cancellation support first.
