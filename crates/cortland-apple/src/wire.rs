@@ -60,7 +60,7 @@ pub(crate) struct Attributes {
     pub(crate) kind: String,
     pub(crate) title: Option<LocalizedText>,
     pub(crate) reason: Option<LocalizedText>,
-    can_edit: bool,
+    pub(crate) can_edit: bool,
     tags: Option<Vec<String>>,
     album_name: String,
     isrc: Option<String>,

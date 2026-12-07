@@ -49,6 +49,11 @@ pub enum LibraryUpdate {
         playlist: String,
         songs: Vec<String>,
     },
+    RemovePlaylistTrack {
+        playlist: String,
+        index: usize,
+        visible_tracks: Vec<String>,
+    },
 }
 
 pub trait CatalogProvider: Send + Sync {

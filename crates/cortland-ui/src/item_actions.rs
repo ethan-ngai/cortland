@@ -121,11 +121,12 @@ impl CortlandApp {
                 .collection(playlist)
                 .is_some_and(|list| list.playlist_editable)
         {
-            // Apple Music's public playlist API only supports appending tracks.
             rows.push(MenuRow::action(
                 "Remove from Playlist",
                 RemoveFromPlaylist,
-                !self.is_live(),
+                !self.is_live()
+                    || (self.is_personal_playlist(playlist)
+                        && self.collection_load_complete(playlist)),
             ));
         }
         if !matches!(item, SearchResultId::Artist(_)) {
@@ -189,7 +190,6 @@ impl CortlandApp {
                     self.enqueue_item_tracks(tracks, placement, cx);
                 }
             }
-            RemoveFromPlaylist => self.remove_demo_playlist_row(target),
             action => {
                 if self.is_live() {
                     self.request_item_update(action, target, cx);
@@ -294,6 +294,30 @@ impl CortlandApp {
                     songs,
                 }
             }
+            MenuAction::RemoveFromPlaylist => {
+                let Some((playlist, index)) = &target.playlist_row else {
+                    return;
+                };
+                let Some(collection) = self.library.collection(playlist).filter(|collection| {
+                    collection.playlist_editable
+                        && self.is_personal_playlist(playlist)
+                        && self.collection_load_complete(playlist)
+                        && collection.tracks.get(*index).is_some_and(
+                            |track| matches!(&item, SearchResultId::Song(id) if *id == track.id),
+                        )
+                }) else {
+                    return;
+                };
+                LibraryUpdate::RemovePlaylistTrack {
+                    playlist: playlist.clone(),
+                    index: *index,
+                    visible_tracks: collection
+                        .tracks
+                        .iter()
+                        .map(|track| track.id.clone())
+                        .collect(),
+                }
+            }
             _ => return,
         };
         self.item_menu.pending = true;
@@ -304,6 +328,11 @@ impl CortlandApp {
             move |provider| provider.update_library(update),
             move |app, result, cx| {
                 app.item_menu.pending = false;
+                if matches!(action, MenuAction::RemoveFromPlaylist)
+                    && let Some((playlist, _)) = &target.playlist_row
+                {
+                    app.refresh_edited_playlist(playlist.clone(), cx);
+                }
                 match result {
                     Ok(()) => app.apply_item_update(action.clone(), &target, cx),
                     Err(error) if app.item_menu.open && app.item_menu.serial == serial => {
@@ -316,9 +345,11 @@ impl CortlandApp {
                     app.item_menu.playlists = false;
                     app.item_menu.selected = None;
                     app.item_menu.scroll.set_offset(point(px(0.), px(0.)));
-                    if let MenuAction::AppendTo(_) = action {
-                        app.item_menu.message = Some("Added to playlist");
-                    }
+                    app.item_menu.message = match action {
+                        MenuAction::AppendTo(_) => Some("Added to playlist"),
+                        MenuAction::RemoveFromPlaylist => Some("Removed from playlist"),
+                        _ => None,
+                    };
                 }
             },
         );
@@ -386,6 +417,7 @@ impl CortlandApp {
                     }
                 }
             }
+            MenuAction::RemoveFromPlaylist => self.remove_demo_playlist_row(target),
             _ => {}
         }
         if library_changed {
