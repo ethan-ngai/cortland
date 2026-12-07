@@ -313,7 +313,6 @@ pub fn render_artist_stage(
                         .relative()
                         .w_full()
                         .min_h(px(hero_h))
-                        .overflow_hidden()
                         .on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), MenuTarget::new(SearchResultId::Artist(artist.id.clone()))))
                         .when_some(portrait, |hero, portrait_img| {
                             hero.child(
@@ -336,6 +335,7 @@ pub fn render_artist_stage(
                                 div()
                                     .absolute()
                                     .inset_0()
+                                    // Clip the cover crop here so button shadows can cross the hero edge.
                                     .overflow_hidden()
                                     .opacity(wide_opacity)
                                     .child(img(still).size_full().object_fit(ObjectFit::Cover))
