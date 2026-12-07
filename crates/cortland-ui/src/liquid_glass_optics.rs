@@ -135,6 +135,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     let frosted = params.clarity == GlassClarity::Frosted;
     let tinted = params.clarity == GlassClarity::Tinted;
     let soft_edges = frosted || tinted;
+    let tint_scatter = (params.radius * 0.32).clamp(4.0, 16.0) * scale;
     let default_ground = if params.dark {
         [0.09, 0.09, 0.11]
     } else {
@@ -190,13 +191,32 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             } else {
                 (3.0 * e * scale).max(0.75)
             };
-            let soft = average5(
-                sample_bg(px, py),
-                sample_bg(px + blur_r, py),
-                sample_bg(px - blur_r, py),
-                sample_bg(px, py + blur_r),
-                sample_bg(px, py - blur_r),
-            );
+            let soft = if tinted {
+                let row = |y| {
+                    mix3(
+                        mix3(
+                            sample_bg(px - tint_scatter, y),
+                            sample_bg(px + tint_scatter, y),
+                            0.5,
+                        ),
+                        sample_bg(px, y),
+                        0.5,
+                    )
+                };
+                mix3(
+                    mix3(row(py - tint_scatter), row(py + tint_scatter), 0.5),
+                    row(py),
+                    0.5,
+                )
+            } else {
+                average5(
+                    sample_bg(px, py),
+                    sample_bg(px + blur_r, py),
+                    sample_bg(px - blur_r, py),
+                    sample_bg(px, py + blur_r),
+                    sample_bg(px, py - blur_r),
+                )
+            };
             let rim_crispness = (1.0 - e).powi(2) * if soft_edges { 0.22 } else { 1.0 };
             let mut color = mix3(soft, sharp, rim_crispness);
 
@@ -267,7 +287,9 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             // Crisp 1.25-logical-px outer specular hairline + omnidirectional floor
             let edge_px = (1.0 - smoothstep(0.0, 1.35 * scale, depth)).clamp(0.0, 1.0);
-            let dir_edge = if soft_edges {
+            let dir_edge = if tinted {
+                edge_px * (0.15 + 0.20 * ndotl.max(0.0))
+            } else if frosted {
                 0.0
             } else {
                 edge_px * (0.10 + 0.56 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0))
@@ -278,9 +300,9 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             let spec_gain = if params.dark { 0.46 } else { 0.68 };
             let spec_gain = spec_gain * if tinted { 0.5 } else { 1.0 };
+            let bevel_light = (key_lobe + counter_lobe) * bevel_band * 0.42 + fresnel * 0.32;
             let specular =
-                ((key_lobe + counter_lobe) * bevel_band * 0.42 + dir_edge * 0.68 + fresnel * 0.32)
-                    * spec_gain;
+                (bevel_light * if tinted { 0.25 } else { 1.0 } + dir_edge * 0.68) * spec_gain;
 
             // Screen-like luminous highlight blend so glass rims feel like light, not grey paint
             for c in &mut color {

@@ -344,7 +344,7 @@ impl CortlandTheme {
             (&mut self.sidebar_surface, 0.56, 0.72),
             (&mut self.glass_pill, 0.52, 0.72),
             (&mut self.glass_dock, 0.76, 0.86),
-            (&mut self.glass_tinted, 0.64, 0.70),
+            (&mut self.glass_tinted, 0.46, 0.58),
         ];
         for (paint, dark_alpha, light_alpha) in surfaces {
             let alpha = match self.mode {

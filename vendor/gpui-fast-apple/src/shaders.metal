@@ -1559,7 +1559,19 @@ fragment float4 lg_glass_fragment(
     backdrop_blur.sample(linear_clamp, uv_b).b
   );
 
-  if (soft_edges) {
+  if (tinted) {
+    // Diffuse text and track dividers while preserving broad fields of backdrop color.
+    float2 spread = clamp(radius * 0.32, 8.0, 32.0) * inv_vp;
+    float2 dx = float2(spread.x, 0.0);
+    blur_col = float3(0.0);
+    for (int row = -1; row <= 1; ++row) {
+      float2 uv = uv_g + float2(0.0, float(row) * spread.y);
+      float3 scan = backdrop_blur.sample(linear_clamp, uv - dx).rgb
+        + 2.0 * backdrop_blur.sample(linear_clamp, uv).rgb
+        + backdrop_blur.sample(linear_clamp, uv + dx).rgb;
+      blur_col += scan * (row == 0 ? 0.125 : 0.0625);
+    }
+  } else if (frosted) {
     float2 scatter = clamp(radius * 0.55, 8.0, 24.0) * inv_vp;
     float2 dx = float2(scatter.x, 0.0);
     float2 dy = float2(0.0, scatter.y);
@@ -1638,6 +1650,9 @@ fragment float4 lg_glass_fragment(
   //    along the inner shoulder of the bevel (zero extra texture taps)
   float caustic_band = smoothstep(0.02, 0.28, t) * smoothstep(0.88, 0.22, t) * axis_fade;
   float caustic_gain = caustic_band * (dark ? 0.065 : 0.09) * (0.45 + 0.85 * luma);
+  if (tinted) {
+    caustic_gain *= 0.25;
+  }
   color = clamp(color + color * caustic_gain + float3(caustic_gain * 0.35), 0.0, 1.0);
 
   // 6. Crisp two-sided Apple Liquid Glass specular rim + Schlick Fresnel
@@ -1653,11 +1668,13 @@ fragment float4 lg_glass_fragment(
     float outer_hair = (1.0 - smoothstep(0.0, 1.3, depth)) * smoothstep(0.48, 0.85, cur_luma) * 0.22;
     color *= (1.0 - outer_hair);
   }
-  float dir_edge = soft_edges ? 0.0 : edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
+  float dir_edge = tinted ? edge_px * (0.15 + 0.20 * max(ndotl, 0.0))
+                           : (frosted ? 0.0 : edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0)));
   float fresnel = fresnel_raw * bevel_band;
 
   float spec_gain = (dark ? 0.60 : 0.78) * (tinted ? 0.5 : 1.0);
-  float specular = ((key_lobe + counter_lobe) * bevel_band * 0.36 + dir_edge * 0.78 + fresnel * 0.30) * spec_gain;
+  float bevel_light = (key_lobe + counter_lobe) * bevel_band * 0.36 + fresnel * 0.30;
+  float specular = (bevel_light * (tinted ? 0.25 : 1.0) + dir_edge * 0.78) * spec_gain;
   color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.90)), 0.0, 1.0);
 
   return float4(color, aa_alpha * tint_rgba.a);
