@@ -672,7 +672,7 @@ fn render_tracklist(
     theme: CortlandTheme,
     album_column_width: f32,
     reveal: &Entity<StaggeredReveal>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Vec<AnyElement> {
     let playback = app.playback_state();
@@ -693,6 +693,18 @@ fn render_tracklist(
     let waveform_gradient = (!playlist).then(|| app.active_backdrop().0.waveform_gradient);
     let placeholder = app.placeholder_cover();
     let appearance = &app.app_settings().appearance;
+    let row_height = spring(
+        ("tracklist-row-height", SharedString::from(collection.id.clone())),
+        match (playlist, appearance.compact_tracklist) {
+            (true, false) => SONG_ROW_HEIGHT,
+            (true, true) => 3.125,
+            (false, false) => 2.75,
+            (false, true) => 2.375,
+        },
+        ROW_ACTIVE_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    );
     let can_play = app.can_play_collection_row(collection);
     let show_album = album_column_width > 1.;
     tracklist_entries(collection)
@@ -774,7 +786,7 @@ fn render_tracklist(
                     .get(idx + 1)
                     .is_some_and(|next| playlist || next.disc() == track.disc()),
                 show_popularity_dot: appearance.show_popularity_dots && track.is_popular,
-                compact: appearance.compact_tracklist,
+                row_height,
                 theme,
                 on_play: can_play.then(|| {
                     Box::new(cx.listener(move |this, _, _, cx| {
@@ -1059,7 +1071,7 @@ struct SpringTrackRow {
     is_fav: bool,
     show_divider: bool,
     show_popularity_dot: bool,
-    compact: bool,
+    row_height: f32,
     theme: CortlandTheme,
     on_menu: MenuTrigger,
     on_play: Option<ClickHandler>,
@@ -1182,18 +1194,7 @@ impl RenderOnce for SpringTrackRow {
         let heart_up_st = interact.clone();
         let heart_up_out_st = interact;
 
-        let height = spring(
-            ("track-row-height", track_key.clone()),
-            match (playlist, self.compact) {
-                (true, false) => SONG_ROW_HEIGHT,
-                (true, true) => 3.125,
-                (false, false) => 2.75,
-                (false, true) => 2.375,
-            },
-            ROW_ACTIVE_SPRING.with_travel(!theme.reduce_motion),
-            window,
-            cx,
-        );
+        let height = self.row_height;
         let popularity = spring(
             ("track-row-popularity", track_key.clone()),
             f32::from(self.show_popularity_dot),
