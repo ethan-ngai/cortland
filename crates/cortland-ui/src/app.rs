@@ -87,6 +87,14 @@ pub enum StageView {
     TopSongs,
     Albums,
     SinglesAndEps,
+    SimilarArtists,
+    FeaturedPlaylists,
+    TopMusicVideos,
+    FeaturedMusicVideos,
+    FeaturedAlbums,
+    LiveAlbums,
+    CompilationAlbums,
+    AppearsOn,
     Search,
     SearchSection(SearchSection),
     Discovery(DiscoveryPage),
@@ -127,7 +135,18 @@ impl StageView {
     fn is_artist(self) -> bool {
         matches!(
             self,
-            Self::Artist | Self::TopSongs | Self::Albums | Self::SinglesAndEps
+            Self::Artist
+                | Self::TopSongs
+                | Self::Albums
+                | Self::SinglesAndEps
+                | Self::SimilarArtists
+                | Self::FeaturedPlaylists
+                | Self::TopMusicVideos
+                | Self::FeaturedMusicVideos
+                | Self::FeaturedAlbums
+                | Self::LiveAlbums
+                | Self::CompilationAlbums
+                | Self::AppearsOn
         )
     }
 
@@ -2535,7 +2554,10 @@ impl Render for CortlandApp {
                                 StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => self.render_playlist_page(window, cx),
                                 _ if !self.stage_ready() => self.render_catalog_status(window, cx),
                                 StageView::Artist => render_artist_stage(self, window, cx).into_any_element(),
-                                StageView::TopSongs | StageView::Albums | StageView::SinglesAndEps => render_artist_section(self, cx),
+                                StageView::TopSongs | StageView::Albums | StageView::SinglesAndEps
+                                | StageView::FeaturedAlbums | StageView::LiveAlbums | StageView::CompilationAlbums
+                                | StageView::AppearsOn | StageView::SimilarArtists | StageView::FeaturedPlaylists
+                                | StageView::TopMusicVideos | StageView::FeaturedMusicVideos => render_artist_section(self, window, cx),
                                 StageView::Search | StageView::SearchSection(_) => render_search_results(self, window, cx),
                             }))
                             .child(render_toolbar(self, window, cx))

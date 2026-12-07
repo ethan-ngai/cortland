@@ -47,7 +47,7 @@ pub struct DiscoveryFeature {
     pub artwork_url: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveryLink {
     pub id: String,
     pub title: String,

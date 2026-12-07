@@ -129,7 +129,7 @@ impl CortlandApp {
 
     fn library_hit<'a>(&'a self, id: &SearchResultId) -> Option<SearchHit<'a>> {
         match id {
-            SearchResultId::Artist(id) => self.library.artist(id).map(SearchHit::Artist),
+            SearchResultId::Artist(id) => self.library.artist(id).map(SearchHit::artist),
             SearchResultId::Album(id) | SearchResultId::Playlist(id) => {
                 self.library.collection(id).map(SearchHit::Collection)
             }
@@ -148,7 +148,7 @@ impl CortlandApp {
                 .iter()
                 .map(SearchHit::Collection)
                 .collect(),
-            LibrarySection::Artists => self.library.artists.iter().map(SearchHit::Artist).collect(),
+            LibrarySection::Artists => self.library.artists.iter().map(SearchHit::artist).collect(),
             LibrarySection::Albums => self
                 .library
                 .collections
@@ -201,7 +201,7 @@ pub(super) fn render(
             .filter_map(|id| app.library.artist(id))
             .collect();
         favorites.sort_by(|left, right| left.name.cmp(&right.name));
-        hits.extend(favorites.into_iter().map(SearchHit::Artist));
+        hits.extend(favorites.into_iter().map(SearchHit::artist));
     }
     let loading = app.is_live() && load.is_none_or(|load| load.pending);
     let error = load.and_then(|load| load.error.as_ref());

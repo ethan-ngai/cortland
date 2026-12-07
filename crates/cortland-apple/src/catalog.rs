@@ -30,6 +30,11 @@ const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,compose
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
+const ARTIST_VIEWS: &str = concat!(
+    "top-songs,full-albums,singles,latest-release,",
+    "featured-albums,live-albums,compilation-albums,appears-on-albums,",
+    "similar-artists,featured-playlists,top-music-videos,featured-music-videos"
+);
 
 enum LibraryWrite<'a> {
     Post,
@@ -403,6 +408,54 @@ fn append_artist_releases(
     collections.extend(albums.iter().map(|album| album.collection(Vec::new())));
 }
 
+fn append_related_artist_view(page: &mut ArtistPage, view: &str, resources: Vec<Resource>) {
+    let related = &mut page.artist.related;
+    let releases = match view {
+        "featured-albums" => &mut related.featured_albums,
+        "live-albums" => &mut related.live_albums,
+        "compilation-albums" => &mut related.compilation_albums,
+        "appears-on-albums" => &mut related.appears_on_albums,
+        "similar-artists" => {
+            related
+                .similar_artists
+                .extend(named_resources(&resources, "artists").map(Resource::related_artist));
+            return;
+        }
+        "featured-playlists" => {
+            for playlist in named_resources(&resources, "playlists") {
+                related.featured_playlists.push(playlist.id.clone());
+                page.collections.push(playlist.collection(Vec::new()));
+            }
+            return;
+        }
+        "top-music-videos" | "featured-music-videos" => {
+            let videos = if view == "top-music-videos" {
+                &mut related.top_music_videos
+            } else {
+                &mut related.featured_music_videos
+            };
+            videos.extend(
+                named_resources(&resources, "music-videos").filter_map(Resource::apple_music_link),
+            );
+            return;
+        }
+        _ => return,
+    };
+    for album in named_resources(&resources, "albums") {
+        releases.push(album.release());
+        page.collections.push(album.collection(Vec::new()));
+    }
+}
+
+fn named_resources<'a>(
+    resources: &'a [Resource],
+    kind: &'a str,
+) -> impl Iterator<Item = &'a Resource> {
+    resources.iter().filter(move |resource| {
+        resource.kind == kind && !resource.attributes.name.trim().is_empty()
+    })
+}
+
 impl CatalogProvider for AppleCatalog {
     fn discovery(
         &self,
@@ -712,10 +765,7 @@ impl CatalogProvider for AppleCatalog {
         let album_credits = [("include[albums]", "artists")];
         let mut resource = self.resource(
             &["artists", id],
-            &[
-                ("views", "top-songs,full-albums,singles,latest-release"),
-                album_credits[0],
-            ],
+            &[("views", ARTIST_VIEWS), album_credits[0]],
         )?;
         let songs = resource.views.remove("top-songs").unwrap_or_default();
         let albums = resource.views.remove("full-albums").unwrap_or_default();
@@ -740,12 +790,20 @@ impl CatalogProvider for AppleCatalog {
             &mut page.collections,
             singles.data,
         );
+        page.collections
+            .extend(latest.iter().map(|album| album.collection(Vec::new())));
+        let mut related_continuations = Vec::new();
+        for (view, data) in ARTIST_VIEWS
+            .split(',')
+            .filter_map(|view| Some((view, resource.views.remove(view)?.resolve_resources())))
+        {
+            append_related_artist_view(&mut page, view, data.data);
+            if let Some(next) = data.next {
+                related_continuations.push((view, next));
+            }
+        }
         if songs.next.is_some() || albums.next.is_some() || singles.next.is_some() {
-            let mut initial = page.clone();
-            initial
-                .collections
-                .extend(latest.iter().map(|album| album.collection(Vec::new())));
-            preview(initial);
+            preview(page.clone());
             // Apple's artist views start at ten songs. Larger continuation pages reduce round trips.
             let load = |next, query: &[(&str, &str)]| {
                 self.pages_with_query(
@@ -778,8 +836,33 @@ impl CatalogProvider for AppleCatalog {
             );
             page.top_songs_complete = true;
         }
-        page.collections
-            .extend(latest.iter().map(|album| album.collection(Vec::new())));
+        if !related_continuations.is_empty() {
+            preview(page.clone());
+        }
+        std::thread::scope(|scope| {
+            let continuations: Vec<_> = related_continuations
+                .into_iter()
+                .map(|(view, next)| {
+                    let pending = scope.spawn(move || {
+                        // Keep earlier pages if a later supplemental request fails.
+                        let mut items = Vec::new();
+                        let _ = self.visit_continuation(
+                            Some(next),
+                            None,
+                            &album_credits,
+                            |resources, _| items.extend(resources),
+                        );
+                        items
+                    });
+                    (view, pending)
+                })
+                .collect();
+            for (view, pending) in continuations {
+                if let Ok(resources) = pending.join() {
+                    append_related_artist_view(&mut page, view, resources);
+                }
+            }
+        });
         Ok(page)
     }
 
@@ -1158,6 +1241,62 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplemental_artist_views_keep_their_identity_and_navigation_targets() {
+        let artist: Resource = serde_json::from_value(serde_json::json!({
+            "id": "artist", "type": "artists", "attributes": {"name": "Artist"}
+        }))
+        .unwrap();
+        let mut page = ArtistPage {
+            artist: artist.artist(),
+            collections: Vec::new(),
+            tracks: Vec::new(),
+            top_songs_complete: true,
+        };
+        for (view, kind) in [
+            ("featured-albums", "albums"),
+            ("live-albums", "albums"),
+            ("compilation-albums", "albums"),
+            ("appears-on-albums", "albums"),
+            ("similar-artists", "artists"),
+            ("featured-playlists", "playlists"),
+            ("top-music-videos", "music-videos"),
+            ("featured-music-videos", "music-videos"),
+        ] {
+            assert!(ARTIST_VIEWS.split(',').any(|name| name == view));
+            let items = serde_json::from_value(serde_json::json!([
+                {"id": view, "type": kind, "attributes": {
+                    "name": view, "artistName": "Credit",
+                    "artwork": {"url": "https://is1-ssl.mzstatic.com/image/{w}x{h}bb.{f}"},
+                    "url": "https://music.apple.com/us/music-video/example/1"
+                }},
+                {"id": "missing-attributes", "type": kind}
+            ]))
+            .unwrap();
+            append_related_artist_view(&mut page, view, items);
+        }
+        let related = &page.artist.related;
+        assert_eq!(related.featured_albums[0].id, "featured-albums");
+        assert_eq!(related.live_albums[0].id, "live-albums");
+        assert_eq!(related.compilation_albums[0].id, "compilation-albums");
+        assert_eq!(related.appears_on_albums[0].id, "appears-on-albums");
+        assert_eq!(related.similar_artists[0].id, "similar-artists");
+        assert_eq!(related.featured_playlists, ["featured-playlists"]);
+        assert_eq!(related.top_music_videos[0].id, "top-music-videos");
+        assert_eq!(related.featured_music_videos[0].id, "featured-music-videos");
+        assert_eq!(
+            related.top_music_videos[0].artwork_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/576x324bb.jpg")
+        );
+        assert_eq!(page.collections.len(), 5);
+        assert!(page.collections.iter().any(|collection| {
+            collection.id == "appears-on-albums" && collection.subtitle == "Credit"
+        }));
+        assert!(page.collections.iter().any(|collection| {
+            collection.id == "featured-playlists" && collection.kind == CollectionKind::Playlist
+        }));
+    }
 
     #[test]
     fn playlist_replacement_preserves_hidden_entries_and_removes_one_occurrence() {

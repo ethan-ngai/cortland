@@ -23,8 +23,8 @@ use crate::{
     },
 };
 use cortland_core::{
-    Artist, ArtistTopSong, CatalogCache, CatalogResults, Collection, CollectionKind,
-    SearchResultId, Track,
+    Artist, ArtistRelatedArtist, ArtistTopSong, CatalogCache, CatalogResults, Collection,
+    CollectionKind, SearchResultId, Track,
 };
 use gpui_kit::{
     base::{Input, Link, Spring, spring},
@@ -106,17 +106,43 @@ impl SearchSection {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct ArtistHit<'a> {
+    id: &'a str,
+    name: &'a str,
+    portrait_id: &'a str,
+    artwork_url: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum SearchHit<'a> {
-    Artist(&'a Artist),
+    Artist(ArtistHit<'a>),
     Collection(&'a Collection),
     Song(&'a Track, &'a str),
     ArtistSong(&'a Artist, &'a ArtistTopSong),
 }
 
 impl<'a> SearchHit<'a> {
+    pub(crate) fn artist(artist: &'a Artist) -> Self {
+        Self::Artist(ArtistHit {
+            id: &artist.id,
+            name: &artist.name,
+            portrait_id: &artist.portrait_id,
+            artwork_url: artist.artwork_url.as_deref(),
+        })
+    }
+
+    pub(crate) fn related_artist(artist: &'a ArtistRelatedArtist) -> Self {
+        Self::Artist(ArtistHit {
+            id: &artist.id,
+            name: &artist.name,
+            portrait_id: &artist.id,
+            artwork_url: artist.artwork_url.as_deref(),
+        })
+    }
+
     fn title(self) -> &'a str {
         match self {
-            Self::Artist(artist) => &artist.name,
+            Self::Artist(artist) => artist.name,
             Self::Collection(collection) => &collection.title,
             Self::Song(track, _) => &track.title,
             Self::ArtistSong(_, song) => &song.title,
@@ -143,7 +169,7 @@ impl<'a> SearchHit<'a> {
 
     fn artwork_id(self) -> &'a str {
         match self {
-            Self::Artist(artist) => &artist.portrait_id,
+            Self::Artist(artist) => artist.portrait_id,
             Self::Collection(collection) => &collection.id,
             Self::Song(_, artwork_id) => artwork_id,
             Self::ArtistSong(_, song) => &song.album_id,
@@ -152,7 +178,7 @@ impl<'a> SearchHit<'a> {
 
     fn artwork_url(self) -> Option<&'a str> {
         match self {
-            Self::Artist(item) => item.artwork_url.as_deref(),
+            Self::Artist(item) => item.artwork_url,
             Self::Collection(item) => item.artwork_url.as_deref(),
             Self::Song(item, _) => item.artwork_url.as_deref(),
             Self::ArtistSong(..) => None,
@@ -161,7 +187,7 @@ impl<'a> SearchHit<'a> {
 
     fn id(self) -> &'a str {
         match self {
-            Self::Artist(artist) => &artist.id,
+            Self::Artist(artist) => artist.id,
             Self::Collection(collection) => &collection.id,
             Self::Song(track, _) => &track.id,
             Self::ArtistSong(_, song) => &song.id,
@@ -204,7 +230,7 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
     let mut hits: Vec<_> = library
         .artists
         .iter()
-        .map(SearchHit::Artist)
+        .map(SearchHit::artist)
         .chain(library.collections.iter().map(SearchHit::Collection))
         .chain(library.artists.iter().flat_map(|artist| {
             artist
@@ -245,7 +271,7 @@ fn catalog_hits(results: &CatalogResults) -> impl Iterator<Item = SearchHit<'_>>
     results
         .artists
         .iter()
-        .map(SearchHit::Artist)
+        .map(SearchHit::artist)
         .chain(results.collections.iter().map(SearchHit::Collection))
         .chain(
             results
@@ -267,7 +293,7 @@ fn ranked_catalog_hits<'a>(results: &'a CatalogResults, query: &str) -> Vec<Sear
         .collect();
     hits.sort_by_cached_key(|hit| {
         let id = match hit {
-            SearchHit::Artist(item) => SearchResultId::Artist(item.id.clone()),
+            SearchHit::Artist(item) => SearchResultId::Artist(item.id.to_owned()),
             SearchHit::Collection(item) => SearchResultId::collection(item),
             SearchHit::Song(item, _) => SearchResultId::Song(item.id.clone()),
             SearchHit::ArtistSong(_, song) => SearchResultId::Song(song.id.clone()),
@@ -1047,7 +1073,7 @@ fn hit_link(
         cx,
     );
     let target = match hit {
-        SearchHit::Artist(artist) => MenuTarget::new(SearchResultId::Artist(artist.id.clone())),
+        SearchHit::Artist(artist) => MenuTarget::new(SearchResultId::Artist(artist.id.to_owned())),
         SearchHit::Collection(collection) => MenuTarget::collection(collection),
         SearchHit::Song(track, _) => MenuTarget::song(&track.id),
         SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),

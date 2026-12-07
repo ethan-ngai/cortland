@@ -9,10 +9,17 @@ use crate::{
     theme::{ARTWORK_CORNER_FRACTION, CortlandTheme, browse_page_inset, display_font},
 };
 use cortland_core::{
-    CatalogResults, CoreError, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoverySection,
+    CatalogResults, CoreError, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink,
+    DiscoverySection,
 };
 use gpui_kit::base::{Spring, spring};
 use std::{collections::HashMap, rc::Rc};
+
+#[derive(Clone, Copy)]
+enum BrowseCardLayout<'a> {
+    Discovery(&'a DiscoverySection),
+    MusicVideo,
+}
 
 #[derive(Default)]
 pub(super) struct DiscoveryState {
@@ -211,9 +218,9 @@ impl CortlandApp {
                     // One provider resource can appear repeatedly within a shelf.
                     let card_key =
                         format!("{section_key}:card:{}", column_index * rows + row_index);
-                    self.render_discovery_card(
+                    self.render_browse_card(
                         card_key,
-                        section,
+                        BrowseCardLayout::Discovery(section),
                         item,
                         layout.column_width,
                         window,
@@ -245,10 +252,28 @@ impl CortlandApp {
             .child(shelf)
     }
 
-    fn render_discovery_card(
+    pub(crate) fn render_music_video_card(
         &self,
         card_key: String,
-        section: &DiscoverySection,
+        video: &DiscoveryLink,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_browse_card(
+            card_key,
+            BrowseCardLayout::MusicVideo,
+            &DiscoveryItem::External(video.clone()),
+            width,
+            window,
+            cx,
+        )
+    }
+
+    fn render_browse_card(
+        &self,
+        card_key: String,
+        layout: BrowseCardLayout<'_>,
         item: &DiscoveryItem,
         width: f32,
         window: &mut Window,
@@ -296,7 +321,10 @@ impl CortlandApp {
                 &link.id,
                 &link.title,
                 link.subtitle.as_deref().unwrap_or_default(),
-                CortlandIcon::Radio,
+                match layout {
+                    BrowseCardLayout::Discovery(_) => CortlandIcon::Radio,
+                    BrowseCardLayout::MusicVideo => CortlandIcon::Play,
+                },
                 Rc::new({
                     let url = link.url.clone();
                     move |_, _, cx| cx.open_url(&url)
@@ -304,29 +332,39 @@ impl CortlandApp {
             ),
         };
         let key = format!("{card_key}:{id}");
-        let size = match section.layout {
-            DiscoveryLayout::Rows => size(px(46.), px(46.)),
-            DiscoveryLayout::Feature => size(px(width), px(width * 0.5625)),
-            DiscoveryLayout::Portrait => size(px(width), px(width * 1.16)),
+        let discovery_layout = match layout {
+            BrowseCardLayout::Discovery(section) => Some(section.layout),
+            BrowseCardLayout::MusicVideo => None,
+        };
+        let size = match discovery_layout {
+            Some(DiscoveryLayout::Rows) => size(px(46.), px(46.)),
+            Some(DiscoveryLayout::Feature) | None => size(px(width), px(width * 0.5625)),
+            Some(DiscoveryLayout::Portrait) => size(px(width), px(width * 1.16)),
             _ => size(px(width), px(width)),
         };
-        let artwork_key = discovery_artwork_key(section, item);
+        let artwork_key = match layout {
+            BrowseCardLayout::Discovery(section) => discovery_artwork_key(section, item),
+            BrowseCardLayout::MusicVideo => format!("music-video-{id}"),
+        };
         let cover_key = if matches!(item, DiscoveryItem::External(_)) {
             artwork_key.as_str()
         } else {
             id
         };
         let feature_card = matches!(
-            section.layout,
-            DiscoveryLayout::Feature | DiscoveryLayout::Portrait
+            discovery_layout,
+            Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait) | None
         );
         let feature = match item {
             DiscoveryItem::Collection { feature, .. } => feature.as_ref(),
             _ => None,
         };
-        let editorial_art = match section.layout {
-            DiscoveryLayout::Portrait => discovery_item_artwork(item).map(|url| (url, (384, 448))),
-            DiscoveryLayout::Feature => feature
+        let editorial_art = match discovery_layout {
+            None => discovery_item_artwork(item).map(|url| (url, (576, 324))),
+            Some(DiscoveryLayout::Portrait) => {
+                discovery_item_artwork(item).map(|url| (url, (384, 448)))
+            }
+            Some(DiscoveryLayout::Feature) => feature
                 .and_then(|feature| feature.artwork_url.as_deref())
                 .map(|url| (url, (576, 324))),
             _ => None,
@@ -411,9 +449,10 @@ impl CortlandApp {
                     .font_weight(FontWeight::MEDIUM)
                     .truncate()
                     .child(title.to_owned())
-                    .when(section.layout == DiscoveryLayout::Feature, |label| {
-                        label.font(display_font()).text_size(rems(1.25))
-                    }),
+                    .when(
+                        discovery_layout == Some(DiscoveryLayout::Feature),
+                        |label| label.font(display_font()).text_size(rems(1.25)),
+                    ),
             )
             .when(!subtitle.is_empty(), |label| {
                 label.child(
@@ -441,7 +480,7 @@ impl CortlandApp {
             .min_w_0()
             .flex()
             .when_else(
-                section.layout == DiscoveryLayout::Rows,
+                discovery_layout == Some(DiscoveryLayout::Rows),
                 |content| {
                     content
                         .items_center()

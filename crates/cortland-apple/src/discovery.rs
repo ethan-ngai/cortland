@@ -4,8 +4,8 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::{
-    CoreError, CoreResult, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink,
-    DiscoveryPage, DiscoverySection,
+    CoreError, CoreResult, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryPage,
+    DiscoverySection,
 };
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -425,21 +425,7 @@ fn discovery_item(resource: &Resource) -> Option<DiscoveryItem> {
         "artists" => DiscoveryItem::Artist(resource.artist()),
         "songs" | "library-songs" => DiscoveryItem::Song(resource.playable_track()?),
         "stations" | "music-videos" | "library-music-videos" | "curators" | "radio-shows" => {
-            let url = Url::parse(&attributes.url).ok()?;
-            if url.scheme() != "https" || url.host_str() != Some("music.apple.com") {
-                return None;
-            }
-            DiscoveryItem::External(DiscoveryLink {
-                id: resource.id.clone(),
-                title: attributes.name.clone(),
-                subtitle: if attributes.artist_name.is_empty() {
-                    attributes.editorial_summary()
-                } else {
-                    Some(attributes.artist_name.clone())
-                },
-                artwork_url: attributes.artwork_url(480),
-                url: url.to_string(),
-            })
+            DiscoveryItem::External(resource.apple_music_link()?)
         }
         _ => return None,
     })

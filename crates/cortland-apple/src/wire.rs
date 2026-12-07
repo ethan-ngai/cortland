@@ -1,12 +1,14 @@
 use cortland_core::{
-    AlbumVersion, Artist, ArtistCredit, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette,
-    AudioQuality, Collection, CollectionKind, PlaylistFolder, PlaylistPage, SearchResultId, Track,
+    AlbumVersion, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
+    ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink, PlaylistFolder,
+    PlaylistPage, SearchResultId, Track,
 };
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
+use url::Url;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -309,6 +311,37 @@ impl Resource {
         collection
     }
 
+    pub fn related_artist(&self) -> ArtistRelatedArtist {
+        ArtistRelatedArtist {
+            id: self.id.clone(),
+            name: self.attributes.name.clone(),
+            artwork_url: self.attributes.artwork_url(640),
+        }
+    }
+
+    pub fn apple_music_link(&self) -> Option<DiscoveryLink> {
+        let attributes = &self.attributes;
+        let url = Url::parse(&attributes.url).ok()?;
+        if url.scheme() != "https" || url.host_str() != Some("music.apple.com") {
+            return None;
+        }
+        Some(DiscoveryLink {
+            id: self.id.clone(),
+            title: attributes.name.clone(),
+            subtitle: if attributes.artist_name.is_empty() {
+                attributes.editorial_summary()
+            } else {
+                Some(attributes.artist_name.clone())
+            },
+            artwork_url: if self.kind == "music-videos" {
+                attributes.artwork_rendition(576, 324)
+            } else {
+                attributes.artwork_url(480)
+            },
+            url: url.to_string(),
+        })
+    }
+
     pub fn artist(&self) -> Artist {
         let a = &self.attributes;
         let artwork_url = a.artwork_url(640);
@@ -330,6 +363,7 @@ impl Resource {
             top_songs: Vec::new(),
             albums: Vec::new(),
             singles_and_eps: Vec::new(),
+            related: Default::default(),
         }
     }
 
@@ -434,13 +468,16 @@ impl Attributes {
     }
 
     pub(crate) fn artwork_url(&self, side: u32) -> Option<String> {
+        self.artwork_rendition(side, side)
+    }
+
+    fn artwork_rendition(&self, width: u32, height: u32) -> Option<String> {
         let artwork = self.artwork.as_ref()?;
-        let side = side.to_string();
         Some(
             artwork
                 .url
-                .replace("{w}", &side)
-                .replace("{h}", &side)
+                .replace("{w}", &width.to_string())
+                .replace("{h}", &height.to_string())
                 .replace("{f}", "jpg"),
         )
     }

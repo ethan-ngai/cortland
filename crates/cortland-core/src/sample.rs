@@ -258,6 +258,7 @@ fn lizzy_mcalpine() -> Artist {
             explicit: false,
             collection_id: None,
         }],
+        related: Default::default(),
     }
 }
 

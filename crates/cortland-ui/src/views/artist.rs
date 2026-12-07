@@ -37,10 +37,40 @@ use gpui_kit::{
 };
 use std::{rc::Rc, sync::Arc, time::Duration};
 
+mod artwork;
+mod music_videos;
+
+use artwork::ArtworkSection;
+
 const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const CARD_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(200)).with_damping(0.80);
+const RELEASE_SHELF_STAGES: &[StageView] = &[
+    StageView::Albums,
+    StageView::SinglesAndEps,
+    StageView::FeaturedAlbums,
+    StageView::LiveAlbums,
+    StageView::CompilationAlbums,
+    StageView::AppearsOn,
+];
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+fn shelf_opacity(
+    id: &str,
+    visible: bool,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> f32 {
+    spring(
+        ("artist-shelf-visible", SharedString::from(id)),
+        f32::from(visible),
+        CARD_HOVER_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+        window,
+        cx,
+    )
+    .clamp(0., 1.)
+}
 
 pub fn render_artist_stage(
     app: &CortlandApp,
@@ -258,20 +288,13 @@ pub fn render_artist_stage(
     .w_auto()
     .flex_1()
     .opacity(songs_opacity);
-    let release_shelves = [StageView::Albums, StageView::SinglesAndEps]
-        .into_iter()
-        .filter_map(|stage| {
+    let release_shelves = RELEASE_SHELF_STAGES
+        .iter()
+        .filter_map(|&stage| {
             let (key, title, releases) = release_section(&artist, stage)?;
             let visible = !releases.is_empty();
             let id = format!("artist-{}-{key}", artist.id);
-            let opacity = spring(
-                ("artist-releases-visible", id.clone()),
-                f32::from(visible),
-                CARD_HOVER_SPRING.with_travel(!theme.reduce_motion),
-                window,
-                cx,
-            )
-            .clamp(0., 1.);
+            let opacity = shelf_opacity(&id, visible, theme, window, cx);
             visible.then(|| {
                 let mut layout = ShelfLayout::cards(stage_w, stage_px, narrow_stage);
                 layout.vertical_padding = 18.;
@@ -287,7 +310,8 @@ pub fn render_artist_stage(
                     columns: releases
                         .iter()
                         .map(|release| {
-                            SpringAlbumCard::new(release, card_width, app, cx).into_any_element()
+                            SpringAlbumCard::new(release, card_width, stage, app, cx)
+                                .into_any_element()
                         })
                         .collect(),
                 }
@@ -301,6 +325,29 @@ pub fn render_artist_stage(
                 .gap_1()
                 .opacity(opacity)
             })
+        })
+        .collect::<Vec<_>>();
+
+    let similar_artists = ArtworkSection::SimilarArtists.render_shelf(
+        app,
+        &artist,
+        ShelfLayout::cards(stage_w, stage_px, narrow_stage),
+        window,
+        cx,
+    );
+    let featured_playlists = ArtworkSection::FeaturedPlaylists.render_shelf(
+        app,
+        &artist,
+        ShelfLayout::cards(stage_w, stage_px, narrow_stage),
+        window,
+        cx,
+    );
+    let video_shelves = [StageView::TopMusicVideos, StageView::FeaturedMusicVideos]
+        .into_iter()
+        .filter_map(|stage| {
+            music_videos::render_music_video_shelf(
+                app, &artist, stage, stage_w, stage_px, window, cx,
+            )
         })
         .collect::<Vec<_>>();
 
@@ -539,6 +586,9 @@ pub fn render_artist_stage(
                         .when(has_songs, |row| row.child(top_songs_section)),
                 )
                 .children(release_shelves)
+                .children(featured_playlists)
+                .children(video_shelves)
+                .children(similar_artists)
                 .when_some(concerts, |page, concerts| {
                     page.child(
                         render_concerts(
@@ -812,17 +862,45 @@ fn release_section(
         StageView::SinglesAndEps => {
             Some(("singles-and-eps", "Singles & EPs", &artist.singles_and_eps))
         }
+        StageView::FeaturedAlbums => Some((
+            "featured-albums",
+            "Featured Albums",
+            &artist.related.featured_albums,
+        )),
+        StageView::LiveAlbums => Some(("live-albums", "Live Albums", &artist.related.live_albums)),
+        StageView::CompilationAlbums => Some((
+            "compilation-albums",
+            "Compilations",
+            &artist.related.compilation_albums,
+        )),
+        StageView::AppearsOn => Some((
+            "appears-on",
+            "Appears On",
+            &artist.related.appears_on_albums,
+        )),
         _ => None,
     }
 }
 
-pub fn render_artist_section(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> AnyElement {
+pub fn render_artist_section(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> AnyElement {
     let theme = app.theme();
     let Some(artist) = app.active_artist() else {
         return div().into_any_element();
     };
-    let releases = release_section(artist, app.stage_view());
-    let title = releases.map_or("Top Songs", |(_, title, _)| title);
+    let stage = app.stage_view();
+    let releases = release_section(artist, stage);
+    let title = match stage {
+        StageView::SimilarArtists => ArtworkSection::SimilarArtists.title(),
+        StageView::FeaturedPlaylists => ArtworkSection::FeaturedPlaylists.title(),
+        StageView::TopMusicVideos | StageView::FeaturedMusicVideos => {
+            music_videos::music_video_title(stage)
+        }
+        _ => releases.map_or("Top Songs", |(_, title, _)| title),
+    };
     let mut page = div()
         .id("artist-expanded-section")
         .size_full()
@@ -840,12 +918,26 @@ pub fn render_artist_section(app: &CortlandApp, cx: &mut Context<CortlandApp>) -
                 .text_color(theme.text_secondary)
                 .child(artist.name.clone()),
         );
-    if let Some((_, _, releases)) = releases {
+    let related_grid = match stage {
+        StageView::SimilarArtists => {
+            Some(ArtworkSection::SimilarArtists.render_grid(app, artist, window, cx))
+        }
+        StageView::FeaturedPlaylists => {
+            Some(ArtworkSection::FeaturedPlaylists.render_grid(app, artist, window, cx))
+        }
+        StageView::TopMusicVideos | StageView::FeaturedMusicVideos => Some(
+            music_videos::render_music_video_grid(app, artist, stage, window, cx),
+        ),
+        _ => None,
+    };
+    if let Some(grid) = related_grid {
+        page = page.child(grid);
+    } else if let Some((_, _, releases)) = releases {
         page = page.child(
             div().flex().flex_wrap().gap_4().children(
                 releases
                     .iter()
-                    .map(|release| SpringAlbumCard::new(release, 148., app, cx)),
+                    .map(|release| SpringAlbumCard::new(release, 148., app.stage_view(), app, cx)),
             ),
         );
     } else {
@@ -861,7 +953,9 @@ pub fn render_artist_section(app: &CortlandApp, cx: &mut Context<CortlandApp>) -
         );
     }
     let show_status = app.artist_needs_status()
-        && (releases.is_some() || artist.top_songs.is_empty() || !app.artist_songs_complete());
+        && (stage != StageView::TopSongs
+            || artist.top_songs.is_empty()
+            || !app.artist_songs_complete());
     let error = app.stage_catalog_error().filter(|_| show_status);
     vertical_scroll_viewport(
         page.when_some(error, |page, error| {
@@ -1229,6 +1323,7 @@ impl RenderOnce for SpringTopSongRow {
 #[derive(IntoElement)]
 struct SpringAlbumCard {
     album: ArtistReleaseSummary,
+    subtitle: Option<String>,
     cover: Arc<Image>,
     width: f32,
     theme: CortlandTheme,
@@ -1240,12 +1335,22 @@ impl SpringAlbumCard {
     fn new(
         release: &ArtistReleaseSummary,
         width: f32,
+        stage: StageView,
         app: &CortlandApp,
         cx: &mut Context<CortlandApp>,
     ) -> Self {
         let target = release.collection_id.clone();
+        let artist_credit = target
+            .as_deref()
+            .filter(|_| stage == StageView::AppearsOn)
+            .and_then(|id| app.library().collection(id))
+            .map(|album| album.subtitle.as_str())
+            .filter(|credit| !credit.is_empty());
         Self {
             album: release.clone(),
+            subtitle: artist_credit
+                .map(str::to_owned)
+                .or_else(|| (release.release_year > 0).then(|| release.release_year.to_string())),
             cover: app.cover_for(&release.id),
             width,
             theme: app.theme(),
@@ -1368,12 +1473,13 @@ impl RenderOnce for SpringAlbumCard {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(12.))
                             .text_color(theme.text_muted)
-                            .children(
-                                (self.album.release_year > 0)
-                                    .then(|| self.album.release_year.to_string()),
-                            ),
+                            .children(self.subtitle),
                     ),
             )
     }

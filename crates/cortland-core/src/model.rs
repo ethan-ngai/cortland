@@ -211,6 +211,27 @@ pub struct Artist {
     pub albums: Vec<ArtistReleaseSummary>,
     #[serde(default)]
     pub singles_and_eps: Vec<ArtistReleaseSummary>,
+    #[serde(default)]
+    pub related: Box<ArtistRelated>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistRelated {
+    pub featured_albums: Vec<ArtistReleaseSummary>,
+    pub live_albums: Vec<ArtistReleaseSummary>,
+    pub compilation_albums: Vec<ArtistReleaseSummary>,
+    pub appears_on_albums: Vec<ArtistReleaseSummary>,
+    pub similar_artists: Vec<ArtistRelatedArtist>,
+    pub featured_playlists: Vec<String>,
+    pub top_music_videos: Vec<crate::DiscoveryLink>,
+    pub featured_music_videos: Vec<crate::DiscoveryLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistRelatedArtist {
+    pub id: String,
+    pub name: String,
+    pub artwork_url: Option<String>,
 }
 
 impl Artist {
