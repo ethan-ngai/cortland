@@ -1,0 +1,1008 @@
+pub(crate) mod atmos;
+pub(crate) mod decode;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) mod macos;
+mod output;
+mod registry;
+mod resample;
+#[cfg(test)]
+mod tests;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod windows;
+
+pub use registry::MediaLibrary;
+
+use crate::streaming::{self, StreamConfig, StreamEvent, StreamReader, StreamStartMode};
+use cortland_core::{
+    AudioQuality, CoreError, CoreResult, PcmRate, PlaybackEngine, PlaybackPreference,
+    PlaybackSettings, PlaybackState,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    thread,
+    time::Duration,
+};
+
+const PREFERENCES: &[PlaybackPreference] = &[
+    PlaybackPreference::Automatic,
+    PlaybackPreference::Stereo,
+    PlaybackPreference::Lossless,
+    PlaybackPreference::HiResLossless,
+    PlaybackPreference::DolbyAtmos,
+];
+const REFILL_INTERVAL: Duration = Duration::from_millis(10);
+
+pub fn parse_preference(value: &str) -> CoreResult<PlaybackPreference> {
+    match value {
+        "automatic" => Ok(PlaybackPreference::Automatic),
+        "aac" | "stereo" => Ok(PlaybackPreference::Stereo),
+        "lossless" => Ok(PlaybackPreference::Lossless),
+        "hires" => Ok(PlaybackPreference::HiResLossless),
+        "atmos" => Ok(PlaybackPreference::DolbyAtmos),
+        _ => Err(CoreError::Playback(format!(
+            "Unknown audio quality {value:?}"
+        ))),
+    }
+}
+
+/// Resolves a track to a complete, readable media file the caller can play.
+pub trait MediaSource: Send + 'static {
+    fn resolve(&self, track_id: &str, preference: PlaybackPreference) -> CoreResult<PathBuf>;
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct StreamFormat {
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u16,
+    pub(crate) duration: Duration,
+    pub(crate) quality: Option<AudioQuality>,
+}
+
+pub struct NativePlaybackEngine {
+    requests: Sender<Request>,
+    state: PlaybackState,
+}
+
+impl NativePlaybackEngine {
+    pub fn new(source: impl MediaSource) -> CoreResult<Self> {
+        Self::spawn(Source::Local(Box::new(source)))
+    }
+
+    pub fn stream(config: StreamConfig) -> CoreResult<Self> {
+        Self::spawn(Source::Streaming(Box::new(config)))
+    }
+
+    fn spawn(source: Source) -> CoreResult<Self> {
+        let (requests, work) = mpsc::channel();
+        let state = PlaybackState {
+            volume: 80,
+            ..PlaybackState::default()
+        };
+        let initial_state = state.clone();
+        // Device streams stay on this thread on platforms where CPAL streams are !Send.
+        thread::Builder::new()
+            .name("cortland-audio".into())
+            .spawn(move || {
+                Worker {
+                    source,
+                    state: initial_state,
+                    session: None,
+                    opening: None,
+                    switching: None,
+                    play_when_ready: false,
+                    preference: PlaybackPreference::Automatic,
+                    settings: None,
+                    active_selection: None,
+                    fault: None,
+                }
+                .run(work)
+            })
+            .map_err(|error| {
+                CoreError::Playback(format!("Couldn't start audio worker: {error}"))
+            })?;
+        Ok(Self { requests, state })
+    }
+
+    pub fn play_at(&mut self, track_id: &str, position: Duration) -> CoreResult<()> {
+        self.play_track_at(track_id, position, true)
+    }
+
+    pub fn play_at_with_preference(
+        &mut self,
+        track_id: &str,
+        position: Duration,
+        preference: PlaybackPreference,
+    ) -> CoreResult<()> {
+        self.request(Command::Play {
+            id: track_id.to_owned(),
+            position,
+            preference: Some(preference),
+            playing: true,
+        })
+    }
+
+    pub fn stop(&mut self) -> CoreResult<()> {
+        self.request(Command::Stop)
+    }
+
+    fn request(&mut self, command: Command) -> CoreResult<()> {
+        let (reply, result) = mpsc::channel();
+        self.requests
+            .send(Request { command, reply })
+            .map_err(|_| disconnected())?;
+        let reply = result.recv().map_err(|_| disconnected())?;
+        self.state = reply.state;
+        reply.result
+    }
+}
+
+impl PlaybackEngine for NativePlaybackEngine {
+    fn play_track(&mut self, track_id: &str) -> CoreResult<()> {
+        self.play_at(track_id, Duration::ZERO)
+    }
+
+    fn play_track_at(
+        &mut self,
+        track_id: &str,
+        position: Duration,
+        playing: bool,
+    ) -> CoreResult<()> {
+        self.request(Command::Play {
+            id: track_id.to_owned(),
+            position,
+            preference: None,
+            playing,
+        })
+    }
+
+    fn pause(&mut self) -> CoreResult<()> {
+        self.request(Command::Pause)
+    }
+
+    fn resume(&mut self) -> CoreResult<()> {
+        self.request(Command::Resume)
+    }
+
+    fn seek(&mut self, position: Duration) -> CoreResult<()> {
+        self.request(Command::Seek(position))
+    }
+
+    fn set_volume(&mut self, volume: u8) -> CoreResult<()> {
+        self.request(Command::Volume(volume.min(100)))
+    }
+
+    fn state(&self) -> PlaybackState {
+        self.state.clone()
+    }
+
+    fn refresh(&mut self) -> CoreResult<PlaybackState> {
+        self.request(Command::Refresh)?;
+        Ok(self.state())
+    }
+
+    fn set_playback_settings(&mut self, settings: PlaybackSettings) -> CoreResult<()> {
+        self.request(Command::Settings(settings))
+    }
+
+    fn supported_preferences(&self) -> &[PlaybackPreference] {
+        PREFERENCES
+    }
+
+    fn set_preference(&mut self, preference: PlaybackPreference) -> CoreResult<()> {
+        self.request(Command::Preference(preference))
+    }
+}
+
+enum Command {
+    Play {
+        id: String,
+        position: Duration,
+        preference: Option<PlaybackPreference>,
+        playing: bool,
+    },
+    Stop,
+    Pause,
+    Resume,
+    Seek(Duration),
+    Volume(u8),
+    Preference(PlaybackPreference),
+    Settings(PlaybackSettings),
+    Refresh,
+}
+
+struct Request {
+    command: Command,
+    reply: Sender<Reply>,
+}
+
+struct Reply {
+    state: PlaybackState,
+    result: CoreResult<()>,
+}
+
+enum Source {
+    Local(Box<dyn MediaSource>),
+    Streaming(Box<StreamConfig>),
+}
+
+struct Worker {
+    source: Source,
+    session: Option<Session>,
+    opening: Option<StreamReader>,
+    switching: Option<StreamSwitch>,
+    play_when_ready: bool,
+    state: PlaybackState,
+    preference: PlaybackPreference,
+    settings: Option<PlaybackSettings>,
+    active_selection: Option<streaming::Selection>,
+    fault: Option<CoreError>,
+}
+
+struct StreamSwitch {
+    selection: streaming::Selection,
+    replacement: Replacement,
+    drain: bool,
+}
+
+enum Replacement {
+    Opening(StreamReader),
+    Primed(Box<Session>),
+}
+
+impl StreamSwitch {
+    fn reader(&self) -> Option<&StreamReader> {
+        match &self.replacement {
+            Replacement::Opening(reader) => Some(reader),
+            Replacement::Primed(session) => session.reader(),
+        }
+    }
+}
+
+impl Worker {
+    fn run(mut self, work: Receiver<Request>) {
+        if let Source::Streaming(config) = &self.source {
+            config.prewarm_runtime();
+        }
+        loop {
+            if let Err(error) = self.pump() {
+                self.session = None;
+                self.opening = None;
+                self.switching = None;
+                if let Source::Streaming(config) = &self.source {
+                    config.discard_binaural_prewarm();
+                }
+                self.state.is_playing = false;
+                self.state.is_buffering = false;
+                self.state.active_quality = None;
+                self.state.pcm_rate = None;
+                self.fault = Some(error);
+            }
+            let request = match work.recv_timeout(REFILL_INTERVAL) {
+                Ok(request) => request,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            let result = self.handle(request.command);
+            if request
+                .reply
+                .send(Reply {
+                    state: self.state.clone(),
+                    result,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+
+    fn handle(&mut self, command: Command) -> CoreResult<()> {
+        match command {
+            Command::Play {
+                id,
+                position,
+                preference,
+                playing,
+            } => {
+                let source = match &self.source {
+                    Source::Local(source) => source,
+                    Source::Streaming(config) => {
+                        let selection = match (preference, self.settings) {
+                            (None, Some(settings)) => config.preferred(settings),
+                            _ => config.exact(preference.unwrap_or(self.preference)),
+                        };
+                        return self.begin_stream(id, position, selection, playing);
+                    }
+                };
+                let preference = preference.unwrap_or(self.preference);
+                let path = source.resolve(&id, preference)?;
+                let decoder = Decoder::open(&path)?;
+                if !decoder.format().matches(preference) {
+                    return Err(CoreError::Unavailable("Requested audio quality"));
+                }
+                let session = Session::open_local(path, decoder, position, self.state.volume)?;
+                self.install(id, session, playing)?;
+            }
+            Command::Stop => {
+                self.session = None;
+                self.opening = None;
+                self.switching = None;
+                if let Source::Streaming(config) = &self.source {
+                    config.discard_binaural_prewarm();
+                }
+                self.play_when_ready = false;
+                self.fault = None;
+                self.state = PlaybackState {
+                    volume: self.state.volume,
+                    ..PlaybackState::default()
+                };
+            }
+            Command::Pause => {
+                self.play_when_ready = false;
+                if let Some(session) = &mut self.session {
+                    session.output.pause()?;
+                    self.state.is_playing = false;
+                    self.state.is_buffering = false;
+                    self.state.position = session.position();
+                }
+                if let (Some(switching), Some(id)) =
+                    (&self.switching, self.state.current_track_id.clone())
+                    && switching.drain
+                {
+                    // A pause during the tail moves the handoff back to the actual playhead.
+                    self.begin_stream(id, self.state.position, switching.selection, false)?;
+                }
+            }
+            Command::Resume => {
+                self.play_when_ready = true;
+                if self.state.finished {
+                    self.handle(Command::Seek(Duration::ZERO))?;
+                } else if self.session.is_none() && self.opening.is_none() {
+                    self.handle(Command::Seek(self.state.position))?;
+                }
+                if let Some(session) = &mut self.session {
+                    session.output.resume()?;
+                    self.state.is_playing = true;
+                }
+            }
+            Command::Seek(position) => {
+                if let Source::Streaming(config) = &self.source {
+                    if let (Some(id), Some(active)) =
+                        (self.state.current_track_id.clone(), self.active_selection)
+                    {
+                        let selection = if let Some(switching) = &self.switching {
+                            switching.selection
+                        } else if self.session.is_some() && !self.state.finished
+                            || self.opening.is_some()
+                        {
+                            active
+                        } else {
+                            self.settings
+                                .map_or(active, |settings| config.preferred(settings))
+                        };
+                        let playing = self.state.is_playing || self.play_when_ready;
+                        self.begin_stream(id, position, selection, playing)?;
+                    }
+                    return Ok(());
+                }
+                if let (Some(id), Some(session)) = (&self.state.current_track_id, &self.session) {
+                    let path = session.path.as_ref().expect("local session has a path");
+                    let decoder = Decoder::open(path)?;
+                    let replacement =
+                        Session::open_local(path.clone(), decoder, position, self.state.volume)?;
+                    self.install(id.clone(), replacement, self.state.is_playing)?;
+                }
+            }
+            Command::Volume(volume) => {
+                self.state.volume = volume;
+                self.update_output_gain();
+            }
+            Command::Settings(settings) => self.apply_settings(settings)?,
+            Command::Preference(preference) => {
+                self.preference = preference;
+                self.settings = None;
+                self.update_output_gain();
+                if let Source::Streaming(config) = &self.source {
+                    config.set_binaural_prewarm(None);
+                }
+            }
+            Command::Refresh => {
+                if let Some(error) = self.fault.take() {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_settings(&mut self, settings: PlaybackSettings) -> CoreResult<()> {
+        let Source::Streaming(config) = &self.source else {
+            return Err(CoreError::Unavailable("Apple Music streaming settings"));
+        };
+        let config = config.as_ref().clone();
+        let stream_settings_changed = self.settings.is_none_or(|previous| {
+            PlaybackSettings {
+                sound_check: settings.sound_check,
+                ..previous
+            } != settings
+        });
+        config.set_binaural_prewarm(Some(settings));
+        if stream_settings_changed
+            && !self.state.finished
+            && (self.session.is_some() || self.opening.is_some())
+            && let (Some(id), Some(active)) =
+                (self.state.current_track_id.clone(), self.active_selection)
+        {
+            let next = config.preferred(settings);
+            if let Err(error) = self.switch_settings(&config, id, active, next) {
+                config.set_binaural_prewarm(self.settings);
+                return Err(error);
+            }
+        }
+        self.settings = Some(settings);
+        self.update_output_gain();
+        Ok(())
+    }
+
+    fn switch_settings(
+        &mut self,
+        config: &StreamConfig,
+        id: String,
+        active: streaming::Selection,
+        next: streaming::Selection,
+    ) -> CoreResult<()> {
+        if self
+            .switching
+            .as_ref()
+            .is_some_and(|switch| switch.selection == next)
+        {
+            return Ok(());
+        }
+        let keep = active.keeps_stream(next, self.state.active_quality);
+        if let Some(reader) = self.session.as_ref().and_then(Session::reader) {
+            if keep {
+                self.switching = None;
+                self.active_selection = Some(next);
+            } else {
+                let replacement = streaming::open(
+                    config,
+                    &id,
+                    next,
+                    StreamStartMode::Handoff(self.state.position),
+                    Some(reader),
+                )?;
+                self.switching = Some(StreamSwitch {
+                    selection: next,
+                    replacement: Replacement::Opening(replacement),
+                    drain: false,
+                });
+                self.fault = None;
+            }
+        } else if !keep || self.switching.is_some() {
+            self.begin_stream(id, self.state.position, next, self.play_when_ready)?;
+        } else {
+            self.active_selection = Some(next);
+        }
+        Ok(())
+    }
+
+    fn update_output_gain(&self) {
+        if let Some(session) = &self.session {
+            session
+                .output
+                .set_gain(session.gain(self.state.volume, self.settings));
+        }
+    }
+
+    fn begin_stream(
+        &mut self,
+        id: String,
+        position: Duration,
+        selection: streaming::Selection,
+        playing: bool,
+    ) -> CoreResult<()> {
+        let Source::Streaming(config) = &self.source else {
+            unreachable!("stream start requires a streaming source");
+        };
+        let same_track = self.state.current_track_id.as_deref() == Some(id.as_str());
+        let same_stream = same_track && self.active_selection == Some(selection);
+        let previous = same_track
+            .then(|| {
+                self.opening
+                    .as_ref()
+                    .or_else(|| self.session.as_ref().and_then(Session::reader))
+                    .or_else(|| self.switching.as_ref().and_then(StreamSwitch::reader))
+            })
+            .flatten();
+        let opening = streaming::open(
+            config,
+            &id,
+            selection,
+            StreamStartMode::Immediate(position),
+            previous,
+        )?;
+        let duration = if same_track {
+            self.state.duration
+        } else {
+            Duration::ZERO
+        };
+        let position = if same_stream && !duration.is_zero() {
+            position.min(duration)
+        } else {
+            position
+        };
+        let active_quality = if same_stream {
+            self.state.active_quality
+        } else {
+            None
+        };
+        self.session = None;
+        self.opening = Some(opening);
+        self.switching = None;
+        self.play_when_ready = playing;
+        self.active_selection = Some(selection);
+        self.fault = None;
+        self.state = PlaybackState {
+            current_track_id: Some(id),
+            position,
+            duration,
+            active_quality,
+            is_buffering: true,
+            volume: self.state.volume,
+            ..PlaybackState::default()
+        };
+        Ok(())
+    }
+
+    fn install(&mut self, id: String, mut session: Session, playing: bool) -> CoreResult<()> {
+        session
+            .output
+            .set_gain(session.gain(self.state.volume, self.settings));
+        session.fill()?;
+        if playing && let Some(previous) = &mut self.session {
+            previous.output.pause()?;
+        }
+        if playing && let Err(error) = session.output.resume() {
+            if self.state.is_playing
+                && let Some(previous) = &mut self.session
+            {
+                let _ = previous.output.resume();
+            }
+            return Err(error);
+        }
+        let format = session.format;
+        self.state.current_track_id = Some(id);
+        self.state.position = session.start;
+        self.state.duration = format.duration;
+        self.state.active_quality = format.quality;
+        self.state.pcm_rate = match &session.output {
+            output::Output::Pcm(_) => Some(PcmRate {
+                source_hz: format.sample_rate,
+                output_hz: session.output.sample_rate(),
+            }),
+            #[cfg(target_os = "macos")]
+            output::Output::System(_) => None,
+        };
+        self.state.finished = false;
+        self.state.is_playing = playing;
+        self.state.is_buffering = false;
+        self.fault = None;
+        self.session = Some(session);
+        if let (Source::Streaming(config), Some(selection)) = (&self.source, self.active_selection)
+        {
+            match format.quality {
+                Some(quality @ AudioQuality::DolbyAtmos) if playing => {
+                    config.prewarm_spare(selection, quality);
+                }
+                Some(AudioQuality::DolbyAtmos) => {}
+                _ => config.discard_binaural_prewarm(),
+            }
+        }
+        Ok(())
+    }
+
+    fn pump(&mut self) -> CoreResult<()> {
+        if let Some(opening) = &self.opening
+            && let Some(event) = opening.event()?
+        {
+            let StreamEvent::Ready(ready) = event else {
+                unreachable!("immediate streams only report readiness");
+            };
+            let reader = self.opening.take().expect("stream is opening");
+            let id = self
+                .state
+                .current_track_id
+                .clone()
+                .expect("stream has a track");
+            let session = Session::open_stream(reader, ready, self.state.volume)?;
+            self.install(id, session, self.play_when_ready)?;
+        }
+        self.pump_session()?;
+        self.pump_switch()
+    }
+
+    fn pump_switch(&mut self) -> CoreResult<()> {
+        let Some(switching) = self.switching.take() else {
+            return Ok(());
+        };
+        match self.advance_switch(switching) {
+            Ok(switching) => self.switching = switching,
+            Err(error) => {
+                if self.session.as_ref().is_some_and(Session::is_draining)
+                    && let (Some(id), Some(active)) =
+                        (self.state.current_track_id.clone(), self.active_selection)
+                {
+                    self.begin_stream(id, self.state.position, active, self.play_when_ready)?;
+                }
+                self.fault = Some(CoreError::PlaybackSwitch(error.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_switch(&mut self, mut switching: StreamSwitch) -> CoreResult<Option<StreamSwitch>> {
+        let current = self
+            .session
+            .as_mut()
+            .expect("stream switch has an active session");
+        if let Replacement::Opening(reader) = &switching.replacement
+            && let Some(event) = reader.event()?
+        {
+            match event {
+                StreamEvent::Prepared(start) => {
+                    switching.drain = self.state.is_playing && current.output.queued_frames() != 0;
+                    let position = if switching.drain {
+                        current.buffered_end()
+                    } else {
+                        current.position()
+                    };
+                    // Release the licensed producer, then play out audio already queued to the device.
+                    current.decoder = SessionDecoder::Draining;
+                    start.send(position).map_err(|_| disconnected())?;
+                }
+                StreamEvent::Ready(ready) => {
+                    let Replacement::Opening(reader) = switching.replacement else {
+                        unreachable!()
+                    };
+                    let mut replacement = Session::open_stream(reader, ready, self.state.volume)?;
+                    replacement.fill()?;
+                    switching.replacement = Replacement::Primed(Box::new(replacement));
+                }
+            }
+        }
+        if switching.drain && current.output.queued_frames() != 0 {
+            return Ok(Some(switching));
+        }
+        if let Replacement::Primed(replacement) = switching.replacement {
+            let id = self
+                .state
+                .current_track_id
+                .clone()
+                .expect("stream switch has a track");
+            let previous = self.active_selection.replace(switching.selection);
+            if let Err(error) = self.install(id, *replacement, self.play_when_ready) {
+                self.active_selection = previous;
+                return Err(error);
+            }
+            return Ok(None);
+        }
+        Ok(Some(switching))
+    }
+
+    fn pump_session(&mut self) -> CoreResult<()> {
+        let Some(session) = &mut self.session else {
+            return Ok(());
+        };
+        session.output.check_error()?;
+        if !self.state.is_playing {
+            return Ok(());
+        }
+        session.fill()?;
+        self.state.is_buffering = (session.is_draining()
+            || matches!(session.decoder, SessionDecoder::Streaming(_)) && !session.eof)
+            && session.output.queued_frames() == 0;
+        self.state.position = session.position();
+        if !session.is_draining()
+            && session.eof
+            && session.offset == session.pending.len()
+            && session.output.queued_frames() == 0
+        {
+            session.output.pause()?;
+            self.state.is_playing = false;
+            self.play_when_ready = false;
+            self.state.finished = true;
+            self.switching = None;
+        }
+        Ok(())
+    }
+}
+
+impl StreamFormat {
+    pub(crate) fn matches(self, preference: PlaybackPreference) -> bool {
+        match preference {
+            PlaybackPreference::Automatic => true,
+            PlaybackPreference::Stereo => {
+                self.channels <= 2 && self.quality != Some(AudioQuality::DolbyAtmos)
+            }
+            PlaybackPreference::Lossless => {
+                matches!(self.quality, Some(AudioQuality::Lossless { .. }))
+            }
+            PlaybackPreference::HiResLossless => {
+                matches!(self.quality, Some(AudioQuality::HiResLossless { .. }))
+            }
+            PlaybackPreference::DolbyAtmos => self.quality == Some(AudioQuality::DolbyAtmos),
+        }
+    }
+}
+
+enum Decoder {
+    Standard(Box<decode::Decoder>),
+    Atmos(Box<atmos::AtmosDecoder>),
+}
+
+impl Decoder {
+    fn open(path: &Path) -> CoreResult<Self> {
+        let metadata = path
+            .metadata()
+            .map_err(|error| CoreError::Playback(format!("Couldn't read media file: {error}")))?;
+        if !metadata.is_file() {
+            return Err(CoreError::Playback(
+                "Media source must be a regular file".into(),
+            ));
+        }
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        if extension.eq_ignore_ascii_case("ec3") || extension.eq_ignore_ascii_case("eac3") {
+            atmos::AtmosDecoder::open(path)
+                .map(Box::new)
+                .map(Self::Atmos)
+        } else {
+            decode::Decoder::open(path)
+                .map(Box::new)
+                .map(Self::Standard)
+        }
+    }
+
+    fn format(&self) -> StreamFormat {
+        match self {
+            Self::Standard(decoder) => decoder.format(),
+            Self::Atmos(decoder) => decoder.format(),
+        }
+    }
+
+    fn read(&mut self) -> CoreResult<Option<Vec<f32>>> {
+        match self {
+            Self::Standard(decoder) => decoder.read(),
+            Self::Atmos(decoder) => decoder.read(),
+        }
+    }
+
+    fn seek(&mut self, position: Duration) -> CoreResult<()> {
+        match self {
+            Self::Standard(decoder) => decoder.seek(position),
+            Self::Atmos(decoder) => decoder.seek(position),
+        }
+    }
+}
+
+struct Session {
+    path: Option<PathBuf>,
+    decoder: SessionDecoder,
+    format: StreamFormat,
+    output: output::Output,
+    sound_check_gain: f32,
+    start: Duration,
+    submitted_frames: u64,
+    eof: bool,
+    pending: Vec<f32>,
+    offset: usize,
+    converter: Option<resample::RateConverter>,
+}
+
+enum SessionDecoder {
+    Local(Decoder),
+    Streaming(StreamReader),
+    Draining,
+}
+
+impl Session {
+    fn reader(&self) -> Option<&StreamReader> {
+        match &self.decoder {
+            SessionDecoder::Streaming(reader) => Some(reader),
+            _ => None,
+        }
+    }
+
+    fn is_draining(&self) -> bool {
+        matches!(self.decoder, SessionDecoder::Draining)
+    }
+
+    fn frame_position(&self, frames: u64) -> Duration {
+        let elapsed = self.start
+            + Duration::from_secs_f64(frames as f64 / f64::from(self.output.sample_rate()));
+        if self.format.duration.is_zero() {
+            elapsed
+        } else {
+            elapsed.min(self.format.duration)
+        }
+    }
+
+    fn position(&self) -> Duration {
+        self.frame_position(self.output.played_frames())
+    }
+
+    fn buffered_end(&self) -> Duration {
+        self.frame_position(self.submitted_frames)
+    }
+
+    fn gain(&self, volume: u8, settings: Option<PlaybackSettings>) -> f32 {
+        let normalization = if settings.is_some_and(|settings| settings.sound_check) {
+            self.sound_check_gain
+        } else {
+            1.0
+        };
+        f32::from(volume) / 100.0 * normalization
+    }
+
+    fn open_local(
+        path: PathBuf,
+        mut decoder: Decoder,
+        position: Duration,
+        volume: u8,
+    ) -> CoreResult<Self> {
+        let format = decoder.format();
+        let start = if format.duration.is_zero() {
+            position
+        } else {
+            position.min(format.duration)
+        };
+        if !start.is_zero() && start != format.duration {
+            decoder.seek(start)?;
+        }
+        Self::open(
+            Some(path),
+            SessionDecoder::Local(decoder),
+            format,
+            start,
+            !start.is_zero() && start == format.duration,
+            volume,
+        )
+    }
+
+    fn open_stream(reader: StreamReader, ready: streaming::Ready, volume: u8) -> CoreResult<Self> {
+        let output = output::Output::open_stream(ready.format, ready.output, volume)?;
+        let converter = resample::RateConverter::new(
+            ready.format.sample_rate,
+            output.sample_rate(),
+            ready.format.channels,
+        )?;
+        Ok(Self {
+            path: None,
+            decoder: SessionDecoder::Streaming(reader),
+            format: ready.format,
+            sound_check_gain: ready.sound_check_gain,
+            output,
+            start: ready.start,
+            submitted_frames: 0,
+            eof: false,
+            pending: Vec::new(),
+            offset: 0,
+            converter,
+        })
+    }
+
+    fn open(
+        path: Option<PathBuf>,
+        decoder: SessionDecoder,
+        format: StreamFormat,
+        start: Duration,
+        eof: bool,
+        volume: u8,
+    ) -> CoreResult<Self> {
+        let output = output::Output::open(format, volume)?;
+        let converter = resample::RateConverter::new(
+            format.sample_rate,
+            output.sample_rate(),
+            format.channels,
+        )?;
+        Ok(Self {
+            path,
+            decoder,
+            format,
+            output,
+            sound_check_gain: 1.0,
+            start,
+            submitted_frames: 0,
+            eof,
+            pending: Vec::new(),
+            offset: 0,
+            converter,
+        })
+    }
+
+    fn fill(&mut self) -> CoreResult<()> {
+        if self.is_draining() {
+            return Ok(());
+        }
+        let format = self.format;
+        let target = (self.output.sample_rate() as usize / 4).max(1);
+        let channels = usize::from(format.channels);
+        // Yield between blocks even if a slow decoder cannot fill the queue.
+        for _ in 0..32 {
+            if self.output.queued_frames() >= target {
+                break;
+            }
+            if self.offset == self.pending.len() {
+                if self.eof {
+                    break;
+                }
+                let next = match &mut self.decoder {
+                    SessionDecoder::Local(decoder) => decoder
+                        .read()?
+                        .map_or(streaming::Packet::End, streaming::Packet::Audio),
+                    SessionDecoder::Streaming(reader) => reader.read()?,
+                    SessionDecoder::Draining => unreachable!("draining output has no decoder"),
+                };
+                let next = match next {
+                    streaming::Packet::Audio(next) => next,
+                    #[cfg(target_os = "macos")]
+                    streaming::Packet::Spatial(packet) => {
+                        let frames = packet
+                            .frames
+                            .saturating_sub(packet.trim_start)
+                            .saturating_sub(packet.trim_end);
+                        self.output.push_spatial(packet)?;
+                        self.submitted_frames += u64::from(frames);
+                        continue;
+                    }
+                    streaming::Packet::Pending => break,
+                    streaming::Packet::End => {
+                        self.eof = true;
+                        self.pending = match &mut self.converter {
+                            Some(converter) => converter.finish()?,
+                            None => break,
+                        };
+                        self.offset = 0;
+                        continue;
+                    }
+                };
+                if next.is_empty() || !next.len().is_multiple_of(channels) {
+                    return Err(CoreError::Playback(
+                        "Decoder returned an invalid PCM packet".into(),
+                    ));
+                }
+                self.pending = match &mut self.converter {
+                    Some(converter) => converter.convert(&next)?,
+                    None => next,
+                };
+                self.offset = 0;
+            }
+            let queue_room = target.saturating_sub(self.output.queued_frames()) * channels;
+            let end = self.pending.len().min(self.offset + queue_room);
+            if end > self.offset {
+                self.output.push(&self.pending[self.offset..end])?;
+                self.submitted_frames += ((end - self.offset) / channels) as u64;
+                self.offset = end;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn disconnected() -> CoreError {
+    CoreError::Playback("Native audio worker disconnected".into())
+}
+
+pub(crate) fn spatial_route() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::spatial_route();
+    #[cfg(target_os = "windows")]
+    return windows::spatial_route();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    false
+}

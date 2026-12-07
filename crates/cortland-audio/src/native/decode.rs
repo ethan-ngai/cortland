@@ -1,0 +1,251 @@
+use std::fmt::Display;
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::time::Duration;
+
+use cortland_core::{AudioQuality, CoreError, CoreResult};
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{
+    CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CodecParameters, Decoder as CodecDecoder,
+    DecoderOptions,
+};
+use symphonia::core::errors::Error as DecodeError;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use symphonia::core::units::TimeBase;
+
+use super::StreamFormat;
+
+const NANOS_PER_SECOND: u128 = 1_000_000_000;
+const MAX_PACKET_SAMPLES: usize = 1 << 20;
+
+pub(super) struct Decoder {
+    reader: Box<dyn FormatReader>,
+    codec: Box<dyn CodecDecoder>,
+    track_id: u32,
+    format: StreamFormat,
+    time_base: TimeBase,
+    start_ts: u64,
+    seek_target: Option<u128>,
+}
+
+impl Decoder {
+    pub(super) fn open(path: &Path) -> CoreResult<Self> {
+        let file = File::open(path).map_err(|error| playback_error("open media", error))?;
+        let source = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+        let mut hint = Hint::new();
+        if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
+            hint.with_extension(extension);
+        }
+        let reader = symphonia::default::get_probe()
+            .format(
+                &hint,
+                source,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|error| playback_error("probe media", error))?
+            .format;
+        let (track, codec) = reader
+            .default_track()
+            .into_iter()
+            .chain(reader.tracks())
+            .find_map(|track| {
+                if oversized_alac_config(&track.codec_params) {
+                    return None;
+                }
+                let codec = symphonia::default::get_codecs()
+                    .make(&track.codec_params, &DecoderOptions::default())
+                    .ok()?;
+                Some((track, codec))
+            })
+            .ok_or_else(|| playback_error("open media", "no supported audio track"))?;
+
+        let params = codec.codec_params();
+        // Container metadata can omit the channel layout. Symphonia's decoder
+        // initializes its signal spec from the codec configuration.
+        let spec = *codec.last_decoded().spec();
+        let sample_rate = spec.rate;
+        let channels = spec.channels.count() as u16;
+        if sample_rate == 0 || channels == 0 {
+            return Err(playback_error("open media", "invalid audio signal spec"));
+        }
+        let time_base = track
+            .codec_params
+            .time_base
+            .unwrap_or_else(|| TimeBase::new(1, sample_rate));
+        let duration =
+            track
+                .codec_params
+                .n_frames
+                .or(params.n_frames)
+                .map_or(Duration::ZERO, |frames| {
+                    let time = time_base.calc_time(frames);
+                    Duration::new(time.seconds, (time.frac * 1e9) as u32)
+                });
+
+        Ok(Self {
+            track_id: track.id,
+            start_ts: track.codec_params.start_ts,
+            format: StreamFormat {
+                sample_rate,
+                channels,
+                duration,
+                quality: quality(params, &track.codec_params, sample_rate),
+            },
+            reader,
+            codec,
+            time_base,
+            seek_target: None,
+        })
+    }
+
+    pub(super) fn format(&self) -> StreamFormat {
+        self.format
+    }
+
+    pub(super) fn read(&mut self) -> CoreResult<Option<Vec<f32>>> {
+        loop {
+            let packet = match self.reader.next_packet() {
+                Ok(packet) => packet,
+                Err(DecodeError::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(playback_error("read media packet", error)),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+
+            let audio = self
+                .codec
+                .decode(&packet)
+                .map_err(|error| playback_error("decode media packet", error))?;
+            let spec = *audio.spec();
+            let channels = usize::from(self.format.channels);
+            if spec.rate != self.format.sample_rate || spec.channels.count() != channels {
+                return Err(playback_error(
+                    "decode media packet",
+                    "audio format changed",
+                ));
+            }
+
+            // A demuxer can land before the requested time. Decode its preroll before trimming.
+            let mut skip_frames = 0;
+            if let Some(target) = self.seek_target {
+                let packet_time =
+                    u128::from(packet.ts()) * u128::from(self.time_base.numer) * NANOS_PER_SECOND;
+                let frame_delta = target
+                    .saturating_sub(packet_time)
+                    .saturating_mul(u128::from(spec.rate));
+                let frames =
+                    frame_delta.div_ceil(u128::from(self.time_base.denom) * NANOS_PER_SECOND);
+                if frames >= audio.frames() as u128 {
+                    continue;
+                }
+                skip_frames = frames as usize;
+            }
+            if audio.frames() == 0 {
+                continue;
+            }
+            if audio.capacity() > MAX_PACKET_SAMPLES / channels {
+                return Err(playback_error(
+                    "decode media packet",
+                    "audio packet exceeds sample limit",
+                ));
+            }
+
+            let mut samples = SampleBuffer::<f32>::new(audio.capacity() as u64, spec);
+            samples.copy_interleaved_ref(audio);
+            self.seek_target = None;
+            return Ok(Some(samples.samples()[skip_frames * channels..].to_vec()));
+        }
+    }
+
+    pub(super) fn seek(&mut self, position: Duration) -> CoreResult<()> {
+        let tick_nanos = u128::from(self.time_base.numer) * NANOS_PER_SECOND;
+        let target = u128::from(self.start_ts) * tick_nanos
+            + position.as_nanos() * u128::from(self.time_base.denom);
+        let ts = u64::try_from(target / tick_nanos)
+            .map_err(|error| playback_error("seek media", error))?;
+        let seeked = self
+            .reader
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::TimeStamp {
+                    ts,
+                    track_id: self.track_id,
+                },
+            )
+            .map_err(|error| playback_error("seek media", error))?;
+        self.codec.reset();
+        self.seek_target = Some(target);
+        if seeked.actual_ts > ts {
+            return Err(playback_error(
+                "seek media",
+                "demuxer skipped requested position",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn oversized_alac_config(params: &CodecParameters) -> bool {
+    if params.codec != CODEC_TYPE_ALAC {
+        return false;
+    }
+    let Some(cookie) = params
+        .extra_data
+        .as_deref()
+        .filter(|cookie| cookie.len() >= 10)
+    else {
+        return false;
+    };
+    // The ALAC decoder allocates its first buffer before decoding any packets.
+    let frame_length = u32::from_be_bytes([cookie[0], cookie[1], cookie[2], cookie[3]]);
+    u64::from(frame_length) * u64::from(cookie[9]) > MAX_PACKET_SAMPLES as u64
+}
+
+pub(crate) fn quality(
+    params: &CodecParameters,
+    track: &CodecParameters,
+    sample_rate: u32,
+) -> Option<AudioQuality> {
+    match track.codec {
+        CODEC_TYPE_AAC => Some(AudioQuality::LossyStereo),
+        CODEC_TYPE_ALAC | CODEC_TYPE_FLAC => {
+            let bit_depth = params
+                .bits_per_sample
+                .or(track.bits_per_sample)
+                .and_then(|depth| u8::try_from(depth).ok())
+                .or_else(|| {
+                    // MP4 may expose ALAC bit depth only in the validated magic cookie.
+                    if track.codec == CODEC_TYPE_ALAC {
+                        track.extra_data.as_deref()?.get(5).copied()
+                    } else {
+                        None
+                    }
+                });
+            let sample_rate_hz = Some(sample_rate);
+            Some(if sample_rate > 48_000 {
+                AudioQuality::HiResLossless {
+                    sample_rate_hz,
+                    bit_depth,
+                }
+            } else {
+                AudioQuality::Lossless {
+                    sample_rate_hz,
+                    bit_depth,
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
+fn playback_error(action: &str, error: impl Display) -> CoreError {
+    CoreError::Playback(format!("{action}: {error}"))
+}

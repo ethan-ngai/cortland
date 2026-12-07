@@ -1,0 +1,1066 @@
+mod auth;
+mod decoder;
+mod fragment;
+mod runtime;
+mod source;
+
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
+    },
+    thread,
+    time::Duration,
+};
+
+use cortland_core::{
+    AtmosMode, AtmosRenderer, AudioQuality, CoreError, CoreResult, PlaybackPreference,
+    PlaybackSettings, TokenProvider,
+};
+use openjoc_api::OpenJocSession;
+
+use crate::native::{StreamFormat, atmos::binaural_session};
+pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
+use decoder::PacketDecoder;
+use fragment::{Codec, Init, Sample};
+use runtime::{PlaybackRuntime, Runtime, StreamLicense};
+use source::{
+    MasterPlaylist, ProfileTokens, Rendition, RenditionChoice, StreamPlaylist, StreamSource,
+};
+
+// Warm the software renderer's overlap and headphone filters before exposing PCM.
+const ATMOS_PREROLL: Duration = Duration::from_millis(256);
+const RECENT_SEGMENTS: usize = 2;
+const MAX_CACHED_SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+struct BinauralPreparation {
+    result: Receiver<CoreResult<OpenJocSession>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for BinauralPreparation {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+struct BinauralWarmup {
+    enabled: bool,
+    pending: Option<BinauralPreparation>,
+}
+
+impl BinauralWarmup {
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.pending = None;
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct StreamConfig {
+    source: Arc<StreamSource>,
+    runtime: Arc<Mutex<PlaybackRuntime>>,
+    tokens: Arc<dyn TokenProvider>,
+    system_spatial: bool,
+    binaural: Arc<Mutex<BinauralWarmup>>,
+    spare_binaural: bool,
+}
+
+impl StreamConfig {
+    pub fn new(
+        helper: PathBuf,
+        runtime: PathBuf,
+        profile: PathBuf,
+        storefront: Option<String>,
+    ) -> CoreResult<Self> {
+        let system_spatial = match std::env::var("CORTLAND_ATMOS_OUTPUT").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("binaural") => false,
+            Ok("system") if cfg!(any(target_os = "macos", target_os = "windows")) => true,
+            Ok("system") => {
+                return Err(CoreError::Unavailable(
+                    "System spatial audio on this platform",
+                ));
+            }
+            _ => return Err(failure("CORTLAND_ATMOS_OUTPUT must be binaural or system")),
+        };
+        Self::from_profile(helper, runtime, profile, storefront, system_spatial)
+    }
+
+    pub fn for_desktop(
+        helper: PathBuf,
+        runtime: PathBuf,
+        profile: PathBuf,
+        storefront: Option<String>,
+    ) -> CoreResult<Self> {
+        Self::from_profile(helper, runtime, profile, storefront, false)
+    }
+
+    fn from_profile(
+        helper: PathBuf,
+        runtime: PathBuf,
+        profile: PathBuf,
+        storefront: Option<String>,
+        system_spatial: bool,
+    ) -> CoreResult<Self> {
+        let runtime = Runtime::new(helper, runtime, profile)?;
+        let tokens: Arc<dyn TokenProvider> = Arc::new(ProfileTokens::load(runtime.profile())?);
+        Ok(Self {
+            source: Arc::new(StreamSource::new(tokens.clone(), storefront)),
+            runtime: Arc::new(Mutex::new(PlaybackRuntime::new(runtime))),
+            tokens,
+            system_spatial,
+            binaural: Arc::new(Mutex::new(BinauralWarmup {
+                enabled: !system_spatial,
+                pending: None,
+            })),
+            spare_binaural: !matches!(
+                std::env::var("CORTLAND_BINAURAL_SPARE").as_deref(),
+                Ok("off")
+            ),
+        })
+    }
+
+    pub fn tokens(&self) -> Arc<dyn TokenProvider> {
+        self.tokens.clone()
+    }
+
+    pub(crate) fn prewarm_runtime(&self) {
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.prewarm();
+        }
+    }
+
+    pub(crate) fn set_binaural_prewarm(&self, settings: Option<PlaybackSettings>) {
+        let enabled = settings.map_or(!self.system_spatial, |settings| {
+            settings.renderer == AtmosRenderer::Custom && settings.atmos != AtmosMode::Off
+        });
+        if let Ok(mut warmup) = self.binaural.lock() {
+            warmup.set_enabled(enabled);
+        }
+    }
+
+    pub(crate) fn discard_binaural_prewarm(&self) {
+        if let Ok(mut warmup) = self.binaural.lock() {
+            warmup.pending = None;
+        }
+    }
+
+    fn prewarm_atmos(
+        &self,
+        selection: Selection,
+        quality: AudioQuality,
+        track_cancelled: Option<&AtomicBool>,
+    ) {
+        if !selection.prewarms_binaural(quality) {
+            return;
+        }
+        if let Ok(mut warmup) = self.binaural.lock()
+            && warmup.enabled
+            && warmup.pending.is_none()
+            && !track_cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
+        {
+            let (send, result) = mpsc::sync_channel(1);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let worker_cancelled = cancelled.clone();
+            if thread::Builder::new()
+                .name("cortland-binaural-prepare".into())
+                .spawn(move || {
+                    if !worker_cancelled.load(Ordering::Relaxed) {
+                        let _ = send.send(binaural_session());
+                    }
+                })
+                .is_ok()
+            {
+                warmup.pending = Some(BinauralPreparation { result, cancelled });
+            }
+        }
+    }
+
+    pub(crate) fn prewarm_spare(&self, selection: Selection, quality: AudioQuality) {
+        if self.spare_binaural {
+            self.prewarm_atmos(selection, quality, None);
+        }
+    }
+
+    fn binaural(
+        &self,
+        selection: Selection,
+        quality: AudioQuality,
+        cancelled: &AtomicBool,
+    ) -> CoreResult<OpenJocSession> {
+        if selection.prewarms_binaural(quality)
+            && let Some(prepared) = self
+                .binaural
+                .lock()
+                .ok()
+                .and_then(|mut warmup| warmup.pending.take())
+        {
+            while !cancelled.load(Ordering::Relaxed) {
+                match prepared.result.recv_timeout(Duration::from_millis(50)) {
+                    Ok(result) => return result,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        binaural_session()
+    }
+
+    fn apple_bitstream(&self, codec: Codec) -> bool {
+        self.system_spatial && cfg!(target_os = "macos") && codec == Codec::Eac3
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Selection {
+    rendition: RenditionChoice,
+    system_spatial: bool,
+    custom_selected: bool,
+}
+
+impl Selection {
+    pub(crate) fn keeps_stream(self, next: Self, quality: Option<AudioQuality>) -> bool {
+        match quality {
+            // A stereo fallback change cannot replace an Atmos rendition already playing.
+            Some(AudioQuality::DolbyAtmos) => {
+                next.rendition.prefers_atmos() && self.system_spatial == next.system_spatial
+            }
+            Some(_) => self.rendition == next.rendition,
+            None => {
+                self.rendition == next.rendition
+                    && (!next.rendition.prefers_atmos()
+                        || self.system_spatial == next.system_spatial)
+            }
+        }
+    }
+
+    fn prewarms_binaural(self, quality: AudioQuality) -> bool {
+        self.custom_selected && quality == AudioQuality::DolbyAtmos
+    }
+}
+
+impl StreamConfig {
+    pub(crate) fn exact(&self, preference: PlaybackPreference) -> Selection {
+        Selection {
+            rendition: RenditionChoice::Exact(preference),
+            system_spatial: self.system_spatial,
+            custom_selected: !self.system_spatial,
+        }
+    }
+
+    pub(crate) fn preferred(&self, settings: PlaybackSettings) -> Selection {
+        let needs_spatial_route = match settings.atmos {
+            AtmosMode::Automatic => true,
+            AtmosMode::AlwaysOn => settings.renderer == AtmosRenderer::Native,
+            AtmosMode::Off => false,
+        };
+        let spatial_route = needs_spatial_route && crate::native::spatial_route();
+        Selection {
+            rendition: RenditionChoice::Preferred {
+                atmos: match settings.atmos {
+                    AtmosMode::Automatic => spatial_route,
+                    AtmosMode::AlwaysOn => true,
+                    AtmosMode::Off => false,
+                },
+                quality: settings.quality,
+            },
+            system_spatial: spatial_route && settings.renderer == AtmosRenderer::Native,
+            custom_selected: settings.renderer == AtmosRenderer::Custom,
+        }
+    }
+}
+
+pub(crate) struct Ready {
+    pub(crate) format: StreamFormat,
+    pub(crate) start: Duration,
+    pub(crate) output: StreamOutput,
+    pub(crate) sound_check_gain: f32,
+}
+
+pub(crate) enum StreamOutput {
+    Pcm,
+    #[cfg(target_os = "macos")]
+    Apple(Vec<u8>),
+    #[cfg(target_os = "windows")]
+    Windows,
+}
+
+pub(crate) enum Packet {
+    Pending,
+    Audio(Vec<f32>),
+    #[cfg(target_os = "macos")]
+    Spatial(crate::native::macos::SpatialPacket),
+    End,
+}
+
+pub(crate) enum StreamEvent {
+    Prepared(SyncSender<Duration>),
+    Ready(Ready),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StreamStartMode {
+    Immediate(Duration),
+    Handoff(Duration),
+}
+
+pub(crate) struct StreamReader {
+    events: Receiver<CoreResult<StreamEvent>>,
+    packets: Receiver<CoreResult<Packet>>,
+    cancelled: Arc<AtomicBool>,
+    prepared: Arc<OnceLock<Arc<PreparedStream>>>,
+    track: Arc<TrackMedia>,
+}
+
+impl StreamReader {
+    pub(crate) fn event(&self) -> CoreResult<Option<StreamEvent>> {
+        poll(&self.events)
+    }
+
+    pub(crate) fn read(&self) -> CoreResult<Packet> {
+        Ok(poll(&self.packets)?.unwrap_or(Packet::Pending))
+    }
+}
+
+impl Drop for StreamReader {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn poll<T>(receiver: &Receiver<CoreResult<T>>) -> CoreResult<Option<T>> {
+    match receiver.try_recv() {
+        Ok(value) => value.map(Some),
+        Err(TryRecvError::Empty) => Ok(None),
+        Err(TryRecvError::Disconnected) => Err(failure("Apple Music stream worker disconnected")),
+    }
+}
+
+pub(crate) fn open(
+    config: &StreamConfig,
+    id: &str,
+    selection: Selection,
+    mode: StreamStartMode,
+    previous: Option<&StreamReader>,
+) -> CoreResult<StreamReader> {
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(failure(
+            "Streaming requires a numeric Apple Music catalog song ID",
+        ));
+    }
+    let mut config = config.clone();
+    config.system_spatial = selection.system_spatial;
+    let id = id.to_owned();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cached = previous.and_then(|reader| reader.prepared.get()).cloned();
+    let track = previous.map_or_else(Arc::default, |reader| reader.track.clone());
+    let producer_track = track.clone();
+    let position = match mode {
+        StreamStartMode::Immediate(position) | StreamStartMode::Handoff(position) => position,
+    };
+    let prepared = Arc::new(OnceLock::new());
+    let publish_prepared = prepared.clone();
+    let (notify, events) = mpsc::sync_channel(1);
+    let (send, packets) = mpsc::sync_channel(8);
+    let producer_cancelled = cancelled.clone();
+    thread::Builder::new()
+        .name("cortland-apple-stream".into())
+        .spawn(move || {
+            let mut producer = Producer {
+                send,
+                notify: Some(notify),
+                cancelled: producer_cancelled,
+                staged_decoder: None,
+            };
+            let result = producer
+                .prepare(&config, &id, selection, position, cached, &producer_track)
+                .and_then(|(media, start)| {
+                    let _ = publish_prepared.set(media.clone());
+                    let start = if matches!(mode, StreamStartMode::Handoff(_)) {
+                        producer.stage_custom_decoder(&config, selection, &media)?;
+                        let position = producer.await_handoff()?;
+                        media.fetch_start(&config, position, Some(start))?
+                    } else {
+                        start
+                    };
+                    producer.run(&config, &id, selection, &media, &producer_track, start)
+                });
+            match result {
+                Ok(()) => {
+                    let _ = producer.send.send(Ok(Packet::End));
+                }
+                Err(error) => {
+                    if let Some(notify) = producer.notify.take() {
+                        let _ = notify.send(Err(error));
+                    } else {
+                        let _ = producer.send.send(Err(error));
+                    }
+                }
+            }
+        })
+        .map_err(|_| failure("Couldn't start Apple Music stream worker"))?;
+    Ok(StreamReader {
+        events,
+        packets,
+        cancelled,
+        prepared,
+        track,
+    })
+}
+
+#[derive(Default)]
+struct TrackMedia {
+    master: Mutex<Option<Arc<MasterPlaylist>>>,
+    license: Mutex<StreamLicense>,
+}
+
+struct PreparedStream {
+    rendition: Rendition,
+    playlist: StreamPlaylist,
+    init: Init,
+    duration: Duration,
+    decoder: Mutex<Option<(bool, PacketDecoder)>>,
+    recent_segments: Mutex<VecDeque<(usize, Vec<u8>)>>,
+}
+
+struct StreamStart {
+    position: Duration,
+    decode_from: Duration,
+    index: usize,
+    bytes: Vec<u8>,
+}
+
+impl PreparedStream {
+    fn fetch_start(
+        &self,
+        config: &StreamConfig,
+        position: Duration,
+        prefetched: Option<StreamStart>,
+    ) -> CoreResult<StreamStart> {
+        let (position, decode_from, index) =
+            start_segment(config, &self.playlist, self.duration, position);
+        let bytes = match prefetched {
+            Some(prefetched) if index == prefetched.index => prefetched.bytes,
+            _ => self.fetch_segment(config, index)?,
+        };
+        Ok(StreamStart {
+            position,
+            decode_from,
+            index,
+            bytes,
+        })
+    }
+
+    fn fetch_segment(&self, config: &StreamConfig, index: usize) -> CoreResult<Vec<u8>> {
+        if let Ok(recent) = self.recent_segments.lock()
+            && let Some((_, bytes)) = recent.iter().find(|(cached, _)| *cached == index)
+        {
+            return Ok(bytes.clone());
+        }
+        let bytes = config
+            .source
+            .fetch(&self.playlist.segments[index].resource)?;
+        self.remember_segment(index, &bytes);
+        Ok(bytes)
+    }
+
+    fn remember_segment(&self, index: usize, bytes: &[u8]) {
+        // Keep only the original CDN bytes. Sample decryption mutates a separate buffer.
+        if bytes.len() <= MAX_CACHED_SEGMENT_BYTES
+            && let Ok(mut recent) = self.recent_segments.lock()
+        {
+            recent.retain(|(cached, _)| *cached != index);
+            if recent.len() == RECENT_SEGMENTS {
+                recent.pop_front();
+            }
+            recent.push_back((index, bytes.to_vec()));
+        }
+    }
+}
+
+fn start_segment(
+    config: &StreamConfig,
+    playlist: &StreamPlaylist,
+    duration: Duration,
+    position: Duration,
+) -> (Duration, Duration, usize) {
+    let position = position.min(duration);
+    let software_atmos =
+        playlist.quality == AudioQuality::DolbyAtmos && !config.apple_bitstream(Codec::Eac3);
+    let decode_from = if software_atmos {
+        position.saturating_sub(ATMOS_PREROLL)
+    } else {
+        position
+    };
+    let index = playlist
+        .segments
+        .partition_point(|segment| segment.start_seconds <= decode_from.as_secs_f64())
+        .saturating_sub(1);
+    (position, decode_from, index)
+}
+
+struct Producer {
+    notify: Option<SyncSender<CoreResult<StreamEvent>>>,
+    send: SyncSender<CoreResult<Packet>>,
+    cancelled: Arc<AtomicBool>,
+    staged_decoder: Option<PacketDecoder>,
+}
+
+impl Producer {
+    fn prepare(
+        &self,
+        config: &StreamConfig,
+        id: &str,
+        selection: Selection,
+        position: Duration,
+        cached: Option<Arc<PreparedStream>>,
+        track: &TrackMedia,
+    ) -> CoreResult<(Arc<PreparedStream>, StreamStart)> {
+        self.check_cancelled()?;
+        let master = track
+            .master
+            .lock()
+            .map_err(|_| failure("Apple Music rendition cache failed"))?
+            .clone();
+        // A URL from the cached master may have expired during a long playback session.
+        if let Some(master) = master
+            && let Ok(prepared) =
+                self.prepare_rendition(config, selection, position, &master, cached.as_ref())
+        {
+            return Ok(prepared);
+        }
+        self.check_cancelled()?;
+        let master = Arc::new(config.source.master(id)?);
+        let prepared =
+            self.prepare_rendition(config, selection, position, &master, cached.as_ref())?;
+        *track
+            .master
+            .lock()
+            .map_err(|_| failure("Apple Music rendition cache failed"))? = Some(master);
+        Ok(prepared)
+    }
+
+    fn prepare_rendition(
+        &self,
+        config: &StreamConfig,
+        selection: Selection,
+        position: Duration,
+        master: &MasterPlaylist,
+        cached: Option<&Arc<PreparedStream>>,
+    ) -> CoreResult<(Arc<PreparedStream>, StreamStart)> {
+        self.check_cancelled()?;
+        let rendition = master.select(selection.rendition)?;
+        if let Some(media) = cached.filter(|media| &media.rendition == rendition) {
+            let needs_decoder = media
+                .decoder
+                .try_lock()
+                .map_or(true, |decoder| !matches!(*decoder, Some((false, _))));
+            if needs_decoder {
+                config.prewarm_atmos(selection, media.playlist.quality, Some(&self.cancelled));
+            }
+            return Ok((media.clone(), media.fetch_start(config, position, None)?));
+        }
+        let playlist = config.source.playlist(rendition)?;
+        self.check_cancelled()?;
+        if !playlist.protected {
+            return Err(CoreError::Unavailable(
+                "Protected Apple Music song rendition",
+            ));
+        }
+        // Prepare the custom renderer alongside the first downloads once Atmos is confirmed.
+        config.prewarm_atmos(selection, playlist.quality, Some(&self.cancelled));
+        let last = playlist
+            .segments
+            .last()
+            .ok_or_else(|| failure("Empty media playlist"))?;
+        let duration = secs(last.start_seconds + last.duration_seconds)?;
+        let (position, decode_from, index) = start_segment(config, &playlist, duration, position);
+        let (init, bytes) = thread::scope(|scope| -> CoreResult<_> {
+            let initial_audio = thread::Builder::new()
+                .name("cortland-first-segment".into())
+                .spawn_scoped(scope, || {
+                    config.source.fetch(&playlist.segments[index].resource)
+                })
+                .map_err(|_| failure("Couldn't start fetching the first segment"))?;
+            let init = config
+                .source
+                .fetch(&playlist.init)
+                .and_then(|bytes| Init::parse(&bytes));
+            let bytes = initial_audio
+                .join()
+                .map_err(|_| failure("First segment fetch failed"))??;
+            Ok((init?, bytes))
+        })?;
+        self.check_cancelled()?;
+        if !matches!(
+            (init.codec(), playlist.quality),
+            (
+                Codec::Alac,
+                AudioQuality::Lossless { .. } | AudioQuality::HiResLossless { .. }
+            ) | (Codec::Aac, AudioQuality::LossyStereo | AudioQuality::Aac256)
+                | (Codec::Eac3, AudioQuality::DolbyAtmos)
+        ) {
+            return Err(failure("Rendition metadata disagrees with the audio codec"));
+        }
+        let media = Arc::new(PreparedStream {
+            rendition: rendition.clone(),
+            playlist,
+            init,
+            duration,
+            decoder: Mutex::default(),
+            recent_segments: Mutex::default(),
+        });
+        media.remember_segment(index, &bytes);
+        let start = StreamStart {
+            position,
+            decode_from,
+            index,
+            bytes,
+        };
+        Ok((media, start))
+    }
+
+    fn stage_custom_decoder(
+        &mut self,
+        config: &StreamConfig,
+        selection: Selection,
+        media: &PreparedStream,
+    ) -> CoreResult<()> {
+        if selection.prewarms_binaural(media.playlist.quality)
+            && !media
+                .decoder
+                .try_lock()
+                .is_ok_and(|decoder| matches!(*decoder, Some((false, _))))
+        {
+            self.staged_decoder = Some(PacketDecoder::new(
+                &media.init,
+                media.duration,
+                false,
+                || config.binaural(selection, media.playlist.quality, &self.cancelled),
+            )?);
+        }
+        Ok(())
+    }
+
+    fn await_handoff(&self) -> CoreResult<Duration> {
+        let (start, position) = mpsc::sync_channel(1);
+        self.notify
+            .as_ref()
+            .expect("stream is preparing")
+            .send(Ok(StreamEvent::Prepared(start)))
+            .map_err(|_| stopped())?;
+        position.recv().map_err(|_| stopped())
+    }
+
+    fn run(
+        &mut self,
+        config: &StreamConfig,
+        id: &str,
+        selection: Selection,
+        media: &PreparedStream,
+        track: &TrackMedia,
+        start: StreamStart,
+    ) -> CoreResult<()> {
+        let mut binary = config
+            .runtime
+            .lock()
+            .map_err(|_| failure("Apple Music runtime worker failed"))?;
+        self.check_cancelled()?;
+        let PreparedStream {
+            playlist,
+            init,
+            duration,
+            decoder,
+            ..
+        } = media;
+        // Keep one licensed helper per track and transfer it only after the old producer exits.
+        let mut license = track
+            .license
+            .lock()
+            .map_err(|_| failure("Apple Music track worker failed"))?;
+        license.rebind(self.cancelled.clone());
+        let duration = *duration;
+        let StreamStart {
+            position: start,
+            decode_from,
+            index,
+            bytes,
+        } = start;
+        let system_spatial = config.system_spatial && init.codec() == Codec::Eac3;
+        let apple_bitstream = config.apple_bitstream(init.codec());
+        let speaker_bed = system_spatial && cfg!(target_os = "windows");
+        let segments = &playlist.segments[index..];
+        let first_start = secs(segments[0].start_seconds)?;
+        let mut decoder = if apple_bitstream {
+            None
+        } else {
+            let mut decoder = decoder
+                .lock()
+                .map_err(|_| failure("Apple Music decoder worker failed"))?;
+            if let Some((_, decoder)) = decoder.as_mut().filter(|(bed, _)| *bed == speaker_bed) {
+                // Reset packet history while retaining the prepared headphone filters.
+                decoder.reset()?;
+            } else {
+                let replacement = match self.staged_decoder.take() {
+                    Some(decoder) => decoder,
+                    None => PacketDecoder::new(init, duration, speaker_bed, || {
+                        config.binaural(selection, playlist.quality, &self.cancelled)
+                    })?,
+                };
+                *decoder = Some((speaker_bed, replacement));
+            }
+            Some(decoder)
+        };
+        let mut decoder = decoder
+            .as_deref_mut()
+            .and_then(Option::as_mut)
+            .map(|(_, decoder)| decoder);
+        let mut emission = Emission::new(start, first_start);
+        emission.sound_check_gain = init.sound_check_gain();
+        #[cfg(target_os = "macos")]
+        if apple_bitstream {
+            let description = init
+                .eac3_description()
+                .ok_or_else(|| failure("Missing Atmos description"))?;
+            emission.output = StreamOutput::Apple(description.to_vec());
+        }
+        #[cfg(target_os = "windows")]
+        if speaker_bed {
+            emission.output = StreamOutput::Windows;
+        }
+        let mut first_bytes = Some(bytes);
+        for (relative_index, segment) in segments.iter().enumerate() {
+            self.check_cancelled()?;
+            let first = first_bytes.is_some();
+            let mut bytes = match first_bytes.take() {
+                Some(bytes) => bytes,
+                None => media.fetch_segment(config, index + relative_index)?,
+            };
+            let offset = segment
+                .resource
+                .byte_range
+                .as_ref()
+                .map_or(0, |range| range.offset);
+            let samples = init.samples(&bytes, offset)?;
+            let skip = if first && init.codec() == Codec::Eac3 {
+                let (skip, skipped) = whole_packets_before(
+                    &samples,
+                    decode_from.saturating_sub(first_start),
+                    init.timescale(),
+                );
+                emission.first_start += skipped;
+                skip
+            } else {
+                0
+            };
+            if let Some(key) = segment
+                .key_uri
+                .split(',')
+                .next()
+                .filter(|key| !key.is_empty())
+            {
+                license.open_key(&mut binary, &self.cancelled, id, key)?;
+            }
+            for sample in samples.into_iter().skip(skip) {
+                self.check_cancelled()?;
+                let data = bytes
+                    .get_mut(sample.range)
+                    .ok_or_else(|| failure("Invalid media sample bounds"))?;
+                if !sample.protected.is_empty() {
+                    if segment.key_uri.is_empty() {
+                        return Err(failure("Encrypted sample has no key context"));
+                    }
+                    for region in sample.protected {
+                        let region = data
+                            .get_mut(region)
+                            .ok_or_else(|| failure("Invalid protected sample bounds"))?;
+                        license.decrypt(region)?;
+                    }
+                }
+                if let Some(decoder) = decoder.as_deref_mut() {
+                    decoder.decode(data, sample.duration, |format, pcm| {
+                        self.emit(&mut emission, format, selection.rendition, pcm)
+                    })?;
+                } else {
+                    #[cfg(target_os = "macos")]
+                    self.emit_spatial(&mut emission, init, duration, sample.duration, data)?;
+                }
+            }
+        }
+        if let Some(decoder) = decoder {
+            decoder
+                .finish(|format, pcm| self.emit(&mut emission, format, selection.rendition, pcm))?;
+        }
+        if self.notify.is_some() {
+            if let Some(format) = emission.format.filter(|_| start == duration) {
+                self.announce(format, &mut emission)?;
+            } else {
+                return Err(failure("Apple Music stream contained no playable audio"));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(
+        &mut self,
+        emission: &mut Emission,
+        format: StreamFormat,
+        choice: RenditionChoice,
+        mut pcm: Vec<f32>,
+    ) -> CoreResult<()> {
+        if !choice.accepts_format(format) {
+            return Err(CoreError::Unavailable("Requested audio quality"));
+        }
+        if emission.format.is_none() {
+            emission.set_format(format);
+        }
+        let channels = usize::from(format.channels);
+        let frames = pcm.len() / channels;
+        let skip = frames.min(emission.skip);
+        emission.skip -= skip;
+        let frames = (frames - skip).min(emission.remaining);
+        if frames == 0 {
+            return Ok(());
+        }
+        emission.remaining -= frames;
+        pcm.truncate((skip + frames) * channels);
+        if skip > 0 {
+            pcm.drain(..skip * channels);
+        }
+        self.send
+            .send(Ok(Packet::Audio(pcm)))
+            .map_err(|_| stopped())?;
+        self.announce(format, emission)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn emit_spatial(
+        &mut self,
+        emission: &mut Emission,
+        init: &Init,
+        duration: Duration,
+        ticks: u32,
+        bytes: &[u8],
+    ) -> CoreResult<()> {
+        use crate::native::{atmos, macos::SpatialPacket};
+
+        let header = openjoc_eac3::parse_syncframe_header(bytes).map_err(atmos::atmos_error)?;
+        let frames = usize::try_from(
+            u64::from(ticks) * u64::from(header.sample_rate) / u64::from(init.timescale()),
+        )
+        .map_err(|_| failure("Invalid Atmos packet duration"))?;
+        let format = StreamFormat {
+            sample_rate: header.sample_rate,
+            channels: 2,
+            duration,
+            quality: Some(AudioQuality::DolbyAtmos),
+        };
+        if let Some(previous) = emission.format {
+            if previous.sample_rate != format.sample_rate {
+                return Err(failure("E-AC-3 sample rate changed"));
+            }
+        } else {
+            emission.set_format(format);
+        }
+        let skip = frames.min(emission.skip);
+        emission.skip -= skip;
+        let keep = (frames - skip).min(emission.remaining);
+        if keep == 0 {
+            return Ok(());
+        }
+        emission.remaining -= keep;
+        self.send
+            .send(Ok(Packet::Spatial(SpatialPacket {
+                bytes: bytes.to_vec(),
+                frames: u32::try_from(frames)
+                    .map_err(|_| failure("Atmos packet duration too long"))?,
+                trim_start: skip as u32,
+                trim_end: (frames - skip - keep) as u32,
+            })))
+            .map_err(|_| stopped())?;
+        self.announce(format, emission)
+    }
+
+    fn announce(&mut self, format: StreamFormat, emission: &mut Emission) -> CoreResult<()> {
+        if let Some(notify) = self.notify.take() {
+            notify
+                .send(Ok(StreamEvent::Ready(Ready {
+                    format,
+                    sound_check_gain: emission.sound_check_gain,
+                    start: emission.start,
+                    output: std::mem::replace(&mut emission.output, StreamOutput::Pcm),
+                })))
+                .map_err(|_| stopped())?;
+        }
+        Ok(())
+    }
+
+    fn check_cancelled(&self) -> CoreResult<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            Err(stopped())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn whole_packets_before(samples: &[Sample], limit: Duration, timescale: u32) -> (usize, Duration) {
+    let timescale = u128::from(timescale);
+    let limit_ticks = limit.as_nanos() * timescale / 1_000_000_000;
+    let mut ticks = 0;
+    let skip = samples
+        .iter()
+        .take_while(|sample| {
+            let end = ticks + u128::from(sample.duration);
+            if end > limit_ticks {
+                return false;
+            }
+            ticks = end;
+            true
+        })
+        .count();
+    (
+        skip,
+        Duration::new(
+            (ticks / timescale) as u64,
+            ((ticks % timescale) * 1_000_000_000 / timescale) as u32,
+        ),
+    )
+}
+
+struct Emission {
+    sound_check_gain: f32,
+    start: Duration,
+    first_start: Duration,
+    format: Option<StreamFormat>,
+    skip: usize,
+    remaining: usize,
+    output: StreamOutput,
+}
+
+impl Emission {
+    fn new(start: Duration, first_start: Duration) -> Self {
+        Self {
+            start,
+            first_start,
+            sound_check_gain: 1.0,
+            format: None,
+            skip: 0,
+            remaining: 0,
+            output: StreamOutput::Pcm,
+        }
+    }
+
+    fn set_format(&mut self, format: StreamFormat) {
+        self.format = Some(format);
+        let frames = |duration: Duration| {
+            (duration.as_secs_f64() * f64::from(format.sample_rate)).round() as usize
+        };
+        self.skip = frames(self.start.saturating_sub(self.first_start));
+        self.remaining = frames(format.duration.saturating_sub(self.start));
+    }
+}
+
+fn secs(seconds: f64) -> CoreResult<Duration> {
+    Duration::try_from_secs_f64(seconds).map_err(|_| failure("Invalid media duration"))
+}
+
+fn failure(message: &str) -> CoreError {
+    CoreError::Playback(message.into())
+}
+
+fn stopped() -> CoreError {
+    failure("Apple Music stream stopped")
+}
+
+#[cfg(test)]
+mod seek_tests {
+    use super::*;
+
+    #[test]
+    fn warms_binaural_only_for_selected_custom_atmos() {
+        let custom = Selection {
+            rendition: RenditionChoice::Preferred {
+                atmos: true,
+                quality: cortland_core::StereoQuality::Lossless,
+            },
+            system_spatial: false,
+            custom_selected: true,
+        };
+        let native_fallback = Selection {
+            custom_selected: false,
+            ..custom
+        };
+        let native = Selection {
+            system_spatial: true,
+            ..native_fallback
+        };
+        assert!(custom.prewarms_binaural(AudioQuality::DolbyAtmos));
+        assert!(!custom.prewarms_binaural(AudioQuality::Aac256));
+        assert!(!native_fallback.prewarms_binaural(AudioQuality::DolbyAtmos));
+        assert!(!native.prewarms_binaural(AudioQuality::DolbyAtmos));
+    }
+
+    #[test]
+    fn reopens_only_when_the_current_rendition_or_output_may_change() {
+        use cortland_core::StereoQuality;
+
+        let select = |atmos, quality, system_spatial| Selection {
+            rendition: RenditionChoice::Preferred { atmos, quality },
+            system_spatial,
+            custom_selected: !system_spatial,
+        };
+        let atmos = select(true, StereoQuality::Lossless, false);
+        let new_fallback = select(true, StereoQuality::HighQuality, false);
+        let native = select(true, StereoQuality::Lossless, true);
+        let stereo = select(false, StereoQuality::Lossless, false);
+
+        assert!(atmos.keeps_stream(new_fallback, Some(AudioQuality::DolbyAtmos)));
+        assert!(!atmos.keeps_stream(new_fallback, Some(AudioQuality::Aac256)));
+        assert!(!atmos.keeps_stream(new_fallback, None));
+        assert!(!atmos.keeps_stream(native, Some(AudioQuality::DolbyAtmos)));
+        assert!(atmos.keeps_stream(native, Some(AudioQuality::Aac256)));
+        assert!(!atmos.keeps_stream(stereo, Some(AudioQuality::DolbyAtmos)));
+        assert!(!stereo.keeps_stream(atmos, Some(AudioQuality::Aac256)));
+    }
+
+    #[test]
+    fn disabling_warmup_cancels_the_pending_preparation() {
+        let (_send, result) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut warmup = BinauralWarmup {
+            enabled: true,
+            pending: Some(BinauralPreparation {
+                result,
+                cancelled: cancelled.clone(),
+            }),
+        };
+
+        warmup.set_enabled(true);
+        assert!(!cancelled.load(Ordering::Relaxed));
+        warmup.set_enabled(false);
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(warmup.pending.is_none());
+    }
+
+    #[test]
+    fn preroll_starts_on_or_before_the_requested_packet_time() {
+        let samples = [1536, 1536, 1536].map(|duration| Sample {
+            range: 0..0,
+            duration,
+            protected: vec![],
+        });
+        let skip = |ms| whole_packets_before(&samples, Duration::from_millis(ms), 48_000);
+        assert_eq!(skip(31), (0, Duration::ZERO));
+        assert_eq!(skip(32), (1, Duration::from_millis(32)));
+        assert_eq!(skip(63), (1, Duration::from_millis(32)));
+        assert_eq!(skip(96), (3, Duration::from_millis(96)));
+    }
+}

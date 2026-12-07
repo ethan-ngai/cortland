@@ -1,23 +1,8 @@
+pub mod native;
+pub mod streaming;
+
 use cortland_core::{AudioQuality, CoreResult, PlaybackEngine, PlaybackState};
-use serde::{Deserialize, Serialize};
 use std::time::Duration;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FairPlayHelperConfig {
-    pub endpoint: String,
-    pub prefer_atmos: bool,
-    pub prefer_hi_res_lossless: bool,
-}
-
-impl Default for FairPlayHelperConfig {
-    fn default() -> Self {
-        Self {
-            endpoint: "http://127.0.0.1:10020".into(),
-            prefer_atmos: true,
-            prefer_hi_res_lossless: true,
-        }
-    }
-}
 
 #[derive(Debug, Default)]
 pub struct MockPlaybackEngine {

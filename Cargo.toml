@@ -25,5 +25,22 @@ thiserror = "2.0.12"
 cortland-core = { path = "crates/cortland-core" }
 cortland-ui = { path = "crates/cortland-ui" }
 
+# Atmos decoding and binaural rendering must keep up with the device callback
+# during development builds, including when prerolling a seek.
+[profile.dev.package.openjoc-qmf]
+opt-level = 3
+
+[profile.dev.package.openjoc-joc]
+opt-level = 3
+
+[profile.dev.package.openjoc-render]
+opt-level = 3
+
+[profile.dev.package.openjoc-sofa]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
 [patch.crates-io]
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }

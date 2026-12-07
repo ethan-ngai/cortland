@@ -1,0 +1,460 @@
+use super::StreamFormat;
+use crate::streaming::StreamOutput;
+use cortland_core::{AudioQuality, CoreError, CoreResult};
+use cpal::{
+    Device, FromSample, I24, SampleFormat, SampleRate, SizedSample, Stream, StreamConfig,
+    SupportedStreamConfig,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+};
+
+const BUFFER_SECONDS: usize = 2;
+
+pub(super) enum Output {
+    Pcm(PcmOutput),
+    #[cfg(target_os = "macos")]
+    System(super::macos::SpatialOutput),
+}
+
+impl Output {
+    pub(super) fn open(format: StreamFormat, volume: u8) -> CoreResult<Self> {
+        PcmOutput::open(format, volume).map(Self::Pcm)
+    }
+
+    pub(super) fn open_stream(
+        format: StreamFormat,
+        output: StreamOutput,
+        volume: u8,
+    ) -> CoreResult<Self> {
+        match output {
+            StreamOutput::Pcm => Self::open(format, volume),
+            #[cfg(target_os = "macos")]
+            StreamOutput::Apple(description) => {
+                super::macos::SpatialOutput::open(&description, format.sample_rate, volume)
+                    .map(Self::System)
+            }
+            #[cfg(target_os = "windows")]
+            StreamOutput::Windows => PcmOutput::open_windows(format, volume).map(Self::Pcm),
+        }
+    }
+
+    pub(super) fn push(&mut self, samples: &[f32]) -> CoreResult<()> {
+        match self {
+            Self::Pcm(output) => output.push(samples),
+            #[cfg(target_os = "macos")]
+            Self::System(_) => Err(CoreError::Playback("PCM sent to the EC-3 renderer".into())),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn push_spatial(&mut self, packet: super::macos::SpatialPacket) -> CoreResult<()> {
+        match self {
+            Self::System(output) => output.push(packet),
+            Self::Pcm(_) => Err(CoreError::Playback("EC-3 sent to the PCM renderer".into())),
+        }
+    }
+
+    pub(super) fn queued_frames(&self) -> usize {
+        match self {
+            Self::Pcm(output) => output.queued_frames(),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.queued_frames(),
+        }
+    }
+
+    pub(super) fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Pcm(output) => output.rate,
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.sample_rate(),
+        }
+    }
+
+    pub(super) fn played_frames(&self) -> u64 {
+        match self {
+            Self::Pcm(output) => output.played_frames(),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.played_frames(),
+        }
+    }
+
+    pub(super) fn pause(&mut self) -> CoreResult<()> {
+        match self {
+            Self::Pcm(output) => output.pause(),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.pause(),
+        }
+    }
+
+    pub(super) fn resume(&mut self) -> CoreResult<()> {
+        match self {
+            Self::Pcm(output) => output.resume(),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.resume(),
+        }
+    }
+
+    pub(super) fn set_gain(&self, gain: f32) {
+        match self {
+            Self::Pcm(output) => output.set_gain(gain),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.set_gain(gain),
+        }
+    }
+
+    pub(super) fn check_error(&self) -> CoreResult<()> {
+        match self {
+            Self::Pcm(output) => output.check_error(),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.check_error(),
+        }
+    }
+}
+
+pub(super) struct PcmOutput {
+    _stream: PcmStream,
+    queue: Arc<PcmQueue>,
+    rate: u32,
+}
+
+enum PcmStream {
+    Cpal {
+        _handle: Stream,
+    },
+    #[cfg(target_os = "windows")]
+    Windows {
+        _handle: super::windows::SpatialStream,
+    },
+}
+
+impl PcmOutput {
+    pub(super) fn open(format: StreamFormat, volume: u8) -> CoreResult<Self> {
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or(CoreError::Unavailable("An audio output device"))?;
+        let rate = SampleRate(format.sample_rate);
+        let default = device.default_output_config().ok();
+        let default_rate = default
+            .as_ref()
+            .map_or(rate, SupportedStreamConfig::sample_rate);
+        let mut candidates: Vec<_> = device
+            .supported_output_configs()
+            .into_iter()
+            .flatten()
+            .flat_map(|config| {
+                let fallback = SampleRate(
+                    default_rate
+                        .0
+                        .clamp(config.min_sample_rate().0, config.max_sample_rate().0),
+                );
+                [
+                    config.try_with_sample_rate(rate),
+                    config.try_with_sample_rate(fallback),
+                ]
+            })
+            .flatten()
+            .chain(default)
+            .filter(|config| {
+                channel_rank(format.channels, config.channels()).is_some()
+                    && (format.quality != Some(AudioQuality::DolbyAtmos) || config.channels() >= 2)
+            })
+            .collect();
+        candidates.sort_by_key(|config| {
+            (
+                config.sample_rate() != rate,
+                channel_rank(format.channels, config.channels()),
+                config.sample_rate() != default_rate,
+                config.sample_rate().0.abs_diff(rate.0),
+                config.sample_format() != SampleFormat::F32,
+                config.sample_format().sample_size() < 3,
+            )
+        });
+        candidates.dedup();
+        let mut error = CoreError::Playback(format!(
+            "The default audio device has no compatible output for {} source channels",
+            format.channels,
+        ));
+        for selected in candidates {
+            match Self::open_config(&device, selected, format, volume) {
+                Ok(output) => return Ok(output),
+                Err(failure) => error = failure,
+            }
+        }
+        Err(error)
+    }
+
+    fn open_config(
+        device: &Device,
+        selected: SupportedStreamConfig,
+        format: StreamFormat,
+        volume: u8,
+    ) -> CoreResult<Self> {
+        let rate = selected.sample_rate().0;
+        let queue = Arc::new(PcmQueue::new(
+            StreamFormat {
+                sample_rate: rate,
+                ..format
+            },
+            volume,
+        )?);
+        let config = selected.config();
+        let stream = match selected.sample_format() {
+            SampleFormat::F32 => build_stream::<f32>(device, &config, &queue),
+            SampleFormat::F64 => build_stream::<f64>(device, &config, &queue),
+            SampleFormat::I8 => build_stream::<i8>(device, &config, &queue),
+            SampleFormat::I16 => build_stream::<i16>(device, &config, &queue),
+            SampleFormat::I24 => build_stream::<I24>(device, &config, &queue),
+            SampleFormat::I32 => build_stream::<i32>(device, &config, &queue),
+            SampleFormat::I64 => build_stream::<i64>(device, &config, &queue),
+            SampleFormat::U8 => build_stream::<u8>(device, &config, &queue),
+            SampleFormat::U16 => build_stream::<u16>(device, &config, &queue),
+            SampleFormat::U32 => build_stream::<u32>(device, &config, &queue),
+            SampleFormat::U64 => build_stream::<u64>(device, &config, &queue),
+            other => {
+                return Err(CoreError::Playback(format!(
+                    "Unsupported audio output format: {other}"
+                )));
+            }
+        }?;
+        stream.play().map_err(|error| {
+            CoreError::Playback(format!("Couldn't start audio output: {error}"))
+        })?;
+        Ok(Self {
+            _stream: PcmStream::Cpal { _handle: stream },
+            queue,
+            rate,
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    fn open_windows(format: StreamFormat, volume: u8) -> CoreResult<Self> {
+        if usize::from(format.channels) != super::atmos::SPATIAL_BED_CHANNELS.len() {
+            return Err(CoreError::Playback(
+                "Windows Spatial Sound requires a 7.1.4 mix".into(),
+            ));
+        }
+        let queue = Arc::new(PcmQueue::new(format, volume)?);
+        let stream = super::windows::SpatialStream::open(format.sample_rate, queue.clone())?;
+        Ok(Self {
+            _stream: PcmStream::Windows { _handle: stream },
+            queue,
+            rate: format.sample_rate,
+        })
+    }
+
+    pub(super) fn queued_frames(&self) -> usize {
+        let read = self.queue.read.load(Ordering::Acquire);
+        let write = self.queue.write.load(Ordering::Relaxed);
+        self.queue.distance(read, write)
+    }
+
+    pub(super) fn played_frames(&self) -> u64 {
+        self.queue.played.load(Ordering::Acquire)
+    }
+
+    pub(super) fn push(&mut self, interleaved: &[f32]) -> CoreResult<()> {
+        let queue = &self.queue;
+        if !interleaved.len().is_multiple_of(queue.channels) {
+            return Err(CoreError::Playback("Incomplete PCM frame".into()));
+        }
+        let read = queue.read.load(Ordering::Acquire);
+        let mut write = queue.write.load(Ordering::Relaxed);
+        let free = queue.slots - 1 - queue.distance(read, write);
+        if interleaved.len() / queue.channels > free {
+            return Err(CoreError::Playback(
+                "The audio output buffer is full".into(),
+            ));
+        }
+        for frame in interleaved.chunks_exact(queue.channels) {
+            for (slot, sample) in queue.frame(write).iter().zip(frame) {
+                slot.store(sample.to_bits(), Ordering::Relaxed);
+            }
+            write = (write + 1) % queue.slots;
+        }
+        queue.write.store(write, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn pause(&self) -> CoreResult<()> {
+        self.queue.paused.store(true, Ordering::Release);
+        self.check_error()
+    }
+
+    pub(super) fn resume(&self) -> CoreResult<()> {
+        self.check_error()?;
+        self.queue.paused.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn set_gain(&self, gain: f32) {
+        self.queue.gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(super) fn check_error(&self) -> CoreResult<()> {
+        if self.queue.failed.load(Ordering::Acquire) {
+            return Err(CoreError::Playback("The audio output stream failed".into()));
+        }
+        Ok(())
+    }
+}
+
+fn channel_rank(source: u16, output: u16) -> Option<(u8, u16)> {
+    match (source, output) {
+        (0, _) | (_, 0) => None,
+        (source, output) if source == output => Some((0, output)),
+        (1 | 2, 2..) => Some((1, output)),
+        (2, 1) => Some((2, output)),
+        _ => None,
+    }
+}
+
+pub(super) struct PcmQueue {
+    samples: Box<[AtomicU32]>,
+    channels: usize,
+    slots: usize,
+    read: AtomicUsize,
+    write: AtomicUsize,
+    played: AtomicU64,
+    gain: AtomicU32,
+    paused: AtomicBool,
+    failed: AtomicBool,
+}
+
+impl PcmQueue {
+    fn new(format: StreamFormat, volume: u8) -> CoreResult<Self> {
+        let channels = usize::from(format.channels);
+        let slots = (format.sample_rate as usize)
+            .checked_mul(BUFFER_SECONDS)
+            .and_then(|capacity| capacity.checked_add(1));
+        let (slots, samples) = slots
+            .and_then(|slots| Some((slots, slots.checked_mul(channels)?)))
+            .ok_or_else(|| {
+                CoreError::Playback("The PCM format exceeds audio buffer limits".into())
+            })?;
+        Ok(Self {
+            samples: (0..samples).map(|_| AtomicU32::new(0)).collect(),
+            channels,
+            slots,
+            read: AtomicUsize::new(0),
+            write: AtomicUsize::new(0),
+            played: AtomicU64::new(0),
+            gain: AtomicU32::new((f32::from(volume.min(100)) / 100.0).to_bits()),
+            paused: AtomicBool::new(true),
+            failed: AtomicBool::new(false),
+        })
+    }
+
+    fn frame(&self, index: usize) -> &[AtomicU32] {
+        let start = index * self.channels;
+        &self.samples[start..start + self.channels]
+    }
+
+    fn distance(&self, read: usize, write: usize) -> usize {
+        if write >= read {
+            write - read
+        } else {
+            self.slots - read + write
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn report_failure(&self) {
+        self.failed.store(true, Ordering::Release);
+    }
+
+    pub(super) fn render<T: SizedSample + FromSample<f32>>(
+        &self,
+        output: &mut [T],
+        channels: usize,
+    ) {
+        let silence = T::from_sample(0.0);
+        // Gate consumption in the callback because some devices cannot pause their stream.
+        if self.paused.load(Ordering::Acquire) {
+            output.fill(silence);
+            return;
+        }
+
+        // Each side publishes its index only after finishing with the corresponding samples.
+        let mut read = self.read.load(Ordering::Relaxed);
+        let write = self.write.load(Ordering::Acquire);
+        let gain = f32::from_bits(self.gain.load(Ordering::Relaxed));
+        let frames = self.distance(read, write).min(output.len() / channels);
+        let (audible, underrun) = output.split_at_mut(frames * channels);
+        for destination in audible.chunks_exact_mut(channels) {
+            let source = self.frame(read);
+            let sample = |index: usize| f32::from_bits(source[index].load(Ordering::Relaxed));
+            if channels == 1 && self.channels == 2 {
+                destination[0] = device_sample((sample(0) + sample(1)) * 0.5 * gain);
+            } else {
+                for (index, channel) in destination.iter_mut().enumerate() {
+                    *channel = if self.channels == 1 && index < 2 {
+                        device_sample(sample(0) * gain)
+                    } else if index < self.channels {
+                        device_sample(sample(index) * gain)
+                    } else {
+                        silence
+                    };
+                }
+            }
+            read = (read + 1) % self.slots;
+        }
+        underrun.fill(silence);
+        self.played.fetch_add(frames as u64, Ordering::Release);
+        self.read.store(read, Ordering::Release);
+    }
+}
+
+fn device_sample<T: SizedSample + FromSample<f32>>(sample: f32) -> T {
+    // Integer PCM has one fewer positive code than negative codes.
+    T::from_sample(if sample.is_nan() {
+        0.0
+    } else {
+        sample.clamp(-1.0, 1.0 - f32::EPSILON / 2.0)
+    })
+}
+
+fn build_stream<T: SizedSample + FromSample<f32>>(
+    device: &Device,
+    config: &StreamConfig,
+    queue: &Arc<PcmQueue>,
+) -> CoreResult<Stream> {
+    let channels = usize::from(config.channels);
+    let render = queue.clone();
+    let report = queue.clone();
+    device
+        .build_output_stream(
+            config,
+            move |output: &mut [T], _| render.render(output, channels),
+            move |_| report.failed.store(true, Ordering::Release),
+            None,
+        )
+        .map_err(|error| CoreError::Playback(format!("Couldn't open audio output: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unity_gain_same_channel_output_preserves_signed_24_bit_samples() {
+        let format = StreamFormat {
+            channels: 2,
+            sample_rate: 48_000,
+            duration: std::time::Duration::ZERO,
+            quality: None,
+        };
+        let queue = PcmQueue::new(format, 100).unwrap();
+        let input = [-8_388_608, 8_388_607, -1, 1, 5_321_793, -2_114_011];
+        for (slot, sample) in queue.samples.iter().zip(input) {
+            slot.store((sample as f32 / 8_388_608.0).to_bits(), Ordering::Relaxed);
+        }
+        queue.write.store(input.len() / 2, Ordering::Release);
+        queue.paused.store(false, Ordering::Release);
+        let mut output = [I24::new_unchecked(0); 6];
+        queue.render(&mut output, 2);
+        assert_eq!(output.map(I24::inner), input);
+    }
+}

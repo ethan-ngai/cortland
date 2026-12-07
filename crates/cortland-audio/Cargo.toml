@@ -11,4 +11,32 @@ workspace = true
 
 [dependencies]
 cortland-core.workspace = true
+cpal = "0.16"
+openjoc-api = "=0.21.1"
+openjoc-eac3 = "=0.21.1"
+rpassword = "7.5"
+rubato = { version = "0.16.2", default-features = false }
 serde.workspace = true
+serde_json = "1"
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "flac", "isomp4", "pcm", "wav"] }
+ureq = { version = "3", features = ["json"] }
+url = "2"
+zeroize = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+base64 = "0.22"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+
+[build-dependencies]
+cc = "1"
