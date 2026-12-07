@@ -1,2 +1,86 @@
 # cortland
-Cross-platform native Apple Music client with Lossless and Dolby Atmos support.
+Cross-platform native Apple Music client.
+
+## Apple Music development
+
+Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, set these environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `CORTLAND_APPLE_DEVELOPER_TOKEN` | Signed [Apple Music developer token](https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens). |
+| `CORTLAND_APPLE_MUSIC_USER_TOKEN` | Optional Music User Token for personal playlists and the subscriber storefront. |
+| `CORTLAND_APPLE_STOREFRONT` | Optional storefront override. The anonymous default is `us`. |
+
+## Playback architecture
+
+- **Catalog.** `CatalogProvider` supplies storefront data, artwork, and personal playlists. GPUI loads them in the background. API response shapes stay in `cortland-apple`. `TokenProvider` supplies credentials for Apple Music REST requests.
+- **Playback.** `PlaybackEngine` owns transport and reports the active stream format. Album and song badges describe catalog availability. The dock reports the active variant separately. Backend preferences express formats a player can select per app.
+- **Lyrics.** Signed-in Apple Music subscribers can follow synced lyrics. The highlight sweeps through Apple’s timed syllables or words and falls back to line highlighting when only line timing is available.
+- **Current limits.** Save and favorite controls are local session state. Personal playlists show tracks that resolve to the Apple Music catalog.
+
+## Native Rust playback
+
+Cortland resolves an ID to a playable media file, selects a rendition, and decodes incrementally with bounded PCM buffering. Symphonia handles ALAC, AAC, FLAC, and WAV. OpenJOC validates E-AC-3 JOC and renders binaural stereo for headphones. The Atmos badge describes the decoded source. The device receives PCM.
+
+Create a JSON manifest keyed by track ID. Paths can be absolute or relative to the manifest.
+
+```json
+{
+  "example": {
+    "stereo": "example-aac.m4a",
+    "lossless": "example-alac.m4a",
+    "hi_res_lossless": "example-96k.flac",
+    "dolby_atmos": "example.ec3"
+  }
+}
+```
+
+Omit unavailable renditions. Automatic chooses Lossless, Hi-Res Lossless, Stereo, then Atmos. Each explicit quality requires a matching rendition. Use Automatic or Stereo for PCM WAV. JOC input uses raw `.ec3` or `.eac3` files. Use a stereo device for binaural output.
+
+- **Desktop.** Set `CORTLAND_NATIVE_MEDIA_LIBRARY` to the manifest and optionally set `CORTLAND_NATIVE_QUALITY` to `automatic`, `stereo`, `lossless`, `hires`, or `atmos`. Use Apple catalog track IDs and the developer token above. This selects the native backend for the configured catalog session.
+- **Standalone.** Run `cargo run -p cortland-audio -- serve ./media.json`. Send one JSON request per line and correlate replies by `id`. Commands include `hello`, `play`, `pause`, `resume`, `seek`, `volume`, `state`, and `stop`. Play accepts `trackId`, optional `quality`, and optional starting `position` in milliseconds. For example, `{"id":1,"method":"play","params":{"trackId":"example","quality":"atmos"}}`.
+
+PCM output uses the source sample rate when the device supports it and resamples to a supported rate otherwise. OS mixing can still affect the physical output. Local JOC seeking restores renderer state by replaying access units, so seeking deep into a long track can take longer.
+
+The quality tooltip shows the source and output rates when PCM is resampled. The standalone player reports these as `pcmRate.sourceHz` and `pcmRate.outputHz`. Matching rates, unity app volume, and Sound Check off preserve the app's PCM when the channel layout and output precision also match. End-to-end bit-perfect playback additionally requires a transparent system and device path.
+
+### Apple Music streaming
+
+Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. It runs the independently installed [Native Core v0.2.0 native helper and Apple runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
+
+Use the launch variables below with a new profile path to open Cortland’s sign-in window. Choose a directory under a private, existing parent. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can use `cargo run` by itself.
+
+To create a profile from a terminal instead:
+
+```sh
+cargo run -p cortland-audio -- auth /path/to/native-helper /path/to/runtime /path/to/new-profile
+```
+
+Both prompts hide the password and verification code and forward them to the installed helper over its private stdin. The helper saves Apple account state and Apple Music tokens in the profile. Keep that directory private.
+
+Start the desktop player:
+
+```sh
+CORTLAND_APPLE_RUNTIME_HELPER=/path/to/native-helper \
+CORTLAND_APPLE_RUNTIME_DIR=/path/to/runtime \
+CORTLAND_APPLE_PROFILE_DIR=/path/to/authenticated/session \
+cargo run -p cortland-desktop
+```
+
+On Windows, select the corresponding `.exe`. Leave `CORTLAND_NATIVE_MEDIA_LIBRARY` unset when streaming. For a standalone player, run `cargo run -p cortland-audio -- stream <native-helper> <runtime-dir> <session-dir>` with the same JSON commands and numeric catalog song IDs. The backend accepts `automatic`, `lossless`, `hires`, `stereo`, and `atmos`.
+
+Open **Playback Settings** from the gear in the toolbar. Preferences are saved per subscriber profile. Dolby Atmos defaults to **Automatic** and is preferred on compatible outputs. **Always On** prefers Atmos on any output, and **Off** uses stereo. Audio Quality sets the highest stereo tier to use when Atmos is off or unavailable. The default is **Lossless**. Sound Check uses track loudness metadata when present and applies immediately. If a change requires a different stream or renderer, Cortland prepares it in the background and switches at the current position, preserving play or pause state. Renderer changes reuse the active Atmos data. Format changes reuse the song’s rendition list.
+
+**Custom** renders binaural stereo. Cortland prewarms the binaural renderer once a track resolves to Atmos and keeps one spare while playing. **Native** uses system spatial audio where available and initializes the binaural fallback on demand elsewhere:
+
+- **macOS 12 or later.** AVFoundation receives E-AC-3/JOC packets. Fixed and Head Tracked were confirmed in Control Center → Sound → AirPods on a compatible Mac.
+- **Windows 10 version 1703 or later.** Cortland renders Atmos to a 7.1.4 layout and sends it to Windows Spatial Sound. Enable a renderer such as Windows Sonic for Headphones or Dolby Atmos for Headphones in the output device’s Spatial sound settings. The device and renderer must expose all 12 speaker positions.
+- **Linux.** Cortland uses its binaural renderer. Linux audio servers can run configured spatial filters, but Cortland has no system head-tracking integration there.
+
+For standalone streaming, set `CORTLAND_ATMOS_OUTPUT=system` for the system renderer or `CORTLAND_ATMOS_OUTPUT=binaural` for the default headphone renderer.
+
+On macOS, [benchmark-binaural-spare.py](scripts/benchmark-binaural-spare.py) compares the audio process’s CPU time, resident memory, and skip latency with the spare renderer enabled and disabled. Run it with `--help` for the required paths and track IDs.
+
+Live subscriber playback has been verified on macOS with 24-bit/48 kHz ALAC and Dolby Atmos. Live checks on Windows and Linux are pending. Playback quality describes the source rendition, including when PCM is resampled for the output device.
+
+OpenJOC bundles the SADIE II D1 / Neumann KU100 and D2 / KEMAR HRTF datasets from the University of York Audio Lab under Apache-2.0. Cortland selects D1. See the [OpenJOC attribution and notices](https://github.com/chyinan/OpenJOC/blob/f5b4260a828885645362c954973ef18f6d18048e/THIRD_PARTY_NOTICES.md).
