@@ -108,6 +108,11 @@ pub trait CatalogProvider: Send + Sync {
     fn artwork_rendition(&self, url: &str, _side: u32) -> String {
         url.to_owned()
     }
+
+    /// Stable in-memory identity for an artwork rendition with a renewable URL.
+    fn artwork_identity(&self, url: &str) -> String {
+        url.to_owned()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

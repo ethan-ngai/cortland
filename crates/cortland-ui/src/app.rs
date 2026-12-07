@@ -914,7 +914,15 @@ impl CortlandApp {
 
     fn active_backdrop_source(&self) -> (String, ArtworkPalette) {
         match self.stage_view {
-            StageView::Collection => self.active_collection().map(|c| (c.id.clone(), c.palette)),
+            StageView::Collection => self.active_collection().map(|collection| {
+                let palette =
+                    if self.live.is_some() && collection.palette == ArtworkPalette::default() {
+                        SEARCH_PALETTE
+                    } else {
+                        collection.palette
+                    };
+                (collection.id.clone(), palette)
+            }),
             StageView::Artist | StageView::TopSongs | StageView::Albums => self
                 .active_artist()
                 .map(|a| (a.portrait_id.clone(), a.palette)),
@@ -931,7 +939,15 @@ impl CortlandApp {
         }
 
         let (source_id, palette) = self.active_backdrop_source();
-        let mut asset = self.artwork_backdrop(&source_id, palette);
+        let mut asset = if self.stage_view == StageView::Collection
+            && let Some(live) = &self.live
+        {
+            live.backdrop(&self.active_collection_id, self.theme.mode)
+                .cloned()
+                .unwrap_or_else(|| neutral_backdrop(self.theme))
+        } else {
+            self.artwork_backdrop(&source_id, palette)
+        };
         if let Some(gradient) = &self.ambient_gradient {
             [asset.gradient_top, asset.gradient_bottom] = gradient.displayed;
         }
@@ -952,6 +968,12 @@ impl CortlandApp {
             .or_else(|| self.cached_palette_backdrop(&key, palette))
             .cloned()
             .unwrap_or_else(|| {
+                if self.live.is_some()
+                    && self.stage_view == StageView::Collection
+                    && self.active_collection_id == source_id
+                {
+                    return neutral_backdrop(self.theme);
+                }
                 generate_ambient_backdrop(
                     source_id,
                     palette,
@@ -996,6 +1018,20 @@ impl CortlandApp {
 
     fn ambient_stops(&mut self, enabled: bool) -> (Hsla, Hsla) {
         if !enabled {
+            return (self.theme.background, self.theme.background);
+        }
+        if self.stage_view == StageView::Collection
+            && let Some(live) = &self.live
+        {
+            if let Some(backdrop) = live.backdrop(&self.active_collection_id, self.theme.mode) {
+                return (backdrop.gradient_top, backdrop.gradient_bottom);
+            }
+            // Keep the canvas while a new collection or its cover is pending.
+            let pending = live.backdrop_loading(&self.active_collection_id)
+                || (self.active_collection().is_none() && self.stage_loading().is_none());
+            if pending && let Some(gradient) = &self.ambient_gradient {
+                return (gradient.target[0], gradient.target[1]);
+            }
             return (self.theme.background, self.theme.background);
         }
         let backdrop = self.ensure_backdrop();
@@ -2176,6 +2212,7 @@ impl AmbientGradient {
     }
 
     fn sample(&mut self, position: f32) -> [Hsla; 2] {
+        let position = position.max(self.position).min(self.epoch as f32);
         self.position = position;
         let progress = if self.epoch == 0 {
             1.
@@ -2208,6 +2245,7 @@ mod ambient_gradient_tests {
         gradient.retarget(artwork);
         assert_eq!(gradient.sample(0.5), in_flight);
         assert_eq!(gradient.sample(2.), artwork);
+        assert_eq!(gradient.sample(1.9), artwork);
     }
 }
 

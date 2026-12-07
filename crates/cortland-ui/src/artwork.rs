@@ -198,7 +198,8 @@ pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
 pub(crate) fn bake_remote_backdrops(bytes: &[u8]) -> Option<[BackdropAsset; 2]> {
     let decoded = decode_remote_artwork(bytes)?;
     let field = blurred_backdrop_field(&decoded);
-    Some([true, false].map(|dark| grade_backdrop(&decoded, &field, dark)))
+    let waveform = waveform_field(&decoded);
+    Some([true, false].map(|dark| grade_backdrop(&field, &waveform, dark)))
 }
 
 pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<Arc<Image>> {
@@ -356,7 +357,11 @@ pub fn generate_ambient_backdrop(
 }
 
 fn artwork_backdrop(decoded: &image::DynamicImage, dark: bool) -> BackdropAsset {
-    grade_backdrop(decoded, &blurred_backdrop_field(decoded), dark)
+    grade_backdrop(
+        &blurred_backdrop_field(decoded),
+        &waveform_field(decoded),
+        dark,
+    )
 }
 
 const BACKDROP_WIDTH: usize = 96;
@@ -382,7 +387,7 @@ fn blurred_backdrop_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
     rgb
 }
 
-fn grade_backdrop(decoded: &image::DynamicImage, rgb: &[[f32; 3]], dark: bool) -> BackdropAsset {
+fn grade_backdrop(rgb: &[[f32; 3]], waveform: &[[f32; 3]], dark: bool) -> BackdropAsset {
     let (blur_w, blur_h) = (BACKDROP_WIDTH, BACKDROP_HEIGHT);
     let base = if dark {
         [12.0_f32, 12.0, 14.0]
@@ -407,7 +412,7 @@ fn grade_backdrop(decoded: &image::DynamicImage, rgb: &[[f32; 3]], dark: bool) -
 
     // Extract 6-column 2D spatial color gradient directly from the blurred album cover
     // (preserving left-to-right and top-to-bottom cover color geography like Alcove).
-    let waveform_gradient = extract_waveform_gradient(decoded, dark);
+    let waveform_gradient = waveform_gradient(waveform, dark);
 
     // Derive clean top & bottom stops for a native GPU linear_gradient background
     // (full Retina resolution, native shader dithering, zero PNG stretch artifacts).
@@ -447,12 +452,18 @@ fn grade_backdrop(decoded: &image::DynamicImage, rgb: &[[f32; 3]], dark: bool) -
     }
 }
 
+const WAVEFORM_WIDTH: usize = 24;
+const WAVEFORM_HEIGHT: usize = 15;
+
 fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsla, Hsla); 6] {
+    waveform_gradient(&waveform_field(decoded), dark)
+}
+
+fn waveform_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
     // Aspect-fill center crop (24x15, matching the waveform's ~1.6:1 horizontal frame)
     // just like Alcove's masked artwork layer: naturally crops out top title text
     // (e.g. Secret of Us) and extreme bottom corner borders (e.g. Angel).
-    let gw: usize = 24;
-    let gh: usize = 15;
+    let (gw, gh) = (WAVEFORM_WIDTH, WAVEFORM_HEIGHT);
     let (iw, ih) = (decoded.width(), decoded.height());
     let crop_h = ((iw as f32 * gh as f32) / gw as f32)
         .round()
@@ -478,6 +489,11 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
         grid = box_blur_v(&grid, gw, gh, 5);
     }
 
+    grid
+}
+
+fn waveform_gradient(grid: &[[f32; 3]], dark: bool) -> [(Hsla, Hsla); 6] {
+    let (gw, gh) = (WAVEFORM_WIDTH, WAVEFORM_HEIGHT);
     // Single album-level exposure gain anchored to Alcove's exact measured mean
     // luminance (~0.42 across Angel 0.40, Found Heaven 0.42, Secret of Us 0.43),
     // preserving full 2D spatial contrast across all 6 bars and top-to-bottom.
@@ -491,7 +507,7 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
     let exposure = (target_mean / mean_luma).clamp(0.65, 1.85);
 
     let sample_toned = |u: f32, v: f32| -> Hsla {
-        let raw = bicubic_sample(&grid, gw, gh, u, v);
+        let raw = bicubic_sample(grid, gw, gh, u, v);
         let mut c = [raw[0] * exposure, raw[1] * exposure, raw[2] * exposure];
         // Hue-preserving soft shoulder so bright/high-key covers never clip or shift hue.
         let peak = c[0].max(c[1]).max(c[2]);

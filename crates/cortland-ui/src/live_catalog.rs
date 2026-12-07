@@ -38,6 +38,7 @@ pub(super) struct LiveCatalog {
     artwork: VecDeque<ArtworkRequest>,
     artwork_pending: HashSet<ArtworkRequest>,
     artwork_sources: HashMap<String, Arc<str>>,
+    artwork_locations: HashMap<Arc<str>, Arc<str>>,
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
@@ -124,6 +125,7 @@ impl LiveCatalog {
             artwork: VecDeque::new(),
             artwork_pending: HashSet::new(),
             artwork_sources: HashMap::new(),
+            artwork_locations: HashMap::new(),
             artwork_covers: HashMap::new(),
             artwork_portraits: HashMap::new(),
             artwork_backdrops: HashMap::new(),
@@ -156,15 +158,29 @@ impl LiveCatalog {
         Some(&pair[usize::from(mode == AppearanceMode::Light)])
     }
 
+    pub(super) fn backdrop_loading(&self, id: &str) -> bool {
+        self.artwork_sources.get(id).is_some_and(|source| {
+            self.artwork_pending.iter().any(|request| {
+                &request.source == source && matches!(request.kind, ArtworkKind::Backdrop(_))
+            })
+        })
+    }
+
     fn request_artwork(
         &mut self,
         id: &str,
         url: &str,
         kind: ArtworkKind,
     ) -> Option<ArtworkRequest> {
-        let source: Arc<str> = self.provider.artwork_rendition(url, 480).into();
+        let location = self.provider.artwork_rendition(url, 480);
+        let source: Arc<str> = self.provider.artwork_identity(&location).into();
+        self.artwork_locations
+            .insert(source.clone(), location.into());
         self.artwork_sources.insert(id.to_owned(), source.clone());
-        let request = ArtworkRequest { source, kind };
+        self.queue_artwork(ArtworkRequest { source, kind })
+    }
+
+    fn queue_artwork(&mut self, request: ArtworkRequest) -> Option<ArtworkRequest> {
         if !self.artwork_cached(&request) && self.artwork_pending.insert(request.clone()) {
             self.artwork.push_back(request.clone());
             Some(request)
@@ -425,8 +441,7 @@ impl CortlandApp {
             && let Some(collection) = self.library.collection(&id)
         {
             let url = collection.artwork_url.clone();
-            let playlist = collection.kind == CollectionKind::Playlist;
-            self.enqueue_collection_artwork(&id, url.as_deref(), CoverUse::Hero, playlist);
+            self.enqueue_collection_artwork(&id, url.as_deref(), CoverUse::Hero, true);
         }
         self.start_artwork(cx);
         let live = self.live.as_ref().unwrap();
@@ -1007,7 +1022,7 @@ impl CortlandApp {
             &collection.id,
             collection.artwork_url.as_deref(),
             usage,
-            playlist && active,
+            active,
         );
         for track in &collection.tracks {
             remember_track(&mut self.live.as_mut().unwrap().tracks, track);
@@ -1253,6 +1268,7 @@ impl CortlandApp {
                     ArtworkKind::Backdrop(_) => 0,
                 })
                 .map(|(index, _)| index)
+                .or_else(|| live.artwork.iter().position(is_stage))
                 .or_else(|| {
                     live.artwork.iter().position(|item| {
                         Some(&item.source) == playback_source.as_ref()
@@ -1264,7 +1280,6 @@ impl CortlandApp {
                         .iter()
                         .position(|item| search_sources.contains(&item.source))
                 })
-                .or_else(|| live.artwork.iter().position(is_stage))
                 .or_else(|| {
                     live.artwork
                         .iter()
@@ -1284,6 +1299,8 @@ impl CortlandApp {
                 continue;
             }
             let request = item.clone();
+            let location = live.artwork_locations[&item.source].clone();
+            let requested_location = location.clone();
             live.artwork_in_flight += 1;
             self.catalog_request(
                 cx,
@@ -1292,8 +1309,7 @@ impl CortlandApp {
                         ArtworkKind::Cover(side) | ArtworkKind::Backdrop(side) => side,
                         ArtworkKind::Portrait => 640,
                     };
-                    let bytes =
-                        provider.artwork(&provider.artwork_rendition(&request.source, side))?;
+                    let bytes = provider.artwork(&provider.artwork_rendition(&location, side))?;
                     match request.kind {
                         ArtworkKind::Cover(side) => bake_remote_cover(&bytes, side)
                             .map(|cover| BakedArtwork::Cover(Box::new(cover))),
@@ -1307,13 +1323,32 @@ impl CortlandApp {
                 },
                 move |app, result, cx| {
                     let live = app.live.as_mut().unwrap();
-                    if live.artwork_prefetch.as_ref() == Some(&item) {
+                    let prefetched = live.artwork_prefetch.as_ref() == Some(&item);
+                    if prefetched {
                         live.artwork_prefetch = None;
                     }
                     live.artwork_pending.remove(&item);
                     live.artwork_in_flight -= 1;
+                    if result.is_err()
+                        && live.artwork_locations.get(&item.source) != Some(&requested_location)
+                        && !live.artwork_cached(&item)
+                    {
+                        let retry = live.queue_artwork(item);
+                        if prefetched {
+                            live.artwork_prefetch = retry;
+                        }
+                        app.start_artwork(cx);
+                        return;
+                    }
                     match (item.kind, result) {
                         (ArtworkKind::Cover(side), Ok(BakedArtwork::Cover(cover))) => {
+                            if prefetched {
+                                // Warm the background from the same downloaded cover.
+                                live.artwork_prefetch = live.queue_artwork(ArtworkRequest {
+                                    source: item.source.clone(),
+                                    kind: ArtworkKind::Backdrop(side),
+                                });
+                            }
                             if live
                                 .artwork_covers
                                 .get(&item.source)

@@ -597,21 +597,57 @@ impl CatalogProvider for AppleCatalog {
                 std::iter::once(candidate).chain(jpeg)
             })
             .chain(jpeg.iter().cloned());
+        let identity = self.artwork_identity(url.as_str());
         self.artwork
-            .load(url.as_str(), public, limit, cached_alternatives, || match (
-                self.download_artwork(&url, limit),
-                jpeg.as_deref(),
-            ) {
-                (Err(CoreError::NotFound(_)), Some(jpeg)) => {
-                    self.download_artwork(&Url::parse(jpeg).unwrap(), limit)
+            .load(&identity, public, limit, cached_alternatives, || {
+                match (self.download_artwork(&url, limit), jpeg.as_deref()) {
+                    (Err(CoreError::NotFound(_)), Some(jpeg)) => {
+                        self.download_artwork(&Url::parse(jpeg).unwrap(), limit)
+                    }
+                    (result, _) => result,
                 }
-                (result, _) => result,
             })
     }
 
     fn artwork_rendition(&self, url: &str, side: u32) -> String {
         sized_artwork_url(url, side).unwrap_or_else(|| url.to_owned())
     }
+
+    fn artwork_identity(&self, url: &str) -> String {
+        library_artwork_identity(url).unwrap_or_else(|| url.to_owned())
+    }
+}
+
+fn library_artwork_identity(location: &str) -> Option<String> {
+    let mut url = Url::parse(location).ok()?;
+    artwork_limit(&url)?;
+    if !library_artwork_host(url.host_str()?)
+        || !url.query_pairs().any(|(name, _)| name == "X-Amz-Signature")
+    {
+        return None;
+    }
+    // Ignore signing parameters for decoded artwork identity, keeping version selectors.
+    let retained: Vec<_> = url
+        .query_pairs()
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_ref(),
+                "X-Amz-Algorithm"
+                    | "X-Amz-Credential"
+                    | "X-Amz-Date"
+                    | "X-Amz-Expires"
+                    | "X-Amz-Security-Token"
+                    | "X-Amz-Signature"
+                    | "X-Amz-SignedHeaders"
+            )
+        })
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    url.set_query(None);
+    if !retained.is_empty() {
+        url.query_pairs_mut().extend_pairs(retained);
+    }
+    Some(url.into())
 }
 
 fn public_artwork_url(url: &Url) -> bool {
@@ -719,12 +755,14 @@ fn artwork_limit(url: &Url) -> Option<u64> {
     if host.ends_with(".mzstatic.com") {
         return Some(5 * 1024 * 1024);
     }
+    library_artwork_host(host).then_some(16 * 1024 * 1024)
+}
+
+fn library_artwork_host(host: &str) -> bool {
     // Library playlist covers on blobstore are signed originals.
-    let store = host
-        .strip_prefix("store-")?
-        .strip_suffix(".blobstore.apple.com")?;
-    (store.len() == 3 && store.bytes().all(|byte| byte.is_ascii_digit()))
-        .then_some(16 * 1024 * 1024)
+    host.strip_prefix("store-")
+        .and_then(|store| store.strip_suffix(".blobstore.apple.com"))
+        .is_some_and(|store| store.len() == 3 && store.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn first(page: Page, id: &str) -> CoreResult<Resource> {
@@ -750,6 +788,30 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renewed_playlist_signatures_share_artwork_identity() {
+        let base = "https://store-035.blobstore.apple.com/cover.png";
+        let first = format!("{base}?X-Amz-Date=first&X-Amz-Signature=one&versionId=42");
+        let second = format!("{base}?versionId=42&X-Amz-Signature=two&X-Amz-Date=second");
+        let different = format!("{base}?versionId=43&X-Amz-Signature=two");
+        assert_eq!(
+            library_artwork_identity(&first),
+            library_artwork_identity(&second)
+        );
+        assert_eq!(
+            library_artwork_identity(&first).as_deref(),
+            Some("https://store-035.blobstore.apple.com/cover.png?versionId=42")
+        );
+        assert_ne!(
+            library_artwork_identity(&first),
+            library_artwork_identity(&different)
+        );
+        assert!(
+            library_artwork_identity("https://example.test/cover.png?X-Amz-Signature=one")
+                .is_none()
+        );
+    }
 
     #[test]
     fn artwork_renditions_preserve_the_source_crop_and_signed_originals() {
