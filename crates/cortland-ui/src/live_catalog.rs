@@ -144,6 +144,7 @@ impl Drop for SearchLoad {
 struct PlaylistScan {
     order: Vec<String>,
     seen: HashSet<String>,
+    published: HashSet<String>,
     favorite: Option<String>,
 }
 
@@ -619,7 +620,11 @@ impl CortlandApp {
     pub(crate) fn load_personal_playlists(&mut self, cx: &mut Context<Self>) {
         let Some(live) = &mut self.live else { return };
         live.playlists_request += 1;
-        live.playlist_scan = PlaylistScan::default();
+        live.playlist_scan = PlaylistScan {
+            // A refresh keeps previously published rows visible until it succeeds.
+            published: live.personal_playlists.iter().cloned().collect(),
+            ..PlaylistScan::default()
+        };
         live.playlists_error = None;
         let request = live.playlists_request;
         self.catalog_request_progressively(
@@ -659,13 +664,12 @@ impl CortlandApp {
         if live.playlists_request != request {
             return;
         }
-        let mut existing: HashSet<_> = live.personal_playlists.iter().cloned().collect();
         for playlist in &page.playlists {
             let id = &playlist.id;
             if live.playlist_scan.seen.insert(id.clone()) {
                 live.playlist_scan.order.push(id.clone());
             }
-            if existing.insert(id.clone()) {
+            if live.playlist_scan.published.insert(id.clone()) {
                 live.personal_playlists.push(id.clone());
             }
         }
