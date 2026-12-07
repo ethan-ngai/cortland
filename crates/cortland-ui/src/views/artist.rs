@@ -19,7 +19,8 @@ use crate::{
         song_row_text::{SongRowText, song_row_subtitle},
     },
     theme::{
-        ARTIST_HERO_EDGE_LENGTH, ARTIST_WORDMARK_HEIGHT_RATIO, ARTIST_WORDMARK_MAX_WIDTH,
+        ARTIST_HERO_EDGE_LENGTH, ARTIST_LATEST_RELEASE_HEIGHT, ARTIST_LATEST_RELEASE_INSET,
+        ARTIST_LATEST_RELEASE_WIDTH, ARTIST_WORDMARK_HEIGHT_RATIO, ARTIST_WORDMARK_MAX_WIDTH,
         CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
     },
     views::{
@@ -38,7 +39,6 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const CARD_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(200)).with_damping(0.80);
-const LATEST_RELEASE_WIDTH: f32 = 292.0;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -176,7 +176,8 @@ pub fn render_artist_stage(
     .aria_label(name);
 
     let latest_release_space = if !compact_stage && artist.latest_release.is_some() {
-        LATEST_RELEASE_WIDTH + 2.0 * f32::from(window.rem_size())
+        f32::from(ARTIST_LATEST_RELEASE_WIDTH.to_pixels(window.rem_size()))
+            + 2.0 * f32::from(window.rem_size())
     } else {
         0.0
     };
@@ -195,7 +196,7 @@ pub fn render_artist_stage(
 
         div()
             .when(!compact_stage, |el| {
-                el.w(px(LATEST_RELEASE_WIDTH)).flex_none()
+                el.w(ARTIST_LATEST_RELEASE_WIDTH).flex_none()
             })
             .when(compact_stage, |el| el.w_full())
             .flex()
@@ -913,6 +914,15 @@ fn render_top_song_row(
     }
 }
 
+fn lifted_artwork_slot(size: Pixels, lift: Pixels, artwork: Div) -> Div {
+    // Keep hover hit testing stationary while the artwork lifts.
+    div()
+        .relative()
+        .size(size)
+        .flex_none()
+        .child(artwork.absolute().left_0().top(-lift).size(size))
+}
+
 #[derive(IntoElement)]
 struct SpringLatestReleaseCard {
     release: ArtistReleaseSummary,
@@ -960,13 +970,15 @@ impl RenderOnce for SpringLatestReleaseCard {
         let hover_t = spring(
             "artist-latest-hover-t",
             if hovered { 1.0_f32 } else { 0.0 },
-            CARD_HOVER_SPRING,
+            CARD_HOVER_SPRING.with_travel(!self.theme.reduce_motion && !cx.reduce_motion()),
             window,
             cx,
         )
         .clamp(0.0, 1.0);
 
         let theme = self.theme;
+        let inset = ARTIST_LATEST_RELEASE_INSET.to_pixels(window.rem_size());
+        let cover_size = ARTIST_LATEST_RELEASE_HEIGHT.to_pixels(window.rem_size()) - 2. * inset;
         let prefetch = self.release.collection_id.clone();
         let menu = prefetch
             .clone()
@@ -984,8 +996,8 @@ impl RenderOnce for SpringLatestReleaseCard {
 
         div()
             .id("artist-latest-release-card")
-            .p_2()
-            .ml(px(-8.))
+            .p(inset)
+            .ml(-inset)
             .rounded(px(14.))
             .bg(theme.row_hover.alpha(theme.row_hover.a * hover_t))
             .flex()
@@ -1010,26 +1022,22 @@ impl RenderOnce for SpringLatestReleaseCard {
                 card.on_mouse_down(MouseButton::Right, menu)
             })
             .on_click(self.on_open)
-            .child(
-                // Fixed stationary layout slot so hover lift never shifts the card's
-                // hit-box (prevents edge-hover lift/drop oscillation).
-                div().relative().size(px(136.)).flex_none().child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(-hover_t * 2.5))
-                        .child(cover_image(self.cover, px(136.), px(12.), &theme, true)),
-                ),
-            )
+            .child(lifted_artwork_slot(
+                cover_size,
+                px(hover_t * 2.5),
+                cover_image(self.cover, cover_size, px(12.), &theme, true),
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h(cover_size)
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(
                         div()
+                            .truncate()
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
@@ -1039,6 +1047,9 @@ impl RenderOnce for SpringLatestReleaseCard {
                         div()
                             .font(display_font())
                             .text_size(px(15.5))
+                            .line_height(relative(1.4))
+                            .line_clamp(3)
+                            .text_ellipsis()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
                             .child(self.release.title),
@@ -1052,6 +1063,7 @@ impl RenderOnce for SpringLatestReleaseCard {
                     .child(
                         div()
                             .id("artist-latest-save-wrap")
+                            .mt(auto())
                             .pt_2()
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(
@@ -1297,46 +1309,36 @@ impl RenderOnce for SpringAlbumCard {
                 card.on_mouse_down(MouseButton::Right, menu)
             })
             .on_click(self.on_open)
-            .child(
-                // Fixed stationary layout slot so the hover lift never mutates the
-                // card's outer hit-box (prevents edge-hover jitter oscillation).
-                div().relative().size(px(self.width)).flex_none().child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(-hover_t * 3.0))
-                        .size(px(self.width))
-                        .child(cover_image(
-                            self.cover,
-                            px(self.width),
-                            px(12.),
-                            &theme,
-                            true,
-                        ))
-                        .when(hover_t > 0.02, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .right_2p5()
-                                    .bottom_2p5()
-                                    .size(px(30.))
-                                    .rounded(RADIUS_FULL)
-                                    .bg(hsla(0., 0., 0., 0.56 * hover_t))
-                                    .border_1()
-                                    .border_color(hsla(0., 0., 1., 0.22 * hover_t))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .opacity(hover_t)
-                                    .child(icon(
-                                        CortlandIcon::Play,
-                                        px(13.),
-                                        hsla(0., 0., 1., 0.95),
-                                    )),
-                            )
-                        }),
-                ),
-            )
+            .child(lifted_artwork_slot(
+                px(self.width),
+                px(hover_t * 3.0),
+                div()
+                    .child(cover_image(
+                        self.cover,
+                        px(self.width),
+                        px(12.),
+                        &theme,
+                        true,
+                    ))
+                    .when(hover_t > 0.02, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .right_2p5()
+                                .bottom_2p5()
+                                .size(px(30.))
+                                .rounded(RADIUS_FULL)
+                                .bg(hsla(0., 0., 0., 0.56 * hover_t))
+                                .border_1()
+                                .border_color(hsla(0., 0., 1., 0.22 * hover_t))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(hover_t)
+                                .child(icon(CortlandIcon::Play, px(13.), hsla(0., 0., 1., 0.95))),
+                        )
+                    }),
+            ))
             .child(
                 div()
                     .flex()
