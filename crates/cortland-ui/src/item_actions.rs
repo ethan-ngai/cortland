@@ -202,11 +202,16 @@ impl CortlandApp {
     }
 
     fn editable_playlists(&self) -> impl Iterator<Item = &Collection> {
-        self.library.collections.iter().filter(|collection| {
-            collection.kind == CollectionKind::Playlist
-                && collection.playlist_editable
-                && (!self.is_live() || self.is_personal_playlist(&collection.id))
-        })
+        self.library
+            .collections
+            .iter()
+            .filter(|collection| self.playlist_can_edit(collection))
+    }
+
+    pub(super) fn playlist_can_edit(&self, collection: &Collection) -> bool {
+        collection.kind == CollectionKind::Playlist
+            && collection.playlist_editable
+            && (!self.is_live() || self.is_personal_playlist(&collection.id))
     }
 
     fn menu_tracks(&self, target: &MenuTarget) -> Vec<Track> {
@@ -320,43 +325,70 @@ impl CortlandApp {
             }
             _ => return,
         };
-        self.item_menu.pending = true;
         let serial = self.item_menu.serial;
         let target = target.clone();
+        self.item_menu.pending = self.request_library_update(cx, update, move |app, result, cx| {
+            app.item_menu.pending = false;
+            if matches!(action, MenuAction::RemoveFromPlaylist)
+                && let Some((playlist, _)) = &target.playlist_row
+            {
+                app.refresh_edited_playlist(playlist.clone(), cx);
+            }
+            match result {
+                Ok(()) => app.apply_item_update(action.clone(), &target, cx),
+                Err(error) if app.item_menu.open && app.item_menu.serial == serial => {
+                    app.item_menu.error = Some(error.to_string());
+                    return;
+                }
+                Err(error) => app.playback_error = Some(error.to_string()),
+            }
+            if app.item_menu.open && app.item_menu.serial == serial {
+                app.item_menu.playlists = false;
+                app.item_menu.selected = None;
+                app.item_menu.scroll.set_offset(point(px(0.), px(0.)));
+                app.item_menu.message = match action {
+                    MenuAction::AppendTo(_) => Some("Added to playlist"),
+                    MenuAction::RemoveFromPlaylist => Some("Removed from playlist"),
+                    _ => None,
+                };
+            }
+        });
+        if !self.item_menu.pending {
+            self.item_menu.error = Some("A playlist edit is already in progress.".into());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn request_library_update(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: LibraryUpdate,
+        complete: impl FnOnce(&mut Self, cortland_core::CoreResult<()>, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let playlist = match &update {
+            LibraryUpdate::AppendTracks { playlist, .. }
+            | LibraryUpdate::RemovePlaylistTrack { playlist, .. } => Some(playlist.clone()),
+            _ => None,
+        };
+        if let Some(id) = &playlist
+            && !self.playlist_writes.insert(id.clone())
+        {
+            return false;
+        }
         self.catalog_request(
             cx,
             move |provider| provider.update_library(update),
             move |app, result, cx| {
-                app.item_menu.pending = false;
-                if matches!(action, MenuAction::RemoveFromPlaylist)
-                    && let Some((playlist, _)) = &target.playlist_row
-                {
-                    app.refresh_edited_playlist(playlist.clone(), cx);
+                if let Some(id) = playlist {
+                    app.playlist_writes.remove(&id);
                 }
-                match result {
-                    Ok(()) => app.apply_item_update(action.clone(), &target, cx),
-                    Err(error) if app.item_menu.open && app.item_menu.serial == serial => {
-                        app.item_menu.error = Some(error.to_string());
-                        return;
-                    }
-                    Err(error) => app.playback_error = Some(error.to_string()),
-                }
-                if app.item_menu.open && app.item_menu.serial == serial {
-                    app.item_menu.playlists = false;
-                    app.item_menu.selected = None;
-                    app.item_menu.scroll.set_offset(point(px(0.), px(0.)));
-                    app.item_menu.message = match action {
-                        MenuAction::AppendTo(_) => Some("Added to playlist"),
-                        MenuAction::RemoveFromPlaylist => Some("Removed from playlist"),
-                        _ => None,
-                    };
-                }
+                complete(app, result, cx);
             },
         );
-        cx.notify();
+        true
     }
 
-    fn apply_item_update(
+    pub(super) fn apply_item_update(
         &mut self,
         action: MenuAction,
         target: &MenuTarget,
@@ -405,7 +437,7 @@ impl CortlandApp {
             MenuAction::AppendTo(playlist) => {
                 if self.is_live() {
                     self.refresh_edited_playlist(playlist, cx);
-                } else {
+                } else if self.editable_playlists().any(|item| item.id == playlist) {
                     let tracks = self.menu_tracks(target);
                     if let Some(collection) = self
                         .library
@@ -415,9 +447,13 @@ impl CortlandApp {
                     {
                         collection.tracks.extend(tracks);
                     }
+                    self.load_playlist_footer(cx);
                 }
             }
-            MenuAction::RemoveFromPlaylist => self.remove_demo_playlist_row(target),
+            MenuAction::RemoveFromPlaylist => {
+                self.remove_demo_playlist_row(target);
+                self.load_playlist_footer(cx);
+            }
             _ => {}
         }
         if library_changed {

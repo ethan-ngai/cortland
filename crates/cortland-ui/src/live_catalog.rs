@@ -519,9 +519,11 @@ impl CortlandApp {
             StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => {
                 self.load_playlist_page(cx);
             }
+            StageView::Collection if self.live.is_none() => self.load_playlist_footer(cx),
             _ if self.live.is_none() => {}
             StageView::Collection if !self.active_collection_id.is_empty() => {
                 self.load_collection(self.active_collection_id.clone(), cx);
+                self.load_playlist_footer(cx);
             }
             stage if stage.is_artist() && !self.active_artist_id.is_empty() => {
                 if self.stage_view == StageView::Artist {
@@ -715,6 +717,9 @@ impl CortlandApp {
             .unwrap()
             .collections
             .insert(id.clone(), LoadState::Complete(status));
+        if self.stage_view == StageView::Collection && self.active_collection_id == id {
+            self.load_playlist_footer(cx);
+        }
         if play && !self.play_collection_by_id(&id, cx) {
             self.playback_error =
                 Some(playback_error.unwrap_or_else(|| "No playable tracks.".into()));

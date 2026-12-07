@@ -1,25 +1,17 @@
 use crate::{
     AppleCatalog,
     catalog::API,
-    wire::{Page, Resource, Response},
+    wire::{Chart, Page, Resource, Response},
 };
 use cortland_core::{
     CoreError, CoreResult, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryPage,
     DiscoverySection,
 };
-use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use url::Url;
 
 #[path = "discovery_web.rs"]
 mod web;
-
-#[derive(Deserialize)]
-struct Chart {
-    chart: String,
-    name: String,
-    data: Vec<Resource>,
-}
 
 type Sections = CoreResult<Vec<DiscoverySection>>;
 const RECENTLY_PLAYED_SECTION: &str = "recent";

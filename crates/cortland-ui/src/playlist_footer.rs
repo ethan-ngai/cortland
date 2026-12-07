@@ -1,0 +1,537 @@
+use super::*;
+use crate::{
+    assets::CortlandIcon,
+    components::{
+        glass::SpringIconButton,
+        item_menu::{MenuAction, MenuTarget},
+        loading_indicator::{delayed_loading_opacity, loading_indicator},
+        shelf::{Shelf, ShelfLayout, section_heading},
+        staggered_reveal::StaggeredReveal,
+    },
+    views::search::{ArtworkCaption, SearchHit, artwork_tile, compact_song_result},
+};
+use cortland_core::{CatalogResults, CoreResult, LibraryUpdate};
+use gpui_kit::base::Placement;
+
+const CONTROL_SIZE: f32 = 32.;
+
+const SONGS_PER_PAGE: usize = 6;
+const MAX_ARTIST_SEEDS: usize = 6;
+
+#[derive(Default)]
+pub(super) struct PlaylistFooter {
+    seeds: Vec<String>,
+    editable: bool,
+    generation: u64,
+    featured: Vec<String>,
+    songs: Option<CoreResult<Vec<Track>>>,
+    page: usize,
+    adding: Option<String>,
+    confirmed_additions: Vec<Track>,
+    add_failed: bool,
+}
+
+impl CortlandApp {
+    pub(super) fn load_playlist_footer(&mut self, cx: &mut Context<Self>) {
+        if self.stage_view != StageView::Collection {
+            return;
+        }
+        let Some(playlist) =
+            self.library
+                .collection(&self.active_collection_id)
+                .filter(|playlist| {
+                    playlist.kind == CollectionKind::Playlist && self.collection_tracks_ready()
+                })
+        else {
+            return;
+        };
+        let id = playlist.id.clone();
+        let editable = self.playlist_can_edit(playlist);
+        let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (index, track) in playlist.tracks.iter().enumerate() {
+            if let Some(artist) = self.track_artist_id(track) {
+                counts.entry(artist).or_insert((0, index)).0 += 1;
+            }
+        }
+        let mut artists: Vec<_> = counts.into_iter().collect();
+        artists.sort_unstable_by_key(|(_, (count, index))| (std::cmp::Reverse(*count), *index));
+        let seeds: Vec<_> = artists
+            .into_iter()
+            .take(MAX_ARTIST_SEEDS)
+            .map(|(artist, _)| artist.to_owned())
+            .collect();
+        let footer = self.playlist_footers.entry(id.clone()).or_default();
+        footer.confirmed_additions.retain(|song| {
+            playlist
+                .tracks
+                .iter()
+                .all(|track| !track.same_recording(song))
+        });
+        if footer.generation > 0 && footer.seeds == seeds && footer.editable == editable {
+            return;
+        }
+        footer.generation += 1;
+        let generation = footer.generation;
+        footer.seeds.clone_from(&seeds);
+        footer.featured.clone_from(&seeds);
+        footer.editable = editable;
+        if !self.is_live() {
+            let songs = self
+                .library
+                .collections
+                .iter()
+                .filter(|collection| collection.kind == CollectionKind::Album)
+                .flat_map(|album| album.tracks.iter().take(6))
+                .cloned()
+                .collect();
+            let footer = self.playlist_footers.get_mut(&id).unwrap();
+            footer.songs = editable.then_some(Ok(songs));
+            return;
+        }
+        let catalog_id = (!self.is_personal_playlist(&id)).then(|| id.clone());
+        let artist_seeds = seeds.clone();
+        let playlist_id = id.clone();
+        self.catalog_request(
+            cx,
+            move |provider| {
+                provider.playlist_featured_artists(catalog_id.as_deref(), &artist_seeds)
+            },
+            move |app, result, _| {
+                let footer = app.playlist_footers.get_mut(&playlist_id).unwrap();
+                if footer.generation == generation
+                    && let Ok(artists) = result
+                {
+                    footer.featured = artists.iter().map(|artist| artist.id.clone()).collect();
+                    app.cache_browse_results(CatalogResults {
+                        artists,
+                        ..Default::default()
+                    });
+                }
+            },
+        );
+        if editable {
+            self.load_playlist_suggestions(id, cx);
+        }
+    }
+
+    fn load_playlist_suggestions(&mut self, id: String, cx: &mut Context<Self>) {
+        let footer = self.playlist_footers.get_mut(&id).unwrap();
+        footer.songs = None;
+        footer.page = 0;
+        let generation = footer.generation;
+        let seeds = footer.seeds.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.playlist_song_candidates(&seeds),
+            move |app, result, _| {
+                if app.playlist_footers[&id].generation != generation {
+                    return;
+                }
+                if let Ok(tracks) = &result {
+                    app.cache_browse_results(CatalogResults {
+                        tracks: tracks.clone(),
+                        ..Default::default()
+                    });
+                }
+                app.playlist_footers.get_mut(&id).unwrap().songs = Some(result);
+            },
+        );
+    }
+
+    fn refresh_playlist_suggestions(&mut self, id: &str, cx: &mut Context<Self>) {
+        let footer = self.playlist_footers.get_mut(id).unwrap();
+        if matches!(footer.songs, Some(Err(_))) {
+            self.load_playlist_suggestions(id.to_owned(), cx);
+        } else {
+            footer.page += 1;
+        }
+        cx.notify();
+    }
+
+    fn add_playlist_suggestion(&mut self, id: String, song: Track, cx: &mut Context<Self>) {
+        let Some(playlist) = self.active_collection().filter(|playlist| {
+            playlist.id == id && self.playlist_can_edit(playlist) && self.collection_tracks_ready()
+        }) else {
+            return;
+        };
+        if !self.playlist_footers[&id]
+            .available_songs(playlist)
+            .iter()
+            .any(|candidate| candidate.id == song.id)
+        {
+            return;
+        }
+        let target = MenuTarget::song(&song.id);
+        if !self.is_live() {
+            self.apply_item_update(MenuAction::AppendTo(id), &target, cx);
+            return;
+        }
+        let song_id = song.id.clone();
+        if self.request_library_update(
+            cx,
+            LibraryUpdate::AppendTracks {
+                playlist: id.clone(),
+                songs: vec![song_id.clone()],
+            },
+            {
+                let id = id.clone();
+                move |app, result, cx| {
+                    let footer = app.playlist_footers.get_mut(&id).unwrap();
+                    footer.adding = None;
+                    footer.add_failed = result.is_err();
+                    if result.is_ok() {
+                        footer.confirmed_additions.push(song);
+                        app.apply_item_update(MenuAction::AppendTo(id), &target, cx);
+                    } else {
+                        // A failed response can follow an accepted write.
+                        app.refresh_edited_playlist(id, cx);
+                    }
+                }
+            },
+        ) {
+            let footer = self.playlist_footers.get_mut(&id).unwrap();
+            footer.adding = Some(song_id);
+            footer.add_failed = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn render_playlist_footer(
+        &self,
+        playlist: &Collection,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let footer = self.playlist_footers.get(&playlist.id)?;
+        let theme = self.theme();
+        window.with_id(
+            ElementId::from((ElementId::from("playlist-footer"), playlist.id.as_str())),
+            |window| {
+                let artists: Vec<_> = footer
+                    .featured
+                    .iter()
+                    .filter_map(|id| self.library.artist(id))
+                    .collect();
+                let suggestions = self
+                    .playlist_can_edit(playlist)
+                    .then(|| self.render_playlist_suggestions(playlist, footer, width, window, cx));
+                let layout = ShelfLayout::cards(width, 0., width < 640.);
+                let reveal = StaggeredReveal::sample(
+                    "featured-artists-reveal".into(),
+                    artists.len(),
+                    theme.reduce_motion,
+                    window,
+                    cx,
+                );
+                let featured = (!artists.is_empty()).then(|| {
+                    let columns = artists
+                        .iter()
+                        .enumerate()
+                        .map(|(index, artist)| {
+                            let tile = artwork_tile(
+                                self,
+                                "playlist-featured-artists",
+                                SearchHit::artist(artist),
+                                px(layout.column_width),
+                                ArtworkCaption::Creator,
+                                window,
+                                cx,
+                            );
+                            div()
+                                .opacity(reveal.read(cx).opacity(index))
+                                .child(tile)
+                                .into_any_element()
+                        })
+                        .collect();
+                    Shelf {
+                        id: "playlist-featured-artists".into(),
+                        title: if artists.len() == 1 {
+                            "Featured Artist"
+                        } else {
+                            "Featured Artists"
+                        }
+                        .into(),
+                        layout,
+                        columns,
+                        collection_targets: Vec::new(),
+                    }
+                    .render_optional(
+                        theme,
+                        self.displayed_ambient_stops(),
+                        None::<fn(&ClickEvent, &mut Window, &mut App)>,
+                        window,
+                        cx,
+                    )
+                });
+                (suggestions.is_some() || featured.is_some()).then(|| {
+                    div()
+                        .flex_none()
+                        .mt_8()
+                        .flex()
+                        .flex_col()
+                        .gap_8()
+                        .children(suggestions)
+                        .children(featured)
+                })
+            },
+        )
+    }
+
+    fn render_playlist_suggestions(
+        &self,
+        playlist: &Collection,
+        footer: &PlaylistFooter,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = self.theme();
+        let pending = footer.songs.is_none();
+        let failed = matches!(footer.songs, Some(Err(_)));
+        let mut songs = footer.available_songs(playlist);
+        let can_refresh = !self.playlist_writes.contains(&playlist.id)
+            && (failed || songs.len() > SONGS_PER_PAGE);
+        let offset = if songs.is_empty() {
+            0
+        } else {
+            (footer.page * SONGS_PER_PAGE) % songs.len()
+        };
+        songs.rotate_left(offset);
+        songs.truncate(SONGS_PER_PAGE);
+        let page = footer.page as f32;
+        let page_progress = spring(
+            "suggestion-page",
+            page,
+            Spring::new(Duration::from_millis(180)).with_travel(!theme.reduce_motion),
+            window,
+            cx,
+        );
+        let page_opacity = 1. - 0.35 * (page - page_progress).abs().min(1.);
+        let playlist_id = playlist.id.clone();
+        let refresh = SpringIconButton::new(
+            "refresh-playlist-suggestions",
+            CortlandIcon::RotateCcw,
+            CONTROL_SIZE,
+            16.,
+            false,
+            theme.accent_text,
+            theme.accent_soft,
+            theme.row_hover,
+            cx.listener(move |app, _, _, cx| app.refresh_playlist_suggestions(&playlist_id, cx)),
+        )
+        .tooltip("Refresh suggested songs", theme, Placement::Top)
+        .disabled(!can_refresh);
+        let reveal = StaggeredReveal::sample(
+            "suggestions-reveal".into(),
+            songs.len(),
+            theme.reduce_motion,
+            window,
+            cx,
+        );
+        let column_size = if width >= 620. { 3 } else { SONGS_PER_PAGE };
+        let disabled =
+            self.playlist_writes.contains(&playlist.id) || !self.collection_tracks_ready();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_xl()
+            .border_1()
+            .border_color(theme.row_divider)
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(section_heading("Suggested Songs", &theme))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.text_secondary)
+                                    .child("Listen and add to playlist"),
+                            ),
+                    )
+                    .child(if pending {
+                        let opacity = delayed_loading_opacity(
+                            "suggestions-loading".into(),
+                            Duration::from_millis(180),
+                            theme.reduce_motion,
+                            window,
+                            cx,
+                        );
+                        suggestion_spinner("Loading suggested songs", &theme, theme.text_secondary)
+                            .opacity(opacity)
+                            .into_any_element()
+                    } else {
+                        refresh.into_any_element()
+                    }),
+            )
+            .when(
+                footer.add_failed || failed || (!pending && songs.is_empty()),
+                |section| {
+                    section.child(
+                        div()
+                            .px_2()
+                            .pb_2()
+                            .text_sm()
+                            .text_color(theme.text_secondary)
+                            .child(if footer.add_failed {
+                                "Couldn’t add song. Try again."
+                            } else if failed {
+                                "Couldn’t load suggested songs."
+                            } else {
+                                "No suggested songs."
+                            }),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .children(
+                        songs
+                            .chunks(column_size)
+                            .enumerate()
+                            .map(|(column, songs)| {
+                                div().flex_1().min_w_0().flex().flex_col().children(
+                                    songs.iter().enumerate().map(|(index, song)| {
+                                        let opacity = page_opacity
+                                            * reveal.read(cx).opacity(column * column_size + index);
+                                        self.render_suggestion_row(
+                                            &playlist.id,
+                                            song,
+                                            disabled,
+                                            window,
+                                            cx,
+                                        )
+                                        .opacity(opacity)
+                                    }),
+                                )
+                            }),
+                    ),
+            )
+    }
+
+    fn render_suggestion_row(
+        &self,
+        playlist_id: &str,
+        song: &Track,
+        disabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = self.theme();
+        let link = compact_song_result(self, "playlist-suggestion", song, window, cx);
+        let adding = self.playlist_footers[playlist_id].adding.as_deref() == Some(song.id.as_str());
+        let control = if adding {
+            suggestion_spinner("Adding song to playlist", &theme, theme.accent_text)
+                .into_any_element()
+        } else {
+            let id = playlist_id.to_owned();
+            let track = song.clone();
+            SpringIconButton::new(
+                format!("add-suggestion-{}", song.id),
+                CortlandIcon::Plus,
+                CONTROL_SIZE,
+                16.,
+                false,
+                theme.accent_text,
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(move |app, _, _, cx| {
+                    app.add_playlist_suggestion(id.clone(), track.clone(), cx)
+                }),
+            )
+            .tooltip(
+                format!("Add {} to playlist", song.title),
+                theme,
+                Placement::Top,
+            )
+            .disabled(disabled)
+            .into_any_element()
+        };
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .child(link)
+            .child(control)
+    }
+}
+
+impl PlaylistFooter {
+    fn available_songs(&self, playlist: &Collection) -> Vec<&Track> {
+        let Some(Ok(songs)) = &self.songs else {
+            return Vec::new();
+        };
+        let existing = playlist.tracks.iter().chain(&self.confirmed_additions);
+        let mut ids: HashSet<_> = existing.clone().map(|track| track.id.as_str()).collect();
+        let mut recordings: HashSet<_> = existing.filter_map(recording_code).collect();
+        songs
+            .iter()
+            .filter(|song| {
+                ids.insert(&song.id)
+                    && recording_code(song).is_none_or(|code| recordings.insert(code))
+            })
+            .collect()
+    }
+}
+
+fn recording_code(track: &Track) -> Option<&str> {
+    track.isrc.as_deref().filter(|code| !code.is_empty())
+}
+
+fn suggestion_spinner(label: &'static str, theme: &CortlandTheme, color: Hsla) -> Stateful<Div> {
+    div()
+        .id(label)
+        .role(Role::Status)
+        .aria_label(label)
+        .size(px(CONTROL_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(loading_indicator(theme, color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlaylistFooter;
+
+    #[test]
+    fn suggestions_exclude_existing_and_confirmed_recordings() {
+        let mut library = cortland_core::sample_library();
+        let mut playlist = library.collections.pop().unwrap();
+        playlist.tracks[0].isrc = Some("EXISTING".into());
+        let mut alias = playlist.tracks[0].clone();
+        alias.id = "catalog-alias".into();
+        let album = library.collections.first().unwrap();
+        let mut confirmed = album.tracks[0].clone();
+        confirmed.isrc = Some("CONFIRMED".into());
+        let mut confirmed_alias = confirmed.clone();
+        confirmed_alias.id = "confirmed-alias".into();
+        let fresh = &album.tracks[1];
+        let footer = PlaylistFooter {
+            songs: Some(Ok(vec![
+                playlist.tracks[0].clone(),
+                alias,
+                confirmed_alias,
+                fresh.clone(),
+                fresh.clone(),
+            ])),
+            confirmed_additions: vec![confirmed],
+            ..Default::default()
+        };
+        assert_eq!(footer.available_songs(&playlist), vec![fresh]);
+    }
+}

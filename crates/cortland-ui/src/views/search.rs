@@ -618,7 +618,7 @@ pub(crate) fn render_search_preview(
                             app,
                             hit,
                             id.clone(),
-                            hit_row(app, hit, px(34.), false, hovered, id)
+                            hit_row(app, hit, px(34.), false, hovered, id, true)
                                 .h(PREVIEW_HIT_HEIGHT)
                                 .py_0(),
                             window,
@@ -866,8 +866,10 @@ fn search_result_item(
     );
     let link = link.w_full();
     let row = match group {
-        SearchSection::TopResults => hit_row(app, hit, px(45.), false, hovered, id.clone()).py_3(),
-        SearchSection::Songs => hit_row(app, hit, px(38.), show_divider, hovered, id.clone()),
+        SearchSection::TopResults => {
+            hit_row(app, hit, px(45.), false, hovered, id.clone(), true).py_3()
+        }
+        SearchSection::Songs => hit_row(app, hit, px(38.), show_divider, hovered, id.clone(), true),
         _ => {
             let play = collection_play(hit, &id, hovered, app, cx);
             return link.child(artwork_card(
@@ -1226,6 +1228,7 @@ fn hit_row(
     show_divider: bool,
     hovered: bool,
     id: SharedString,
+    show_kind: bool,
 ) -> Div {
     let theme = app.theme();
     let placeholder = app.placeholder_cover();
@@ -1260,7 +1263,7 @@ fn hit_row(
         .items_center()
         .gap_2p5()
         .child(artwork)
-        .child(hit_text(hit, &theme, true))
+        .child(hit_text(hit, &theme, show_kind))
         .when(show_divider, |row| {
             row.child(
                 div()
@@ -1275,6 +1278,26 @@ fn hit_row(
                     .child(div().flex_1().bg(theme.row_divider)),
             )
         })
+}
+
+pub(crate) fn compact_song_result(
+    app: &CortlandApp,
+    group: &'static str,
+    track: &Track,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Link {
+    let hit = SearchHit::Song(track, &track.id);
+    let (link, hovered, id) = hit_link(group, hit, false, app.theme(), window, cx);
+    let size = px(38.);
+    link.flex_1().child(
+        hit_row(app, hit, size, false, hovered, id, false).children(app.demand_cover(
+            &track.id,
+            track.artwork_url.as_deref(),
+            size,
+            cx,
+        )),
+    )
 }
 
 fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {

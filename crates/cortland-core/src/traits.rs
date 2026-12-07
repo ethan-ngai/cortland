@@ -87,6 +87,18 @@ pub trait CatalogProvider: Send + Sync {
         Ok(Vec::new())
     }
 
+    fn playlist_featured_artists(
+        &self,
+        _catalog_playlist: Option<&str>,
+        _artist_ids: &[String],
+    ) -> CoreResult<Vec<crate::Artist>> {
+        Ok(Vec::new())
+    }
+
+    fn playlist_song_candidates(&self, _artist_ids: &[String]) -> CoreResult<Vec<crate::Track>> {
+        Err(CoreError::Unavailable("Suggested songs"))
+    }
+
     fn fetch_library_page(
         &self,
         _section: LibrarySection,

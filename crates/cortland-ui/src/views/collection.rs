@@ -386,7 +386,8 @@ pub fn render_collection_stage(
                 .when_some(error, |stage, error| {
                     stage.child(app.catalog_error_status(error, cx))
                 })
-                .children(album_extras),
+                .children(album_extras)
+                .children(app.render_playlist_footer(collection, tracklist_width, window, cx)),
         )
         .child(scroll_edge_blur(
             app.stage_scroll(),

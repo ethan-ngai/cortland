@@ -39,6 +39,13 @@ pub(crate) struct Response<T> {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct Chart {
+    pub chart: String,
+    pub name: String,
+    pub data: Vec<Resource>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Resource {
     pub id: String,
     #[serde(rename = "type")]

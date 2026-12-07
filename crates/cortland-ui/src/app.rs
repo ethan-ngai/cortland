@@ -10,6 +10,8 @@ mod library_pages;
 mod live_catalog;
 #[path = "player.rs"]
 mod player;
+#[path = "playlist_footer.rs"]
+mod playlist_footer;
 #[path = "playlist_pages.rs"]
 mod playlist_pages;
 #[path = "queue.rs"]
@@ -210,6 +212,8 @@ pub struct CortlandApp {
     discovery: discovery::DiscoveryState,
     library_pages: library_pages::LibraryPages,
     playlist_pages: playlist_pages::PlaylistPages,
+    playlist_footers: HashMap<String, playlist_footer::PlaylistFooter>,
+    playlist_writes: HashSet<String>,
     live_player: Option<LivePlayer>,
     playback_error: Option<String>,
     preferences: SettingsState,
@@ -557,6 +561,8 @@ impl CortlandApp {
             discovery: Default::default(),
             library_pages: Default::default(),
             playlist_pages: Default::default(),
+            playlist_footers: HashMap::new(),
+            playlist_writes: HashSet::new(),
             live_player,
             preferences: SettingsState::new(settings, demo, save, cx),
             playback_error: None,
@@ -2473,7 +2479,7 @@ impl Render for CortlandApp {
             .live
             .as_mut()
             .is_some_and(|live| live.set_artwork_scale(window.scale_factor()))
-            || first_render && self.is_live()
+            || first_render && (self.is_live() || self.stage_view == StageView::Collection)
         {
             let app = cx.weak_entity();
             window.defer(cx, move |_, cx| {

@@ -20,6 +20,8 @@ use url::Url;
 mod artist_presentation;
 #[path = "library.rs"]
 mod library;
+#[path = "playlist_discovery.rs"]
+mod playlist_discovery;
 
 pub(crate) const API: &str = "https://api.music.apple.com";
 pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
@@ -637,6 +639,18 @@ impl CatalogProvider for AppleCatalog {
             .resolve_resources();
         let resources = self.pages_with_query(page, Some(&token), LIBRARY_PIN_OPTIONS)?;
         Ok(Resource::playlist_page(resources).playlists)
+    }
+
+    fn playlist_featured_artists(
+        &self,
+        catalog_playlist: Option<&str>,
+        artist_ids: &[String],
+    ) -> CoreResult<Vec<Artist>> {
+        self.featured_playlist_artists(catalog_playlist, artist_ids)
+    }
+
+    fn playlist_song_candidates(&self, artist_ids: &[String]) -> CoreResult<Vec<Track>> {
+        self.playlist_candidates(artist_ids)
     }
 
     fn fetch_library_page(
