@@ -355,10 +355,17 @@ pub fn render_artist_stage(
                             )
                         })
                         .when(wide_ready, |hero| {
+                            let ambient = app.displayed_ambient_stops();
+                            let length = edge_length * wide_opacity;
                             hero.child(fixed_edge_blur(
+                                Axis::Horizontal,
+                                ambient,
+                                [Pixels::ZERO, length],
+                            ))
+                            .child(fixed_edge_blur(
                                 Axis::Vertical,
-                                app.displayed_ambient_stops(),
-                                [Pixels::ZERO, edge_length * wide_opacity],
+                                ambient,
+                                [Pixels::ZERO, length],
                             ))
                         })
                         .child(
