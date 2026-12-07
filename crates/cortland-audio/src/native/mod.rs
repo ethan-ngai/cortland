@@ -21,7 +21,10 @@ use cortland_core::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc, Weak,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -62,7 +65,7 @@ pub(crate) struct StreamFormat {
 }
 
 pub struct NativePlaybackEngine {
-    requests: Sender<Request>,
+    requests: Arc<Sender<Wake>>,
     state: PlaybackState,
 }
 
@@ -77,6 +80,8 @@ impl NativePlaybackEngine {
 
     fn spawn(source: Source) -> CoreResult<Self> {
         let (requests, work) = mpsc::channel();
+        let requests = Arc::new(requests);
+        let output_wake = Arc::downgrade(&requests);
         let state = PlaybackState {
             volume: 80,
             ..PlaybackState::default()
@@ -88,6 +93,7 @@ impl NativePlaybackEngine {
             .spawn(move || {
                 Worker {
                     source,
+                    output_wake,
                     state: initial_state,
                     session: None,
                     opening: None,
@@ -131,7 +137,7 @@ impl NativePlaybackEngine {
     fn request(&mut self, command: Command) -> CoreResult<()> {
         let (reply, result) = mpsc::channel();
         self.requests
-            .send(Request { command, reply })
+            .send(Wake::Command(Request { command, reply }))
             .map_err(|_| disconnected())?;
         let reply = result.recv().map_err(|_| disconnected())?;
         self.state = reply.state;
@@ -218,6 +224,14 @@ struct Request {
     reply: Sender<Reply>,
 }
 
+// Output callbacks must not keep the worker alive after the engine is dropped.
+type OutputWake = Weak<Sender<Wake>>;
+
+enum Wake {
+    Command(Request),
+    OutputFailed,
+}
+
 struct Reply {
     state: PlaybackState,
     result: CoreResult<()>,
@@ -230,6 +244,7 @@ enum Source {
 
 struct Worker {
     source: Source,
+    output_wake: OutputWake,
     session: Option<Session>,
     opening: Option<StreamReader>,
     switching: Option<StreamSwitch>,
@@ -262,7 +277,7 @@ impl StreamSwitch {
 }
 
 impl Worker {
-    fn run(mut self, work: Receiver<Request>) {
+    fn run(mut self, work: Receiver<Wake>) {
         if let Source::Streaming(config) = &self.source {
             config.prewarm_runtime();
         }
@@ -280,16 +295,19 @@ impl Worker {
                 self.state.pcm_rate = None;
                 self.fault = Some(error);
             }
-            // Keep checking output faults while a paused session owns the device.
-            let next =
-                if self.session.is_some() || self.opening.is_some() || self.switching.is_some() {
-                    work.recv_timeout(REFILL_INTERVAL)
-                } else {
-                    work.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                };
+            let polling = self.opening.is_some()
+                || self.switching.is_some()
+                || self.session.as_ref().is_some_and(|session| {
+                    self.state.is_playing || session.output.polls_for_errors()
+                });
+            let next = if polling {
+                work.recv_timeout(REFILL_INTERVAL)
+            } else {
+                work.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
             let request = match next {
-                Ok(request) => request,
-                Err(RecvTimeoutError::Timeout) => continue,
+                Ok(Wake::Command(request)) => request,
+                Ok(Wake::OutputFailed) | Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             let result = self.handle(request.command);
@@ -330,7 +348,13 @@ impl Worker {
                 if !decoder.format().matches(preference) {
                     return Err(CoreError::Unavailable("Requested audio quality"));
                 }
-                let session = Session::open_local(path, decoder, position, self.state.volume)?;
+                let session = Session::open_local(
+                    path,
+                    decoder,
+                    position,
+                    self.state.volume,
+                    &self.output_wake,
+                )?;
                 self.install(id, session, playing)?;
             }
             Command::Stop => {
@@ -398,8 +422,13 @@ impl Worker {
                 if let (Some(id), Some(session)) = (&self.state.current_track_id, &self.session) {
                     let path = session.path.as_ref().expect("local session has a path");
                     let decoder = Decoder::open(path)?;
-                    let replacement =
-                        Session::open_local(path.clone(), decoder, position, self.state.volume)?;
+                    let replacement = Session::open_local(
+                        path.clone(),
+                        decoder,
+                        position,
+                        self.state.volume,
+                        &self.output_wake,
+                    )?;
                     self.install(id.clone(), replacement, self.state.is_playing)?;
                 }
             }
@@ -624,7 +653,8 @@ impl Worker {
                 .current_track_id
                 .clone()
                 .expect("stream has a track");
-            let session = Session::open_stream(reader, ready, self.state.volume)?;
+            let session =
+                Session::open_stream(reader, ready, self.state.volume, &self.output_wake)?;
             self.install(id, session, self.play_when_ready)?;
         }
         self.pump_session()?;
@@ -674,7 +704,8 @@ impl Worker {
                     let Replacement::Opening(reader) = switching.replacement else {
                         unreachable!()
                     };
-                    let mut replacement = Session::open_stream(reader, ready, self.state.volume)?;
+                    let mut replacement =
+                        Session::open_stream(reader, ready, self.state.volume, &self.output_wake)?;
                     replacement.fill()?;
                     switching.replacement = Replacement::Primed(Box::new(replacement));
                 }
@@ -861,6 +892,7 @@ impl Session {
         mut decoder: Decoder,
         position: Duration,
         volume: u8,
+        wake: &OutputWake,
     ) -> CoreResult<Self> {
         let format = decoder.format();
         let start = if format.duration.is_zero() {
@@ -878,11 +910,17 @@ impl Session {
             start,
             !start.is_zero() && start == format.duration,
             volume,
+            wake,
         )
     }
 
-    fn open_stream(reader: StreamReader, ready: streaming::Ready, volume: u8) -> CoreResult<Self> {
-        let output = output::Output::open_stream(ready.format, ready.output, volume)?;
+    fn open_stream(
+        reader: StreamReader,
+        ready: streaming::Ready,
+        volume: u8,
+        wake: &OutputWake,
+    ) -> CoreResult<Self> {
+        let output = output::Output::open_stream(ready.format, ready.output, volume, wake)?;
         let converter = resample::RateConverter::new(
             ready.format.sample_rate,
             output.sample_rate(),
@@ -910,8 +948,9 @@ impl Session {
         start: Duration,
         eof: bool,
         volume: u8,
+        wake: &OutputWake,
     ) -> CoreResult<Self> {
-        let output = output::Output::open(format, volume)?;
+        let output = output::Output::open(format, volume, wake)?;
         let converter = resample::RateConverter::new(
             format.sample_rate,
             output.sample_rate(),
