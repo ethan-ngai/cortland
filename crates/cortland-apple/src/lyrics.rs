@@ -1,0 +1,526 @@
+use crate::catalog::{AppleCatalog, WEB_API_HOST, map_http_error};
+use cortland_core::{CoreError, CoreResult, LyricLine, LyricSpan, LyricSubLine, LyricVocalist};
+use roxmltree::{Document, Node};
+use serde::Deserialize;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LyricsResponse {
+    data: Vec<LyricsResource>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LyricsResource {
+    attributes: LyricsAttributes,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LyricsAttributes {
+    ttml: Option<String>,
+    ttml_localizations: Option<String>,
+}
+
+impl AppleCatalog {
+    pub(crate) fn synced_lyrics(&self, track_id: &str) -> CoreResult<Vec<LyricLine>> {
+        let user = self.tokens.media_user_token()?.ok_or_else(|| {
+            CoreError::AuthRequired("Apple Music subscriber sign-in required for lyrics".into())
+        })?;
+        let developer = self.tokens.developer_or_web_token()?;
+        let mut base = self.catalog_url(&["songs", track_id])?;
+        base.set_host(Some(WEB_API_HOST)).unwrap();
+        base.query_pairs_mut()
+            .append_pair("extend", "ttmlLocalizations");
+
+        let mut failure = None;
+        for relationship in ["syllable-lyrics", "lyrics"] {
+            let mut url = base.clone();
+            url.path_segments_mut().unwrap().push(relationship);
+            let result = self
+                .agent
+                .get(url.as_str())
+                .header("Authorization", format!("Bearer {developer}"))
+                .header("Origin", "https://music.apple.com")
+                .header("Referer", "https://music.apple.com/")
+                .header("Media-User-Token", &user)
+                .header("Cookie", format!("media-user-token={user}"))
+                .call()
+                .map_err(map_http_error)
+                .and_then(read_lyrics);
+            match result {
+                Ok(lines) if !lines.is_empty() => return Ok(lines),
+                Ok(_) | Err(CoreError::NotFound(_)) => {}
+                Err(error) => failure = Some(error),
+            }
+        }
+        failure.map_or_else(|| Ok(Vec::new()), Err)
+    }
+}
+
+fn read_lyrics(response: ureq::http::Response<ureq::Body>) -> CoreResult<Vec<LyricLine>> {
+    if response.status() == 204 {
+        return Ok(Vec::new());
+    }
+    if response.status() != 200 {
+        return Err(CoreError::Network(format!(
+            "Unexpected Apple Music lyrics status {}",
+            response.status()
+        )));
+    }
+    let response: LyricsResponse = response
+        .into_body()
+        .into_with_config()
+        .limit(4 * 1024 * 1024)
+        .read_json()
+        .map_err(|_| CoreError::Network("Invalid Apple Music lyrics response".into()))?;
+    let mut failure = None;
+    for resource in response.data {
+        let attributes = resource.attributes;
+        let primary = attributes
+            .ttml
+            .as_deref()
+            .filter(|ttml| !ttml.trim().is_empty());
+        let localizations = attributes
+            .ttml_localizations
+            .as_deref()
+            .filter(|ttml| !ttml.trim().is_empty());
+        match (primary, localizations) {
+            (Some(main_ttml), extra) => match parse_ttml_with_localizations(main_ttml, extra) {
+                Ok(lines) if !lines.is_empty() => return Ok(lines),
+                Ok(_) => {}
+                Err(error) => failure = Some(error),
+            },
+            (None, Some(loc_ttml)) => match parse_ttml(loc_ttml) {
+                Ok(lines) if !lines.is_empty() => return Ok(lines),
+                Ok(_) => {}
+                Err(error) => failure = Some(error),
+            },
+            (None, None) => {}
+        }
+    }
+    failure.map_or_else(|| Ok(Vec::new()), Err)
+}
+
+#[derive(Default)]
+struct SupportingMetadata {
+    translations: HashMap<String, String>,
+    transliterations: HashMap<String, LyricSubLine>,
+}
+
+fn parse_ttml(ttml: &str) -> CoreResult<Vec<LyricLine>> {
+    parse_ttml_with_localizations(ttml, None)
+}
+
+fn parse_ttml_with_localizations(
+    ttml: &str,
+    localizations: Option<&str>,
+) -> CoreResult<Vec<LyricLine>> {
+    let document = Document::parse(ttml)
+        .map_err(|_| CoreError::Network("Invalid Apple Music lyric timing".into()))?;
+    let mut metadata = parse_supporting_metadata(&document);
+    if let Some(loc_ttml) = localizations
+        && let Ok(loc_doc) = Document::parse(loc_ttml)
+    {
+        let extra = parse_supporting_metadata(&loc_doc);
+        for (key, value) in extra.translations {
+            metadata.translations.entry(key).or_insert(value);
+        }
+        for (key, value) in extra.transliterations {
+            metadata.transliterations.entry(key).or_insert(value);
+        }
+    }
+
+    let (mut primary_agent, group_agents) = parse_agents(&document);
+    let mut lines: Vec<_> = document
+        .root_element()
+        .children()
+        .filter(|node| node.tag_name().name() == "body")
+        .flat_map(|body| body.descendants())
+        .filter(|node| node.tag_name().name() == "p")
+        .filter_map(|node| parse_line(node, &mut primary_agent, &group_agents, &metadata))
+        .collect();
+    lines.sort_by_key(|line| line.start);
+    Ok(lines)
+}
+
+fn attr_local<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    node.attributes()
+        .find(|attr| attr.name() == name)
+        .map(|attr| attr.value())
+}
+
+fn parse_agents(document: &Document<'_>) -> (Option<String>, HashSet<String>) {
+    let mut primary = None;
+    let mut groups = HashSet::new();
+    for node in document
+        .root_element()
+        .children()
+        .filter(|node| node.tag_name().name() == "head")
+        .flat_map(|head| head.descendants())
+        .filter(|node| node.tag_name().name() == "agent")
+    {
+        let Some(id) = attr_local(node, "id") else {
+            continue;
+        };
+        match node.attribute("type") {
+            Some("other" | "group") => {
+                groups.insert(id.to_owned());
+            }
+            _ => {
+                if primary.is_none() {
+                    primary = Some(id.to_owned());
+                }
+            }
+        }
+    }
+    (primary, groups)
+}
+
+fn parse_supporting_metadata(document: &Document<'_>) -> SupportingMetadata {
+    let mut metadata = SupportingMetadata::default();
+    let head_nodes = document
+        .root_element()
+        .children()
+        .filter(|node| node.tag_name().name() == "head")
+        .flat_map(|head| head.descendants());
+
+    for node in head_nodes {
+        match node.tag_name().name() {
+            "translation" => {
+                if !metadata.translations.is_empty() {
+                    continue;
+                }
+                for entry in node
+                    .children()
+                    .filter(|child| child.tag_name().name() == "text")
+                {
+                    let Some(key) = entry.attribute("for") else {
+                        continue;
+                    };
+                    let mut text = String::new();
+                    let mut spans = Vec::new();
+                    append_text(entry, &mut text, &mut spans);
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        metadata
+                            .translations
+                            .insert(key.to_owned(), trimmed.to_owned());
+                    }
+                }
+            }
+            "transliteration" => {
+                if !metadata.transliterations.is_empty() {
+                    continue;
+                }
+                for entry in node
+                    .children()
+                    .filter(|child| child.tag_name().name() == "text")
+                {
+                    let Some(key) = entry.attribute("for") else {
+                        continue;
+                    };
+                    if let Some(sub) = parse_subline(entry) {
+                        metadata.transliterations.insert(key.to_owned(), sub);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    metadata
+}
+
+fn parse_subline(node: Node<'_, '_>) -> Option<LyricSubLine> {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    append_text(node, &mut text, &mut spans);
+    if text.ends_with(' ') {
+        text.pop();
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let start = time(node.attribute("begin")).or_else(|| spans.iter().map(|span| span.start).min());
+    let end = time(node.attribute("end"))
+        .or_else(|| {
+            start.and_then(|begin| {
+                time(node.attribute("dur")).and_then(|duration| begin.checked_add(duration))
+            })
+        })
+        .or_else(|| spans.iter().map(|span| span.end).max())
+        .filter(|end| start.is_none_or(|begin| *end > begin));
+    Some(LyricSubLine {
+        text,
+        start,
+        end,
+        spans,
+    })
+}
+
+fn parse_line(
+    node: Node<'_, '_>,
+    primary_agent: &mut Option<String>,
+    group_agents: &HashSet<String>,
+    metadata: &SupportingMetadata,
+) -> Option<LyricLine> {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let mut background = Vec::new();
+    let mut inline_romanization = None;
+    let mut inline_translation = None;
+
+    for child in node.children() {
+        append_line_child(
+            child,
+            &mut text,
+            &mut spans,
+            &mut background,
+            &mut inline_romanization,
+            &mut inline_translation,
+        );
+    }
+    if text.ends_with(' ') {
+        text.pop();
+    }
+    if text.is_empty() && background.is_empty() {
+        return None;
+    }
+
+    let start = time(node.attribute("begin"))
+        .or_else(|| spans.iter().map(|span| span.start).min())
+        .or_else(|| background.iter().filter_map(|bg| bg.start).min())?;
+    let end = time(node.attribute("end"))
+        .or_else(|| time(node.attribute("dur")).and_then(|duration| start.checked_add(duration)))
+        .or_else(|| {
+            spans
+                .iter()
+                .map(|span| span.end)
+                .chain(background.iter().filter_map(|bg| bg.end))
+                .max()
+        })
+        .filter(|end| *end > start);
+
+    let vocalist = match attr_local(node, "agent") {
+        Some(agent) => {
+            if group_agents.contains(agent) {
+                LyricVocalist::Primary
+            } else {
+                let primary = primary_agent.get_or_insert_with(|| agent.to_owned());
+                if primary == agent {
+                    LyricVocalist::Primary
+                } else {
+                    LyricVocalist::Secondary
+                }
+            }
+        }
+        None => LyricVocalist::Primary,
+    };
+
+    let key = attr_local(node, "key").or_else(|| attr_local(node, "id"));
+    let romanization =
+        inline_romanization.or_else(|| key.and_then(|k| metadata.transliterations.get(k).cloned()));
+    let translation =
+        inline_translation.or_else(|| key.and_then(|k| metadata.translations.get(k).cloned()));
+
+    Some(LyricLine {
+        start,
+        end,
+        text,
+        spans,
+        vocalist,
+        background,
+        romanization,
+        translation,
+    })
+}
+
+fn append_line_child(
+    node: Node<'_, '_>,
+    text: &mut String,
+    spans: &mut Vec<LyricSpan>,
+    background: &mut Vec<LyricSubLine>,
+    romanization: &mut Option<LyricSubLine>,
+    translation: &mut Option<String>,
+) {
+    if node.has_tag_name("span") {
+        match attr_local(node, "role") {
+            Some("x-bg") => {
+                if let Some(sub) = parse_subline(node) {
+                    background.push(sub);
+                }
+                return;
+            }
+            Some("x-roman") => {
+                if romanization.is_none() {
+                    *romanization = parse_subline(node);
+                }
+                return;
+            }
+            Some("x-translation") => {
+                if translation.is_none()
+                    && let Some(sub) = parse_subline(node)
+                {
+                    *translation = Some(sub.text);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    append_text(node, text, spans);
+}
+
+fn append_text(node: Node<'_, '_>, text: &mut String, spans: &mut Vec<LyricSpan>) {
+    if node.is_text() {
+        for character in node.text().unwrap_or_default().chars() {
+            if matches!(character, ' ' | '\t' | '\n' | '\r') {
+                if !text.is_empty() && !text.ends_with(' ') {
+                    text.push(' ');
+                }
+            } else {
+                text.push(character);
+            }
+        }
+        return;
+    }
+    if node.has_tag_name("br") {
+        if !text.is_empty() && !text.ends_with(' ') {
+            text.push(' ');
+        }
+        return;
+    }
+    let start_byte = text.len();
+    let nested_start = spans.len();
+    for child in node.children() {
+        append_text(child, text, spans);
+    }
+    // Prefer timed descendants over a timed wrapper covering the same text.
+    if node.has_tag_name("span")
+        && spans.len() == nested_start
+        && let Some(start) = time(node.attribute("begin"))
+        && let Some(end) = time(node.attribute("end")).or_else(|| {
+            time(node.attribute("dur")).and_then(|duration| start.checked_add(duration))
+        })
+        && end > start
+    {
+        let fragment = &text[start_byte..];
+        let start_byte = start_byte + fragment.len() - fragment.trim_start().len();
+        let end_byte = text.trim_end().len();
+        if start_byte < end_byte {
+            spans.push(LyricSpan {
+                range: start_byte..end_byte,
+                start,
+                end,
+            });
+        }
+    }
+}
+
+fn time(value: Option<&str>) -> Option<Duration> {
+    let value = value?.trim();
+    if let Some(ms) = value.strip_suffix("ms") {
+        return Duration::try_from_secs_f64(ms.parse::<f64>().ok()? / 1000.).ok();
+    }
+    let mut parts = value.trim_end_matches('s').rsplit(':');
+    let seconds = parts.next()?.parse::<f64>().ok()?;
+    let minutes = parts
+        .next()
+        .map_or(Some(0), |part| part.parse::<u64>().ok())?;
+    let hours = parts
+        .next()
+        .map_or(Some(0), |part| part.parse::<u64>().ok())?;
+    if parts.next().is_some() || seconds < 0. {
+        return None;
+    }
+    Duration::try_from_secs_f64(hours as f64 * 3600. + minutes as f64 * 60. + seconds).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_apple_spans_background_voices_agents_and_supporting_languages() {
+        let lyrics = parse_ttml(r#"
+            <tt xmlns="http://www.w3.org/ns/ttml"
+                xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+                xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+                <head>
+                    <metadata>
+                        <ttm:agent type="person" xml:id="v1"/>
+                        <ttm:agent type="person" xml:id="v2"/>
+                        <ttm:agent type="other" xml:id="v1000"/>
+                        <iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
+                            <translations>
+                                <translation type="subtitle" xml:lang="en-US">
+                                    <text for="L1">A and coffee</text>
+                                </translation>
+                            </translations>
+                            <transliterations>
+                                <transliteration xml:lang="en-Latn">
+                                    <text for="L1"><span begin="1:04.700" end="1:05.400">ka-fe</span></text>
+                                </transliteration>
+                            </transliterations>
+                        </iTunesMetadata>
+                        <p begin="0">Ignored</p>
+                    </metadata>
+                </head>
+                <body><div>
+                    <p begin="00:01:04.100" end="1:06.250" ttm:agent="v1" itunes:key="L1"> A &amp;
+                        <span begin="1:04.700" end="1:05.100">caf</span><span begin="1:05.100" dur="300ms">é</span>
+                        <span ttm:role="x-bg"><span begin="65.3s" end="66.250">(声)</span></span>
+                    </p>
+                    <p begin="1:08.125" end="1:10.000" ttm:agent="v2">
+                        <span begin="1:08.125" end="1:09.000">Answer</span>
+                        <span ttm:role="x-roman">an-ser</span>
+                        <span ttm:role="x-translation">Reply</span>
+                    </p>
+                    <p begin="1:11.000" ttm:agent="v1000">Together</p>
+                </div></body>
+            </tt>
+        "#).unwrap();
+
+        assert_eq!(lyrics.len(), 3);
+        assert_eq!(lyrics[0].text, "A & café");
+        assert_eq!(lyrics[0].vocalist, LyricVocalist::Primary);
+        assert_eq!(lyrics[0].start, Duration::from_millis(64_100));
+        assert_eq!(lyrics[0].end, Some(Duration::from_millis(66_250)));
+        assert_eq!(lyrics[0].spans.len(), 2);
+        assert_eq!(&lyrics[0].text[lyrics[0].spans[0].range.clone()], "caf");
+        assert_eq!(&lyrics[0].text[lyrics[0].spans[1].range.clone()], "é");
+        assert_eq!(lyrics[0].spans[1].end, Duration::from_millis(65_400));
+        assert_eq!(lyrics[0].background.len(), 1);
+        assert_eq!(lyrics[0].background[0].text, "(声)");
+        assert_eq!(lyrics[0].background[0].spans.len(), 1);
+        assert_eq!(
+            lyrics[0].background[0].start,
+            Some(Duration::from_millis(65_300))
+        );
+        assert_eq!(
+            lyrics[0].romanization.as_ref().map(|r| r.text.as_str()),
+            Some("ka-fe")
+        );
+        assert_eq!(
+            lyrics[0].romanization.as_ref().map(|r| r.spans.len()),
+            Some(1)
+        );
+        assert_eq!(lyrics[0].translation.as_deref(), Some("A and coffee"));
+
+        assert_eq!(lyrics[1].text, "Answer");
+        assert_eq!(lyrics[1].vocalist, LyricVocalist::Secondary);
+        assert_eq!(
+            lyrics[1].romanization.as_ref().map(|r| r.text.as_str()),
+            Some("an-ser")
+        );
+        assert_eq!(lyrics[1].translation.as_deref(), Some("Reply"));
+
+        assert_eq!(lyrics[2].text, "Together");
+        assert_eq!(lyrics[2].vocalist, LyricVocalist::Primary);
+        assert!(lyrics[2].spans.is_empty());
+    }
+}

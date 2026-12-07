@@ -1,0 +1,833 @@
+use crate::{
+    artwork_cache::ArtworkCache,
+    wire::{Page, Resource, Response},
+};
+use cortland_core::{
+    Artist, ArtistPage, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
+    CoreResult, TokenProvider, Track,
+};
+use serde::de::DeserializeOwned;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use url::Url;
+
+const API: &str = "https://api.music.apple.com";
+pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
+// JPEG decodes faster and stays smaller at icon sizes on Apple's CDN.
+const WEBP_MIN_SIDE: u32 = 144;
+const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,durationInMillis,isrc,name,trackNumber";
+const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,durationInMillis,isrc,name,trackNumber";
+
+const PLAYLIST_TRACK_OPTIONS: &[(&str, &str)] = &[
+    ("relate[songs]", "albums,artists"),
+    ("fields[songs]", TRACK_FIELDS),
+    ("extend[songs]", "audioVariants"),
+];
+const ALBUM_TRACK_OPTIONS: &[(&str, &str)] = &[
+    // Album credits also need the names of the artists featured on individual tracks.
+    ("include[songs]", "artists"),
+    ("fields[artists]", "name"),
+    ("fields[songs]", TRACK_FIELDS),
+    ("extend[songs]", "audioVariants"),
+];
+
+pub struct AppleCatalog {
+    pub(crate) agent: ureq::Agent,
+    pub(crate) tokens: Arc<dyn TokenProvider>,
+    storefront_override: Option<String>,
+    user_storefront: Mutex<Option<String>>,
+    artwork: ArtworkCache,
+}
+
+impl AppleCatalog {
+    pub fn new(tokens: Arc<dyn TokenProvider>, storefront: Option<String>) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .max_redirects(0)
+            .build()
+            .into();
+        Self {
+            agent,
+            tokens,
+            storefront_override: storefront,
+            user_storefront: Mutex::default(),
+            artwork: ArtworkCache::default(),
+        }
+    }
+
+    pub fn with_artwork_cache(mut self, directory: Option<PathBuf>) -> Self {
+        self.artwork.directory = directory;
+        self
+    }
+
+    fn download_artwork(&self, url: &Url, limit: u64) -> CoreResult<Vec<u8>> {
+        // Artwork requests never carry Apple Music credentials.
+        self.agent
+            .get(url.as_str())
+            .call()
+            .map_err(map_http_error)?
+            .into_body()
+            .into_with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
+    }
+
+    fn storefront(&self) -> CoreResult<String> {
+        if let Some(storefront) = &self.storefront_override {
+            return Ok(storefront.clone());
+        }
+        let Some(token) = self.tokens.media_user_token()? else {
+            return Ok("us".into());
+        };
+        // Startup requests share the first storefront lookup.
+        let mut cached = self.user_storefront.lock().unwrap();
+        if let Some(storefront) = cached.as_ref() {
+            return Ok(storefront.clone());
+        }
+        let url = Url::parse(&format!("{API}/v1/me/storefront")).unwrap();
+        let page: Page = self.request(&url, Some(&token))?;
+        let storefront = first(page, "Apple Music storefront")?.id;
+        *cached = Some(storefront.clone());
+        Ok(storefront)
+    }
+
+    pub(crate) fn catalog_url(&self, segments: &[&str]) -> CoreResult<Url> {
+        let storefront = self.storefront()?;
+        let mut url = Url::parse(API).unwrap();
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["v1", "catalog", &storefront])
+            .extend(segments);
+        Ok(url)
+    }
+
+    fn request<T: DeserializeOwned>(
+        &self,
+        url: &Url,
+        music_user_token: Option<&str>,
+    ) -> CoreResult<T> {
+        self.request_with_timeout(url, music_user_token, None)
+    }
+
+    fn request_with_timeout<T: DeserializeOwned>(
+        &self,
+        url: &Url,
+        music_user_token: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> CoreResult<T> {
+        let token = self.tokens.developer_or_web_token()?;
+        let mut request = self
+            .agent
+            .get(url.as_str())
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(token) = music_user_token {
+            request = request.header("Music-User-Token", token);
+        }
+        if let Some(timeout) = timeout {
+            request = request.config().timeout_global(Some(timeout)).build();
+        }
+        let response = request.call().map_err(map_http_error)?;
+        if response.status() != 200 {
+            return Err(CoreError::Network(format!(
+                "Unexpected Apple Music status {}",
+                response.status()
+            )));
+        }
+        response
+            .into_body()
+            .into_with_config()
+            .limit(8 * 1024 * 1024)
+            .read_json()
+            .map_err(|_| CoreError::Network("Invalid Apple Music response".into()))
+    }
+
+    fn get<T: DeserializeOwned>(&self, url: &Url) -> CoreResult<T> {
+        self.request(url, None)
+    }
+
+    fn resource(&self, segments: &[&str], query: &[(&str, &str)]) -> CoreResult<Resource> {
+        let mut url = self.catalog_url(segments)?;
+        url.query_pairs_mut().extend_pairs(query.iter().copied());
+        first(
+            self.get(&url)?,
+            segments.last().copied().unwrap_or_default(),
+        )
+    }
+
+    fn enrich_library_tracks(&self, tracks: &mut [Track]) {
+        let mut seen = HashSet::new();
+        let ids: Vec<_> = tracks
+            .iter()
+            .filter(|track| needs_catalog_links(track))
+            .map(|track| track.id.as_str())
+            .filter(|id| seen.insert(*id))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(base) = self.catalog_url(&["songs"]) else {
+            return;
+        };
+        let mut catalog = HashMap::new();
+        for chunk in ids.chunks(100) {
+            let mut url = base.clone();
+            url.query_pairs_mut()
+                .append_pair("ids", &chunk.join(","))
+                .append_pair("relate", "albums,artists")
+                .append_pair("fields[songs]", "isrc,artwork");
+            let Ok(page) =
+                self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
+            else {
+                break;
+            };
+            catalog.extend(page.data.into_iter().map(|song| {
+                let track = song.track();
+                (track.id.clone(), track)
+            }));
+        }
+        for track in tracks {
+            if let Some(song) = catalog.get(&track.id) {
+                track.isrc = track.isrc.take().or_else(|| song.isrc.clone());
+                track.artist_id = track.artist_id.take().or_else(|| song.artist_id.clone());
+                track.album_id = track.album_id.take().or_else(|| song.album_id.clone());
+                track.artwork_url = track
+                    .artwork_url
+                    .take()
+                    .or_else(|| song.artwork_url.clone());
+            }
+        }
+    }
+
+    fn pages(&self, page: Page, token: Option<&str>) -> CoreResult<Vec<Resource>> {
+        self.pages_with_query(page, token, &[])
+    }
+
+    fn pages_with_query(
+        &self,
+        page: Page,
+        token: Option<&str>,
+        include: &[(&str, &str)],
+    ) -> CoreResult<Vec<Resource>> {
+        let mut data = page.data;
+        self.visit_continuation(page.next, token, include, |page, _| data.extend(page))?;
+        Ok(data)
+    }
+
+    fn visit_continuation(
+        &self,
+        mut next: Option<String>,
+        token: Option<&str>,
+        include: &[(&str, &str)],
+        mut visit: impl FnMut(Vec<Resource>, bool),
+    ) -> CoreResult<()> {
+        let mut seen = HashSet::new();
+        while let Some(path) = next {
+            let prefix = if token.is_some() {
+                "/v1/me/library/"
+            } else {
+                "/v1/catalog/"
+            };
+            if !path.starts_with(prefix) || !seen.insert(path.clone()) {
+                return Err(CoreError::Network("Invalid Apple Music pagination".into()));
+            }
+            let mut url = Url::parse(&format!("{API}{path}"))
+                .map_err(|_| CoreError::Network("Invalid Apple Music pagination URL".into()))?;
+            for &(key, value) in include {
+                if !url.query_pairs().any(|(existing, _)| existing == key) {
+                    url.query_pairs_mut().append_pair(key, value);
+                }
+            }
+            let page: Page = self.request(&url, token)?;
+            next = page.next;
+            visit(page.data, next.is_some());
+        }
+        Ok(())
+    }
+}
+
+fn needs_catalog_links(track: &Track) -> bool {
+    track.isrc.is_none() || track.artist_id.is_none() || track.album_id.is_none()
+}
+
+fn append_artist_songs(page: &mut ArtistPage, songs: Vec<Resource>) {
+    for song in songs.iter().filter(|song| song.kind == "songs") {
+        let mut track = song.track();
+        track.is_popular = true;
+        page.artist.top_songs.push(song.top_song(&track));
+        page.tracks.push(track);
+    }
+}
+
+fn append_artist_albums(page: &mut ArtistPage, albums: Vec<Resource>) {
+    page.artist
+        .albums
+        .extend(albums.iter().map(Resource::release));
+    page.collections
+        .extend(albums.iter().map(|album| album.collection(Vec::new())));
+}
+
+impl CatalogProvider for AppleCatalog {
+    fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {
+        self.synced_lyrics(track_id)
+    }
+
+    fn recording_album(&self, isrc: &str) -> CoreResult<Option<Collection>> {
+        let mut url = self.catalog_url(&["songs"])?;
+        let include = [("include", "albums")];
+        url.query_pairs_mut()
+            .append_pair("filter[isrc]", isrc)
+            .extend_pairs(include);
+        let songs = self.pages_with_query(self.get(&url)?, None, &include)?;
+        Ok(Resource::preferred_album(
+            songs.iter().flat_map(|song| song.related("albums")),
+        ))
+    }
+
+    fn fetch_collection(&self, id: &str) -> CoreResult<Collection> {
+        self.fetch_collection_of_kind(id, CollectionKind::Album)
+    }
+
+    fn fetch_collection_of_kind(&self, id: &str, kind: CollectionKind) -> CoreResult<Collection> {
+        if kind == CollectionKind::Playlist {
+            return self.fetch_playlist_progressively(id, false, &mut |_| {});
+        }
+        let mut query = vec![("include", "artists,tracks"), ("extend", "audioVariants")];
+        query.extend_from_slice(ALBUM_TRACK_OPTIONS);
+        let mut collection = self.resource(&["albums", id], &query)?;
+        let songs = self.pages_with_query(
+            collection
+                .relationships
+                .remove("tracks")
+                .unwrap_or_default(),
+            None,
+            ALBUM_TRACK_OPTIONS,
+        )?;
+        Ok(collection.collection_with_tracks(&songs))
+    }
+
+    fn featured_collections(&self) -> CoreResult<Vec<Collection>> {
+        let mut url = self.catalog_url(&["charts"])?;
+        url.query_pairs_mut()
+            .append_pair("types", "albums")
+            .append_pair("limit", "12");
+        let response: Response<HashMap<String, Vec<Page>>> = self.get(&url)?;
+        Ok(response
+            .results
+            .get("albums")
+            .into_iter()
+            .flatten()
+            .flat_map(|page| &page.data)
+            .map(|item| item.collection(Vec::new()))
+            .collect())
+    }
+
+    fn personal_playlists(&self) -> CoreResult<Vec<Collection>> {
+        let Some(token) = self.tokens.media_user_token()? else {
+            return Ok(Vec::new());
+        };
+        let url = Url::parse(&format!("{API}/v1/me/library/playlists")).unwrap();
+        let page = self.request(&url, Some(&token))?;
+        Ok(self
+            .pages(page, Some(&token))?
+            .iter()
+            .map(|item| item.collection(Vec::new()))
+            .collect())
+    }
+
+    fn fetch_personal_playlist(&self, id: &str) -> CoreResult<Collection> {
+        self.fetch_playlist_progressively(id, true, &mut |_| {})
+    }
+
+    fn fetch_playlist_progressively(
+        &self,
+        id: &str,
+        personal: bool,
+        preview: &mut dyn FnMut(Collection),
+    ) -> CoreResult<Collection> {
+        // Request identifiers for row links without embedding full album and artist objects.
+        let library_options = [
+            ("include[library-songs]", "catalog"),
+            ("relate[songs]", "albums,artists"),
+            ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
+        ];
+        let (mut playlist, token, options) = if personal {
+            let token = self.tokens.media_user_token()?.ok_or_else(|| {
+                CoreError::AuthRequired("Connect Apple Music to view your playlists".into())
+            })?;
+            let mut url = Url::parse(API).unwrap();
+            url.path_segments_mut()
+                .unwrap()
+                .extend(["v1", "me", "library", "playlists", id]);
+            url.query_pairs_mut()
+                .append_pair("include", "tracks")
+                .extend_pairs(library_options);
+            (
+                first(self.request(&url, Some(&token))?, id)?,
+                Some(token),
+                library_options.as_slice(),
+            )
+        } else {
+            let mut query = vec![("include", "tracks")];
+            query.extend_from_slice(PLAYLIST_TRACK_OPTIONS);
+            (
+                self.resource(&["playlists", id], &query)?,
+                None,
+                PLAYLIST_TRACK_OPTIONS,
+            )
+        };
+        let page = playlist.relationships.remove("tracks").unwrap_or_default();
+        let playable = |song: &Resource| {
+            if personal || song.kind == "songs" {
+                song.playable_track()
+            } else {
+                None
+            }
+        };
+        let mut tracks: Vec<_> = page.data.iter().filter_map(playable).collect();
+        if page.next.is_some() || (personal && tracks.iter().any(needs_catalog_links)) {
+            preview(playlist.collection(tracks.clone()));
+        }
+        self.visit_continuation(page.next, token.as_deref(), options, |page, has_more| {
+            let previous_len = tracks.len();
+            tracks.extend(page.iter().filter_map(playable));
+            if tracks.len() > previous_len
+                && (has_more || (personal && tracks.iter().any(needs_catalog_links)))
+            {
+                preview(playlist.collection(tracks.clone()));
+            }
+        })?;
+        if personal {
+            self.enrich_library_tracks(&mut tracks);
+        }
+        Ok(playlist.collection(tracks))
+    }
+
+    fn fetch_artist(&self, id: &str) -> CoreResult<ArtistPage> {
+        self.fetch_artist_progressively(id, &mut |_| {})
+    }
+
+    fn fetch_artist_progressively(
+        &self,
+        id: &str,
+        preview: &mut dyn FnMut(ArtistPage),
+    ) -> CoreResult<ArtistPage> {
+        let album_credits = [("include[albums]", "artists")];
+        let mut resource = self.resource(
+            &["artists", id],
+            &[
+                ("views", "top-songs,full-albums,latest-release"),
+                album_credits[0],
+            ],
+        )?;
+        let songs = resource.views.remove("top-songs").unwrap_or_default();
+        let albums = resource.views.remove("full-albums").unwrap_or_default();
+        let latest = resource
+            .views
+            .remove("latest-release")
+            .and_then(|view| view.data.into_iter().next());
+        let mut artist = resource.artist();
+        artist.latest_release = latest.as_ref().map(Resource::release);
+
+        let mut page = ArtistPage {
+            artist,
+            collections: Vec::new(),
+            tracks: Vec::new(),
+            top_songs_complete: songs.next.is_none(),
+        };
+        append_artist_songs(&mut page, songs.data);
+        append_artist_albums(&mut page, albums.data);
+        if songs.next.is_some() || albums.next.is_some() {
+            let mut initial = page.clone();
+            initial
+                .collections
+                .extend(latest.iter().map(|album| album.collection(Vec::new())));
+            preview(initial);
+            // Apple's artist views start at ten songs. Larger continuation pages reduce round trips.
+            let (songs, albums) = std::thread::scope(|scope| {
+                let albums = scope.spawn(|| {
+                    self.pages_with_query(
+                        Page {
+                            next: albums.next,
+                            ..Default::default()
+                        },
+                        None,
+                        &album_credits,
+                    )
+                });
+                let songs = self.pages_with_query(
+                    Page {
+                        next: songs.next,
+                        ..Default::default()
+                    },
+                    None,
+                    &[("limit", "100")],
+                );
+                let albums = albums
+                    .join()
+                    .map_err(|_| CoreError::Network("Album loading worker failed".into()))?;
+                Ok::<_, CoreError>((songs, albums))
+            })?;
+            append_artist_songs(&mut page, songs?);
+            append_artist_albums(&mut page, albums?);
+            page.top_songs_complete = true;
+        }
+        page.collections
+            .extend(latest.iter().map(|album| album.collection(Vec::new())));
+        Ok(page)
+    }
+
+    fn search(&self, query: &str) -> CoreResult<CatalogResults> {
+        let mut url = self.catalog_url(&["search"])?;
+        url.query_pairs_mut().extend_pairs([
+            ("term", query),
+            ("types", "artists,albums,playlists,songs"),
+            ("limit", "25"),
+            ("relate[songs]", "albums,artists"),
+            ("include[albums]", "artists"),
+        ]);
+        let mut web_url = url.clone();
+        web_url.set_host(Some(WEB_API_HOST)).unwrap();
+        web_url.query_pairs_mut().extend_pairs([
+            ("with", "serverBubbles"),
+            ("platform", "web"),
+            ("omit[resource]", "autos"),
+            (
+                "fields[artists]",
+                "artistBio,artwork,editorialNotes,genreNames,name",
+            ),
+            (
+                "fields[albums]",
+                "artistName,artwork,audioVariants,editorialNotes,genreNames,name,releaseDate",
+            ),
+            (
+                "fields[playlists]",
+                "artwork,curatorName,description,editorialNotes,name,releaseDate",
+            ),
+            ("fields[songs]", TRACK_FIELDS),
+        ]);
+        let token = self.tokens.media_user_token().ok().flatten();
+        // The web client asks AMP for ranked groups. Keep catalog search available
+        // if this first-party variant is unavailable in a storefront.
+        let response: Response<HashMap<String, Page>> = self
+            .request_with_timeout(&web_url, token.as_deref(), Some(Duration::from_secs(2)))
+            .or_else(|_| {
+                url.query_pairs_mut().append_pair("with", "topResults");
+                self.get(&url)
+            })?;
+        Ok(catalog_search_results(response.results))
+    }
+
+    fn search_artists(&self, query: &str) -> CoreResult<Vec<Artist>> {
+        let mut url = self.catalog_url(&["search"])?;
+        url.query_pairs_mut().extend_pairs([
+            ("term", query),
+            ("types", "artists"),
+            ("limit", "25"),
+        ]);
+        let response: Response<HashMap<String, Page>> = self.get(&url)?;
+        Ok(catalog_search_results(response.results).artists)
+    }
+
+    fn search_library(&self, query: &str) -> CoreResult<CatalogResults> {
+        let Some(token) = self.tokens.media_user_token()? else {
+            return Ok(CatalogResults::default());
+        };
+        let mut url = Url::parse(&format!("{API}/v1/me/library/search")).unwrap();
+        url.query_pairs_mut().extend_pairs([
+            ("term", query),
+            (
+                "types",
+                "library-artists,library-albums,library-playlists,library-songs",
+            ),
+            ("limit", "10"),
+            ("include[library-artists]", "catalog"),
+            ("include[library-albums]", "catalog"),
+            ("include[library-playlists]", "catalog"),
+            ("include[library-songs]", "catalog"),
+            ("relate[songs]", "albums,artists"),
+        ]);
+        let Response { mut results }: Response<HashMap<String, Page>> =
+            self.request(&url, Some(&token))?;
+        let mut found = CatalogResults::default();
+        for mut item in [
+            "library-artists",
+            "library-albums",
+            "library-playlists",
+            "library-songs",
+        ]
+        .into_iter()
+        .flat_map(|kind| results.remove(kind).unwrap_or_default().data)
+        {
+            if let Some(catalog) = item.take_catalog() {
+                add_catalog_result(&mut found, catalog);
+            } else if item.kind == "library-playlists" {
+                found.library_playlist_ids.insert(item.id.clone());
+                found.collections.push(item.collection(Vec::new()));
+            } else if let Some(track) = item.playable_track() {
+                found.tracks.push(track);
+            }
+        }
+        self.enrich_library_tracks(&mut found.tracks);
+        Ok(found)
+    }
+
+    fn artwork(&self, url: &str) -> CoreResult<Vec<u8>> {
+        let url = Url::parse(url).map_err(|_| CoreError::Network("Invalid artwork URL".into()))?;
+        let limit = artwork_limit(&url)
+            .ok_or_else(|| CoreError::Network("Invalid Apple artwork host".into()))?;
+        let public = public_artwork_url(&url);
+        let side = public
+            .then(|| artwork_suffix(&url).map(|(width, ..)| width))
+            .flatten();
+        let jpeg = public
+            .then(|| jpeg_artwork_alternative(url.as_str()))
+            .flatten();
+        let cached_alternatives = cortland_core::traits::ARTWORK_RENDITION_SIDES
+            .iter()
+            .rev()
+            .filter(|&&candidate| side.is_some_and(|side| candidate > side))
+            .filter_map(|&candidate| sized_artwork_url(url.as_str(), candidate))
+            .flat_map(|candidate| {
+                let jpeg = jpeg_artwork_alternative(&candidate);
+                std::iter::once(candidate).chain(jpeg)
+            })
+            .chain(jpeg.iter().cloned());
+        self.artwork
+            .load(url.as_str(), public, limit, cached_alternatives, || match (
+                self.download_artwork(&url, limit),
+                jpeg.as_deref(),
+            ) {
+                (Err(CoreError::NotFound(_)), Some(jpeg)) => {
+                    self.download_artwork(&Url::parse(jpeg).unwrap(), limit)
+                }
+                (result, _) => result,
+            })
+    }
+
+    fn artwork_rendition(&self, url: &str, side: u32) -> String {
+        sized_artwork_url(url, side).unwrap_or_else(|| url.to_owned())
+    }
+}
+
+fn public_artwork_url(url: &Url) -> bool {
+    url.query().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| host.ends_with(".mzstatic.com"))
+}
+
+fn jpeg_artwork_alternative(url: &str) -> Option<String> {
+    url.strip_suffix(".webp").map(|stem| format!("{stem}.jpg"))
+}
+
+fn sized_artwork_url(url: &str, side: u32) -> Option<String> {
+    let mut url = Url::parse(url).ok()?;
+    if !public_artwork_url(&url) || artwork_limit(&url).is_none() {
+        return None;
+    }
+    let (width, height, crop, extension) = artwork_suffix(&url)?;
+    if !matches!(extension, "jpg" | "jpeg" | "png" | "webp") {
+        return None;
+    }
+    let extension = match extension {
+        "jpg" | "jpeg" | "webp" if side >= WEBP_MIN_SIDE => "webp",
+        "jpg" | "jpeg" | "webp" => "jpg",
+        extension => extension,
+    };
+    // Keep distinct crops distinct and preserve non-square artwork.
+    let output_height = (u64::from(side) * u64::from(height) / u64::from(width.max(1))).max(1);
+    let filename = format!("{side}x{output_height}{crop}.{extension}");
+    url.path_segments_mut().ok()?.pop().push(&filename);
+    Some(url.into())
+}
+
+fn artwork_suffix(url: &Url) -> Option<(u32, u32, &str, &str)> {
+    let filename = url.path_segments()?.next_back()?;
+    let (width, rest) = filename.split_once('x')?;
+    let width = width.parse::<u32>().ok()?;
+    let height_digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let height = rest[..height_digits].parse::<u32>().ok()?;
+    let (crop, extension) = rest[height_digits..].rsplit_once('.')?;
+    Some((width, height, crop, extension))
+}
+
+fn catalog_search_results(mut results: HashMap<String, Page>) -> CatalogResults {
+    let top = results
+        .remove("top")
+        .or_else(|| results.remove("topResults"))
+        .unwrap_or_default()
+        .data;
+    let mut seen = HashSet::new();
+    let mut found = CatalogResults::default();
+    // Prefer category objects, which can carry relationships absent from top hits.
+    for item in [
+        "artist",
+        "artists",
+        "album",
+        "albums",
+        "playlist",
+        "playlists",
+        "song",
+        "songs",
+    ]
+    .into_iter()
+    .flat_map(|kind| results.remove(kind).unwrap_or_default().data)
+    {
+        if let Some(id) = item.search_id()
+            && seen.insert(id)
+        {
+            add_catalog_result(&mut found, item);
+        }
+    }
+    let mut ranked = HashSet::new();
+    for item in top {
+        if let Some(id) = item.search_id()
+            && ranked.insert(id.clone())
+        {
+            if seen.insert(id.clone()) {
+                add_catalog_result(&mut found, item);
+            }
+            found.top_results.push(id);
+        }
+    }
+    found
+}
+
+fn add_catalog_result(results: &mut CatalogResults, item: Resource) {
+    match item.kind.as_str() {
+        "albums" | "playlists" => results.collections.push(item.collection(Vec::new())),
+        "artists" => results.artists.push(item.artist()),
+        "songs" => results.tracks.push(item.track()),
+        _ => {}
+    }
+}
+
+fn artwork_limit(url: &Url) -> Option<u64> {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    if host.ends_with(".mzstatic.com") {
+        return Some(5 * 1024 * 1024);
+    }
+    // Library playlist covers on blobstore are signed originals.
+    let store = host
+        .strip_prefix("store-")?
+        .strip_suffix(".blobstore.apple.com")?;
+    (store.len() == 3 && store.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(16 * 1024 * 1024)
+}
+
+fn first(page: Page, id: &str) -> CoreResult<Resource> {
+    page.data
+        .into_iter()
+        .next()
+        .ok_or_else(|| CoreError::NotFound(id.into()))
+}
+
+pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
+    match error {
+        ureq::Error::StatusCode(401 | 403) => {
+            CoreError::AuthRequired("Apple Music rejected the configured credentials".into())
+        }
+        ureq::Error::StatusCode(404) => CoreError::NotFound("Apple Music resource".into()),
+        ureq::Error::StatusCode(status) => {
+            CoreError::Network(format!("Apple Music returned HTTP {status}"))
+        }
+        _ => CoreError::Network("Couldn't reach Apple Music".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artwork_renditions_preserve_the_source_crop_and_signed_originals() {
+        let album = "https://is1-ssl.mzstatic.com/image/thumb/Music200/example.jpg/480x480bb.jpg";
+        let editor = "https://is1-ssl.mzstatic.com/image/thumb/Music200/example.png/480x240cc.png";
+        let signed = "https://store-035.blobstore.apple.com/image/cover.png?signature=fixture";
+        assert!(
+            sized_artwork_url(album, 96)
+                .unwrap()
+                .ends_with("/96x96bb.jpg")
+        );
+        assert!(
+            sized_artwork_url(album, 128)
+                .unwrap()
+                .ends_with("/128x128bb.jpg")
+        );
+        let medium = sized_artwork_url(album, 144).unwrap();
+        assert!(medium.ends_with("/144x144bb.webp"));
+        assert!(
+            jpeg_artwork_alternative(&medium)
+                .unwrap()
+                .ends_with("/144x144bb.jpg")
+        );
+        assert!(
+            sized_artwork_url(editor, 96)
+                .unwrap()
+                .ends_with("/96x48cc.png")
+        );
+        assert_eq!(sized_artwork_url(signed, 96), None);
+    }
+    use cortland_core::SearchResultId;
+
+    #[test]
+    fn web_search_keeps_the_mixed_top_order_and_category_details() {
+        let results = catalog_search_results(
+            serde_json::from_value(serde_json::json!({
+                "song": {"data": [{
+                    "id": "1", "type": "songs", "attributes": {"name": "Song"},
+                    "relationships": {"albums": {"data": [{"id": "2", "type": "albums"}]}}
+                }]},
+                "top": {"data": [
+                    {"id": "radio", "type": "stations"},
+                    {"id": "2", "type": "albums", "attributes": {"name": "Album"}},
+                    {"id": "1", "type": "songs", "attributes": {"name": "Song"}},
+                    {"id": "1", "type": "songs"}
+                ]}
+            }))
+            .unwrap(),
+        );
+
+        assert_eq!(
+            results.top_results,
+            [
+                SearchResultId::Album("2".into()),
+                SearchResultId::Song("1".into())
+            ]
+        );
+        assert_eq!(results.tracks.len(), 1);
+        assert_eq!(results.tracks[0].album_id.as_deref(), Some("2"));
+        assert_eq!(results.collections[0].title, "Album");
+    }
+
+    #[test]
+    fn accepts_signed_playlist_artwork_on_apple_hosts_only() {
+        for url in [
+            "https://is1-ssl.mzstatic.com/image/cover.jpg",
+            "https://store-035.blobstore.apple.com/cover?signature=fixture",
+        ] {
+            assert!(artwork_limit(&Url::parse(url).unwrap()).is_some());
+        }
+        for url in [
+            "http://store-035.blobstore.apple.com/cover",
+            "https://store-035.blobstore.apple.com.evil.test/cover",
+            "https://store-abc.blobstore.apple.com/cover",
+            "https://user@store-035.blobstore.apple.com/cover",
+            "https://store-035.blobstore.apple.com:8080/cover",
+        ] {
+            assert!(artwork_limit(&Url::parse(url).unwrap()).is_none());
+        }
+    }
+}

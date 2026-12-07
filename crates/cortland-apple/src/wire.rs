@@ -1,0 +1,554 @@
+use cortland_core::{
+    Artist, ArtistCredit, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette, AudioQuality,
+    Collection, CollectionKind, SearchResultId, Track,
+};
+use serde::Deserialize;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct Page {
+    pub data: Vec<Resource>,
+    pub next: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Response<T> {
+    pub results: T,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Resource {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub attributes: Attributes,
+    #[serde(default)]
+    pub relationships: HashMap<String, Page>,
+    #[serde(default)]
+    pub views: HashMap<String, Page>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Attributes {
+    name: String,
+    artist_name: String,
+    curator_name: String,
+    album_name: String,
+    isrc: Option<String>,
+    is_compilation: bool,
+    is_single: bool,
+    duration_in_millis: u64,
+    track_number: u32,
+    track_count: u32,
+    content_rating: String,
+    genre_names: Vec<String>,
+    release_date: Option<String>,
+    artwork: Option<Artwork>,
+    editorial_notes: Option<Notes>,
+    description: Option<Notes>,
+    artist_bio: Option<String>,
+    composer_name: Option<String>,
+    audio_variants: Vec<String>,
+    play_params: Option<PlayParameters>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayParameters {
+    catalog_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Artwork {
+    url: String,
+    bg_color: Option<String>,
+    text_color1: Option<String>,
+    text_color2: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Notes {
+    standard: Option<String>,
+    short: Option<String>,
+}
+
+impl Resource {
+    pub fn search_id(&self) -> Option<SearchResultId> {
+        Some(match self.kind.as_str() {
+            "artists" => SearchResultId::Artist(self.id.clone()),
+            "albums" => SearchResultId::Album(self.id.clone()),
+            "playlists" => SearchResultId::Playlist(self.id.clone()),
+            "songs" => SearchResultId::Song(self.id.clone()),
+            _ => return None,
+        })
+    }
+
+    pub fn take_catalog(&mut self) -> Option<Self> {
+        let catalog = &mut self.relationships.get_mut("catalog")?.data;
+        let index = catalog
+            .iter()
+            .position(|resource| !resource.attributes.name.is_empty())?;
+        Some(catalog.swap_remove(index))
+    }
+
+    fn relationship_id(&self, key: &str) -> Option<String> {
+        Some(self.relationships.get(key)?.data.first()?.id.clone())
+    }
+
+    pub fn related(&self, key: &str) -> impl Iterator<Item = &Self> {
+        self.relationships
+            .get(key)
+            .into_iter()
+            .flat_map(|page| &page.data)
+    }
+
+    pub fn preferred_album<'a>(albums: impl Iterator<Item = &'a Self>) -> Option<Collection> {
+        albums
+            .filter(|album| album.kind == "albums" && album.attributes.artwork.is_some())
+            .min_by_key(|&album| album.album_rank())
+            .map(|album| album.collection(Vec::new()))
+    }
+
+    fn album_rank(&self) -> (bool, bool, bool, &str, &str) {
+        let a = &self.attributes;
+        let title = a.name.to_ascii_lowercase();
+        let edition = title
+            .split(['(', '['])
+            .flat_map(|part| part.split(" - "))
+            .skip(1)
+            .any(|suffix| {
+                [
+                    "deluxe",
+                    "expanded",
+                    "anniversary",
+                    "remaster",
+                    "bonus",
+                    "edition",
+                ]
+                .iter()
+                .any(|label| suffix.contains(label))
+            });
+        (
+            a.is_compilation,
+            edition,
+            a.is_single,
+            a.release_date.as_deref().unwrap_or("9999"),
+            &self.id,
+        )
+    }
+
+    pub fn artist_credits(&self) -> impl Iterator<Item = ArtistCredit> + '_ {
+        let artists = self
+            .relationships
+            .get("artists")
+            .map_or(&[][..], |page| page.data.as_slice());
+        artists.iter().filter_map(move |artist| {
+            if artist.kind != "artists" || artist.id.is_empty() {
+                return None;
+            }
+            let mut name = artist.attributes.name.trim();
+            // A display credit can name several performers, so only use it for a lone relationship.
+            if name.is_empty() && artists.len() == 1 {
+                name = self.attributes.artist_name.trim();
+            }
+            (!name.is_empty()).then(|| ArtistCredit {
+                id: artist.id.clone(),
+                name: name.to_owned(),
+            })
+        })
+    }
+
+    pub fn collection(&self, tracks: Vec<Track>) -> Collection {
+        let a = &self.attributes;
+        let playlist = matches!(self.kind.as_str(), "playlists" | "library-playlists");
+        Collection {
+            id: self.id.clone(),
+            kind: if playlist {
+                CollectionKind::Playlist
+            } else {
+                CollectionKind::Album
+            },
+            title: a.name.clone(),
+            subtitle: if playlist {
+                a.curator_name.clone()
+            } else {
+                a.artist_name.clone()
+            },
+            artist_id: self.relationship_id("artists"),
+            artist_credits: self.artist_credits().collect(),
+            genre: a.genre_names.first().cloned(),
+            release_year: a.release_year(),
+            release_date: a.release_date.clone(),
+            editorial_notes: a
+                .editorial_notes
+                .as_ref()
+                .or(a.description.as_ref())
+                .and_then(Notes::text),
+            artwork_url: a.artwork_url(480),
+            palette: a.palette(),
+            qualities: a.qualities(),
+            tracks,
+        }
+    }
+
+    pub fn collection_with_tracks(&self, songs: &[Resource]) -> Collection {
+        let songs = songs.iter().filter(|song| song.kind == "songs");
+        let tracks = songs
+            .clone()
+            .map(|song| {
+                let mut track = song.track();
+                if self.kind == "albums" {
+                    track.album_id.get_or_insert_with(|| self.id.clone());
+                }
+                track
+            })
+            .collect();
+        let mut collection = self.collection(tracks);
+        if collection.kind == CollectionKind::Album {
+            let mut seen: HashSet<_> = collection
+                .artist_credits
+                .iter()
+                .map(|credit| credit.id.clone())
+                .collect();
+            collection.artist_credits.extend(
+                songs
+                    .flat_map(Resource::artist_credits)
+                    .filter(|credit| seen.insert(credit.id.clone())),
+            );
+        }
+        collection
+    }
+
+    pub fn artist(self) -> Artist {
+        let a = self.attributes;
+        let artwork_url = a.artwork_url(640);
+        let palette = a.palette();
+        Artist {
+            portrait_id: self.id.clone(),
+            id: self.id,
+            name: a.name,
+            genre: a.genre_names.into_iter().next(),
+            origin: None,
+            birth_date: None,
+            bio: a
+                .artist_bio
+                .or_else(|| a.editorial_notes.as_ref().and_then(Notes::text)),
+            has_upcoming_concerts: false,
+            artwork_url,
+            palette,
+            latest_release: None,
+            top_songs: Vec::new(),
+            albums: Vec::new(),
+        }
+    }
+
+    pub fn track(&self) -> Track {
+        let a = &self.attributes;
+        Track {
+            id: self.id.clone(),
+            isrc: a
+                .isrc
+                .as_deref()
+                .map(str::trim)
+                .filter(|code| !code.is_empty())
+                .map(str::to_ascii_uppercase),
+            number: a.track_number,
+            title: a.name.clone(),
+            artist: a.artist_name.clone(),
+            artist_id: self
+                .related("artists")
+                .find(|artist| artist.kind == "artists" && !artist.id.is_empty())
+                .map(|artist| artist.id.clone()),
+            album: a.album_name.clone(),
+            album_id: self
+                .related("albums")
+                .find(|album| album.kind == "albums" && !album.id.is_empty())
+                .map(|album| album.id.clone()),
+            artwork_url: a.artwork_url(480),
+            duration: Duration::from_millis(a.duration_in_millis),
+            explicit: a.content_rating == "explicit",
+            is_popular: false,
+            qualities: a.qualities(),
+            writers: a.composer_name.iter().cloned().collect(),
+        }
+    }
+
+    pub fn playable_track(&self) -> Option<Track> {
+        match self.kind.as_str() {
+            "songs" => Some(self.track()),
+            "library-songs" => {
+                if let Some(song) = self
+                    .related("catalog")
+                    .find(|song| song.kind == "songs" && !song.attributes.name.is_empty())
+                {
+                    return Some(song.track());
+                }
+                let mut track = self.track();
+                track.id = self
+                    .relationship_id("catalog")
+                    .or_else(|| self.attributes.play_params.as_ref()?.catalog_id.clone())?;
+                Some(track)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn top_song(&self, track: &Track) -> ArtistTopSong {
+        ArtistTopSong {
+            id: track.id.clone(),
+            title: track.title.clone(),
+            album_title: track.album.clone(),
+            album_id: track.album_id.clone().unwrap_or_else(|| track.id.clone()),
+            release_year: self.attributes.release_year().unwrap_or_default(),
+            duration: track.duration,
+            explicit: track.explicit,
+            track_id: Some(track.id.clone()),
+        }
+    }
+
+    pub fn release(&self) -> ArtistReleaseSummary {
+        let a = &self.attributes;
+        ArtistReleaseSummary {
+            id: self.id.clone(),
+            title: a.name.clone(),
+            release_year: a.release_year().unwrap_or_default(),
+            release_date: a.release_date.clone(),
+            track_count: a.track_count,
+            explicit: a.content_rating == "explicit",
+            collection_id: Some(self.id.clone()),
+        }
+    }
+}
+
+impl Notes {
+    fn text(&self) -> Option<String> {
+        self.standard.clone().or_else(|| self.short.clone())
+    }
+}
+
+impl Attributes {
+    fn release_year(&self) -> Option<u16> {
+        self.release_date.as_deref()?.get(..4)?.parse().ok()
+    }
+
+    fn artwork_url(&self, side: u32) -> Option<String> {
+        let artwork = self.artwork.as_ref()?;
+        let side = side.to_string();
+        Some(
+            artwork
+                .url
+                .replace("{w}", &side)
+                .replace("{h}", &side)
+                .replace("{f}", "jpg"),
+        )
+    }
+
+    fn palette(&self) -> ArtworkPalette {
+        let Some(art) = &self.artwork else {
+            return ArtworkPalette::default();
+        };
+        let fallback = ArtworkPalette::default();
+        ArtworkPalette {
+            dominant_rgb: rgb(art.bg_color.as_deref()).unwrap_or(fallback.dominant_rgb),
+            secondary_rgb: rgb(art.text_color2.as_deref()).unwrap_or(fallback.secondary_rgb),
+            accent_rgb: rgb(art.text_color1.as_deref()).unwrap_or(fallback.accent_rgb),
+        }
+    }
+
+    fn qualities(&self) -> Vec<AudioQuality> {
+        self.audio_variants
+            .iter()
+            .filter_map(|quality| match quality.as_str() {
+                "lossy-stereo" => Some(AudioQuality::LossyStereo),
+                "lossless" => Some(AudioQuality::Lossless {
+                    sample_rate_hz: None,
+                    bit_depth: None,
+                }),
+                "hi-res-lossless" => Some(AudioQuality::HiResLossless {
+                    sample_rate_hz: None,
+                    bit_depth: None,
+                }),
+                "dolby-atmos" => Some(AudioQuality::DolbyAtmos),
+                "dolby-audio" => Some(AudioQuality::DolbyAudio),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn rgb(value: Option<&str>) -> Option<[u8; 3]> {
+    let value = value?;
+    if value.len() != 6 {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_keeps_named_album_and_track_artist_credits() {
+        let album: Resource = serde_json::from_str(
+            r#"{
+            "id":"album", "type":"albums", "attributes":{"artistName":"Lead & Guest"},
+            "relationships":{"artists":{"data":[
+                {"type":"artists","id":"lead","attributes":{"name":"Lead"}},
+                {"type":"artists","id":"guest","attributes":{"name":"Guest"}},
+                {"type":"artists","id":"unnamed"}
+            ]}}
+        }"#,
+        )
+        .unwrap();
+        let tracks: Vec<Resource> = serde_json::from_str(
+            r#"[
+            {"id":"song","type":"songs","relationships":{"artists":{"data":[
+                {"type":"artists","id":"lead","attributes":{"name":"Lead"}},
+                {"type":"artists","id":"featured","attributes":{"name":"Featured Performer"}}
+            ]}}},
+            {"id":"solo","type":"songs","attributes":{"artistName":"Solo Artist"},
+             "relationships":{"artists":{"data":[{"type":"artists","id":"solo-artist"}]}}}
+        ]"#,
+        )
+        .unwrap();
+        let collection = album.collection_with_tracks(&tracks);
+        assert_eq!(collection.artist_id.as_deref(), Some("lead"));
+        assert_eq!(collection.tracks[0].album_id.as_deref(), Some("album"));
+        let credits: Vec<_> = collection
+            .artist_credits
+            .iter()
+            .map(|credit| (credit.id.as_str(), credit.name.as_str()))
+            .collect();
+        assert_eq!(
+            credits,
+            [
+                ("lead", "Lead"),
+                ("guest", "Guest"),
+                ("featured", "Featured Performer"),
+                ("solo-artist", "Solo Artist"),
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_audio_variants_preserve_unknown_stream_parameters() {
+        let page: Page = serde_json::from_str(r#"{
+            "data":[{
+                "id":"10", "type":"albums",
+                "attributes":{
+                    "name":"Example", "artistName":"Artist", "releaseDate":"2026-02-03",
+                    "audioVariants":["lossless","dolby-atmos","future-format"],
+                    "artwork":{"url":"https://is1-ssl.mzstatic.com/a/{w}x{h}.jpg","bgColor":"123456"}
+                },
+                "relationships":{"artists":{"data":[{"type":"artists","id":"5"}]}}
+            }]
+        }"#).unwrap();
+        let album = page.data[0].collection(Vec::new());
+        assert_eq!(album.artist_id.as_deref(), Some("5"));
+        assert_eq!(album.palette.dominant_rgb, [0x12, 0x34, 0x56]);
+        assert_eq!(
+            album.artwork_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/a/480x480.jpg")
+        );
+        assert_eq!(
+            album.qualities,
+            [
+                AudioQuality::Lossless {
+                    sample_rate_hz: None,
+                    bit_depth: None
+                },
+                AudioQuality::DolbyAtmos
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_recording_code_survives_library_and_album_mapping() {
+        let library_song: Resource = serde_json::from_str(
+            r#"{
+            "id":"i.1", "type":"library-songs", "attributes":{"name":"Song"},
+            "relationships":{"catalog":{"data":[{
+                "id":"42", "type":"songs",
+                "attributes":{"name":"Song","isrc":" usabc2600001 "},
+                "relationships":{"albums":{"data":[{"id":"original","type":"albums"}]}}
+            }]}}
+        }"#,
+        )
+        .unwrap();
+        let track = library_song.playable_track().unwrap();
+        assert_eq!(track.id, "42");
+        assert_eq!(track.isrc.as_deref(), Some("USABC2600001"));
+        assert_eq!(track.album_id.as_deref(), Some("original"));
+
+        let compilation: Resource =
+            serde_json::from_str(r#"{"id":"compilation","type":"albums"}"#).unwrap();
+        let original = library_song.related("catalog").next().unwrap().track();
+        let tracks = &compilation
+            .collection_with_tracks(&library_song.relationships["catalog"].data)
+            .tracks;
+        assert_eq!(tracks, &[original]);
+    }
+
+    #[test]
+    fn prefers_standard_album_artwork_over_alternative_releases() {
+        let page: Page = serde_json::from_str(
+            r#"{"data":[
+            {"id":"collection","type":"albums","attributes":{
+                "name":"Collection", "isCompilation":true, "releaseDate":"2019",
+                "artwork":{"url":"https://example.com/collection"}}},
+            {"id":"deluxe","type":"albums","attributes":{
+                "name":"Album (Deluxe)", "releaseDate":"2020",
+                "artwork":{"url":"https://example.com/deluxe"}}},
+            {"id":"single","type":"albums","attributes":{
+                "name":"Song", "isSingle":true, "releaseDate":"2020",
+                "artwork":{"url":"https://example.com/single"}}},
+            {"id":"standard","type":"albums","attributes":{
+                "name":"Album", "releaseDate":"2020",
+                "artwork":{"url":"https://example.com/standard"}}}
+        ]}"#,
+        )
+        .unwrap();
+        let preferred = Resource::preferred_album(page.data.iter()).unwrap();
+        assert_eq!(preferred.id, "standard");
+    }
+
+    #[test]
+    fn personal_playlist_tracks_use_catalog_ids_for_playback() {
+        let page: Page = serde_json::from_str(
+            r#"{
+            "next":"/v1/me/library/playlists/p.1/tracks?offset=2",
+            "data":[
+                {"type":"library-songs","id":"i.1","attributes":{
+                  "name":"Catalog song","durationInMillis":1234,"playParams":{"catalogId":"42"}
+                }, "relationships":{
+                    "artists":{"data":[{"type":"library-artists","id":"r.1"}]},
+                    "albums":{"data":[{"type":"library-albums","id":"l.1"}]}
+                }},
+                {"type":"library-songs","id":"i.2","attributes":{"name":"Imported song"}},
+                {"type":"music-videos","id":"43"}
+            ]
+        }"#,
+        )
+        .unwrap();
+        assert!(page.next.is_some());
+        let tracks: Vec<_> = page
+            .data
+            .iter()
+            .filter_map(Resource::playable_track)
+            .collect();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "42");
+        assert_eq!(tracks[0].duration, Duration::from_millis(1234));
+        assert_eq!(tracks[0].artist_id, None);
+        assert_eq!(tracks[0].album_id, None);
+    }
+}
