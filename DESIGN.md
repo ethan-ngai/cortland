@@ -148,6 +148,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 ## Shapes & Corners
 - **App-wide:** Use continuous squircles for softened rectangles, including cards, sheets, row states, controls, badges, tooltips, and onboarding. Fills, borders, shadows, clips, and glass refraction share a `p = 4.6` superellipse profile that eases to a circular arc as opposing corners meet. The GPUI `rounded` values specify corner extent. Use square edges for flush layout boundaries.
 - **Album & Playlist Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius) with no outline across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
+- **Album Card Play:** Large clickable album cards reveal a circular tinted Liquid Glass play control at the lower-right of the artwork on hover or play-button focus.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).
 - **Item Context Menus:** Continuous squircle with a `1.5rem` corner extent and a `0.625rem` inset. Use Tinted Liquid Glass to soften the backdrop with a near-neutral tint. Place a leading `1rem` action icon beside each label and mute both for disabled actions.

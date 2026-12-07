@@ -1571,12 +1571,20 @@ impl CortlandApp {
     }
 
     pub fn play_collection(&mut self, cx: &mut Context<Self>) {
+        self.play_collection_by_id(&self.active_collection_id.clone(), cx);
+    }
+
+    fn play_collection_by_id(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         if let Some(collection) = self
-            .active_collection()
+            .library
+            .collection(id)
             .filter(|collection| self.can_play_collection_tracks(collection))
         {
             let source = self.collection_source(collection);
             self.play_tracks(&collection.tracks.clone(), Some(source), None, cx);
+            true
+        } else {
+            false
         }
     }
 

@@ -1,3 +1,4 @@
+pub(crate) mod album_play;
 pub(crate) mod destination_link;
 pub(crate) mod explicit_badge;
 pub mod glass;

@@ -76,6 +76,7 @@ pub struct LiquidGlass {
     kind: GlassKind,
     clarity: GlassClarity,
     active: bool,
+    occludes_mouse: bool,
     radius: Pixels,
     width: f32,
     height: f32,
@@ -102,6 +103,7 @@ impl LiquidGlass {
             kind,
             clarity: GlassClarity::default(),
             active: false,
+            occludes_mouse: true,
             radius,
             width,
             height,
@@ -122,6 +124,11 @@ impl LiquidGlass {
 
     pub fn clarity(mut self, clarity: GlassClarity) -> Self {
         self.clarity = clarity;
+        self
+    }
+
+    pub(crate) fn embedded(mut self) -> Self {
+        self.occludes_mouse = false;
         self
     }
 
@@ -610,7 +617,7 @@ impl RenderOnce for LiquidGlass {
             .flex_none()
             .w(px(self.width))
             .h(px(self.height))
-            .occlude()
+            .when(self.occludes_mouse, |el| el.occlude())
             .when_some(self.on_hover, |el, handler| el.on_hover(handler))
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)

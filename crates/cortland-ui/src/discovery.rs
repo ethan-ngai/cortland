@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     assets::CortlandIcon,
     components::{
-        destination_link::{DestinationLinkAction, destination_link},
+        album_play::AlbumPlay,
+        destination_link::{DestinationLinkAction, destination_link_with_hover},
         glass::icon,
         shelf::{Shelf, ShelfLayout},
     },
@@ -475,32 +476,40 @@ impl CortlandApp {
                     )
                 },
             );
-        let content = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .when_else(
-                discovery_layout == Some(DiscoveryLayout::Rows),
-                |content| {
-                    content
-                        .items_center()
-                        .gap_3()
-                        .pb_2()
-                        .border_b_1()
-                        .border_color(theme.row_divider)
-                },
-                |content| content.flex_col().gap_2(),
-            )
-            .child(artwork)
-            .child(label);
+        let content = div().w_full().min_w_0().flex().when_else(
+            discovery_layout == Some(DiscoveryLayout::Rows),
+            |content| {
+                content
+                    .items_center()
+                    .gap_3()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(theme.row_divider)
+            },
+            |content| content.flex_col().gap_2(),
+        );
         let accessible_label = if matches!(item, DiscoveryItem::External(_)) {
             format!("Open {title} in Apple Music")
         } else {
             title.to_owned()
         };
-        destination_link(
-            key,
-            content,
+        let album = match item {
+            DiscoveryItem::Collection { collection, .. }
+                if collection.kind == CollectionKind::Album
+                    && discovery_layout != Some(DiscoveryLayout::Rows) =>
+            {
+                Some(collection)
+            }
+            _ => None,
+        };
+        let app = cx.weak_entity();
+        destination_link_with_hover(
+            key.clone(),
+            |hovered| {
+                let play = album
+                    .map(|album| AlbumPlay::new(key, &album.id, &album.title, app, hovered, theme));
+                content.child(artwork.children(play)).child(label)
+            },
             Some((action, accessible_label)),
             &theme,
             window,

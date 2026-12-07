@@ -26,6 +26,7 @@ const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 pub(super) struct LiveCatalog {
     provider: Arc<dyn CatalogProvider>,
     collections: HashMap<String, LoadState>,
+    pending_album_play: Option<(String, u64)>,
     album_versions: HashMap<String, Option<Vec<AlbumVersion>>>,
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
@@ -156,6 +157,7 @@ impl LiveCatalog {
         Self {
             provider,
             collections: HashMap::new(),
+            pending_album_play: None,
             album_versions: HashMap::new(),
             playlist_refresh: HashSet::new(),
             restored_collection: None,
@@ -533,6 +535,27 @@ impl CortlandApp {
         }
     }
 
+    pub(crate) fn play_album(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.pending_album_play = None;
+        }
+        if self.play_collection_by_id(id, cx) {
+            return;
+        }
+        if let Some(live) = &mut self.live
+            && !matches!(live.collections.get(id), Some(LoadState::Complete(Ok(()))))
+        {
+            if matches!(live.collections.get(id), Some(LoadState::Complete(Err(_)))) {
+                live.collections.remove(id);
+            }
+            live.pending_album_play = Some((id.to_owned(), self.queue_generation));
+            self.load_collection(id.to_owned(), cx);
+        } else {
+            self.playback_error = Some("This album has no playable tracks.".into());
+            cx.notify();
+        }
+    }
+
     pub(super) fn load_collection(&mut self, id: String, cx: &mut Context<Self>) {
         if self.stage_view == StageView::Collection
             && self.active_collection_id == id
@@ -666,11 +689,21 @@ impl CortlandApp {
         if status.is_err() {
             self.extend_playlist_queue(&id, true, cx);
         }
-        self.live
-            .as_mut()
-            .unwrap()
-            .collections
+        let live = self.live.as_mut().unwrap();
+        let play = live
+            .pending_album_play
+            .take_if(|(album, _)| *album == id)
+            .filter(|(_, generation)| *generation == self.queue_generation);
+        let playback_error = play
+            .as_ref()
+            .and_then(|_| status.as_ref().err())
+            .map(ToString::to_string);
+        live.collections
             .insert(id.clone(), LoadState::Complete(status));
+        if play.is_some() && !self.play_collection_by_id(&id, cx) {
+            self.playback_error =
+                Some(playback_error.unwrap_or_else(|| "This album has no playable tracks.".into()));
+        }
         if self.live.as_mut().unwrap().playlist_refresh.remove(&id) {
             self.refresh_edited_playlist(id, cx);
         }

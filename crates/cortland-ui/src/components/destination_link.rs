@@ -15,15 +15,26 @@ pub(crate) fn destination_link(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let content = content.min_w_0().max_w_full();
+    destination_link_with_hover(id, |_| content, target, theme, window, cx)
+}
+
+pub(crate) fn destination_link_with_hover(
+    id: impl Into<ElementId>,
+    content: impl FnOnce(bool) -> Div,
+    target: Option<(DestinationLinkAction, String)>,
+    theme: &CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let Some((activate, label)) = target else {
-        return content.into_any_element();
+        return content(false).min_w_0().max_w_full().into_any_element();
     };
     let id = id.into();
     let hovered = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
+    let is_hovered = *hovered.read(cx);
     let hover_t = spring(
         (id.clone(), "hover-opacity"),
-        f32::from(*hovered.read(cx)),
+        f32::from(is_hovered),
         Spring::new(Duration::from_millis(160))
             .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
         window,
@@ -47,6 +58,11 @@ pub(crate) fn destination_link(
             cx.stop_propagation();
             activate(event, window, cx);
         })
-        .child(content.opacity(1.0 - 0.18 * hover_t))
+        .child(
+            content(is_hovered)
+                .min_w_0()
+                .max_w_full()
+                .opacity(1.0 - 0.18 * hover_t),
+        )
         .into_any_element()
 }

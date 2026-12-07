@@ -3,6 +3,7 @@ use crate::{
     artwork::PORTRAIT_ASPECT_RATIO,
     assets::CortlandIcon,
     components::{
+        album_play::AlbumPlay,
         destination_link::destination_link,
         explicit_badge::explicit_badge,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
@@ -21,7 +22,7 @@ use crate::{
     theme::{
         ARTIST_HERO_EDGE_LENGTH, ARTIST_LATEST_RELEASE_HEIGHT, ARTIST_LATEST_RELEASE_INSET,
         ARTIST_LATEST_RELEASE_WIDTH, ARTIST_WORDMARK_HEIGHT_RATIO, ARTIST_WORDMARK_MAX_WIDTH,
-        CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
+        CortlandTheme, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
     },
     views::{
         editorial::{Editorial, editorial_prose},
@@ -1080,6 +1081,16 @@ impl RenderOnce for SpringLatestReleaseCard {
         let menu = prefetch
             .clone()
             .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
+        let play = prefetch.as_deref().map(|id| {
+            AlbumPlay::new(
+                "latest-release",
+                id,
+                &self.release.title,
+                self.app.clone(),
+                hovered,
+                theme,
+            )
+        });
         let date_label = release_date_label(
             self.release.release_date.as_deref(),
             Some(self.release.release_year),
@@ -1122,7 +1133,9 @@ impl RenderOnce for SpringLatestReleaseCard {
             .child(lifted_artwork_slot(
                 cover_size,
                 px(hover_t * 2.5),
-                cover_image(self.cover, cover_size, px(12.), &theme, true),
+                div()
+                    .child(cover_image(self.cover, cover_size, px(12.), &theme, true))
+                    .children(play),
             ))
             .child(
                 div()
@@ -1390,6 +1403,16 @@ impl RenderOnce for SpringAlbumCard {
         let menu = prefetch
             .clone()
             .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
+        let play = prefetch.as_deref().map(|id| {
+            AlbumPlay::new(
+                self.album.id.clone(),
+                id,
+                &self.album.title,
+                self.app.clone(),
+                hovered,
+                theme,
+            )
+        });
 
         div()
             .id(SharedString::from(format!("album-card-{}", self.album.id)))
@@ -1428,24 +1451,7 @@ impl RenderOnce for SpringAlbumCard {
                         &theme,
                         true,
                     ))
-                    .when(hover_t > 0.02, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .right_2p5()
-                                .bottom_2p5()
-                                .size(px(30.))
-                                .rounded(RADIUS_FULL)
-                                .bg(hsla(0., 0., 0., 0.56 * hover_t))
-                                .border_1()
-                                .border_color(hsla(0., 0., 1., 0.22 * hover_t))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(hover_t)
-                                .child(icon(CortlandIcon::Play, px(13.), hsla(0., 0., 1., 0.95))),
-                        )
-                    }),
+                    .children(play),
             ))
             .child(
                 div()
