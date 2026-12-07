@@ -146,6 +146,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Album & Playlist Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius) with no outline across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).
+- **Item Context Menus:** Continuous squircle with a `1.5rem` corner extent and a `0.625rem` inset. Use the same clear Liquid Glass material as the Now Playing dock.
 - **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.
 - **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.
 - **Primary Play Pill & Toolbar Controls:** `rounded.full`.

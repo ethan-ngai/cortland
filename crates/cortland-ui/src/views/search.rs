@@ -609,7 +609,7 @@ pub(crate) fn render_search_preview(
                         vertical_scroll_viewport(
                             content,
                             &scroll,
-                            ScrollEdgeSurface::Frosted {
+                            ScrollEdgeSurface::Glass {
                                 fallback: theme.glass_frosted,
                             },
                             COMPACT_SCROLL_EDGE_LENGTHS,

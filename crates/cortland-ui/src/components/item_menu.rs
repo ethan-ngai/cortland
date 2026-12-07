@@ -1,11 +1,11 @@
 use crate::{
     app::CortlandApp,
     components::{
-        liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
+        liquid_glass::{GlassKind, LiquidGlass},
         loading_indicator::{delayed_loading_opacity, loading_indicator},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
     },
-    theme::{COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme},
+    theme::{COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_INSET, ITEM_MENU_RADIUS},
 };
 use cortland_core::{ArtistTopSong, Collection, QueuePlacement, SearchResultId};
 use gpui_kit::{
@@ -19,7 +19,6 @@ const OPEN_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping
 const CLOSE_SPRING: Spring = Spring::new(Duration::from_millis(120)).with_damping(0.94);
 const ROW_SPRING: Spring = Spring::new(Duration::from_millis(150)).with_damping(0.9);
 const ROW_HEIGHT: Rems = rems(1.95);
-const INSET: Rems = rems(0.375);
 const WIDTH: Rems = rems(17.);
 
 #[derive(Clone)]
@@ -201,7 +200,7 @@ pub(crate) fn render_item_menu(
     let loading = menu.open && app.item_menu_loading(target);
     let rem = window.rem_size();
     let row_height = ROW_HEIGHT.to_pixels(rem);
-    let inset = INSET.to_pixels(rem);
+    let inset = ITEM_MENU_INSET.to_pixels(rem);
     let width = WIDTH
         .to_pixels(rem)
         .min(window.viewport_size().width - 2. * inset)
@@ -299,18 +298,17 @@ pub(crate) fn render_item_menu(
         })
         .child(
             LiquidGlass::new("item-menu-glass", GlassKind::Dock, theme)
-                .clarity(GlassClarity::Frosted)
                 .glass_size(width.into(), height.into())
                 .animate_height(OPEN_SPRING, window.viewport_size().height - 2. * inset)
-                .radius(rems(0.75).to_pixels(rem))
+                .radius(ITEM_MENU_RADIUS.to_pixels(rem))
                 .backdrop(backdrop, backdrop_id)
                 .child(
-                    div().size_full().p(INSET).child(
+                    div().size_full().p(ITEM_MENU_INSET).child(
                         vertical_scroll_viewport(
                             content,
                             &menu.scroll,
-                            ScrollEdgeSurface::Frosted {
-                                fallback: theme.glass_frosted,
+                            ScrollEdgeSurface::Glass {
+                                fallback: theme.glass_dock,
                             },
                             COMPACT_SCROLL_EDGE_LENGTHS,
                         )

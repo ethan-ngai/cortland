@@ -11,7 +11,7 @@ pub(crate) enum ScrollEdgeSurface {
         bounds: Rc<Cell<Bounds<Pixels>>>,
     },
     /// The scroll viewport sits inside a clear gutter on the glass.
-    Frosted {
+    Glass {
         fallback: Hsla,
     },
 }
@@ -131,7 +131,7 @@ fn edge_background(
             };
             ([at(edge.origin.y), at(edge.bottom())], 0.5)
         }
-        ScrollEdgeSurface::Frosted { fallback } => ([fallback.alpha(1.); 2], 0.),
+        ScrollEdgeSurface::Glass { fallback } => ([fallback.alpha(1.); 2], 0.),
     };
     let [top, bottom] = stops;
     #[cfg(target_os = "macos")]
