@@ -1022,18 +1022,15 @@ impl CortlandApp {
     }
 
     fn append_collection_tracks(&mut self, id: &str, tracks: Vec<Track>, cx: &mut Context<Self>) {
-        let Some(collection_tracks) = self.library.collection_tracks_mut(id) else {
+        let added = tracks.len();
+        let Some(collection) = self.library.append_collection_tracks(id, tracks) else {
             return;
         };
         let cache = &mut self.live.as_mut().unwrap().tracks;
-        for track in &tracks {
+        for track in &collection.tracks[collection.tracks.len() - added..] {
             remember_track(cache, track);
         }
-        collection_tracks.extend(tracks);
-        let artwork = self
-            .library
-            .collection(id)
-            .and_then(|item| item.artwork_url.clone());
+        let artwork = collection.artwork_url.clone();
         self.cache_collection_artwork(id, artwork.as_deref(), CoverUse::Thumbnail);
         self.apply_collection_update(id, false, true, cx);
     }

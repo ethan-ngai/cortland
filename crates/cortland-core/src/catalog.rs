@@ -76,9 +76,12 @@ pub struct CatalogCache {
     artists: Vec<Artist>,
     collection_indices: HashMap<String, usize>,
     artist_indices: HashMap<String, usize>,
+    track_indices: OnceLock<TrackIndices>,
     album_tracks: OnceLock<AlbumTrackIndex>,
     pub lyrics_by_track: HashMap<String, Vec<LyricLine>>,
 }
+
+type TrackIndices = HashMap<String, (usize, usize)>;
 
 #[derive(Debug, Clone, Default)]
 struct AlbumTrackIndex {
@@ -117,6 +120,7 @@ impl CatalogCache {
         Self {
             collection_indices: first_indices(&collections, |item| &item.id),
             artist_indices: first_indices(&artists, |item| &item.id),
+            track_indices: OnceLock::new(),
             album_tracks: OnceLock::new(),
             collections,
             artists,
@@ -142,6 +146,18 @@ impl CatalogCache {
         self.artist_indices
             .get(id)
             .map(|&index| &self.artists[index])
+    }
+
+    pub fn track(&self, id: &str) -> Option<&Track> {
+        let indices = self.track_indices.get_or_init(|| {
+            let mut indices = TrackIndices::new();
+            for (position, collection) in self.collections.iter().enumerate() {
+                index_tracks(&mut indices, position, 0, &collection.tracks);
+            }
+            indices
+        });
+        let &(collection, track) = indices.get(id)?;
+        Some(&self.collections[collection].tracks[track])
     }
 
     pub fn album_for_track(&self, track: &Track) -> Option<&Collection> {
@@ -178,21 +194,38 @@ impl CatalogCache {
     }
 
     pub fn upsert_collection(&mut self, collection: Collection, replace: bool) {
-        if self.album_tracks.get().is_some() {
-            let changes_albums = match self.collection(&collection.id) {
+        if self.album_tracks.get().is_some() || self.track_indices.get().is_some() {
+            match self.collection(&collection.id) {
                 Some(previous) if replace => {
+                    let changes_tracks = self.track_indices.get().is_some()
+                        && !previous
+                            .tracks
+                            .iter()
+                            .map(|track| &track.id)
+                            .eq(collection.tracks.iter().map(|track| &track.id));
                     let was_album = previous.kind == CollectionKind::Album;
                     let is_album = collection.kind == CollectionKind::Album;
-                    was_album != is_album
-                        || (is_album
-                            && (previous.title != collection.title
-                                || previous.tracks != collection.tracks))
+                    let changes_albums = self.album_tracks.get().is_some()
+                        && (was_album != is_album
+                            || (is_album
+                                && (previous.title != collection.title
+                                    || previous.tracks != collection.tracks)));
+                    if changes_tracks {
+                        self.track_indices.take();
+                    }
+                    if changes_albums {
+                        self.album_tracks.take();
+                    }
                 }
-                Some(_) => false,
-                None => collection.kind == CollectionKind::Album,
-            };
-            if changes_albums {
-                self.album_tracks.take();
+                Some(_) => {}
+                None => {
+                    if let Some(indices) = self.track_indices.get_mut() {
+                        index_tracks(indices, self.collections.len(), 0, &collection.tracks);
+                    }
+                    if collection.kind == CollectionKind::Album {
+                        self.album_tracks.take();
+                    }
+                }
             }
         }
         upsert(
@@ -219,6 +252,25 @@ impl CatalogCache {
         Some(self.tracks_mut(index))
     }
 
+    pub fn append_collection_tracks(
+        &mut self,
+        id: &str,
+        tracks: Vec<Track>,
+    ) -> Option<&Collection> {
+        let position = *self.collection_indices.get(id)?;
+        let collection = &mut self.collections[position];
+        if !tracks.is_empty() {
+            if let Some(indices) = self.track_indices.get_mut() {
+                index_tracks(indices, position, collection.tracks.len(), &tracks);
+            }
+            if collection.kind == CollectionKind::Album {
+                self.album_tracks.take();
+            }
+            collection.tracks.extend(tracks);
+        }
+        Some(collection)
+    }
+
     /// Edit the tracks in the first matching edition without changing indexed IDs.
     pub fn matching_collection_tracks_mut(
         &mut self,
@@ -229,6 +281,7 @@ impl CatalogCache {
     }
 
     fn tracks_mut(&mut self, index: usize) -> &mut Vec<Track> {
+        self.track_indices.take();
         let collection = &mut self.collections[index];
         if collection.kind == CollectionKind::Album {
             self.album_tracks.take();
@@ -256,6 +309,18 @@ impl CatalogCache {
     /// Returns the first collection. The library must contain at least one.
     pub fn default_collection(&self) -> &Collection {
         &self.collections[0]
+    }
+}
+
+fn index_tracks(indices: &mut TrackIndices, collection: usize, start: usize, tracks: &[Track]) {
+    for (offset, track) in tracks.iter().enumerate() {
+        let position = (collection, start + offset);
+        if let Some(earliest) = indices.get_mut(track.id.as_str()) {
+            // An appended occurrence in an earlier collection can become the first match.
+            *earliest = (*earliest).min(position);
+        } else {
+            indices.insert(track.id.clone(), position);
+        }
     }
 }
 
@@ -287,6 +352,48 @@ fn upsert<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_index_preserves_first_occurrences_across_collection_updates() {
+        let sample = crate::sample_library();
+        let mut earlier = sample.default_collection().clone();
+        let mut later = earlier.clone();
+        later.id.push_str("-later");
+        later.tracks.truncate(1);
+        earlier.tracks.clear();
+        let mut duplicate = later.tracks[0].clone();
+        let id = duplicate.id.clone();
+        duplicate.title.push_str(" - earlier");
+        let mut cache = CatalogCache::new(vec![earlier.clone(), later], vec![], HashMap::new());
+
+        assert_eq!(cache.track(&id).unwrap().id, id);
+        assert_ne!(cache.track(&id).unwrap().title, duplicate.title);
+        cache.append_collection_tracks(&earlier.id, vec![duplicate.clone(), duplicate.clone()]);
+        assert!(cache.track_indices.get().is_some());
+        assert!(std::ptr::eq(
+            cache.track(&id).unwrap(),
+            &cache.collections()[0].tracks[0]
+        ));
+
+        earlier.tracks = vec![duplicate];
+        cache.upsert_collection(earlier.clone(), true);
+        assert!(cache.track_indices.get().is_none());
+        assert!(std::ptr::eq(
+            cache.track(&id).unwrap(),
+            &cache.collections()[0].tracks[0]
+        ));
+        earlier.tracks[0].title.push('!');
+        cache.upsert_collection(earlier.clone(), true);
+        assert!(cache.track_indices.get().is_some());
+        assert_eq!(cache.track(&id).unwrap().title, earlier.tracks[0].title);
+
+        cache.collection_tracks_mut(&earlier.id).unwrap().clear();
+        assert!(std::ptr::eq(
+            cache.track(&id).unwrap(),
+            &cache.collections()[1].tracks[0]
+        ));
+        assert!(cache.track("missing track").is_none());
+    }
 
     #[test]
     fn indexed_catalog_keeps_first_matches_and_display_order() {

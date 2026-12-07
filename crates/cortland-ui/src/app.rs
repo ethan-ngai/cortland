@@ -1846,10 +1846,7 @@ impl CortlandApp {
 
     fn library_track(&self, id: &str) -> Option<&Track> {
         self.library
-            .collections()
-            .iter()
-            .flat_map(|collection| &collection.tracks)
-            .find(|track| track.id == id)
+            .track(id)
             .or_else(|| self.live.as_ref()?.track(id))
             .or_else(|| self.queued_track_details.get(id))
     }
