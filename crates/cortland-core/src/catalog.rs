@@ -1,6 +1,7 @@
-use crate::{Artist, Collection, DiscoveryLink, LyricLine, Track};
+use crate::{Artist, Collection, CollectionKind, DiscoveryLink, LyricLine, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 #[derive(Default)]
 pub struct AccountProfile {
@@ -75,7 +76,36 @@ pub struct CatalogCache {
     artists: Vec<Artist>,
     collection_indices: HashMap<String, usize>,
     artist_indices: HashMap<String, usize>,
+    album_tracks: OnceLock<AlbumTrackIndex>,
     pub lyrics_by_track: HashMap<String, Vec<LyricLine>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct AlbumTrackIndex {
+    by_track_id: HashMap<String, usize>,
+    by_album_title: HashMap<String, Vec<usize>>,
+}
+
+impl AlbumTrackIndex {
+    fn new(collections: &[Collection]) -> Self {
+        let mut index = Self::default();
+        for (position, album) in collections.iter().enumerate() {
+            if album.kind != CollectionKind::Album || album.tracks.is_empty() {
+                continue;
+            }
+            index
+                .by_album_title
+                .entry(album.title.clone())
+                .or_default()
+                .push(position);
+            for track in &album.tracks {
+                if !index.by_track_id.contains_key(track.id.as_str()) {
+                    index.by_track_id.insert(track.id.clone(), position);
+                }
+            }
+        }
+        index
+    }
 }
 
 impl CatalogCache {
@@ -87,6 +117,7 @@ impl CatalogCache {
         Self {
             collection_indices: first_indices(&collections, |item| &item.id),
             artist_indices: first_indices(&artists, |item| &item.id),
+            album_tracks: OnceLock::new(),
             collections,
             artists,
             lyrics_by_track,
@@ -113,7 +144,57 @@ impl CatalogCache {
             .map(|&index| &self.artists[index])
     }
 
+    pub fn album_for_track(&self, track: &Track) -> Option<&Collection> {
+        if let Some(album) = track
+            .album_id
+            .as_deref()
+            .and_then(|id| self.collection(id))
+            .filter(|album| album.kind == CollectionKind::Album)
+        {
+            return Some(album);
+        }
+
+        let index = self
+            .album_tracks
+            .get_or_init(|| AlbumTrackIndex::new(&self.collections));
+        let by_id = index.by_track_id.get(track.id.as_str()).copied();
+        // A title match in an earlier edition takes precedence over a later track ID.
+        let by_title = index
+            .by_album_title
+            .get(track.album.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
+            .take_while(|&position| by_id.is_none_or(|id_position| position < id_position))
+            .find(|&position| {
+                self.collections[position]
+                    .tracks
+                    .iter()
+                    .any(|song| song.artist == track.artist && song.title == track.title)
+            });
+        by_title
+            .or(by_id)
+            .map(|position| &self.collections[position])
+    }
+
     pub fn upsert_collection(&mut self, collection: Collection, replace: bool) {
+        if self.album_tracks.get().is_some() {
+            let changes_albums = match self.collection(&collection.id) {
+                Some(previous) if replace => {
+                    let was_album = previous.kind == CollectionKind::Album;
+                    let is_album = collection.kind == CollectionKind::Album;
+                    was_album != is_album
+                        || (is_album
+                            && (previous.title != collection.title
+                                || previous.tracks != collection.tracks))
+                }
+                Some(_) => false,
+                None => collection.kind == CollectionKind::Album,
+            };
+            if changes_albums {
+                self.album_tracks.take();
+            }
+        }
         upsert(
             &mut self.collections,
             &mut self.collection_indices,
@@ -134,9 +215,8 @@ impl CatalogCache {
     }
 
     pub fn collection_tracks_mut(&mut self, id: &str) -> Option<&mut Vec<Track>> {
-        self.collection_indices
-            .get(id)
-            .map(|&index| &mut self.collections[index].tracks)
+        let index = *self.collection_indices.get(id)?;
+        Some(self.tracks_mut(index))
     }
 
     /// Edit the tracks in the first matching edition without changing indexed IDs.
@@ -145,7 +225,15 @@ impl CatalogCache {
         matches: impl FnMut(&Collection) -> bool,
     ) -> Option<&mut Vec<Track>> {
         let index = self.collections.iter().position(matches)?;
-        Some(&mut self.collections[index].tracks)
+        Some(self.tracks_mut(index))
+    }
+
+    fn tracks_mut(&mut self, index: usize) -> &mut Vec<Track> {
+        let collection = &mut self.collections[index];
+        if collection.kind == CollectionKind::Album {
+            self.album_tracks.take();
+        }
+        &mut collection.tracks
     }
 
     pub fn artist_by_name(&self, name: &str) -> Option<&Artist> {
@@ -247,5 +335,82 @@ mod tests {
         assert!(cache.collection(&updated.id).unwrap().tracks.is_empty());
         assert!(cache.collection("missing").is_none());
         assert!(cache.artist("missing").is_none());
+    }
+
+    #[test]
+    fn album_lookup_preserves_explicit_and_first_fallback_matches() {
+        let sample = crate::sample_library();
+        let mut album = sample.default_collection().clone();
+        album.kind = CollectionKind::Album;
+        album.title = "Album".into();
+        album.tracks.truncate(1);
+        let mut track = album.tracks[0].clone();
+        track.album = album.title.clone();
+        track.album_id = Some("explicit".into());
+
+        let mut earlier = album.clone();
+        earlier.id = "earlier".into();
+        earlier.tracks[0].id = "other song ID".into();
+        let mut explicit = album.clone();
+        explicit.id = "explicit".into();
+        explicit.tracks.clear();
+        let mut playlist = album.clone();
+        playlist.kind = CollectionKind::Playlist;
+        playlist.id = "playlist".into();
+        let mut cache = CatalogCache::new(
+            vec![
+                playlist,
+                earlier.clone(),
+                album.clone(),
+                album.clone(),
+                explicit,
+            ],
+            vec![],
+            HashMap::new(),
+        );
+
+        assert_eq!(cache.album_for_track(&track).unwrap().id, "explicit");
+        assert!(cache.album_tracks.get().is_none());
+        track.album_id = Some("playlist".into());
+        assert_eq!(cache.album_for_track(&track).unwrap().id, "earlier");
+        track.artist.push('!');
+        assert!(std::ptr::eq(
+            cache.album_for_track(&track).unwrap(),
+            &cache.collections()[2]
+        ));
+        track.artist.pop();
+        track.album.make_ascii_lowercase();
+        assert_eq!(cache.album_for_track(&track).unwrap().id, album.id);
+        track.album = earlier.title.clone();
+
+        cache.upsert_collection(earlier.clone(), false);
+        cache.collection_tracks_mut("playlist").unwrap().clear();
+        assert!(cache.album_tracks.get().is_some());
+        earlier.title = "Renamed".into();
+        cache.upsert_collection(earlier, true);
+        assert!(cache.album_tracks.get().is_none());
+        assert_eq!(cache.album_for_track(&track).unwrap().id, album.id);
+        cache.collection_tracks_mut(&album.id).unwrap().clear();
+        assert!(std::ptr::eq(
+            cache.album_for_track(&track).unwrap(),
+            &cache.collections()[3]
+        ));
+        cache
+            .matching_collection_tracks_mut(|item| item.id == album.id && !item.tracks.is_empty())
+            .unwrap()
+            .clear();
+        assert!(cache.album_for_track(&track).is_none());
+        album.id = "appended".into();
+        cache.upsert_collection(album.clone(), false);
+        assert_eq!(cache.album_for_track(&track).unwrap().id, "appended");
+        album.subtitle = "Updated album credit".into();
+        cache.upsert_collection(album.clone(), true);
+        assert!(cache.album_tracks.get().is_some());
+        album.kind = CollectionKind::Playlist;
+        cache.upsert_collection(album.clone(), true);
+        assert!(cache.album_for_track(&track).is_none());
+        album.kind = CollectionKind::Album;
+        cache.upsert_collection(album, true);
+        assert_eq!(cache.album_for_track(&track).unwrap().id, "appended");
     }
 }

@@ -843,7 +843,7 @@ impl CortlandApp {
     pub(crate) fn track_cover_art(&self, track: &Track) -> &CoverArt {
         self.cached_cover(&track.id)
             .or_else(|| self.cached_cover(track.album_id.as_deref()?))
-            .or_else(|| self.cached_cover(&self.album_for_track(track)?.id))
+            .or_else(|| self.cached_cover(&self.library.album_for_track(track)?.id))
             .or_else(|| self.cached_cover(&self.canonical_album_for_track(track)?.id))
             .unwrap_or(&self.fallback_cover)
     }
@@ -864,6 +864,7 @@ impl CortlandApp {
             .or_else(|| self.live.as_ref()?.track(&track.id)?.artist_id.as_deref())
             .or_else(|| {
                 let album = self
+                    .library
                     .album_for_track(track)
                     .or_else(|| self.canonical_album_for_track(track))?;
                 album
@@ -899,7 +900,11 @@ impl CortlandApp {
             .as_deref()
             .or_else(|| self.live.as_ref()?.track(&track.id)?.album_id.as_deref())
             .filter(|id| self.live.is_some() || self.library.collection(id).is_some())
-            .or_else(|| self.album_for_track(track).map(|album| album.id.as_str()))
+            .or_else(|| {
+                self.library
+                    .album_for_track(track)
+                    .map(|album| album.id.as_str())
+            })
             .or_else(|| {
                 self.canonical_album_for_track(track)
                     .map(|album| album.id.as_str())
@@ -943,26 +948,7 @@ impl CortlandApp {
     }
 
     fn playing_album(&self) -> Option<&Collection> {
-        self.album_for_track(self.current_track()?)
-    }
-
-    fn album_for_track(&self, track: &Track) -> Option<&Collection> {
-        track
-            .album_id
-            .as_deref()
-            .and_then(|id| self.library.collection(id))
-            .filter(|album| album.kind == CollectionKind::Album)
-            .or_else(|| {
-                self.library.collections().iter().find(|album| {
-                    album.kind == CollectionKind::Album
-                        && album.tracks.iter().any(|song| {
-                            song.id == track.id
-                                || (album.title == track.album
-                                    && song.artist == track.artist
-                                    && song.title == track.title)
-                        })
-                })
-            })
+        self.library.album_for_track(self.current_track()?)
     }
 
     pub fn scrub_slider(&self) -> &Entity<SliderState> {
