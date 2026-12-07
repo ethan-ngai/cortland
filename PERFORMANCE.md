@@ -32,6 +32,7 @@ Measure paired runs from release builds on the same device, display, output, cat
 - Fragment parsing packs decryption ranges per segment. Synthetic release parse and drop medians fell from 2.254 to 0.777 µs for 128 ALAC samples and from 3.784 to 1.509 µs for 200 EC-3 samples.
 - Bounded buffering for compressed catalog pages lowered release gzip loopback body and parse medians from 144 to 33 µs at 10 KB and from 1,047 to 202 µs at 76 KB. Large responses retain a streaming fallback and the existing response limit.
 - In a release microbenchmark, 20,000 fallback album lookups across 2,000 albums improved from 661.5 to 5.91 ms after a 4.55 ms first-use index build. Explicit album IDs still bypass this index.
+- A first-occurrence catalog track index also serves queue, session, and artwork lookups. Across 24,000 tracks, 20,000 synthetic release lookups fell from 382 to 0.96 ms after a 1.63 ms build. Progressive playlist appends update the ready index in place.
 - Deferred artwork built 12 subtrees per frame instead of 500 at the top and after a jump in a native 500-row probe. The two versions produced identical RGBA pixels, row bounds, scroll extent and the same Tab advance after the jump.
 - The Metal drawable now supports the texture reads that Liquid Glass requires in release builds. A native release demo playlist passed Metal API validation after the correction.
 - Buffered settings and session serialization preserves file bytes and atomic replacement. With file sync included, 75 paired release trials on default settings went from 693 write calls to one and 5.88 to 4.00 ms median. A synthetic 823 KB session went from 340,034 writes to 101 and 491 to 5.0 ms across 31 pairs.
@@ -55,10 +56,13 @@ Measure paired runs from release builds on the same device, display, output, cat
 
 Song artwork builds near the clip. The current stage and playback jumps share item order, verified with duplicate occurrences, disc headers, and appended pages. Native stage captures matched before and after factoring at the top and after scrolling. A separate native 500-row `ListState` prototype built six track rows and passed six routed Tab and Shift+Tab checks, including entry from offscreen chrome. Enter activated four tested links. The prototype used direct scrolling and focus after an explicit draw.
 
-1. Model the hero, disc headers, track occurrences, status, and footer as one ordered `ListState`. Keep the toolbar and blur over the viewport. Verify shorter and appended pages, duplicate tracks, and history restoration with logical item offsets.
-2. Add support for replacing offscreen height estimates when track density changes. Use the same density spring for visible geometry and offscreen estimates. Keep variable hero and footer heights measured, and verify playback jumps at both ends and under Reduce Motion.
-3. Give artist and album links stable focus handles. Reveal the next logical row before advancing focus across the materialized boundary. Verify Tab and Shift+Tab with the sidebar, toolbar, and footer. Keep the fully materialized stage for screen readers until native offscreen traversal and activation work.
-4. Compare diagonal gestures, momentum, and nested shelf scrolling. Enable the virtual stage after a native 10,000-row run verifies row builds, frame intervals, focus, and scroll behavior.
+On Apple M5 Pro, the current stage's forced CPU draw median was 23.7–26.5 ms for 500 rows and 572.7–646.8 ms for 10,000 rows. Process RSS after 48 draws was 182–183 MiB and 1,569–1,764 MiB respectively. These release fixtures scrolled the actual stage in 1100 × 761 and 1360 × 861 point windows at 2× scale, with a local catalog and simulated playback. The timings cover CPU draw work. RSS is total resident memory.
+
+A second synthetic native probe kept the existing scroll `Div` and deferred interactive subtrees behind exact-height row slots. At 10,000 rows, median draw fell from 94–101 to 2.55–2.94 ms and only 9–10 interactive rows built. Registering all offscreen focus targets raised the median to 46–50 ms. Both densities matched scroll extent, sampled child bounds, and the tested diagonal deltas. Each mode still laid out all 10,000 row slots.
+
+1. Defer real track row construction behind exact-height slots in the existing scroll `Div`. Feed visible rows and offscreen slots from the same density spring. Verify history restoration, both ends of playback jumps, and Reduce Motion.
+2. Give artist and album links stable focus handles. Preserve the focused row and active interaction state while clipped. Reveal the next logical row before advancing focus across the materialized boundary. Verify Tab, Shift+Tab, and activation from the sidebar, toolbar, and footer. Keep the fully materialized stage while assistive technology is active.
+3. Compare diagonal gestures, momentum, and nested shelf scrolling. Enable the virtual stage after a native 10,000-row run verifies row builds, frame intervals, focus, scroll behavior, and pixels.
 
 ## Related issues found
 
@@ -67,3 +71,4 @@ Song artwork builds near the clip. The current stage and playback jumps share it
 - A superseded personal playlist request already in flight can finish its current page. Sharing overlapping refreshes would also need to preserve reads after confirmed mutations.
 - Artist continuation chains for supplemental shelves currently start after primary shelves succeed. Overlapping them would change request behavior when the primary data fails and needs cancellation support first.
 - A cross-thread PCM pool reduced allocations in a synthetic channel replay but did not consistently improve throughput. It would retain additional buffers while active.
+- The Playing Next panel still constructs the whole queue. Its row reorder animation and drag targets need their own viewport measurements.
