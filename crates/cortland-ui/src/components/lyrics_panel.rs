@@ -1507,56 +1507,25 @@ fn render_queue_body(
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
-    let upcoming: Vec<_> = app.upcoming_queue_entries().collect();
+    let mut upcoming = app.upcoming_queue_entries().peekable();
+    let first = upcoming.next();
+    let can_reorder = first.is_some() && upcoming.peek().is_some();
     let placeholder = app.placeholder_cover();
-    let can_reorder = upcoming.len() > 1;
     let generation = app.queue_generation();
-    let target_list_h = (upcoming.len() as f32 * QUEUE_ROW_STRIDE).max(0.0);
-    let list_h = spring(
-        "queue-list-height",
-        target_list_h,
-        QUEUE_REORDER_SPRING,
-        window,
-        cx,
-    )
-    .max(0.0);
-    // Evaluate each row's live spring y-position first so we can compute a
-    // suffix-minimum "curtain" from all rows below it: when existing tracks
-    // glide downward to make room for newly inserted tracks above them, each
-    // newly inserted row reveals one-by-one only as physical space opens up.
-    let slot_ys: Vec<f32> = upcoming
-        .iter()
+    let playing = app.playback_state().is_playing;
+    let mut rows: Vec<SpringQueueRow> = first
+        .into_iter()
+        .chain(upcoming)
         .enumerate()
         .map(|(idx, (source_index, track))| {
-            spring(
-                ("queue-y", queue_row_id(*source_index, track)),
+            let id = queue_row_id(source_index, track);
+            let slot_y = spring(
+                ("queue-y", id.clone()),
                 idx as f32 * QUEUE_ROW_STRIDE,
                 QUEUE_REORDER_SPRING,
                 window,
                 cx,
-            )
-        })
-        .collect();
-
-    let mut curtain_below = vec![f32::INFINITY; slot_ys.len()];
-    let mut min_below = f32::INFINITY;
-    for i in (0..slot_ys.len()).rev() {
-        curtain_below[i] = min_below;
-        min_below = min_below.min(slot_ys[i]);
-    }
-
-    let rows: Vec<SpringQueueRow> = upcoming
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (source_index, track))| {
-            let slot_y = slot_ys[idx];
-            let clearance = if curtain_below[idx].is_finite() {
-                ((curtain_below[idx] - (slot_y + QUEUE_ROW_STRIDE * 0.45))
-                    / (QUEUE_ROW_STRIDE * 0.55))
-                    .clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
+            );
             let track_id = track.id.clone();
             let entry = QueueDrag {
                 generation,
@@ -1576,14 +1545,16 @@ fn render_queue_body(
                 entry,
                 app: weak,
                 drag_scroll: can_reorder.then(|| scroll.clone()),
-                id: queue_row_id(source_index, track),
+                id,
                 cover: app.track_cover_art(track).clone(),
                 placeholder: placeholder.clone(),
                 current: app.is_current_track(&track.id),
-                playing: app.playback_state().is_playing,
-                track: track.clone(),
+                playing,
+                title: track.title.clone().into(),
+                artist: track.artist.clone(),
+                duration: track.duration.as_secs(),
                 slot_y,
-                reveal_alpha: clearance,
+                reveal_alpha: 1.,
                 theme,
                 on_menu: menu_trigger(cx.weak_entity(), MenuTarget::song(&track.id)),
                 on_play: Box::new(cx.listener(move |this, _, _, cx| {
@@ -1592,6 +1563,25 @@ fn render_queue_body(
             }
         })
         .collect();
+
+    let list_h = spring(
+        "queue-list-height",
+        rows.len() as f32 * QUEUE_ROW_STRIDE,
+        QUEUE_REORDER_SPRING,
+        window,
+        cx,
+    )
+    .max(0.);
+    // Reveal a row as the nearest animated row below it opens space.
+    let mut min_below = f32::INFINITY;
+    for row in rows.iter_mut().rev() {
+        if min_below.is_finite() {
+            row.reveal_alpha = ((min_below - (row.slot_y + QUEUE_ROW_STRIDE * 0.45))
+                / (QUEUE_ROW_STRIDE * 0.55))
+                .clamp(0., 1.);
+        }
+        min_below = min_below.min(row.slot_y);
+    }
 
     div()
         .id("queue-scroll")
@@ -1833,7 +1823,9 @@ struct SpringQueueRow {
     app: WeakEntity<CortlandApp>,
     drag_scroll: Option<ScrollHandle>,
     id: SharedString,
-    track: Track,
+    title: SharedString,
+    artist: String,
+    duration: u64,
     slot_y: f32,
     reveal_alpha: f32,
     cover: CoverArt,
@@ -1903,9 +1895,9 @@ impl RenderOnce for SpringQueueRow {
 
         let visual = QueueRowVisual {
             id: self.id.clone(),
-            title: self.track.title.into(),
-            artist: self.track.artist,
-            duration: self.track.duration.as_secs(),
+            title: self.title,
+            artist: self.artist,
+            duration: self.duration,
             cover: self.cover,
             placeholder: self.placeholder,
             current: self.current,
