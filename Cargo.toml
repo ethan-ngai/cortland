@@ -43,4 +43,7 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
+# Keep the continuous corner profile consistent across GPUI Fast renderers.
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
+gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
+gpui-fast-windows = { path = "vendor/gpui-fast-windows" }

@@ -38,6 +38,8 @@ pub fn source(source: &str) -> String {
         source.insert_str(signature_end, ", constant FastRoundedClip *fast_clip_shapes [[buffer(28)]], constant uint &fast_clip_enabled [[buffer(29)]]");
     }
     let helper = r#"
+float corner_exponent(float2 radius, float2 half_size);
+float3 superellipse_corner(float2 point, float2 radius, float exponent);
 struct FastRoundedClip {
   float4 bounds;
   float4 horizontal;
@@ -55,10 +57,8 @@ float fast_rounded_clip_coverage(float2 position, constant FastRoundedClip &shap
     bool bottom = corner >= 2;
     float2 inward = float2(right ? extent.x - local.x : local.x, bottom ? extent.y - local.y : local.y);
     if (inward.x < radius.x && inward.y < radius.y) {
-      float2 q = (inward - radius) / radius;
-      float length_q = length(q);
-      float gradient = length(q / radius) / max(length_q, 0.000001f);
-      distance = max(distance, (length_q - 1) / max(gradient, 0.000001f));
+      float exponent = corner_exponent(radius, extent * 0.5);
+      distance = max(distance, superellipse_corner(radius - inward, radius, exponent).x);
     }
   }
   return clamp(0.5f - distance, 0.0f, 1.0f);
