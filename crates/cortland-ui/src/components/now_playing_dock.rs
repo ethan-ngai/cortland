@@ -16,8 +16,9 @@ use crate::{
     },
     theme::{
         CortlandTheme, DOCK_ARTIST_LINE_HEIGHT, DOCK_ARTIST_SIZE, DOCK_COVER_RADIUS,
-        DOCK_COVER_SIZE, DOCK_PLAY_ICON_SIZE, DOCK_RIGHT_ICON_SIZE, DOCK_SKIP_ICON_SIZE,
-        DOCK_SKIP_TRAVEL, DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE, tabular_sans_font,
+        DOCK_COVER_SIZE, DOCK_PLAY_ICON_SIZE, DOCK_RADIUS, DOCK_RIGHT_ICON_SIZE,
+        DOCK_SKIP_ICON_SIZE, DOCK_SKIP_TRAVEL, DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE,
+        tabular_sans_font,
     },
 };
 use cortland_core::{AudioQuality, PcmRate, RepeatMode};
@@ -346,7 +347,7 @@ fn render_quality_badge(
     )
 }
 
-/// Floating Liquid Glass Now Playing pill with SDF + Snell
+/// Floating Liquid Glass Now Playing dock with SDF + Snell
 /// refraction, calibrated interactive spring motion, sculpted media glyphs,
 /// and spring-expanding continuous hairline sliders.
 pub fn render_now_playing_dock(
@@ -421,6 +422,7 @@ pub fn render_now_playing_dock(
                     });
                 })
                 .glass_size(dock_w, 68.0)
+                .radius(DOCK_RADIUS)
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
                 .px(rems(if compact { 0.5 } else { 0.625 }))
