@@ -1,5 +1,5 @@
 use crate::{
-    app::CortlandApp,
+    app::{CortlandApp, TrackJump},
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
     components::{
@@ -91,7 +91,6 @@ pub fn render_collection_stage(
     )
     .clamp(0., 1.);
     let cover = app.cover_for(&collection.id);
-    animate_track_jump(app, collection, pending, theme, window, cx);
     let is_saved = app.is_collection_saved(&collection.id);
     let playback = app.playback_state();
     let metrics = app.viewport_metrics(window);
@@ -213,6 +212,208 @@ pub fn render_collection_stage(
         )
     });
 
+    let mut hero = Some(
+        div()
+            .on_mouse_down(
+                MouseButton::Right,
+                menu_trigger(cx.weak_entity(), MenuTarget::collection(collection)),
+            )
+            .mb_7()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3p5()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(hero_gap))
+                    .child(
+                        ArtworkReveal::new(
+                            format!("collection-hero-cover-{}", collection.id),
+                            cover,
+                            app.placeholder_cover(),
+                            px(cover_size),
+                            px(14.),
+                            theme,
+                        )
+                        .elevated(),
+                    )
+                    .child(
+                        div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(px(cover_size))
+                        .flex()
+                        .flex_col()
+                        .justify_end()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .font(display_font())
+                                .text_size(px(title_size))
+                                .line_height(relative(1.12))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child(collection.title.clone()),
+                        )
+                        .children(collection_credit(
+                            "hero-collection-credit",
+                            div()
+                                .font(display_font())
+                                .text_size(px(artist_size))
+                                .line_height(relative(1.22)),
+                            collection,
+                            true,
+                            app,
+                            window,
+                            cx,
+                        ))
+                        .children(metadata_row)
+                        .when_some(inline_snippet, |parent, snippet| {
+                            parent.child(snippet)
+                        })
+                        // Hero Liquid Glass action row: Shuffle, Play pill, Save (+)
+                        .child(
+                            div()
+                                .pt_3()
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .child(
+                                    LiquidGlass::new(
+                                        "hero-shuffle",
+                                        GlassKind::Pill,
+                                        theme,
+                                    )
+                                    .active(playback.shuffle)
+                                    .glass_circle(38.0)
+                                    .backdrop(backdrop.clone(), backdrop_id)
+                                    .opacity(0.5 + 0.5 * shuffle_t)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(can_shuffle, |button| {
+                                        button.on_click(cx.listener(|this, _, _, cx| {
+                                            this.shuffle_collection(cx)
+                                        }))
+                                    })
+                                    .child(icon(
+                                        CortlandIcon::Shuffle,
+                                        px(15.5),
+                                        if playback.shuffle {
+                                            theme.accent_text
+                                        } else {
+                                            theme.text_primary.alpha(0.92)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    LiquidGlass::new(
+                                        "hero-play",
+                                        GlassKind::PrimaryPill,
+                                        theme,
+                                    )
+                                    .glass_size(124.0, 38.0)
+                                    .opacity(0.5 + 0.5 * playable_t)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_2()
+                                    .text_color(theme.primary_button_fg)
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(can_play, |button| {
+                                        button.on_click(cx.listener(|this, _, _, cx| {
+                                            this.play_collection(cx)
+                                        }))
+                                    })
+                                    .child(icon(
+                                        CortlandIcon::Play,
+                                        px(14.5),
+                                        theme.primary_button_fg,
+                                    ))
+                                    .child("Play"),
+                                )
+                                .child(
+                                    LiquidGlass::new(
+                                        "hero-save",
+                                        GlassKind::Pill,
+                                        theme,
+                                    )
+                                    .active(is_saved)
+                                    .glass_circle(38.0)
+                                    .backdrop(backdrop.clone(), backdrop_id)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_save_collection(cx)
+                                    }))
+                                    .child(icon(
+                                        if is_saved {
+                                            CortlandIcon::Check
+                                        } else {
+                                            CortlandIcon::Plus
+                                        },
+                                        px(15.5),
+                                        if is_saved {
+                                            theme.accent_text
+                                        } else {
+                                            theme.text_primary.alpha(0.92)
+                                        },
+                                    )),
+                                ),
+                        ),
+                    ),
+            )
+            .when_some(below_snippet, |parent, snippet| parent.child(snippet)),
+    );
+    let mut footer = app.render_playlist_footer(collection, tracklist_width, window, cx);
+    let mut album_extras = album_extras;
+    let items = CollectionStageItems {
+        collection,
+        tracks_visible: !pending || !collection.tracks.is_empty(),
+        status: error.is_some(),
+        album_extras: album_extras.is_some(),
+        footer: footer.is_some(),
+    };
+    animate_track_jump(app, &items, pending, theme, window, cx);
+
+    let rows = (!collection.tracks.is_empty()).then(|| {
+        TracklistRows::new(
+            collection,
+            app,
+            theme,
+            album_column_width,
+            &reveal,
+            window,
+            cx,
+        )
+    });
+    let children = items.iter().map(|item| match item {
+        CollectionStageItem::Hero => hero.take().unwrap().into_any_element(),
+        CollectionStageItem::Disc {
+            number,
+            first_track,
+        } => section_heading(format!("Disc {number}"), &theme)
+            .flex_none()
+            .pb_2()
+            .when(first_track != 0, |heading| heading.pt_4())
+            .opacity(reveal.read(cx).opacity(first_track))
+            .into_any_element(),
+        CollectionStageItem::Track(index) => rows.as_ref().unwrap().render(index, window, cx),
+        CollectionStageItem::Empty => div()
+            .flex_none()
+            .py_12()
+            .text_color(theme.text_secondary)
+            .child("No tracks")
+            .into_any_element(),
+        CollectionStageItem::Status => app.catalog_error_status(error.unwrap(), cx),
+        CollectionStageItem::AlbumExtras => album_extras.take().unwrap().into_any_element(),
+        CollectionStageItem::Footer => footer.take().unwrap().into_any_element(),
+    });
+
     div()
         .flex_1()
         .h_full()
@@ -220,177 +421,20 @@ pub fn render_collection_stage(
         .flex()
         .flex_col()
         .overflow_hidden()
-        // Full-height scrollable editorial stage: Hero + Tracklist scroll seamlessly
-        // underneath the floating Liquid Glass top toolbar (no horizontal cutoff line).
+        // The hero and rows scroll beneath the floating toolbar and fixed edge blur.
         .child(
             div()
                 .id("collection-scroll")
                 .flex_1()
-                .overflow_y_scroll().track_scroll(app.stage_scroll())
+                .overflow_y_scroll()
+                .track_scroll(app.stage_scroll())
                 .restrict_scroll_to_axis()
                 .px(px(stage_px))
                 .pt(px(62.))
                 .pb(px(110.))
                 .flex()
                 .flex_col()
-                // Editorial Album / Playlist Hero: always keeps album details and action
-                // buttons flush with the bottom of the cover; moves the description below
-                // whenever stage_w < 680px so buttons never extend past the artwork.
-                .child(
-                    div()
-                        .on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), MenuTarget::collection(collection)))
-                        .mb_7()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap_3p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_start()
-                                .gap(px(hero_gap))
-                                .child(ArtworkReveal::new(
-                                    format!("collection-hero-cover-{}", collection.id), cover, app.placeholder_cover(),
-                                    px(cover_size), px(14.), theme,
-                                ).elevated())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .min_h(px(cover_size))
-                                        .flex()
-                                        .flex_col()
-                                        .justify_end()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .font(display_font())
-                                                .text_size(px(title_size))
-                                                .line_height(relative(1.12))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.text_primary)
-                                                .child(collection.title.clone()),
-                                        )
-                                        .children(collection_credit(
-                                            "hero-collection-credit",
-                                            div()
-                                                .font(display_font())
-                                                .text_size(px(artist_size))
-                                                .line_height(relative(1.22)),
-                                            collection,
-                                            true,
-                                            app,
-                                            window,
-                                            cx,
-                                        ))
-                                        .children(metadata_row)
-                                        .when_some(inline_snippet, |parent, snippet| {
-                                            parent.child(snippet)
-                                        })
-                                        // Hero Liquid Glass action row: Shuffle, Play pill, Save (+)
-                                        .child(
-                                            div()
-                                                .pt_3()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2p5()
-                                                .child(
-                                                    LiquidGlass::new(
-                                                        "hero-shuffle",
-                                                        GlassKind::Pill,
-                                                        theme,
-                                                    )
-                                                    .active(playback.shuffle)
-                                                    .glass_circle(38.0)
-                                                    .backdrop(backdrop.clone(), backdrop_id)
-                                                    .opacity(0.5 + 0.5 * shuffle_t)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .when(can_shuffle, |button| {
-                                                        button.on_click(cx.listener(|this, _, _, cx| {
-                                                            this.shuffle_collection(cx)
-                                                        }))
-                                                    })
-                                                    .child(icon(
-                                                        CortlandIcon::Shuffle,
-                                                        px(15.5),
-                                                        if playback.shuffle {
-                                                            theme.accent_text
-                                                        } else {
-                                                            theme.text_primary.alpha(0.92)
-                                                        },
-                                                    )),
-                                                )
-                                                .child(
-                                                    LiquidGlass::new(
-                                                        "hero-play",
-                                                        GlassKind::PrimaryPill,
-                                                        theme,
-                                                    )
-                                                    .glass_size(124.0, 38.0)
-                                                    .opacity(0.5 + 0.5 * playable_t)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .gap_2()
-                                                    .text_color(theme.primary_button_fg)
-                                                    .text_size(px(14.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .when(can_play, |button| {
-                                                        button.on_click(cx.listener(|this, _, _, cx| {
-                                                            this.play_collection(cx)
-                                                        }))
-                                                    })
-                                                    .child(icon(
-                                                        CortlandIcon::Play,
-                                                        px(14.5),
-                                                        theme.primary_button_fg,
-                                                    ))
-                                                    .child("Play"),
-                                                )
-                                                .child(
-                                                    LiquidGlass::new(
-                                                        "hero-save",
-                                                        GlassKind::Pill,
-                                                        theme,
-                                                    )
-                                                    .active(is_saved)
-                                                    .glass_circle(38.0)
-                                                    .backdrop(backdrop.clone(), backdrop_id)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.toggle_save_collection(cx)
-                                                    }))
-                                                    .child(icon(
-                                                        if is_saved {
-                                                            CortlandIcon::Check
-                                                        } else {
-                                                            CortlandIcon::Plus
-                                                        },
-                                                        px(15.5),
-                                                        if is_saved {
-                                                            theme.accent_text
-                                                        } else {
-                                                            theme.text_primary.alpha(0.92)
-                                                        },
-                                                    )),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        .when_some(below_snippet, |parent, snippet| parent.child(snippet)),
-                )
-                .when(!pending || !collection.tracks.is_empty(), |stage| {
-                    stage.children(render_tracklist(collection, app, theme, album_column_width, &reveal, window, cx))
-                })
-                .when_some(error, |stage, error| {
-                    stage.child(app.catalog_error_status(error, cx))
-                })
-                .children(album_extras)
-                .children(app.render_playlist_footer(collection, tracklist_width, window, cx)),
+                .children(children),
         )
         .child(scroll_edge_blur(
             app.stage_scroll(),
@@ -555,7 +599,7 @@ fn metadata_quality_item(quality: AudioQuality, theme: &CortlandTheme) -> Option
 
 fn animate_track_jump(
     app: &CortlandApp,
-    collection: &Collection,
+    items: &CollectionStageItems<'_>,
     loading: bool,
     theme: CortlandTheme,
     window: &mut Window,
@@ -566,19 +610,9 @@ fn animate_track_jump(
     let mut jump = app.track_jump.borrow_mut();
     let mut target = None;
     if let Some(request) = jump.as_ref().filter(|_| !loading) {
-        if let Some(index) = request
-            .index_in(&collection.tracks)
-            .and_then(|track_index| {
-                if collection.kind == CollectionKind::Album {
-                    tracklist_entries(collection)
-                        .position(|entry| entry == TracklistEntry::Track(track_index))
-                } else {
-                    Some(track_index)
-                }
-            })
-        {
+        if let Some(index) = items.jump_item_index(request) {
             // Navigation can reach the collection before its scroll children have been laid out.
-            if let Some(row) = scroll.bounds_for_item(index + 1) {
+            if let Some(row) = scroll.bounds_for_item(index) {
                 target = Some(
                     (scroll.bounds().center().y - row.center().y)
                         .clamp(-scroll.max_offset().y, px(0.)),
@@ -609,223 +643,327 @@ fn animate_track_jump(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum TracklistEntry {
+enum CollectionStageItem {
+    Hero,
     Disc { number: u32, first_track: usize },
     Track(usize),
+    Empty,
+    Status,
+    AlbumExtras,
+    Footer,
 }
 
-fn tracklist_entries(collection: &Collection) -> impl Iterator<Item = TracklistEntry> + '_ {
-    let tracks = &collection.tracks;
-    let show_discs =
-        collection.kind == CollectionKind::Album && tracks.iter().any(|track| track.disc() > 1);
-    tracks.iter().enumerate().flat_map(move |(index, track)| {
-        let number = track.disc();
-        let starts_disc = show_discs && (index == 0 || tracks[index - 1].disc() != number);
-        [
-            starts_disc.then_some(TracklistEntry::Disc {
-                number,
-                first_track: index,
-            }),
-            Some(TracklistEntry::Track(index)),
-        ]
-        .into_iter()
-        .flatten()
-    })
+struct CollectionStageItems<'a> {
+    collection: &'a Collection,
+    tracks_visible: bool,
+    status: bool,
+    album_extras: bool,
+    footer: bool,
+}
+
+impl CollectionStageItems<'_> {
+    fn iter(&self) -> impl Iterator<Item = CollectionStageItem> + '_ {
+        use CollectionStageItem::*;
+
+        let tracks = &self.collection.tracks;
+        let show_discs = self.collection.kind == CollectionKind::Album
+            && tracks.iter().any(|track| track.disc() > 1);
+        let track_items = tracks
+            .iter()
+            .enumerate()
+            .filter(|_| self.tracks_visible)
+            .flat_map(move |(index, track)| {
+                let number = track.disc();
+                let starts_disc = show_discs && (index == 0 || tracks[index - 1].disc() != number);
+                [
+                    starts_disc.then_some(Disc {
+                        number,
+                        first_track: index,
+                    }),
+                    Some(Track(index)),
+                ]
+                .into_iter()
+                .flatten()
+            });
+        std::iter::once(Hero)
+            .chain(track_items)
+            .chain((self.tracks_visible && tracks.is_empty()).then_some(Empty))
+            .chain(self.status.then_some(Status))
+            .chain(self.album_extras.then_some(AlbumExtras))
+            .chain(self.footer.then_some(Footer))
+    }
+
+    fn jump_item_index(&self, jump: &TrackJump) -> Option<usize> {
+        if !self.tracks_visible {
+            return None;
+        }
+        let track_index = jump.index_in(&self.collection.tracks)?;
+        if self.collection.kind == CollectionKind::Playlist {
+            // The hero is the only item before playlist track occurrences.
+            return Some(1 + track_index);
+        }
+        self.iter()
+            .position(|item| item == CollectionStageItem::Track(track_index))
+    }
 }
 
 #[cfg(test)]
 mod tracklist_tests {
-    use super::{
-        TracklistEntry::{Disc, Track},
-        tracklist_entries,
-    };
+    use super::{CollectionStageItem::*, CollectionStageItems, TrackJump};
     use cortland_core::CollectionKind;
 
     #[test]
     fn disc_headers_keep_track_indices_and_only_appear_on_albums() {
         let mut collection = cortland_core::sample::sample_library().collections()[0].clone();
         collection.tracks.truncate(3);
-        assert!(tracklist_entries(&collection).eq([Track(0), Track(1), Track(2)]));
-
         collection.tracks[2].disc_number = Some(2);
-        assert_eq!(
-            tracklist_entries(&collection).collect::<Vec<_>>(),
-            [
-                Disc {
-                    number: 1,
-                    first_track: 0
-                },
-                Track(0),
-                Track(1),
-                Disc {
-                    number: 2,
-                    first_track: 2
-                },
-                Track(2),
-            ]
-        );
+        let jump = TrackJump {
+            id: collection.tracks[2].id.clone(),
+            isrc: None,
+            source_index: Some(2),
+        };
+        let album = CollectionStageItems {
+            collection: &collection,
+            tracks_visible: true,
+            status: false,
+            album_extras: true,
+            footer: false,
+        };
+        assert!(album.iter().eq([
+            Hero,
+            Disc {
+                number: 1,
+                first_track: 0
+            },
+            Track(0),
+            Track(1),
+            Disc {
+                number: 2,
+                first_track: 2
+            },
+            Track(2),
+            AlbumExtras,
+        ]));
+        assert_eq!(album.jump_item_index(&jump), Some(5));
 
         collection.kind = CollectionKind::Playlist;
-        assert!(tracklist_entries(&collection).eq([Track(0), Track(1), Track(2)]));
+        let playlist = CollectionStageItems {
+            collection: &collection,
+            tracks_visible: true,
+            status: false,
+            album_extras: false,
+            footer: false,
+        };
+        assert!(playlist.iter().eq([Hero, Track(0), Track(1), Track(2)]));
+        assert_eq!(playlist.jump_item_index(&jump), Some(3));
+    }
+
+    #[test]
+    fn appending_tracks_preserves_duplicate_anchors_and_moves_the_footer() {
+        let mut collection = cortland_core::sample::sample_library().collections()[0].clone();
+        collection.kind = CollectionKind::Playlist;
+        let track = collection.tracks[0].clone();
+        collection.tracks = vec![track.clone(), track.clone()];
+        let jump = TrackJump {
+            id: track.id.clone(),
+            isrc: None,
+            source_index: Some(1),
+        };
+        let playlist = CollectionStageItems {
+            collection: &collection,
+            tracks_visible: true,
+            status: true,
+            album_extras: false,
+            footer: true,
+        };
+        assert!(
+            playlist
+                .iter()
+                .eq([Hero, Track(0), Track(1), Status, Footer])
+        );
+        assert_eq!(playlist.jump_item_index(&jump), Some(2));
+
+        let mut appended = collection.clone();
+        appended.tracks.push(track);
+        let playlist = CollectionStageItems {
+            collection: &appended,
+            ..playlist
+        };
+        assert!(
+            playlist
+                .iter()
+                .eq([Hero, Track(0), Track(1), Track(2), Status, Footer])
+        );
+        assert_eq!(playlist.jump_item_index(&jump), Some(2));
     }
 }
 
-fn render_tracklist(
-    collection: &Collection,
-    app: &CortlandApp,
+struct TracklistRows<'a> {
+    collection: &'a Collection,
+    app: &'a CortlandApp,
     theme: CortlandTheme,
     album_column_width: f32,
-    reveal: &Entity<StaggeredReveal>,
-    window: &mut Window,
-    cx: &mut Context<CortlandApp>,
-) -> Vec<AnyElement> {
-    let playback = app.playback_state();
-    let tracks = &collection.tracks;
-    let playlist = collection.kind == CollectionKind::Playlist;
+    reveal: &'a Entity<StaggeredReveal>,
+    waveform_gradient: Option<[(Hsla, Hsla); 6]>,
+    placeholder: CoverImage,
+    row_height: f32,
+    can_play: bool,
+}
 
-    if tracks.is_empty() {
-        return vec![
-            div()
-                .flex_none()
-                .py_12()
-                .text_color(theme.text_secondary)
-                .child("No tracks")
-                .into_any_element(),
-        ];
+impl<'a> TracklistRows<'a> {
+    fn new(
+        collection: &'a Collection,
+        app: &'a CortlandApp,
+        theme: CortlandTheme,
+        album_column_width: f32,
+        reveal: &'a Entity<StaggeredReveal>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let playlist = collection.kind == CollectionKind::Playlist;
+        let waveform_gradient = (!playlist).then(|| app.active_backdrop().0.waveform_gradient);
+        let placeholder = app.placeholder_cover();
+        let appearance = &app.app_settings().appearance;
+        let row_height = spring(
+            (
+                "tracklist-row-height",
+                SharedString::from(collection.id.clone()),
+            ),
+            match (playlist, appearance.compact_tracklist) {
+                (true, false) => SONG_ROW_HEIGHT,
+                (true, true) => 3.125,
+                (false, false) => 2.75,
+                (false, true) => 2.375,
+            },
+            ROW_ACTIVE_SPRING.with_travel(!theme.reduce_motion),
+            window,
+            cx,
+        );
+        Self {
+            collection,
+            app,
+            theme,
+            album_column_width,
+            reveal,
+            waveform_gradient,
+            placeholder,
+            row_height,
+            can_play: app.can_play_collection_row(collection),
+        }
     }
 
-    let waveform_gradient = (!playlist).then(|| app.active_backdrop().0.waveform_gradient);
-    let placeholder = app.placeholder_cover();
-    let appearance = &app.app_settings().appearance;
-    let row_height = spring(
-        (
-            "tracklist-row-height",
-            SharedString::from(collection.id.clone()),
-        ),
-        match (playlist, appearance.compact_tracklist) {
-            (true, false) => SONG_ROW_HEIGHT,
-            (true, true) => 3.125,
-            (false, false) => 2.75,
-            (false, true) => 2.375,
-        },
-        ROW_ACTIVE_SPRING.with_travel(!theme.reduce_motion),
-        window,
-        cx,
-    );
-    let can_play = app.can_play_collection_row(collection);
-    let show_album = album_column_width > 1.;
-    tracklist_entries(collection)
-        .map(|entry| {
-            let idx = match entry {
-                TracklistEntry::Disc {
-                    number,
-                    first_track,
-                } => {
-                    return section_heading(format!("Disc {number}"), &theme)
-                        .flex_none()
-                        .pb_2()
-                        .when(first_track != 0, |heading| heading.pt_4())
-                        .opacity(reveal.read(cx).opacity(first_track))
-                        .into_any_element();
-                }
-                TracklistEntry::Track(index) => index,
-            };
-            let track = &tracks[idx];
-            let is_current = app.is_current_track(&track.id);
-            let is_playing = is_current && playback.is_playing;
-            let is_fav = app.is_track_favorited(&track.id);
-            let track_id_fav = track.id.clone();
+    fn render(&self, idx: usize, window: &mut Window, cx: &mut Context<CortlandApp>) -> AnyElement {
+        let Self {
+            collection,
+            app,
+            theme,
+            album_column_width,
+            reveal,
+            waveform_gradient,
+            ref placeholder,
+            row_height,
+            can_play,
+        } = *self;
+        let tracks = &collection.tracks;
+        let playlist = collection.kind == CollectionKind::Playlist;
+        let show_album = album_column_width > 1.;
+        let appearance = &app.app_settings().appearance;
+        let playback = app.playback_state();
+        let track = &tracks[idx];
+        let is_current = app.is_current_track(&track.id);
+        let is_playing = is_current && playback.is_playing;
+        let is_fav = app.is_track_favorited(&track.id);
+        let track_id_fav = track.id.clone();
 
-            let show_artist = playlist && !track.artist.trim().is_empty();
-            let artist_link = (show_artist && app.can_open_track_artist(track)).then(|| {
-                let id = app.track_artist_id(track).map(str::to_owned);
-                let name = track.artist.clone();
-                let action = cx.listener(move |app, _, _, cx| {
-                    app.open_artist_credit(id.as_deref(), &name, cx);
-                });
-                (
-                    Rc::new(action) as DestinationLinkAction,
-                    format!("Open artist {}", track.artist),
-                )
+        let show_artist = playlist && !track.artist.trim().is_empty();
+        let artist_link = (show_artist && app.can_open_track_artist(track)).then(|| {
+            let id = app.track_artist_id(track).map(str::to_owned);
+            let name = track.artist.clone();
+            let action = cx.listener(move |app, _, _, cx| {
+                app.open_artist_credit(id.as_deref(), &name, cx);
             });
-            let album_link = show_album
-                .then(|| {
-                    let id = app.track_album_id(track)?.to_owned();
-                    let action = cx.listener(move |app, _, _, cx| app.select_collection(&id, cx));
-                    Some((
-                        Rc::new(action) as DestinationLinkAction,
-                        format!("Open album {}", track.album),
-                    ))
-                })
-                .flatten();
+            (
+                Rc::new(action) as DestinationLinkAction,
+                format!("Open artist {}", track.artist),
+            )
+        });
+        let album_link = show_album
+            .then(|| {
+                let id = app.track_album_id(track)?.to_owned();
+                let action = cx.listener(move |app, _, _, cx| app.select_collection(&id, cx));
+                Some((
+                    Rc::new(action) as DestinationLinkAction,
+                    format!("Open album {}", track.album),
+                ))
+            })
+            .flatten();
 
-            let mut menu_target = MenuTarget::song(&track.id);
-            if playlist {
-                menu_target.playlist_row = Some((collection.id.clone(), idx));
-            }
-            let row = SpringTrackRow {
-                swipe: SongQueueSwipe::for_song(app, &track.id, None, cx),
-                on_menu: menu_trigger(cx.weak_entity(), menu_target),
-                row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
-                title: track.title.clone().into(),
-                artist: show_artist.then(|| track.artist.clone()),
-                album: show_album.then(|| track.album.clone()),
-                explicit: track.explicit,
-                duration: track.duration.as_secs(),
-                leading: if let Some(waveform_gradient) = waveform_gradient {
-                    TrackRowLeading::Number {
-                        number: track.number,
-                        waveform_gradient,
-                    }
-                } else {
-                    TrackRowLeading::Artwork {
-                        cover: app.track_cover_art(track).clone(),
-                        placeholder: placeholder.clone(),
-                    }
-                },
-                album_column_width,
-                artist_link,
-                album_link,
-                is_current,
-                is_playing,
-                is_fav,
-                show_divider: tracks
-                    .get(idx + 1)
-                    .is_some_and(|next| playlist || next.disc() == track.disc()),
-                show_popularity_dot: appearance.show_popularity_dots && track.is_popular,
-                row_height,
-                theme,
-                on_play: can_play.then(|| {
-                    Box::new(cx.listener(move |this, _, _, cx| {
-                        this.play_active_collection_track(idx, cx);
-                    })) as ClickHandler
-                }),
-                on_fav: Box::new(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_favorite_track(&track_id_fav, cx);
-                })),
-            };
-            div()
-                .flex_none()
-                .opacity(reveal.read(cx).opacity(idx))
-                .relative()
-                .children(
-                    playlist
-                        .then(|| {
-                            app.demand_cover(
-                                &track.id,
-                                track.artwork_url.as_deref(),
-                                rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET)
-                                    .to_pixels(window.rem_size()),
-                                cx,
-                            )
-                        })
-                        .flatten(),
-                )
-                .child(row)
-                .into_any_element()
-        })
-        .collect()
+        let mut menu_target = MenuTarget::song(&track.id);
+        if playlist {
+            menu_target.playlist_row = Some((collection.id.clone(), idx));
+        }
+        let row = SpringTrackRow {
+            swipe: SongQueueSwipe::for_song(app, &track.id, None, cx),
+            on_menu: menu_trigger(cx.weak_entity(), menu_target),
+            row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
+            title: track.title.clone().into(),
+            artist: show_artist.then(|| track.artist.clone()),
+            album: show_album.then(|| track.album.clone()),
+            explicit: track.explicit,
+            duration: track.duration.as_secs(),
+            leading: if let Some(waveform_gradient) = waveform_gradient {
+                TrackRowLeading::Number {
+                    number: track.number,
+                    waveform_gradient,
+                }
+            } else {
+                TrackRowLeading::Artwork {
+                    cover: app.track_cover_art(track).clone(),
+                    placeholder: placeholder.clone(),
+                }
+            },
+            album_column_width,
+            artist_link,
+            album_link,
+            is_current,
+            is_playing,
+            is_fav,
+            show_divider: tracks
+                .get(idx + 1)
+                .is_some_and(|next| playlist || next.disc() == track.disc()),
+            show_popularity_dot: appearance.show_popularity_dots && track.is_popular,
+            row_height,
+            theme,
+            on_play: can_play.then(|| {
+                Box::new(cx.listener(move |this, _, _, cx| {
+                    this.play_active_collection_track(idx, cx);
+                })) as ClickHandler
+            }),
+            on_fav: Box::new(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_favorite_track(&track_id_fav, cx);
+            })),
+        };
+        div()
+            .flex_none()
+            .opacity(reveal.read(cx).opacity(idx))
+            .relative()
+            .children(
+                playlist
+                    .then(|| {
+                        app.demand_cover(
+                            &track.id,
+                            track.artwork_url.as_deref(),
+                            rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET)
+                                .to_pixels(window.rem_size()),
+                            cx,
+                        )
+                    })
+                    .flatten(),
+            )
+            .child(row)
+            .into_any_element()
+    }
 }
 
 fn collection_summary(tracks: &[Track]) -> String {
