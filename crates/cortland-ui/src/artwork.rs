@@ -1,7 +1,17 @@
+use crate::theme::{ARTWORK_CORNER_FRACTION, SQUIRCLE_EXPONENT};
 use cortland_core::ArtworkPalette;
 use gpui_kit::{Hsla, Image, ImageFormat, Rgba};
-use image::imageops::FilterType;
-use std::sync::Arc;
+use image::{
+    ExtendedColorType, ImageEncoder,
+    codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder},
+    imageops::FilterType,
+};
+use std::{
+    borrow::Cow,
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    sync::{Arc, OnceLock},
+};
 
 const ANGEL_COVER: &[u8] = include_bytes!("../assets/artwork/angel.jpg");
 const SECRET_OF_US_COVER: &[u8] = include_bytes!("../assets/artwork/secret-of-us.jpg");
@@ -17,21 +27,29 @@ const GIVE_ME_A_MINUTE_COVER: &[u8] = include_bytes!("../assets/artwork/give-me-
 const LIZZY_MCALPINE_PORTRAIT: &[u8] =
     include_bytes!("../assets/artwork/lizzy-mcalpine-portrait.jpg");
 
-/// Stores the GPU-ready backdrop image, its raw RGB field (for Liquid Glass
-/// Snell refraction), and a 6-column 2D blurred cover color field (top, bottom)
-/// so the Alcove-style waveform samples the album artwork's true spatial gradient.
+/// Color data for the GPU ambient gradient and matching glass and waveform samples.
 #[derive(Clone)]
 pub struct BackdropAsset {
-    pub image: Arc<Image>,
+    pub(crate) id: u64,
     pub width: usize,
     pub height: usize,
     pub rgb: Arc<Vec<[f32; 3]>>,
     pub gradient_top: Hsla,
     pub gradient_bottom: Hsla,
+    pub artwork_tones: [Hsla; 2],
     pub waveform_gradient: [(Hsla, Hsla); 6],
 }
 
 impl BackdropAsset {
+    pub(crate) fn color_field_id(width: usize, height: usize, colors: &[[f32; 3]]) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (width, height).hash(&mut hasher);
+        for rgb in colors {
+            rgb.map(f32::to_bits).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     /// Bilinearly samples the backdrop at normalized window coordinates `u, v ∈ [0, 1]`,
     /// clamped cleanly to the backdrop bounds (per Host Obligation #3).
     pub fn sample_uv(&self, u: f32, v: f32) -> [f32; 3] {
@@ -143,93 +161,174 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
     ))
 }
 
-/// Returns the real album cover image pre-masked into a true continuous Apple
-/// squircle (`p = 4.6` superellipse) so every album art surface across the app
-/// shares uniform squircle geometry with crisp anti-aliased edges.
-pub fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> Arc<Image> {
-    if let Some(bytes) = bundled_cover_bytes(collection_id)
-        && let Ok(decoded) = image::load_from_memory(bytes)
-    {
-        return bake_squircle_cover(&decoded);
-    }
-    generate_fallback_backdrop(palette, true).image
+#[derive(Clone)]
+pub(crate) struct CoverArt {
+    pub(crate) image: Arc<Image>,
+    pub(crate) shade: Arc<Image>,
+    pub(crate) waveform_gradient: [(Hsla, Hsla); 6],
 }
 
-/// Masks an album cover into a true continuous Apple squircle (`p = 4.6`
-/// superellipse, corner radius `16%` of side length) at 480×480 (2× Retina for
-/// the 236pt hero cover) with smooth analytical edge anti-aliasing.
-fn bake_squircle_cover(decoded: &image::DynamicImage) -> Arc<Image> {
-    const SIZE: u32 = 480;
-    let rgb = decoded
-        .resize_exact(SIZE, SIZE, FilterType::Lanczos3)
-        .to_rgb8();
+pub(crate) fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> CoverArt {
+    let decoded = bundled_cover_bytes(collection_id)
+        .and_then(|bytes| image::load_from_memory(bytes).ok())
+        .unwrap_or_else(|| {
+            let fallback = generate_fallback_backdrop(palette, true);
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(
+                fallback.width as u32,
+                fallback.height as u32,
+                |x, y| {
+                    let dither = ign_dither(x as usize, y as usize);
+                    let rgb = fallback.rgb[y as usize * fallback.width + x as usize];
+                    image::Rgb(rgb.map(|value| (value * 255. + dither).round() as u8))
+                },
+            ))
+        });
+    let size = if collection_id.is_empty() {
+        96
+    } else {
+        COVER_SIZE
+    };
+    bake_squircle_cover(&decoded, size)
+}
 
-    let s = SIZE as f32;
-    let half = s * 0.5;
-    let r = s * 0.16;
-    let inner = half - r;
-    const P: f32 = 4.6;
-    let inv_p = 1.0 / P;
+pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
+    Some(bake_squircle_cover(&decode_remote_artwork(bytes)?, side))
+}
 
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-    for y in 0..SIZE {
-        let py = (y as f32 + 0.5 - half).abs();
-        let dy = (py - inner).max(0.0);
-        for x in 0..SIZE {
-            let px = (x as f32 + 0.5 - half).abs();
-            let dx = (px - inner).max(0.0);
+pub(crate) fn bake_remote_backdrops(bytes: &[u8]) -> Option<[BackdropAsset; 2]> {
+    let decoded = decode_remote_artwork(bytes)?;
+    let field = blurred_backdrop_field(&decoded);
+    Some([true, false].map(|dark| grade_backdrop(&decoded, &field, dark)))
+}
 
-            let idx = ((y * SIZE + x) * 4) as usize;
-            let src = rgb.get_pixel(x, y);
+pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<Arc<Image>> {
+    Some(bake_feathered_portrait(&decode_remote_artwork(bytes)?))
+}
 
-            // Signed distance in pixels to the p=4.6 superellipse boundary
-            let sd = if dx > 0.0 && dy > 0.0 {
-                let nx = dx / r;
-                let ny = dy / r;
-                let norm = (nx.powf(P) + ny.powf(P)).powf(inv_p);
-                // Approximate Euclidean distance via gradient magnitude of L_p norm
-                let gx = nx.powf(P - 1.0);
-                let gy = ny.powf(P - 1.0);
-                let grad = (gx * gx + gy * gy).sqrt() / norm.powf(P - 1.0).max(1e-6);
-                ((norm - 1.0) * r) / grad.max(1e-4)
-            } else {
-                px.max(py) - half
-            };
+fn decode_remote_artwork(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
 
-            // Smooth 1.2px analytical anti-aliasing across the squircle edge
-            let coverage = (0.5 - sd / 1.2).clamp(0.0, 1.0);
-            if coverage <= 0.001 {
-                continue;
+// 2× Retina for the 236pt hero cover.
+const COVER_SIZE: u32 = 480;
+
+struct SquirclePixel {
+    alpha: u8,
+    rim: f32,
+}
+
+struct SquircleMask {
+    pixels: Vec<SquirclePixel>,
+    shade: Arc<Image>,
+}
+
+fn cover_mask(size: u32) -> Arc<SquircleMask> {
+    use std::{collections::HashMap, sync::Mutex};
+
+    static MASKS: OnceLock<Mutex<HashMap<u32, Arc<SquircleMask>>>> = OnceLock::new();
+    let mut masks = MASKS.get_or_init(Mutex::default).lock().unwrap();
+    masks
+        .entry(size)
+        .or_insert_with(|| {
+            let half = size as f32 * 0.5;
+            let radius = size as f32 * ARTWORK_CORNER_FRACTION;
+            let inner = half - radius;
+            const P: f32 = SQUIRCLE_EXPONENT;
+            let inverse_p = 1.0 / P;
+            let side = size as usize;
+            let mut pixels = Vec::with_capacity(side * side);
+            let mut shade = vec![0; side * side * 4];
+
+            for (index, pixel) in shade.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = (index % side) as f32;
+                let y = (index / side) as f32;
+                let px = (x + 0.5 - half).abs();
+                let py = (y + 0.5 - half).abs();
+                let dx = (px - inner).max(0.0);
+                let dy = (py - inner).max(0.0);
+
+                // Approximate Euclidean distance using the superellipse gradient.
+                let distance = if dx > 0.0 && dy > 0.0 {
+                    let nx = dx / radius;
+                    let ny = dy / radius;
+                    let norm = (nx.powf(P) + ny.powf(P)).powf(inverse_p);
+                    let gx = nx.powf(P - 1.0);
+                    let gy = ny.powf(P - 1.0);
+                    let gradient = (gx * gx + gy * gy).sqrt() / norm.powf(P - 1.0).max(1e-6);
+                    ((norm - 1.0) * radius) / gradient.max(1e-4)
+                } else {
+                    px.max(py) - half
+                };
+
+                let coverage = (0.5 - distance / 1.2).clamp(0.0, 1.0);
+                let alpha = (coverage * 255.0).round() as u8;
+                let rim = if distance < 0.0 && distance > -2.0 {
+                    (1.0 - (-distance / 2.0)).clamp(0.0, 1.0) * 0.14
+                } else {
+                    0.0
+                };
+                pixel[3] = alpha;
+                pixels.push(SquirclePixel { alpha, rim });
             }
 
-            // Subtle 1.5px inner glass rim catchlight along the squircle perimeter
-            let rim = if sd < 0.0 && sd > -2.0 {
-                (1.0 - (-sd / 2.0)).clamp(0.0, 1.0) * 0.14
-            } else {
-                0.0
-            };
+            Arc::new(SquircleMask {
+                pixels,
+                shade: Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    encode_rgba_png(size, size, &shade),
+                )),
+            })
+        })
+        .clone()
+}
 
-            let r_ch = (f32::from(src[0]) + (255.0 - f32::from(src[0])) * rim)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let g_ch = (f32::from(src[1]) + (255.0 - f32::from(src[1])) * rim)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let b_ch = (f32::from(src[2]) + (255.0 - f32::from(src[2])) * rim)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-
-            rgba[idx] = r_ch;
-            rgba[idx + 1] = g_ch;
-            rgba[idx + 2] = b_ch;
-            rgba[idx + 3] = (coverage * 255.0).round().clamp(0.0, 255.0) as u8;
+/// Masks album artwork with a shared antialiased squircle and glass catchlight.
+fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
+    let rgb = match decoded.as_rgb8() {
+        Some(rgb) if rgb.dimensions() == (size, size) => Cow::Borrowed(rgb),
+        _ if decoded.width() == size && decoded.height() == size => Cow::Owned(decoded.to_rgb8()),
+        _ if size <= 144 => Cow::Owned(decoded.thumbnail_exact(size, size).into_rgb8()),
+        _ => Cow::Owned(
+            decoded
+                .resize_exact(size, size, FilterType::Lanczos3)
+                .into_rgb8(),
+        ),
+    };
+    let mask = cover_mask(size);
+    let mut rgba = vec![0u8; mask.pixels.len() * 4];
+    for ((source, pixel), geometry) in rgb
+        .pixels()
+        .zip(rgba.as_chunks_mut::<4>().0)
+        .zip(&mask.pixels)
+    {
+        if geometry.alpha == 0 {
+            continue;
+        }
+        pixel[..3].copy_from_slice(&source.0);
+        pixel[3] = geometry.alpha;
+        if geometry.rim > 0.0 {
+            for channel in &mut pixel[..3] {
+                *channel = lerp(f32::from(*channel), 255.0, geometry.rim).round() as u8;
+            }
         }
     }
 
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(SIZE, SIZE, &rgba),
-    ))
+    CoverArt {
+        image: Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            encode_rgba_png(size, size, &rgba),
+        )),
+        shade: mask.shade.clone(),
+        waveform_gradient: extract_waveform_gradient(decoded, true),
+    }
 }
 
 /// Interleaved Gradient Noise (Jorge Jimenez) normalized to [-0.45, +0.45] LSB.
@@ -241,9 +340,7 @@ fn ign_dither(x: usize, y: usize) -> f32 {
     (v - 0.5) * 0.9
 }
 
-/// Generates a real Gaussian-blurred, darkroom-graded atmospheric backdrop
-/// directly from the actual album cover pixels at high resolution with fine
-/// interleaved gradient dithering (zero blotchiness, zero 8-bit banding).
+/// Builds the atmospheric colors sampled from the actual album cover.
 pub fn generate_ambient_backdrop(
     collection_id: &str,
     palette: ArtworkPalette,
@@ -255,13 +352,21 @@ pub fn generate_ambient_backdrop(
     let Ok(decoded) = image::load_from_memory(bytes) else {
         return generate_fallback_backdrop(palette, dark);
     };
+    artwork_backdrop(&decoded, dark)
+}
 
+fn artwork_backdrop(decoded: &image::DynamicImage, dark: bool) -> BackdropAsset {
+    grade_backdrop(decoded, &blurred_backdrop_field(decoded), dark)
+}
+
+const BACKDROP_WIDTH: usize = 96;
+const BACKDROP_HEIGHT: usize = 60;
+
+fn blurred_backdrop_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
     // Blur heavily in full floating-point at compact optical resolution so
     // high-contrast cover details dissolve into a broad, cohesive color wash
-    // rather than patchy blobs, then bicubic-upsample to 960x600 with fine IGN
-    // dithering so GPU scaling never blows up grain or shows 8-bit banding.
-    let blur_w: usize = 96;
-    let blur_h: usize = 60;
+    // rather than patchy blobs.
+    let (blur_w, blur_h) = (BACKDROP_WIDTH, BACKDROP_HEIGHT);
     let small = decoded
         .resize_exact(blur_w as u32, blur_h as u32, FilterType::Triangle)
         .to_rgb8();
@@ -274,7 +379,11 @@ pub fn generate_ambient_backdrop(
         rgb = box_blur_h(&rgb, blur_w, blur_h, 24);
         rgb = box_blur_v(&rgb, blur_w, blur_h, 16);
     }
+    rgb
+}
 
+fn grade_backdrop(decoded: &image::DynamicImage, rgb: &[[f32; 3]], dark: bool) -> BackdropAsset {
+    let (blur_w, blur_h) = (BACKDROP_WIDTH, BACKDROP_HEIGHT);
     let base = if dark {
         [12.0_f32, 12.0, 14.0]
     } else {
@@ -296,30 +405,9 @@ pub fn generate_ambient_backdrop(
         }
     }
 
-    // Smooth bicubic output at 320x200 with fine IGN dithering: since the source
-    // is heavily blurred (6x r=24), 320x200 + GPU bilinear upscaling is visually
-    // identical to 960x600 while running 9x faster for instant album switches.
-    let out_w: usize = 320;
-    let out_h: usize = 200;
-    let mut rgba = vec![0u8; out_w * out_h * 4];
-    let alpha = if dark { 246 } else { 248 };
-    for y in 0..out_h {
-        let v = y as f32 / (out_h - 1) as f32;
-        for x in 0..out_w {
-            let u = x as f32 / (out_w - 1) as f32;
-            let sampled = bicubic_sample(&graded_rgb, blur_w, blur_h, u, v);
-            let dither = ign_dither(x, y);
-            let idx = (y * out_w + x) * 4;
-            for c in 0..3 {
-                rgba[idx + c] = (sampled[c] * 255.0 + dither).round().clamp(0.0, 255.0) as u8;
-            }
-            rgba[idx + 3] = alpha;
-        }
-    }
-
     // Extract 6-column 2D spatial color gradient directly from the blurred album cover
     // (preserving left-to-right and top-to-bottom cover color geography like Alcove).
-    let waveform_gradient = extract_waveform_gradient(&decoded, dark);
+    let waveform_gradient = extract_waveform_gradient(decoded, dark);
 
     // Derive clean top & bottom stops for a native GPU linear_gradient background
     // (full Retina resolution, native shader dithering, zero PNG stretch artifacts).
@@ -335,17 +423,26 @@ pub fn generate_ambient_backdrop(
     };
     let gradient_top = sample_stop(0.32, 0.16);
     let gradient_bottom = sample_stop(0.68, 0.88);
+    let artwork_tones =
+        [(blur_w / 3, blur_h / 6), (blur_w * 2 / 3, blur_h * 7 / 8)].map(|(x, y)| {
+            let [r, g, b] = rgb[y * blur_w + x];
+            Rgba {
+                r: r / 255.0,
+                g: g / 255.0,
+                b: b / 255.0,
+                a: 1.0,
+            }
+            .into()
+        });
 
     BackdropAsset {
-        image: Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            encode_rgba_png(out_w as u32, out_h as u32, &rgba),
-        )),
+        id: BackdropAsset::color_field_id(blur_w, blur_h, &graded_rgb),
         width: blur_w,
         height: blur_h,
         rgb: Arc::new(graded_rgb),
         gradient_top,
         gradient_bottom,
+        artwork_tones,
         waveform_gradient,
     }
 }
@@ -472,7 +569,6 @@ fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAs
     let width: usize = 320;
     let height: usize = 200;
     let mut graded_rgb = vec![[0.0_f32; 3]; width * height];
-    let mut pixels = vec![0u8; width * height * 4];
     let base = if dark {
         [13.0_f32, 13.0, 15.0]
     } else {
@@ -488,17 +584,13 @@ fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAs
             let w1 = smooth_falloff(((nx - 0.32) * 1.1).hypot(ny - 0.22), 0.78);
             let w2 = smooth_falloff(((nx - 0.78) * 1.1).hypot(ny - 0.30), 0.80);
             let calm = (1.0 - ny * 0.5).clamp(0.3, 1.0);
-            let dither = ign_dither(x, y);
-            let idx = (y * width + x) * 4;
             let mut out = [0.0_f32; 3];
             for c in 0..3 {
                 let mut v = lerp(base[c], dom[c], w1 * calm * if dark { 0.30 } else { 0.16 });
                 v = lerp(v, sec[c], w2 * calm * if dark { 0.22 } else { 0.12 });
                 out[c] = (v / 255.0).clamp(0.0, 1.0);
-                pixels[idx + c] = (v + dither).round().clamp(0.0, 255.0) as u8;
             }
             graded_rgb[y * width + x] = out;
-            pixels[idx + 3] = 246;
         }
     }
 
@@ -528,15 +620,13 @@ fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAs
     let gradient_bottom = sample_fb(0.68, 0.88);
 
     BackdropAsset {
-        image: Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            encode_rgba_png(width as u32, height as u32, &pixels),
-        )),
+        id: BackdropAsset::color_field_id(width, height, &graded_rgb),
         width,
         height,
         rgb: Arc::new(graded_rgb),
         gradient_top,
         gradient_bottom,
+        artwork_tones: [top_fb, bot_fb],
         waveform_gradient: [(top_fb, bot_fb); 6],
     }
 }
@@ -578,39 +668,42 @@ fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
 }
 
 fn box_blur_h(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
-    let mut dst = vec![[0.0_f32; 3]; w * h];
-    let inv = 1.0 / (2 * radius + 1) as f32;
-    for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            let mut sum = [0.0_f32; 3];
-            for dx in -(radius as isize)..=(radius as isize) {
-                let sx = (x as isize + dx).clamp(0, (w - 1) as isize) as usize;
-                let px = src[row + sx];
-                sum[0] += px[0];
-                sum[1] += px[1];
-                sum[2] += px[2];
-            }
-            dst[row + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
-        }
-    }
-    dst
+    box_blur_lines(src, h, w, w, 1, radius)
 }
 
 fn box_blur_v(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
-    let mut dst = vec![[0.0_f32; 3]; w * h];
-    let inv = 1.0 / (2 * radius + 1) as f32;
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = [0.0_f32; 3];
-            for dy in -(radius as isize)..=(radius as isize) {
-                let sy = (y as isize + dy).clamp(0, (h - 1) as isize) as usize;
-                let px = src[sy * w + x];
-                sum[0] += px[0];
-                sum[1] += px[1];
-                sum[2] += px[2];
+    box_blur_lines(src, w, h, 1, w, radius)
+}
+
+fn box_blur_lines(
+    src: &[[f32; 3]],
+    lines: usize,
+    length: usize,
+    line_stride: usize,
+    pixel_stride: usize,
+    radius: usize,
+) -> Vec<[f32; 3]> {
+    let mut dst = vec![[0.; 3]; src.len()];
+    let inv = 1. / (2 * radius + 1) as f64;
+    for line in 0..lines {
+        let offset = line * line_stride;
+        let sample =
+            |index: usize| src[offset + index.min(length - 1) * pixel_stride].map(f64::from);
+        let mut sum = sample(0).map(|channel| channel * radius as f64);
+        for index in 0..=radius {
+            let pixel = sample(index);
+            for channel in 0..3 {
+                sum[channel] += pixel[channel];
             }
-            dst[y * w + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+        }
+        // Slide the box window by one pixel while repeating the edge samples.
+        for index in 0..length {
+            dst[offset + index * pixel_stride] = sum.map(|channel| (channel * inv) as f32);
+            let leaving = sample(index.saturating_sub(radius));
+            let entering = sample(index + radius + 1);
+            for channel in 0..3 {
+                sum[channel] += entering[channel] - leaving[channel];
+            }
         }
     }
     dst
@@ -626,81 +719,11 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let row_len = (width as usize) * 4;
-    let mut raw = Vec::with_capacity((row_len + 1) * (height as usize));
-    for row in rgba.chunks_exact(row_len) {
-        raw.push(0);
-        raw.extend_from_slice(row);
-    }
-
-    let mut zlib = Vec::with_capacity(raw.len() + (raw.len() / 65535 + 1) * 5 + 6);
-    zlib.push(0x78);
-    zlib.push(0x01);
-
-    let mut offset = 0;
-    while offset < raw.len() {
-        let chunk_len = (raw.len() - offset).min(65535);
-        let is_final = u8::from(offset + chunk_len >= raw.len());
-        zlib.push(is_final);
-        let len = chunk_len as u16;
-        let nlen = !len;
-        zlib.extend_from_slice(&len.to_le_bytes());
-        zlib.extend_from_slice(&nlen.to_le_bytes());
-        zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
-        offset += chunk_len;
-    }
-    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
-
-    let mut png = Vec::with_capacity(zlib.len() + 64);
-    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-    write_png_chunk(&mut png, b"IHDR", &ihdr);
-    write_png_chunk(&mut png, b"IDAT", &zlib);
-    write_png_chunk(&mut png, b"IEND", &[]);
+    let mut png = Vec::with_capacity(rgba.len());
+    PngEncoder::new_with_quality(&mut png, CompressionType::Uncompressed, PngFilter::NoFilter)
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .expect("valid RGBA dimensions and an in-memory output buffer");
     png
-}
-
-fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(chunk_type);
-    out.extend_from_slice(data);
-    let mut crc = crc32_update(0xffff_ffff, chunk_type);
-    crc = crc32_update(crc, data) ^ 0xffff_ffff;
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    const MOD: u32 = 65521;
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for &byte in data {
-        a = (a + u32::from(byte)) % MOD;
-        b = (b + a) % MOD;
-    }
-    (b << 16) | a
-}
-
-fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
-    use std::sync::OnceLock;
-    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        std::array::from_fn(|i| {
-            let mut c = i as u32;
-            for _ in 0..8 {
-                let mask = (c & 1).wrapping_neg();
-                c = (c >> 1) ^ (0xedb8_8320 & mask);
-            }
-            c
-        })
-    });
-    for &byte in data {
-        crc = table[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
-    }
-    crc
 }
 
 #[cfg(test)]
@@ -708,9 +731,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_real_squircle_cover_and_blurred_png_backdrop() {
+    fn rolling_blur_repeats_edge_pixels_in_both_directions() {
+        let input = [[0.; 3], [3.; 3]];
+        let expected = vec![[1.; 3], [2.; 3]];
+        assert_eq!(box_blur_h(&input, 2, 1, 1), expected);
+        assert_eq!(box_blur_v(&input, 1, 2, 1), expected);
+    }
+
+    #[test]
+    fn downloaded_playlist_art_drives_the_backdrop_in_both_appearances() {
+        let [dark, light] = bake_remote_backdrops(LATE_NIGHT_DRIVE_COVER).unwrap();
         let palette = ArtworkPalette::default();
-        let cover = load_cover_image("angel", palette);
+
+        assert_eq!(
+            dark.id,
+            generate_ambient_backdrop("late-night-drive", palette, true).id
+        );
+        assert_eq!(
+            light.id,
+            generate_ambient_backdrop("late-night-drive", palette, false).id
+        );
+        assert_ne!(dark.id, light.id);
+        assert_ne!(
+            dark.id,
+            generate_ambient_backdrop("angel", palette, true).id
+        );
+    }
+
+    #[test]
+    fn loads_squircle_cover_and_samples_blurred_backdrop() {
+        let palette = ArtworkPalette::default();
+        let art = load_cover_image("angel", palette);
+        let cover = art.image;
         let backdrop = generate_ambient_backdrop("angel", palette, true);
         assert_eq!(cover.format(), ImageFormat::Png);
         assert!(
@@ -721,6 +773,16 @@ mod tests {
         let decoded = image::load_from_memory(cover.bytes())
             .expect("squircle cover PNG decodes")
             .to_rgba8();
+        let shade = image::load_from_memory(art.shade.bytes())
+            .expect("squircle shade PNG decodes")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), shade.dimensions());
+        assert!(
+            decoded
+                .pixels()
+                .zip(shade.pixels())
+                .all(|(cover, shade)| { shade.0 == [0, 0, 0, cover[3]] })
+        );
         assert_eq!(
             decoded.get_pixel(0, 0)[3],
             0,
@@ -731,12 +793,8 @@ mod tests {
             255,
             "squircle center is opaque"
         );
-        assert_eq!(backdrop.image.format(), ImageFormat::Png);
-        assert!(
-            backdrop
-                .image
-                .bytes()
-                .starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
-        );
+        let sample = backdrop.sample_uv(0.5, 0.5);
+        assert!(sample.iter().all(|channel| (0.0..=1.0).contains(channel)));
+        assert_ne!(backdrop.gradient_top, backdrop.gradient_bottom);
     }
 }

@@ -1,92 +1,323 @@
+#[path = "live_catalog.rs"]
+mod live_catalog;
+#[path = "player.rs"]
+mod player;
+#[path = "settings.rs"]
+mod settings;
+
 use crate::{
     artwork::{
-        BackdropAsset, generate_ambient_backdrop, load_artist_portrait_hero, load_cover_image,
+        BackdropAsset, CoverArt, generate_ambient_backdrop, load_artist_portrait_hero,
+        load_cover_image,
     },
     components::{
         lyrics_panel::{CompanionTab, render_companion_panel},
         now_playing_dock::render_now_playing_dock,
         sidebar::{SidebarNav, render_sidebar},
+        toolbar::render_toolbar,
+        tooltip::Tooltips,
     },
-    theme::{AppearanceMode, CortlandTheme, ui_font},
+    theme::{
+        AMBIENT_GRADIENT_ANGLE, AppearanceMode, CortlandTheme, SEARCH_PALETTE, ViewportMetrics,
+        ui_font,
+    },
     views::{
-        artist::{render_artist_bio_sheet, render_artist_stage},
+        artist::{render_artist_bio_sheet, render_artist_section, render_artist_stage},
         collection::{render_collection_stage, render_editorial_sheet},
+        search::{SearchSection, render_search_preview, render_search_results},
     },
 };
 use cortland_core::{
-    Artist, ArtistTopSong, ArtworkPalette, AudioQuality, Collection, LyricLine, PlaybackState,
-    RepeatMode, SampleLibrary, Track, sample_library,
+    AppSettings, Artist, ArtistTopSong, ArtworkPalette, CatalogCache, CatalogProvider, Collection,
+    CollectionKind, CompanionDefaultTab, CoreResult, LyricLine, PlaybackCollection, PlaybackEngine,
+    PlaybackSession, PlaybackState, QueuedTrack, RepeatMode, SidebarDefaultState, ThemePreference,
+    Track, TrackClickBehavior, sample_library,
 };
 use gpui_kit::{
     base::{
         Spring,
+        input::{InputAccessibility, InputEvent, InputState},
         slider::{SliderEvent, SliderState, SliderValue},
         spring,
     },
     prelude::FluentBuilder as _,
     *,
 };
+use live_catalog::LiveCatalog;
+use player::{LivePlayer, PlayerCommand};
+use rand::seq::SliceRandom as _;
+use serde::{Deserialize, Serialize};
+use settings::{SaveSettings, SettingsState, SettingsWriter};
 use std::{
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    sync::Arc,
+    rc::Rc,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
-const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
+const LIVE_PLAYBACK_TICK_MS: u64 = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
+const SEARCH_BACKDROP_ID: &str = "stage:search";
+const NEUTRAL_BACKDROP_ID: &str = "stage:neutral";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StageView {
     Collection,
     Artist,
+    TopSongs,
+    Albums,
+    Search,
+    SearchSection(SearchSection),
+}
+
+impl StageView {
+    fn is_artist(self) -> bool {
+        matches!(self, Self::Artist | Self::TopSongs | Self::Albums)
+    }
+
+    fn is_search(self) -> bool {
+        matches!(self, Self::Search | Self::SearchSection(_))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Destination {
+    stage: StageView,
+    collection_id: String,
+    artist_id: String,
+    nav: SidebarNav,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SavedPage {
+    destination: Destination,
+    search_query: Option<String>,
+    collection: Option<PlaybackCollection>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaylistQueueProgress {
+    Loading,
+    Waiting,
+}
+
+struct NavigationEntry {
+    destination: Destination,
+    scroll: ScrollHandle,
+    search_query: Option<SharedString>,
+}
+
+pub(crate) struct TrackJump {
+    pub id: String,
+    pub isrc: Option<String>,
+    pub source_index: Option<usize>,
+}
+
+impl TrackJump {
+    pub(crate) fn index_in(&self, tracks: &[Track]) -> Option<usize> {
+        self.source_index
+            .filter(|&index| tracks.get(index).is_some_and(|track| track.id == self.id))
+            .or_else(|| tracks.iter().position(|track| track.id == self.id))
+            .or_else(|| {
+                let isrc = self.isrc.as_deref().filter(|isrc| !isrc.is_empty())?;
+                tracks
+                    .iter()
+                    .position(|track| track.isrc.as_deref() == Some(isrc))
+            })
+    }
 }
 
 pub struct CortlandApp {
-    library: SampleLibrary,
-    cover_cache: HashMap<String, Arc<Image>>,
+    library: CatalogCache,
+    live: Option<LiveCatalog>,
+    live_player: Option<LivePlayer>,
+    playback_error: Option<String>,
+    preferences: SettingsState,
+    fallback_cover: CoverArt,
+    cover_cache: HashMap<String, CoverArt>,
     artist_portrait_cache: HashMap<String, Arc<Image>>,
-    backdrop_cache: HashMap<(String, AppearanceMode), BackdropAsset>,
-    previous_backdrop: Option<(Hsla, Hsla)>,
-    backdrop_epoch: u64,
+    backdrop_cache: HashMap<(String, AppearanceMode), (ArtworkPalette, BackdropAsset)>,
+    ambient_gradient: Option<AmbientGradient>,
     stage_view: StageView,
     active_collection_id: String,
     active_artist_id: String,
     active_nav: SidebarNav,
+    history: Vec<NavigationEntry>,
+    navigation_epoch: u64,
+    stage_scroll: ScrollHandle,
+    pub(crate) track_jump: RefCell<Option<TrackJump>>,
     pins_expanded: bool,
+    sidebar_expanded: bool,
+    sidebar_expansion: f32,
+    tooltips: Tooltips,
     companion_open: bool,
     companion_tab: CompanionTab,
     notes_expanded: bool,
     artist_bio_open: bool,
-    search_query: String,
-    search_focused: bool,
+    search_input: Option<Entity<InputState>>,
+    search_query: SharedString,
+    search_preview_open: bool,
+    window_shortcuts: Option<Subscription>,
     saved_collections: HashSet<String>,
     favorite_tracks: HashSet<String>,
     favorite_artists: HashSet<String>,
     ad_hoc_playing_track: Option<Track>,
-    ad_hoc_playing_cover_id: Option<String>,
     playback: PlaybackState,
+    playback_sampled_at: std::time::Instant,
+    scrub_epoch: Rc<Cell<u64>>,
+    scrub_active: bool,
+    seek_task: Option<Task<()>>,
+    playback_order: Vec<QueuedTrack>,
+    queue_collection: Option<PlaybackCollection>,
+    playlist_queue_progress: Option<PlaylistQueueProgress>,
+    playing_collection: Option<(PlaybackCollection, usize)>,
+    queue_cursor: Option<usize>,
     last_nonzero_volume: u8,
     scrub_slider: Entity<SliderState>,
     volume_slider: Entity<SliderState>,
     theme: CortlandTheme,
+    system_appearance: AppearanceMode,
     focus_handle: FocusHandle,
+}
+
+fn append_playlist_tracks(queue: &mut Vec<QueuedTrack>, tracks: &[Track]) -> bool {
+    if tracks.len() < queue.len()
+        || !queue
+            .iter()
+            .zip(tracks)
+            .enumerate()
+            .all(|(index, (queued, track))| queued.source_index == index && queued.id == track.id)
+    {
+        return false;
+    }
+    queue.extend(
+        tracks
+            .iter()
+            .enumerate()
+            .skip(queue.len())
+            .map(|(source_index, track)| QueuedTrack {
+                id: track.id.clone(),
+                source_index,
+            }),
+    );
+    true
+}
+
+fn reorder_playback(
+    queue: &mut [QueuedTrack],
+    shuffle: bool,
+    current: Option<usize>,
+) -> Option<usize> {
+    if shuffle {
+        queue.shuffle(&mut rand::rng());
+        let current = current?;
+        let index = queue
+            .iter()
+            .position(|track| track.source_index == current)?;
+        queue.swap(0, index);
+        Some(0)
+    } else {
+        queue.sort_unstable_by_key(|track| track.source_index);
+        current.and_then(|current| queue.iter().position(|track| track.source_index == current))
+    }
 }
 
 impl CortlandApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let library = sample_library();
-        let default_collection = library.default_collection().clone();
-        let initial_track = default_collection
-            .tracks
-            .iter()
-            .find(|t| t.id == "angel-9")
-            .or_else(|| default_collection.tracks.first())
-            .cloned();
+        Self::build(None, None, AppSettings::default(), None, cx)
+    }
 
+    pub fn with_demo_settings(
+        settings: AppSettings,
+        save: impl Fn(AppSettings) -> CoreResult<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let save = Arc::new(Mutex::new(Box::new(save) as SaveSettings));
+        Self::build(None, None, settings, Some(save), cx)
+    }
+
+    pub fn with_catalog(
+        catalog: Arc<dyn CatalogProvider>,
+        engine: Option<Box<dyn PlaybackEngine>>,
+        settings: AppSettings,
+        save: impl Fn(AppSettings) -> CoreResult<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let save = Arc::new(Mutex::new(Box::new(save) as SaveSettings));
+        let player = engine.map(|engine| LivePlayer::new(engine, None, cx));
+        Self::build(
+            Some(LiveCatalog::new(catalog)),
+            player,
+            settings,
+            Some(save),
+            cx,
+        )
+    }
+
+    pub fn with_apple_music(
+        catalog: Arc<dyn CatalogProvider>,
+        engine: Box<dyn PlaybackEngine>,
+        settings: AppSettings,
+        save: impl Fn(AppSettings) -> CoreResult<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let save = Arc::new(Mutex::new(Box::new(save) as SaveSettings));
+        let player = LivePlayer::new(engine, Some(save.clone()), cx);
+        Self::build(
+            Some(LiveCatalog::new(catalog)),
+            Some(player),
+            settings,
+            Some(save),
+            cx,
+        )
+    }
+
+    fn build(
+        live: Option<LiveCatalog>,
+        live_player: Option<LivePlayer>,
+        settings: AppSettings,
+        save: Option<SettingsWriter>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let demo = live.is_none();
+        let library = if demo {
+            sample_library()
+        } else {
+            CatalogCache::default()
+        };
+        let default_collection = library.collections.first();
+        let default_collection_id = default_collection
+            .map(|item| item.id.clone())
+            .unwrap_or_default();
+        let queue_collection = default_collection.map(|item| PlaybackCollection {
+            id: item.id.clone(),
+            kind: item.kind,
+            personal: false,
+        });
+        let default_palette = default_collection.map_or(SEARCH_PALETTE, |item| item.palette);
+        let initial_tracks = default_collection.map_or(&[][..], |item| item.tracks.as_slice());
+        let initial_track = initial_tracks
+            .iter()
+            .find(|track| track.id == "angel-9")
+            .or_else(|| initial_tracks.first());
+
+        let initial_index = initial_track
+            .and_then(|track| initial_tracks.iter().position(|item| item.id == track.id));
+        let playing_collection = queue_collection.clone().zip(initial_index);
         let (track_id, duration) = initial_track
             .as_ref()
             .map_or((None, Duration::ZERO), |t| (Some(t.id.clone()), t.duration));
-        let initial_quality = default_collection.qualities.first().copied();
-        let initial_position = Duration::from_secs(7);
+        let initial_quality = initial_track
+            .as_ref()
+            .and_then(|track| track.qualities.first().copied());
+        let initial_position = if demo {
+            Duration::from_secs(7)
+        } else {
+            Duration::ZERO
+        };
         let initial_ratio = if duration.is_zero() {
             0.0
         } else {
@@ -119,20 +350,35 @@ impl CortlandApp {
                     .or_insert_with(|| load_cover_image(&song.album_id, artist.palette));
             }
         }
-        let default_artist_id = library.default_artist().id.clone();
+        let default_artist_id = library
+            .artists
+            .first()
+            .map(|item| item.id.clone())
+            .unwrap_or_default();
 
-        let mut backdrop_cache = HashMap::new();
-        backdrop_cache.insert(
-            (default_collection.id.clone(), AppearanceMode::Dark),
-            generate_ambient_backdrop(&default_collection.id, default_collection.palette, true),
-        );
-
-        let mut saved_collections = HashSet::new();
-        saved_collections.insert(default_collection.id.clone());
-
-        let mut favorite_tracks = HashSet::new();
-        favorite_tracks.insert("angel-1".into());
-        favorite_tracks.insert("angel-12".into());
+        let backdrop_cache = HashMap::from([(
+            (default_collection_id.clone(), AppearanceMode::Dark),
+            (
+                default_palette,
+                generate_ambient_backdrop(&default_collection_id, default_palette, true),
+            ),
+        )]);
+        let (saved_collections, favorite_tracks) = if demo {
+            (
+                HashSet::from([default_collection_id.clone()]),
+                HashSet::from(["angel-1".into(), "angel-12".into()]),
+            )
+        } else {
+            (HashSet::new(), HashSet::new())
+        };
+        let playback_order = initial_tracks
+            .iter()
+            .enumerate()
+            .map(|(source_index, track)| QueuedTrack {
+                id: track.id.clone(),
+                source_index,
+            })
+            .collect();
 
         let scrub_slider = cx.new(|_| {
             SliderState::new()
@@ -150,98 +396,152 @@ impl CortlandApp {
         });
 
         cx.subscribe(&scrub_slider, |this, _, event: &SliderEvent, cx| {
+            if this.playback.duration.is_zero() {
+                return;
+            }
             let (SliderEvent::Change(val) | SliderEvent::Release(val)) = event;
             let ratio = match *val {
                 SliderValue::Single(v) => v,
                 SliderValue::Range(_, end) => end,
             }
             .clamp(0.0, 1.0);
-            let total = this.playback.duration.as_secs_f32();
-            if total > 0.0 {
-                this.playback.position = Duration::from_secs_f32(total * ratio);
-                cx.notify();
+            if this.live.is_none() {
+                this.seek_to(this.playback.duration.mul_f32(ratio), cx);
+            } else if matches!(event, SliderEvent::Change(_)) {
+                this.seek_task = None;
+                this.scrub_active = this.can_seek();
+            } else if this.scrub_active {
+                this.seek_to(this.playback.duration.mul_f32(ratio), cx);
             }
         })
         .detach();
 
         cx.subscribe(&volume_slider, |this, _, event: &SliderEvent, cx| {
-            let (SliderEvent::Change(val) | SliderEvent::Release(val)) = event;
+            let SliderEvent::Change(val) = event else {
+                return;
+            };
             let level = match *val {
                 SliderValue::Single(v) => v,
                 SliderValue::Range(_, end) => end,
             }
             .clamp(0.0, 100.0)
             .round() as u8;
-            this.playback.volume = level;
-            if level > 0 {
-                this.last_nonzero_volume = level;
-            }
-            cx.notify();
+            this.set_volume(level, cx);
         })
         .detach();
 
-        let theme = CortlandTheme::from_palette(AppearanceMode::Dark, default_collection.palette);
+        let system_appearance = AppearanceMode::Dark;
+        let theme =
+            CortlandTheme::from_settings(&settings.appearance, system_appearance, default_palette);
+        let sidebar_expanded =
+            settings.appearance.sidebar_default != SidebarDefaultState::Collapsed;
+        let companion_tab = match settings.lyrics.default_companion_tab {
+            CompanionDefaultTab::Queue => CompanionTab::Queue,
+            CompanionDefaultTab::Lyrics | CompanionDefaultTab::RememberLast => CompanionTab::Lyrics,
+        };
 
         let app = Self {
             library,
+            live,
+            live_player,
+            preferences: SettingsState::new(settings, demo, save, cx),
+            playback_error: None,
+            fallback_cover: load_cover_image("", SEARCH_PALETTE),
             cover_cache,
             artist_portrait_cache,
             backdrop_cache,
-            previous_backdrop: None,
-            backdrop_epoch: 0,
+            ambient_gradient: None,
             stage_view: StageView::Collection,
-            active_collection_id: default_collection.id,
+            active_collection_id: default_collection_id,
             active_artist_id: default_artist_id,
             active_nav: SidebarNav::Collection,
+            history: Vec::new(),
+            navigation_epoch: 0,
+            stage_scroll: ScrollHandle::new(),
+            track_jump: RefCell::new(None),
             pins_expanded: true,
+            sidebar_expanded,
+            sidebar_expansion: if sidebar_expanded { 1.0 } else { 0.0 },
+            tooltips: Tooltips::new(cx),
             companion_open: true,
-            companion_tab: CompanionTab::Lyrics,
+            companion_tab,
             notes_expanded: false,
             artist_bio_open: false,
-            search_query: String::new(),
-            search_focused: false,
+            search_input: None,
+            search_query: SharedString::default(),
+            search_preview_open: false,
+            window_shortcuts: None,
             saved_collections,
             favorite_tracks,
             favorite_artists: HashSet::new(),
             ad_hoc_playing_track: None,
-            ad_hoc_playing_cover_id: None,
+            playback_sampled_at: std::time::Instant::now(),
             playback: PlaybackState {
                 current_track_id: track_id,
-                is_playing: true,
+                is_playing: demo,
+                is_buffering: false,
+                finished: false,
                 position: initial_position,
                 duration,
                 volume: 80,
                 shuffle: false,
                 repeat: RepeatMode::Off,
                 active_quality: initial_quality,
-                ..PlaybackState::default()
+                pcm_rate: None,
             },
+            scrub_epoch: Rc::default(),
+            scrub_active: false,
+            seek_task: None,
+            playback_order,
+            queue_collection,
+            playlist_queue_progress: None,
+            playing_collection,
+            queue_cursor: initial_index,
             last_nonzero_volume: 80,
             scrub_slider,
             volume_slider,
             theme,
+            system_appearance,
             focus_handle: cx.focus_handle(),
         };
 
+        let mut tick = if app.live_player.is_some() {
+            LIVE_PLAYBACK_TICK_MS
+        } else {
+            250
+        };
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(250))
+                    .timer(Duration::from_millis(tick))
                     .await;
-                let keep_running = this
-                    .update(cx, |app, cx| {
-                        if app.playback.is_playing {
-                            app.advance_playback(Duration::from_millis(250));
-                            cx.notify();
-                        }
-                    })
-                    .is_ok();
-                if !keep_running {
+                let Ok(next_tick) = this.update(cx, |app, cx| {
+                    if app.live_player.is_some() {
+                        app.refresh_player(cx);
+                        return if app.playback_pending() {
+                            33
+                        } else {
+                            LIVE_PLAYBACK_TICK_MS
+                        };
+                    }
+                    if app.live.is_none() && app.playback.is_playing {
+                        app.advance_playback(Duration::from_millis(250));
+                        cx.notify();
+                    }
+                    250
+                }) else {
                     break;
-                }
+                };
+                tick = next_tick;
             }
         })
         .detach();
+
+        if app.live.is_some() {
+            app.load_featured(cx);
+            app.load_personal_playlists(cx);
+            return app;
+        }
 
         // Pre-warm all other album & artist backdrops on a background thread so even the
         // very first click on another album or artist is instant with zero main-thread stall.
@@ -256,14 +556,14 @@ impl CortlandApp {
             prewarm_items.push((artist.portrait_id.clone(), artist.palette));
         }
         cx.spawn(async move |this, cx| {
-            let baked: Vec<((String, AppearanceMode), BackdropAsset)> = cx
+            let baked: Vec<_> = cx
                 .background_executor()
                 .spawn(async move {
                     prewarm_items
                         .into_iter()
                         .map(|(id, palette)| {
                             let asset = generate_ambient_backdrop(&id, palette, true);
-                            ((id, AppearanceMode::Dark), asset)
+                            ((id, AppearanceMode::Dark), (palette, asset))
                         })
                         .collect()
                 })
@@ -283,24 +583,24 @@ impl CortlandApp {
         self.theme
     }
 
-    pub fn library(&self) -> &SampleLibrary {
+    pub fn library(&self) -> &CatalogCache {
         &self.library
     }
 
-    pub fn active_collection(&self) -> &Collection {
-        self.library
-            .collection(&self.active_collection_id)
-            .unwrap_or_else(|| self.library.default_collection())
+    pub fn active_collection(&self) -> Option<&Collection> {
+        self.library.collection(&self.active_collection_id)
     }
 
-    pub fn active_artist(&self) -> &Artist {
-        self.library
-            .artist(&self.active_artist_id)
-            .unwrap_or_else(|| self.library.default_artist())
+    pub fn active_artist(&self) -> Option<&Artist> {
+        self.library.artist(&self.active_artist_id)
     }
 
     pub fn artist_portrait(&self, portrait_id: &str) -> Option<Arc<Image>> {
-        self.artist_portrait_cache.get(portrait_id).cloned()
+        self.live
+            .as_ref()
+            .and_then(|live| live.portrait(portrait_id))
+            .or_else(|| self.artist_portrait_cache.get(portrait_id))
+            .cloned()
     }
 
     pub fn artist_bio_open(&self) -> bool {
@@ -312,35 +612,177 @@ impl CortlandApp {
     }
 
     pub fn cover_for(&self, collection_id: &str) -> Arc<Image> {
-        self.cover_cache
-            .get(collection_id)
-            .or_else(|| self.cover_cache.get(&self.active_collection_id))
-            .cloned()
-            .expect("cover cache initialized for all collections")
+        self.cover_art(collection_id).image.clone()
+    }
+
+    pub(crate) fn cover_art(&self, collection_id: &str) -> &CoverArt {
+        self.cached_cover(collection_id)
+            .unwrap_or(&self.fallback_cover)
+    }
+
+    fn cached_cover(&self, id: &str) -> Option<&CoverArt> {
+        self.live
+            .as_ref()
+            .and_then(|live| live.cover(id))
+            .or_else(|| self.cover_cache.get(id))
+    }
+
+    pub(crate) fn is_current_track(&self, playback_id: &str) -> bool {
+        let Some(current_id) = self.playback.current_track_id.as_deref() else {
+            return false;
+        };
+        current_id == playback_id
+            || self
+                .recording_track(current_id)
+                .zip(self.recording_track(playback_id))
+                .is_some_and(|(current, candidate)| current.same_recording(candidate))
+    }
+
+    fn recording_track(&self, id: &str) -> Option<&Track> {
+        self.live
+            .as_ref()
+            .and_then(|live| live.track(id))
+            .or_else(|| self.library_track(id))
     }
 
     pub fn playing_cover(&self) -> Arc<Image> {
-        if let Some(current_id) = self.playback.current_track_id.as_deref() {
-            if let Some(track) = &self.ad_hoc_playing_track
-                && track.id == current_id
-                && let Some(cover_id) = &self.ad_hoc_playing_cover_id
-            {
-                return self.cover_for(cover_id);
-            }
-            if let Some(collection) = self
-                .library
-                .collections
-                .iter()
-                .find(|c| c.tracks.iter().any(|t| t.id == current_id))
-            {
-                return self.cover_for(&collection.id);
-            }
-        }
-        self.cover_for(&self.active_collection_id)
+        self.current_track()
+            .map_or(&self.fallback_cover, |track| self.track_cover_art(track))
+            .image
+            .clone()
+    }
+
+    pub(crate) fn track_cover_art(&self, track: &Track) -> &CoverArt {
+        self.cached_cover(&track.id)
+            .or_else(|| self.cached_cover(track.album_id.as_deref()?))
+            .or_else(|| self.cached_cover(&self.album_for_track(track)?.id))
+            .or_else(|| self.cached_cover(&self.canonical_album_for_track(track)?.id))
+            .unwrap_or(&self.fallback_cover)
+    }
+
+    pub(crate) fn song_cover_art(&self, id: &str, artwork_id: &str) -> &CoverArt {
+        self.cached_cover(artwork_id)
+            .or_else(|| {
+                self.library_track(id)
+                    .map(|track| self.track_cover_art(track))
+            })
+            .unwrap_or(&self.fallback_cover)
+    }
+
+    pub(crate) fn track_artist_id<'a>(&'a self, track: &'a Track) -> Option<&'a str> {
+        track
+            .artist_id
+            .as_deref()
+            .or_else(|| self.live.as_ref()?.track(&track.id)?.artist_id.as_deref())
+            .or_else(|| {
+                let album = self
+                    .album_for_track(track)
+                    .or_else(|| self.canonical_album_for_track(track))?;
+                album
+                    .artist_credits
+                    .iter()
+                    .find(|artist| artist.name.eq_ignore_ascii_case(&track.artist))
+                    .map(|artist| artist.id.as_str())
+                    .or_else(|| {
+                        (album.subtitle == track.artist)
+                            .then_some(album.artist_id.as_deref())
+                            .flatten()
+                    })
+            })
+            .or_else(|| {
+                self.library
+                    .artist_by_name(&track.artist)
+                    .map(|artist| artist.id.as_str())
+            })
+            .or_else(|| {
+                self.editorial_artist_credit(&track.artist)
+                    .map(|artist| artist.id.as_str())
+            })
+    }
+
+    pub(crate) fn can_open_track_artist(&self, track: &Track) -> bool {
+        self.track_artist_id(track).is_some()
+            || (self.live.is_some() && !track.artist.trim().is_empty())
+    }
+
+    pub(crate) fn track_album_id<'a>(&'a self, track: &'a Track) -> Option<&'a str> {
+        track
+            .album_id
+            .as_deref()
+            .or_else(|| self.live.as_ref()?.track(&track.id)?.album_id.as_deref())
+            .filter(|id| self.live.is_some() || self.library.collection(id).is_some())
+            .or_else(|| self.album_for_track(track).map(|album| album.id.as_str()))
+            .or_else(|| {
+                self.canonical_album_for_track(track)
+                    .map(|album| album.id.as_str())
+            })
+    }
+
+    pub(crate) fn can_open_playing_context(&self, track: &Track) -> bool {
+        self.playing_collection.is_some() || self.track_album_id(track).is_some()
+    }
+
+    pub(crate) fn open_playing_context(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = self.current_track() else {
+            return;
+        };
+        let source = self.playing_collection.as_ref();
+        let Some(id) = source
+            .map(|(collection, _)| collection.id.as_str())
+            .or_else(|| self.track_album_id(track))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let jump = TrackJump {
+            id: track.id.clone(),
+            isrc: self
+                .recording_track(&track.id)
+                .and_then(|track| track.isrc.clone()),
+            source_index: source.map(|(_, index)| *index),
+        };
+        self.select_collection(&id, cx);
+        self.track_jump.replace(Some(jump));
+        cx.notify();
+    }
+
+    pub(crate) fn jump_to_track(&self, id: &str) {
+        self.track_jump.replace(Some(TrackJump {
+            id: id.to_owned(),
+            isrc: None,
+            source_index: None,
+        }));
+    }
+
+    fn playing_album(&self) -> Option<&Collection> {
+        self.album_for_track(self.current_track()?)
+    }
+
+    fn album_for_track(&self, track: &Track) -> Option<&Collection> {
+        track
+            .album_id
+            .as_deref()
+            .and_then(|id| self.library.collection(id))
+            .filter(|album| album.kind == CollectionKind::Album)
+            .or_else(|| {
+                self.library.collections.iter().find(|album| {
+                    album.kind == CollectionKind::Album
+                        && album.tracks.iter().any(|song| {
+                            song.id == track.id
+                                || (album.title == track.album
+                                    && song.artist == track.artist
+                                    && song.title == track.title)
+                        })
+                })
+            })
     }
 
     pub fn scrub_slider(&self) -> &Entity<SliderState> {
         &self.scrub_slider
+    }
+
+    pub(crate) fn scrub_epoch(&self) -> Rc<Cell<u64>> {
+        self.scrub_epoch.clone()
     }
 
     pub fn volume_slider(&self) -> &Entity<SliderState> {
@@ -367,12 +809,45 @@ impl CortlandApp {
         self.notes_expanded
     }
 
-    pub fn search_query(&self) -> &str {
-        &self.search_query
+    pub(crate) fn search_input(&self) -> &Entity<InputState> {
+        self.search_input
+            .as_ref()
+            .expect("search initialized before render")
     }
 
-    pub fn search_focused(&self) -> bool {
-        self.search_focused
+    pub(crate) fn tooltips(&self) -> &Tooltips {
+        &self.tooltips
+    }
+
+    pub(crate) fn sidebar_expanded(&self) -> bool {
+        self.sidebar_expanded
+    }
+
+    pub(crate) fn sidebar_expansion(&self) -> f32 {
+        self.sidebar_expansion
+    }
+
+    pub(crate) fn viewport_metrics(&self, window: &Window) -> ViewportMetrics {
+        ViewportMetrics::from_window(window, self.companion_open, self.sidebar_expansion)
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.tooltips.dismiss(cx);
+        self.dismiss_search_preview(cx);
+        self.sidebar_expanded = !self.sidebar_expanded;
+        cx.notify();
+    }
+
+    pub(crate) fn stage_view(&self) -> StageView {
+        self.stage_view
+    }
+
+    pub(crate) fn stage_scroll(&self) -> &ScrollHandle {
+        &self.stage_scroll
+    }
+
+    pub(crate) fn can_go_back(&self) -> bool {
+        !self.history.is_empty()
     }
 
     pub fn playback_state(&self) -> &PlaybackState {
@@ -394,136 +869,312 @@ impl CortlandApp {
         {
             return Some(track);
         }
-        self.library
-            .collections
-            .iter()
-            .flat_map(|c| &c.tracks)
-            .find(|t| t.id == current_id)
+        self.library_track(current_id)
     }
 
     pub fn current_lyrics(&self) -> &[LyricLine] {
+        if let Some(Ok(lyrics)) = self.playing_lyrics_result() {
+            return lyrics;
+        }
         self.playback
             .current_track_id
             .as_deref()
             .map_or(&[], |id| self.library.lyrics_for(id))
     }
 
-    pub fn active_lyric_index(&self) -> Option<usize> {
-        let lyrics = self.current_lyrics();
-        if lyrics.is_empty() {
-            return None;
+    pub(crate) fn lyrics_playhead(&self) -> Duration {
+        if self.live_player.is_none()
+            || !self.playback.is_playing
+            || self.playback_pending()
+            || self.lyrics_transport_pending()
+            || self.scrub_active
+        {
+            return self.playback.position;
         }
-        let pos = self.playback.position;
-        lyrics
-            .iter()
-            .rposition(|line| line.start <= pos)
-            .or(Some(0))
+        // Stay on the audio clock, bridging only the interval between engine samples.
+        let elapsed = self
+            .playback_sampled_at
+            .elapsed()
+            .min(Duration::from_millis(LIVE_PLAYBACK_TICK_MS + 20));
+        (self.playback.position + elapsed).min(self.playback.duration)
     }
 
     pub fn upcoming_queue(&self) -> Vec<Track> {
-        let tracks = &self.active_collection().tracks;
-        if let Some(current_id) = self.playback.current_track_id.as_deref()
-            && let Some(idx) = tracks.iter().position(|t| t.id == current_id)
-        {
-            return tracks[idx + 1..].to_vec();
-        }
-        tracks.clone()
+        self.upcoming_queue_entries()
+            .map(|(_, track)| track.clone())
+            .collect()
+    }
+
+    pub(crate) fn upcoming_queue_entries(&self) -> impl Iterator<Item = (usize, &Track)> {
+        let start = self.queue_index().map_or(0, |index| index + 1);
+        self.playback_order[start..]
+            .iter()
+            .filter_map(|entry| Some((entry.source_index, self.library_track(&entry.id)?)))
     }
 
     fn active_backdrop_source(&self) -> (String, ArtworkPalette) {
         match self.stage_view {
-            StageView::Collection => {
-                let c = self.active_collection();
-                (c.id.clone(), c.palette)
-            }
-            StageView::Artist => {
-                let a = self.active_artist();
-                (a.portrait_id.clone(), a.palette)
-            }
+            StageView::Collection => self.active_collection().map(|c| (c.id.clone(), c.palette)),
+            StageView::Artist | StageView::TopSongs | StageView::Albums => self
+                .active_artist()
+                .map(|a| (a.portrait_id.clone(), a.palette)),
+            StageView::Search | StageView::SearchSection(_) => None,
         }
+        .unwrap_or_else(|| (SEARCH_BACKDROP_ID.to_owned(), SEARCH_PALETTE))
     }
 
     pub fn active_backdrop(&self) -> (BackdropAsset, u64) {
+        if !self.app_settings().appearance.ambient_backdrop {
+            let asset = neutral_backdrop(self.theme);
+            let stable_id = stable_backdrop_id(NEUTRAL_BACKDROP_ID, self.theme.mode, asset.id);
+            return (asset, stable_id);
+        }
+
         let (source_id, palette) = self.active_backdrop_source();
-        let key = (source_id.clone(), self.theme.mode);
-        let asset = self.backdrop_cache.get(&key).cloned().unwrap_or_else(|| {
-            generate_ambient_backdrop(&source_id, palette, self.theme.mode == AppearanceMode::Dark)
-        });
-        // Stable deterministic ID per (source, appearance) so returning to an
-        // album or artist reuses cached Liquid Glass lenses instead of re-baking.
-        let stable_id = stable_backdrop_id(&source_id, self.theme.mode);
+        let mut asset = self.artwork_backdrop(&source_id, palette);
+        if let Some(gradient) = &self.ambient_gradient {
+            [asset.gradient_top, asset.gradient_bottom] = gradient.displayed;
+        }
+        // Include the color field ID so downloaded artwork invalidates placeholder glass lenses.
+        let stable_id = stable_backdrop_id(&source_id, self.theme.mode, asset.id);
         (asset, stable_id)
+    }
+
+    pub(crate) fn artwork_backdrop(
+        &self,
+        source_id: &str,
+        palette: ArtworkPalette,
+    ) -> BackdropAsset {
+        let key = (source_id.to_owned(), self.theme.mode);
+        self.live
+            .as_ref()
+            .and_then(|live| live.backdrop(source_id, self.theme.mode))
+            .or_else(|| self.cached_palette_backdrop(&key, palette))
+            .cloned()
+            .unwrap_or_else(|| {
+                generate_ambient_backdrop(
+                    source_id,
+                    palette,
+                    self.theme.mode == AppearanceMode::Dark,
+                )
+            })
+    }
+
+    fn cached_palette_backdrop(
+        &self,
+        key: &(String, AppearanceMode),
+        palette: ArtworkPalette,
+    ) -> Option<&BackdropAsset> {
+        let (cached_palette, asset) = self.backdrop_cache.get(key)?;
+        (*cached_palette == palette).then_some(asset)
     }
 
     fn ensure_backdrop(&mut self) -> BackdropAsset {
         let (source_id, palette) = self.active_backdrop_source();
         let key = (source_id.clone(), self.theme.mode);
-        if let Some(existing) = self.backdrop_cache.get(&key) {
+        if let Some(existing) = self
+            .live
+            .as_ref()
+            .and_then(|live| live.backdrop(&source_id, self.theme.mode))
+            .or_else(|| self.cached_palette_backdrop(&key, palette))
+        {
             return existing.clone();
         }
         let dark = self.theme.mode == AppearanceMode::Dark;
         let generated = generate_ambient_backdrop(&source_id, palette, dark);
-        self.backdrop_cache.insert(key, generated.clone());
+        self.backdrop_cache
+            .insert(key, (palette, generated.clone()));
         generated
     }
 
-    pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
-        if id == self.active_collection_id && self.stage_view == StageView::Collection {
-            self.active_nav = SidebarNav::Collection;
-            cx.notify();
-            return;
+    pub(crate) fn displayed_ambient_stops(&self) -> [Hsla; 2] {
+        self.ambient_gradient
+            .as_ref()
+            .map_or([self.theme.background; 2], |gradient| gradient.displayed)
+            .map(|stop| self.theme.background.blend(stop))
+    }
+
+    fn ambient_stops(&mut self, enabled: bool) -> (Hsla, Hsla) {
+        if !enabled {
+            return (self.theme.background, self.theme.background);
         }
-        if let Some(collection) = self.library.collection(id) {
-            let palette = collection.palette;
-            let prev = self.ensure_backdrop();
-            self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
-            self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
-            self.active_collection_id = id.to_owned();
-            self.stage_view = StageView::Collection;
-            self.active_nav = SidebarNav::Collection;
-            self.notes_expanded = false;
-            self.artist_bio_open = false;
-            self.search_query.clear();
-            self.search_focused = false;
-            self.theme = self.theme.with_palette(palette);
-            cx.notify();
+        let backdrop = self.ensure_backdrop();
+        (backdrop.gradient_top, backdrop.gradient_bottom)
+    }
+
+    fn destination(&self) -> Destination {
+        Destination {
+            stage: self.stage_view,
+            collection_id: self.active_collection_id.clone(),
+            artist_id: self.active_artist_id.clone(),
+            nav: self.active_nav,
+        }
+    }
+
+    pub fn saved_page(&self) -> SavedPage {
+        let collection = if self.stage_view == StageView::Collection {
+            self.active_collection()
+                .map(|collection| self.collection_source(collection))
+                .or_else(|| {
+                    self.collection_source_hint(&self.active_collection_id)
+                        .cloned()
+                })
+        } else {
+            None
+        };
+        SavedPage {
+            destination: self.destination(),
+            search_query: self
+                .stage_view
+                .is_search()
+                .then(|| self.search_query.to_string()),
+            collection,
+        }
+    }
+
+    pub fn restore_page(&mut self, page: SavedPage, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.restore_collection_source(page.collection);
+        } else {
+            let destination = &page.destination;
+            let available = match destination.stage {
+                StageView::Collection => self
+                    .library
+                    .collection(&destination.collection_id)
+                    .is_some(),
+                StageView::Artist | StageView::TopSongs | StageView::Albums => {
+                    self.library.artist(&destination.artist_id).is_some()
+                }
+                StageView::Search | StageView::SearchSection(_) => true,
+            };
+            if !available {
+                return;
+            }
+        }
+        self.apply_navigation(
+            NavigationEntry {
+                destination: page.destination,
+                scroll: ScrollHandle::new(),
+                search_query: page.search_query.map(Into::into),
+            },
+            cx,
+        );
+    }
+
+    fn navigate(&mut self, destination: Destination, cx: &mut Context<Self>) {
+        self.navigate_with_query(destination, None, cx);
+    }
+
+    fn navigate_with_query(
+        &mut self,
+        destination: Destination,
+        search_query: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.destination();
+        if current != destination {
+            self.history.push(NavigationEntry {
+                search_query: current.stage.is_search().then(|| self.search_query.clone()),
+                destination: current,
+                scroll: self.stage_scroll.clone(),
+            });
+            self.apply_navigation(
+                NavigationEntry {
+                    destination,
+                    scroll: ScrollHandle::new(),
+                    search_query,
+                },
+                cx,
+            );
+        }
+    }
+
+    fn apply_navigation(&mut self, entry: NavigationEntry, cx: &mut Context<Self>) {
+        self.cancel_artwork_intent();
+        self.tooltips.dismiss(cx);
+        self.search_preview_open = false;
+        let old_source = self.active_backdrop_source().0;
+        let destination = entry.destination;
+        self.stage_view = destination.stage;
+        self.active_collection_id = destination.collection_id;
+        self.active_artist_id = destination.artist_id;
+        self.active_nav = destination.nav;
+        self.stage_scroll = entry.scroll;
+        if let Some(query) = entry.search_query {
+            self.search_query = query;
+        }
+        self.track_jump.replace(None);
+        self.notes_expanded = false;
+        self.artist_bio_open = false;
+        self.navigation_epoch += 1;
+        let (source, palette) = self.active_backdrop_source();
+        if source != old_source {
+            self.apply_stage_palette(palette, cx);
+        }
+        self.load_current_stage(cx);
+        cx.notify();
+    }
+
+    pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !id.is_empty() && (self.live.is_some() || self.library.collection(id).is_some()) {
+            self.navigate(
+                Destination {
+                    stage: StageView::Collection,
+                    collection_id: id.to_owned(),
+                    nav: SidebarNav::Collection,
+                    ..self.destination()
+                },
+                cx,
+            );
         }
     }
 
     pub fn select_artist(&mut self, id: &str, cx: &mut Context<Self>) {
-        if id == self.active_artist_id && self.stage_view == StageView::Artist {
-            self.active_nav = SidebarNav::Artists;
-            cx.notify();
-            return;
-        }
-        if let Some(artist) = self.library.artist(id) {
-            let palette = artist.palette;
-            let prev = self.ensure_backdrop();
-            self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
-            self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
-            self.active_artist_id = id.to_owned();
-            self.stage_view = StageView::Artist;
-            self.active_nav = SidebarNav::Artists;
-            self.notes_expanded = false;
-            self.artist_bio_open = false;
-            self.search_focused = false;
-            self.theme = self.theme.with_palette(palette);
-            cx.notify();
+        if !id.is_empty() && (self.live.is_some() || self.library.artist(id).is_some()) {
+            self.navigate(
+                Destination {
+                    stage: StageView::Artist,
+                    artist_id: id.to_owned(),
+                    nav: SidebarNav::Artists,
+                    ..self.destination()
+                },
+                cx,
+            );
         }
     }
 
-    pub fn open_artist_by_name(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some(artist_id) = self.library.artist_by_name(name).map(|a| a.id.clone()) {
-            self.select_artist(&artist_id, cx);
+    pub(crate) fn artist_id_for(&self, collection: &Collection) -> Option<String> {
+        if collection.kind != CollectionKind::Album {
+            return None;
         }
+        collection.artist_id.clone().or_else(|| {
+            self.library
+                .artist_by_name(&collection.subtitle)
+                .map(|artist| artist.id.clone())
+        })
     }
 
-    pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
-        if self.stage_view == StageView::Artist {
-            let cid = self.active_collection_id.clone();
-            self.select_collection(&cid, cx);
-        } else {
-            self.cycle_collection(false, cx);
+    pub(crate) fn open_section(&mut self, stage: StageView, cx: &mut Context<Self>) {
+        self.navigate(
+            Destination {
+                stage,
+                ..self.destination()
+            },
+            cx,
+        );
+    }
+
+    pub fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.history.pop() {
+            if let Some(query) = &entry.search_query {
+                self.search_query = query.clone();
+                self.search_input().update(cx, |input, cx| {
+                    if input.value() != *query {
+                        input.set_value(query.clone(), window, cx);
+                    }
+                });
+            }
+            self.apply_navigation(entry, cx);
         }
     }
 
@@ -548,45 +1199,74 @@ impl CortlandApp {
     }
 
     pub fn play_artist_top_songs(&mut self, cx: &mut Context<Self>) {
-        if let Some(first) = self.active_artist().top_songs.first().cloned() {
+        if !self.artist_songs_complete() {
+            return;
+        }
+        let Some(artist) = self.active_artist() else {
+            return;
+        };
+        if self.live.is_some() {
+            let tracks: Vec<_> = artist
+                .top_songs
+                .iter()
+                .filter_map(|song| self.library_track(song.playback_id()))
+                .cloned()
+                .collect();
+            self.play_tracks(&tracks, None, None, cx);
+        } else if let Some(first) = artist.top_songs.first().cloned() {
             self.play_artist_top_song(&first, cx);
         }
     }
 
     pub fn play_artist_top_song(&mut self, song: &ArtistTopSong, cx: &mut Context<Self>) {
+        let artist_id = self.active_artist_id.clone();
+        self.play_artist_song(&artist_id, song, cx);
+    }
+
+    pub(crate) fn play_artist_song(
+        &mut self,
+        artist_id: &str,
+        song: &ArtistTopSong,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(track_id) = &song.track_id {
             self.ad_hoc_playing_track = None;
-            self.ad_hoc_playing_cover_id = None;
             self.play_or_toggle_track(track_id, cx);
             return;
         }
-        if self.playback.current_track_id.as_deref() == Some(song.id.as_str()) {
-            self.playback.is_playing = !self.playback.is_playing;
-            cx.notify();
+        if self.is_current_track(song.playback_id()) {
+            self.toggle_transport(cx);
             return;
         }
-        let artist_name = self.active_artist().name.clone();
+        let Some(artist) = self.library.artist(artist_id) else {
+            return;
+        };
+        let artist_name = artist.name.clone();
         let track = Track {
             id: song.id.clone(),
             isrc: None,
             number: 1,
             title: song.title.clone(),
             artist: artist_name,
-            artist_id: None,
+            artist_id: Some(artist_id.to_owned()),
             album: song.album_title.clone(),
             album_id: Some(song.album_id.clone()),
             artwork_url: None,
             duration: song.duration,
             explicit: song.explicit,
             is_popular: true,
-            qualities: vec![AudioQuality::Lossless {
-                sample_rate_hz: Some(48_000),
-                bit_depth: Some(24),
-            }],
+            qualities: Vec::new(),
             writers: Vec::new(),
         };
         self.start_track(&track);
-        self.ad_hoc_playing_cover_id = Some(song.album_id.clone());
+        self.queue_collection = None;
+        self.playlist_queue_progress = None;
+        self.playing_collection = None;
+        self.playback_order = vec![QueuedTrack {
+            id: track.id.clone(),
+            source_index: 0,
+        }];
+        self.queue_cursor = Some(0);
         self.ad_hoc_playing_track = Some(track);
         cx.notify();
     }
@@ -620,17 +1300,24 @@ impl CortlandApp {
 
     pub fn select_nav(&mut self, nav: SidebarNav, cx: &mut Context<Self>) {
         if nav == SidebarNav::Artists {
-            let artist_id = self.active_artist_id.clone();
+            let artist_id = if self.active_artist_id.is_empty() {
+                self.active_collection()
+                    .and_then(|collection| self.artist_id_for(collection))
+                    .unwrap_or_default()
+            } else {
+                self.active_artist_id.clone()
+            };
             self.select_artist(&artist_id, cx);
             return;
         }
-        if self.stage_view == StageView::Artist {
-            let cid = self.active_collection_id.clone();
-            self.select_collection(&cid, cx);
-        }
-        self.active_nav = nav;
-        self.search_focused = false;
-        cx.notify();
+        self.navigate(
+            Destination {
+                stage: StageView::Collection,
+                nav,
+                ..self.destination()
+            },
+            cx,
+        );
     }
 
     pub fn toggle_pins(&mut self, cx: &mut Context<Self>) {
@@ -640,6 +1327,9 @@ impl CortlandApp {
 
     pub fn toggle_notes_expanded(&mut self, cx: &mut Context<Self>) {
         self.notes_expanded = !self.notes_expanded;
+        if self.notes_expanded {
+            self.load_editorial_artists(cx);
+        }
         cx.notify();
     }
 
@@ -665,111 +1355,390 @@ impl CortlandApp {
         cx.notify();
     }
 
-    /// Starts playing the active collection from its first track (hero Play pill is
-    /// intentionally decoupled from current play/pause status, matching Apple Music).
     pub fn play_collection(&mut self, cx: &mut Context<Self>) {
-        if let Some(first) = self.active_collection().tracks.first().cloned() {
-            self.start_track(&first);
-            cx.notify();
+        if let Some(collection) = self
+            .active_collection()
+            .filter(|collection| self.can_play_collection_tracks(collection))
+        {
+            let source = self.collection_source(collection);
+            self.play_tracks(&collection.tracks.clone(), Some(source), None, cx);
         }
+    }
+
+    pub(crate) fn can_play_collection_tracks(&self, collection: &Collection) -> bool {
+        !collection.tracks.is_empty()
+            && (self.collection_load_complete(&collection.id)
+                || (collection.kind == CollectionKind::Playlist && !self.playback.shuffle))
+    }
+
+    pub(crate) fn can_play_collection_row(&self, collection: &Collection) -> bool {
+        self.can_play_collection_tracks(collection)
+            || (!collection.tracks.is_empty()
+                && collection.kind == CollectionKind::Playlist
+                && self.app_settings().playback_behavior.track_click_behavior
+                    == TrackClickBehavior::PlaySongOnly)
+    }
+
+    fn collection_source(&self, collection: &Collection) -> PlaybackCollection {
+        PlaybackCollection {
+            id: collection.id.clone(),
+            kind: collection.kind,
+            personal: self.is_personal_playlist(&collection.id),
+        }
+    }
+
+    fn collection_source_hint(&self, id: &str) -> Option<&PlaybackCollection> {
+        self.live
+            .as_ref()
+            .and_then(|live| live.restored_collection(id))
+            .or_else(|| {
+                self.queue_collection
+                    .as_ref()
+                    .filter(|source| source.id == id)
+            })
+            .or_else(|| {
+                self.playing_collection
+                    .as_ref()
+                    .map(|(source, _)| source)
+                    .filter(|source| source.id == id)
+            })
+    }
+
+    fn play_tracks(
+        &mut self,
+        tracks: &[Track],
+        source: Option<PlaybackCollection>,
+        current: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let queue = tracks
+            .iter()
+            .enumerate()
+            .map(|(source_index, track)| QueuedTrack {
+                id: track.id.clone(),
+                source_index,
+            })
+            .collect();
+        let progressive = !tracks.is_empty()
+            && !self.playback.shuffle
+            && source.as_ref().is_some_and(|source| {
+                source.kind == CollectionKind::Playlist
+                    && !self.collection_load_complete(&source.id)
+            });
+        self.play_queue(queue, source, current, cx);
+        if progressive {
+            self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
+        }
+    }
+
+    fn play_queue(
+        &mut self,
+        queue: Vec<QueuedTrack>,
+        source: Option<PlaybackCollection>,
+        current: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if queue.is_empty() {
+            return;
+        }
+        self.playback_order = queue;
+        self.queue_collection = source;
+        self.playlist_queue_progress = None;
+        self.queue_cursor = None;
+        let index =
+            reorder_playback(&mut self.playback_order, self.playback.shuffle, current).unwrap_or(0);
+        self.start_queued_track(index);
+        cx.notify();
+    }
+
+    pub fn shuffle_collection(&mut self, cx: &mut Context<Self>) {
+        if !self.collection_tracks_ready()
+            || self
+                .active_collection()
+                .is_none_or(|collection| collection.tracks.is_empty())
+        {
+            return;
+        }
+        self.playback.shuffle = true;
+        self.play_collection(cx);
+        cx.notify();
     }
 
     pub fn play_or_toggle_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        if self.playback.current_track_id.as_deref() == Some(track_id) {
-            self.playback.is_playing = !self.playback.is_playing;
-            cx.notify();
-            return;
+        if self.is_current_track(track_id) {
+            self.toggle_transport(cx);
+        } else {
+            self.play_track_by_id(track_id, cx);
         }
-        self.play_track_by_id(track_id, cx);
+    }
+
+    pub(crate) fn play_active_collection_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(collection) = self.active_collection().filter(|collection| {
+            index < collection.tracks.len() && self.can_play_collection_row(collection)
+        }) else {
+            return;
+        };
+        if self.is_current_track(&collection.tracks[index].id) {
+            self.toggle_transport(cx);
+        } else {
+            let collection_id = collection.id.clone();
+            self.play_collection_track(&collection_id, index, cx);
+        }
+    }
+
+    fn play_collection_track(&mut self, collection_id: &str, index: usize, cx: &mut Context<Self>) {
+        let Some(collection) = self.library.collection(collection_id) else {
+            return;
+        };
+        let source = Some(self.collection_source(collection));
+        match self.app_settings().playback_behavior.track_click_behavior {
+            TrackClickBehavior::ReplaceQueue => {
+                self.play_tracks(&collection.tracks.clone(), source, Some(index), cx);
+            }
+            TrackClickBehavior::PlaySongOnly => {
+                let track = QueuedTrack {
+                    id: collection.tracks[index].id.clone(),
+                    source_index: index,
+                };
+                self.play_queue(vec![track], source, Some(index), cx);
+            }
+        }
     }
 
     pub fn play_track_by_id(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        if let Some(track) = self
-            .library
-            .collections
-            .iter()
-            .flat_map(|c| &c.tracks)
-            .find(|t| t.id == track_id)
-            .cloned()
-        {
-            self.start_track(&track);
-            cx.notify();
+        let contains_track = |collection: &&Collection| {
+            self.collection_load_complete(&collection.id)
+                && collection.tracks.iter().any(|track| track.id == track_id)
+        };
+        let collection = self
+            .active_collection()
+            .filter(contains_track)
+            .or_else(|| self.library.collections.iter().find(contains_track));
+        if let Some((collection, index)) = collection.and_then(|collection| {
+            let index = collection
+                .tracks
+                .iter()
+                .position(|track| track.id == track_id)?;
+            Some((collection.id.clone(), index))
+        }) {
+            self.play_collection_track(&collection, index, cx);
+        } else if let Some(track) = self.library_track(track_id).cloned() {
+            self.play_tracks(&[track], None, Some(0), cx);
         }
     }
 
     pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
-        if self.playback.current_track_id.is_none()
-            && let Some(first) = self.active_collection().tracks.first().cloned()
-        {
-            self.start_track(&first);
-        } else {
-            self.playback.is_playing = !self.playback.is_playing;
+        if self.playback.current_track_id.is_some() {
+            self.toggle_transport(cx);
+        } else if !self.playback_pending() {
+            self.play_collection(cx);
         }
-        cx.notify();
+    }
+
+    fn library_track(&self, id: &str) -> Option<&Track> {
+        self.library
+            .collections
+            .iter()
+            .flat_map(|collection| &collection.tracks)
+            .find(|track| track.id == id)
+            .or_else(|| self.live.as_ref()?.track(id))
+    }
+
+    fn extend_playlist_queue(&mut self, id: &str, complete: bool) {
+        let Some(progress) = self.playlist_queue_progress else {
+            return;
+        };
+        if self
+            .queue_collection
+            .as_ref()
+            .is_none_or(|source| source.id != id)
+        {
+            return;
+        }
+        let Some(playlist) = self.library.collection(id) else {
+            return;
+        };
+        if !complete && playlist.tracks.len() < self.playback_order.len() {
+            return;
+        }
+        if !append_playlist_tracks(&mut self.playback_order, &playlist.tracks) || complete {
+            self.playlist_queue_progress = None;
+        }
+        if progress == PlaylistQueueProgress::Waiting && self.playback.finished {
+            self.step_queue(true, complete && self.playback.repeat == RepeatMode::All);
+        }
+    }
+
+    fn queue_index(&self) -> Option<usize> {
+        let current = self.playback.current_track_id.as_ref()?;
+        self.queue_cursor
+            .filter(|&index| {
+                self.playback_order
+                    .get(index)
+                    .is_some_and(|track| track.id == *current)
+            })
+            .or_else(|| {
+                self.playback_order
+                    .iter()
+                    .position(|track| track.id == *current)
+            })
+    }
+
+    fn start_queued_track(&mut self, index: usize) {
+        let Some(track) = self.playback_order.get(index) else {
+            return;
+        };
+        let id = track.id.clone();
+        let source_index = track.source_index;
+        if self.playlist_queue_progress.is_some() {
+            self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
+        }
+        if self.live.is_some() {
+            self.send_player(PlayerCommand::Play {
+                id,
+                source_index,
+                collection: self.queue_collection.clone(),
+            });
+            return;
+        }
+        self.queue_cursor = Some(index);
+        self.playing_collection = self
+            .queue_collection
+            .clone()
+            .map(|source| (source, source_index));
+        if self.playback.current_track_id.as_deref() == Some(&id) {
+            self.restart_track_position();
+            self.playback.is_playing = true;
+        } else if let Some(track) = self.library_track(&id).cloned() {
+            self.start_track(&track);
+        }
+    }
+
+    pub(crate) fn play_queue_entry(
+        &mut self,
+        source_index: usize,
+        track_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self
+            .playback_order
+            .iter()
+            .position(|entry| entry.source_index == source_index && entry.id == track_id)
+        {
+            self.start_queued_track(index);
+            cx.notify();
+        }
+    }
+
+    fn step_queue(&mut self, forward: bool, wrap: bool) -> bool {
+        let length = self.playback_order.len();
+        let index = match self.queue_index() {
+            Some(index) if forward && index + 1 < length => index + 1,
+            Some(index) if !forward && index > 0 => index - 1,
+            Some(_) if wrap && !forward => length - 1,
+            Some(_) if !wrap || (forward && self.playlist_queue_progress.is_some()) => {
+                return false;
+            }
+            _ => 0,
+        };
+        if index < length {
+            self.start_queued_track(index);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
-        let tracks = self.active_collection().tracks.clone();
-        if tracks.is_empty() {
-            return;
-        }
-        let next_idx = self
-            .playback
-            .current_track_id
-            .as_deref()
-            .and_then(|id| tracks.iter().position(|t| t.id == id))
-            .map_or(0, |idx| (idx + 1) % tracks.len());
-        self.start_track(&tracks[next_idx]);
+        self.step_queue(true, true);
         cx.notify();
     }
 
     pub fn prev_track(&mut self, cx: &mut Context<Self>) {
-        if self.playback.position > Duration::from_secs(3) {
-            self.playback.position = Duration::ZERO;
-            cx.notify();
-            return;
+        if self
+            .app_settings()
+            .playback_behavior
+            .previous_restarts_track
+            && self.playback.position >= Duration::from_secs(3)
+        {
+            self.seek_to(Duration::ZERO, cx);
+        } else {
+            self.step_queue(false, true);
         }
-        let tracks = self.active_collection().tracks.clone();
-        if tracks.is_empty() {
-            return;
-        }
-        let prev_idx = self
-            .playback
-            .current_track_id
-            .as_deref()
-            .and_then(|id| tracks.iter().position(|t| t.id == id))
-            .map_or(0, |idx| (idx + tracks.len() - 1) % tracks.len());
-        self.start_track(&tracks[prev_idx]);
         cx.notify();
     }
 
+    pub(crate) fn scroll_seek(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        if !self.can_seek() || self.scrub_active {
+            return;
+        }
+        let position = self.playback.duration.mul_f32(ratio);
+        if self.live.is_none() {
+            self.seek_to(position, cx);
+            return;
+        }
+        let track = self.playback.current_track_id.clone();
+        self.seek_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.seek_task = None;
+                if app.playback.current_track_id == track && app.can_seek() {
+                    app.seek_to(position, cx);
+                }
+            });
+        }));
+    }
+
     pub fn seek_to(&mut self, position: Duration, cx: &mut Context<Self>) {
-        self.playback.position = position.min(self.playback.duration);
+        self.scrub_active = false;
+        self.seek_task = None;
+        if !self.can_seek() {
+            cx.notify();
+            return;
+        }
+        let position = position.min(self.playback.duration);
+        if self.live.is_some() {
+            self.send_player(PlayerCommand::Seek(position));
+            if self.live_player.is_some() {
+                self.playback.position = position;
+            }
+        } else {
+            self.playback.position = position;
+        }
         cx.notify();
     }
 
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        if self.playlist_queue_progress.is_some() {
+            return;
+        }
         self.playback.shuffle = !self.playback.shuffle;
+        let current = self
+            .queue_index()
+            .map(|index| self.playback_order[index].source_index);
+        self.queue_cursor =
+            reorder_playback(&mut self.playback_order, self.playback.shuffle, current);
         cx.notify();
     }
 
     pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
-        self.playback.repeat = match self.playback.repeat {
+        let repeat = match self.playback.repeat {
             RepeatMode::Off => RepeatMode::All,
             RepeatMode::All => RepeatMode::One,
             RepeatMode::One => RepeatMode::Off,
         };
-        cx.notify();
+        self.set_repeat(repeat, cx);
     }
 
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
-        if self.playback.volume > 0 {
-            self.last_nonzero_volume = self.playback.volume;
-            self.playback.volume = 0;
+        let volume = if self.playback.volume > 0 {
+            0
         } else {
-            self.playback.volume = self.last_nonzero_volume.max(25);
-        }
-        cx.notify();
+            self.last_nonzero_volume
+        };
+        self.set_volume(volume, cx);
     }
 
     pub fn toggle_companion(&mut self, tab: CompanionTab, cx: &mut Context<Self>) {
@@ -778,38 +1747,240 @@ impl CortlandApp {
         } else {
             self.companion_open = true;
             self.companion_tab = tab;
+            self.load_playing_lyrics(true, cx);
         }
         cx.notify();
     }
 
     pub fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        let prev = self.ensure_backdrop();
-        self.previous_backdrop = Some((prev.gradient_top, prev.gradient_bottom));
-        self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
+        let mut next = self.app_settings().clone();
+        next.appearance.theme_mode = match self.theme.mode {
+            AppearanceMode::Dark => ThemePreference::Light,
+            AppearanceMode::Light => ThemePreference::Dark,
+        };
+        self.update_app_settings(next, cx);
+    }
+
+    fn apply_app_settings(&mut self, previous: &AppSettings, cx: &mut Context<Self>) {
+        if previous.appearance != self.app_settings().appearance {
+            self.apply_appearance(cx);
+        }
+        if previous.lyrics.default_companion_tab != self.app_settings().lyrics.default_companion_tab
+        {
+            match self.app_settings().lyrics.default_companion_tab {
+                CompanionDefaultTab::Lyrics => self.companion_tab = CompanionTab::Lyrics,
+                CompanionDefaultTab::Queue => self.companion_tab = CompanionTab::Queue,
+                CompanionDefaultTab::RememberLast => {}
+            }
+            self.load_playing_lyrics(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_appearance(&mut self, cx: &mut Context<Self>) {
         let (_, palette) = self.active_backdrop_source();
-        self.theme = self.theme.toggled_mode(palette);
+        let appearance = &self.app_settings().appearance;
+        let next = CortlandTheme::from_settings(appearance, self.system_appearance, palette);
+        self.theme = next;
+        cx.set_reduce_motion(next.reduce_motion);
+        self.restyle_search_inputs(cx);
+    }
+
+    fn apply_stage_palette(&mut self, palette: ArtworkPalette, cx: &mut Context<Self>) {
+        self.theme = self.theme.with_palette(palette);
+        self.restyle_search_inputs(cx);
+    }
+
+    fn restyle_search_inputs(&self, cx: &mut Context<Self>) {
+        for input in [&self.search_input, &self.preferences.search_input]
+            .into_iter()
+            .flatten()
+        {
+            input.update(cx, |input, cx| {
+                input.set_editor_style(self.theme.search_input_style());
+                cx.notify();
+            });
+        }
+    }
+
+    fn update_system_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.system_appearance = AppearanceMode::from_window(window.appearance());
+        if self.app_settings().appearance.theme_mode == ThemePreference::System
+            && self.system_appearance != self.theme.mode
+        {
+            self.apply_appearance(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_expanded = true;
+        self.search_preview_open = true;
+        self.search_input()
+            .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
-    pub fn focus_search(&mut self, cx: &mut Context<Self>) {
-        self.search_focused = true;
-        cx.notify();
+    pub(crate) fn search_query(&self) -> &str {
+        &self.search_query
     }
 
-    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
-        self.search_query.clear();
-        self.search_focused = false;
+    pub(crate) fn search_preview_open(&self) -> bool {
+        self.search_preview_open
+    }
+
+    pub(crate) fn dismiss_search_preview(&mut self, cx: &mut Context<Self>) {
+        if self.search_preview_open {
+            self.cancel_artwork_intent();
+            self.search_preview_open = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn submit_search(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        self.search_input().update(cx, |input, cx| {
+            if input.value().as_ref() != query {
+                input.set_value(query.to_owned(), window, cx);
+            }
+        });
+        if self.search_query.as_ref() != query && self.stage_view == StageView::Search {
+            self.stage_scroll
+                .set_offset(point(Pixels::ZERO, Pixels::ZERO));
+        }
+        self.dismiss_search_preview(cx);
+        self.focus_handle.focus(window, cx);
+        if self.stage_view == StageView::Search {
+            self.search_query = query.into();
+            self.load_search(query.to_owned(), cx);
+        } else {
+            self.navigate_with_query(
+                Destination {
+                    stage: StageView::Search,
+                    ..self.destination()
+                },
+                Some(query.into()),
+                cx,
+            );
+        }
         cx.notify();
+        let app = cx.weak_entity();
+        window.defer(cx, move |_, cx| {
+            let _ = app.update(cx, |_, cx| cx.notify());
+        });
+    }
+
+    pub(crate) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input()
+            .update(cx, |input, cx| input.replace_all("", window, cx));
+        self.focus_search(window, cx);
+    }
+
+    fn initialize_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.system_appearance = AppearanceMode::from_window(window.appearance());
+        let (_, palette) = self.active_backdrop_source();
+        self.theme = CortlandTheme::from_settings(
+            &self.app_settings().appearance,
+            self.system_appearance,
+            palette,
+        );
+        cx.set_reduce_motion(self.theme.reduce_motion);
+        cx.observe_window_appearance(window, Self::update_system_appearance)
+            .detach();
+        let theme = self.theme;
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder("Search")
+                .default_value(self.search_query.clone());
+            input.set_editor_style(theme.search_input_style());
+            input.set_accessibility(
+                InputAccessibility::new(Some(Role::SearchInput))
+                    .with_label(Some("Search music".into())),
+            );
+            input
+        });
+        let input_focus = input.read(cx).focus_handle(cx);
+        cx.on_focus_in(&input_focus, window, |this, _, cx| {
+            this.sidebar_expanded = true;
+            this.search_preview_open = true;
+            cx.notify();
+        })
+        .detach();
+        cx.on_blur(&input_focus, window, |_, _, cx| cx.notify())
+            .detach();
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.search_preview_open = input.read(cx).focus_handle(cx).is_focused(window);
+                    this.debounce_search(input.read(cx).value().to_string(), cx);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let query = input.read(cx).value();
+                    this.submit_search(&query, window, cx);
+                }
+                _ => {}
+            },
+        )
+        .detach();
+        self.search_input = Some(input);
+
+        let window_id = window.window_handle().window_id();
+        let app = cx.weak_entity();
+        self.window_shortcuts = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            if window.window_handle().window_id() != window_id
+                || !key.modifiers.secondary(cx)
+                || key.modifiers.alt
+                || key.modifiers.shift
+            {
+                return;
+            }
+            if app
+                .update(cx, |app, cx| match key.key.as_str() {
+                    "," => {
+                        if app.settings_open() {
+                            app.close_settings(window, cx);
+                        } else {
+                            app.open_settings(window, cx);
+                        }
+                        true
+                    }
+                    "f" if !app.settings_open() => {
+                        app.focus_search(window, cx);
+                        true
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false)
+            {
+                cx.stop_propagation();
+            }
+        }));
     }
 
     fn start_track(&mut self, track: &Track) {
         self.ad_hoc_playing_track = None;
-        self.ad_hoc_playing_cover_id = None;
         self.playback.current_track_id = Some(track.id.clone());
         self.playback.is_playing = true;
-        self.playback.position = Duration::ZERO;
+        self.restart_track_position();
         self.playback.duration = track.duration;
         self.playback.active_quality = track.qualities.first().copied();
+    }
+
+    fn restart_track_position(&mut self) {
+        self.playback.position = Duration::ZERO;
+        self.scrub_epoch.set(self.scrub_epoch.get().wrapping_add(1));
     }
 
     fn advance_playback(&mut self, delta: Duration) {
@@ -819,20 +1990,11 @@ impl CortlandApp {
         let next = self.playback.position + delta;
         if next >= self.playback.duration {
             match self.playback.repeat {
-                RepeatMode::One => self.playback.position = Duration::ZERO,
+                RepeatMode::One => self.restart_track_position(),
                 RepeatMode::All | RepeatMode::Off => {
-                    let tracks = self.active_collection().tracks.clone();
-                    if let Some(current_id) = self.playback.current_track_id.as_deref()
-                        && let Some(idx) = tracks.iter().position(|t| t.id == current_id)
-                    {
-                        if idx + 1 < tracks.len() {
-                            self.start_track(&tracks[idx + 1]);
-                        } else if self.playback.repeat == RepeatMode::All {
-                            self.start_track(&tracks[0]);
-                        } else {
-                            self.playback.position = self.playback.duration;
-                            self.playback.is_playing = false;
-                        }
+                    if !self.step_queue(true, self.playback.repeat == RepeatMode::All) {
+                        self.playback.position = self.playback.duration;
+                        self.playback.is_playing = false;
                     }
                 }
             }
@@ -852,7 +2014,11 @@ impl CortlandApp {
             SliderValue::Single(v) => v,
             SliderValue::Range(_, end) => end,
         };
-        if (current_ratio - target_ratio).abs() > 0.002 {
+        // Slider release reads the current value, so let user input own it until commit.
+        if !self.scrub_active
+            && self.seek_task.is_none()
+            && (current_ratio - target_ratio).abs() > 0.002
+        {
             self.scrub_slider
                 .update(cx, |state, cx| state.set_value(target_ratio, window, cx));
         }
@@ -871,14 +2037,15 @@ impl CortlandApp {
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
-        let mods = event.keystroke.modifiers;
 
-        if (mods.platform || mods.control) && key.eq_ignore_ascii_case("f") {
-            self.focus_search(cx);
+        if self.settings_open() {
+            if key == "escape" {
+                self.close_settings(window, cx);
+            }
             return;
         }
 
@@ -887,32 +2054,48 @@ impl CortlandApp {
                 self.close_artist_bio(cx);
             } else if self.notes_expanded {
                 self.close_notes(cx);
+            } else if self.search_preview_open {
+                self.dismiss_search_preview(cx);
+                self.focus_handle.focus(window, cx);
             } else {
-                self.clear_search(cx);
+                self.focus_handle.focus(window, cx);
+                if self.stage_view.is_search() {
+                    self.navigate_back(window, cx);
+                }
             }
             return;
         }
 
-        if self.search_focused {
-            if key == "backspace" {
-                self.search_query.pop();
-                cx.notify();
-            } else if key == "space" {
-                self.search_query.push(' ');
-                cx.notify();
-            } else if let Some(ch) = &event.keystroke.key_char
-                && !mods.platform
-                && !mods.control
-                && !ch.chars().any(char::is_control)
-            {
-                self.search_query.push_str(ch);
-                cx.notify();
-            }
+        if self
+            .search_input()
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
             return;
         }
 
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return;
+        }
+        let steps = &self.app_settings().keybindings;
+        let seek_step = Duration::from_secs(u64::from(steps.seek_step_secs));
+        let volume_step = steps.volume_step_pct;
         match key {
-            "space" => self.toggle_play_pause(cx),
+            "left" => self.seek_to(self.playback.position.saturating_sub(seek_step), cx),
+            "right" => self.seek_to(self.playback.position.saturating_add(seek_step), cx),
+            "=" | "+" => self.set_volume(
+                self.playback.volume.saturating_add(volume_step).min(100),
+                cx,
+            ),
+            "-" => self.set_volume(self.playback.volume.saturating_sub(volume_step), cx),
+            "space" => {
+                cx.stop_propagation();
+                if !event.is_held {
+                    self.toggle_play_pause(cx);
+                }
+            }
             "l" => self.toggle_companion(CompanionTab::Lyrics, cx),
             "q" => self.toggle_companion(CompanionTab::Queue, cx),
             "s" => self.toggle_shuffle(cx),
@@ -923,7 +2106,33 @@ impl CortlandApp {
     }
 }
 
-fn stable_backdrop_id(collection_id: &str, mode: AppearanceMode) -> u64 {
+fn neutral_backdrop(theme: CortlandTheme) -> BackdropAsset {
+    static DARK: OnceLock<BackdropAsset> = OnceLock::new();
+    static LIGHT: OnceLock<BackdropAsset> = OnceLock::new();
+    let cache = match theme.mode {
+        AppearanceMode::Dark => &DARK,
+        AppearanceMode::Light => &LIGHT,
+    };
+    cache
+        .get_or_init(|| {
+            let color = theme.background;
+            let Rgba { r, g, b, .. } = color.to_rgb();
+            let waveform = theme.text_secondary;
+            BackdropAsset {
+                id: BackdropAsset::color_field_id(1, 1, &[[r, g, b]]),
+                width: 1,
+                height: 1,
+                rgb: Arc::new(vec![[r, g, b]]),
+                gradient_top: color,
+                gradient_bottom: color,
+                artwork_tones: [color; 2],
+                waveform_gradient: [(waveform, waveform); 6],
+            }
+        })
+        .clone()
+}
+
+fn stable_backdrop_id(collection_id: &str, mode: AppearanceMode, field_id: u64) -> u64 {
     use std::{
         collections::hash_map::DefaultHasher,
         hash::{Hash, Hasher},
@@ -931,29 +2140,135 @@ fn stable_backdrop_id(collection_id: &str, mode: AppearanceMode) -> u64 {
     let mut hasher = DefaultHasher::new();
     collection_id.hash(&mut hasher);
     mode.hash(&mut hasher);
+    field_id.hash(&mut hasher);
     hasher.finish()
+}
+
+struct AmbientGradient {
+    from: [Hsla; 2],
+    target: [Hsla; 2],
+    displayed: [Hsla; 2],
+    position: f32,
+    from_position: f32,
+    epoch: u64,
+}
+
+impl AmbientGradient {
+    fn new(stops: [Hsla; 2]) -> Self {
+        Self {
+            from: stops,
+            target: stops,
+            displayed: stops,
+            position: 0.,
+            from_position: 0.,
+            epoch: 0,
+        }
+    }
+
+    fn retarget(&mut self, stops: [Hsla; 2]) {
+        if stops != self.target {
+            // An artwork update can interrupt navigation while its backdrop is still fading.
+            self.from = self.displayed;
+            self.from_position = self.position;
+            self.target = stops;
+            self.epoch += 1;
+        }
+    }
+
+    fn sample(&mut self, position: f32) -> [Hsla; 2] {
+        self.position = position;
+        let progress = if self.epoch == 0 {
+            1.
+        } else {
+            ((position - self.from_position) / (self.epoch as f32 - self.from_position))
+                .clamp(0., 1.)
+        };
+        self.displayed = [
+            self.from[0].blend(self.target[0].alpha(progress)),
+            self.from[1].blend(self.target[1].alpha(progress)),
+        ];
+        self.displayed
+    }
+}
+
+#[cfg(test)]
+mod ambient_gradient_tests {
+    use super::AmbientGradient;
+    use gpui_kit::hsla;
+
+    #[test]
+    fn a_late_backdrop_starts_at_the_colors_already_on_screen() {
+        let old = [hsla(0., 0., 0.1, 1.); 2];
+        let placeholder = [hsla(0., 0., 0.7, 1.); 2];
+        let artwork = [hsla(0., 0., 0.4, 1.); 2];
+        let mut gradient = AmbientGradient::new(old);
+        gradient.retarget(placeholder);
+        let in_flight = gradient.sample(0.5);
+        assert_ne!(in_flight, placeholder);
+        gradient.retarget(artwork);
+        assert_eq!(gradient.sample(0.5), in_flight);
+        assert_eq!(gradient.sample(2.), artwork);
+    }
 }
 
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_sliders(window, cx);
-        let theme = self.theme;
-        let backdrop = self.ensure_backdrop();
-        let prev_backdrop = self.previous_backdrop;
-
-        // Smooth spring crossfade whenever the active album or appearance changes
-        let epoch_val = spring(
-            "ambient-backdrop-epoch",
-            self.backdrop_epoch as f32,
-            BACKDROP_SPRING,
+        if self
+            .live
+            .as_mut()
+            .is_some_and(|live| live.set_artwork_scale(window.scale_factor()))
+        {
+            let app = cx.weak_entity();
+            window.defer(cx, move |_, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    app.load_current_stage(cx);
+                    app.load_playing_artwork(cx);
+                });
+            });
+        }
+        if self.search_input.is_none() {
+            self.initialize_search(window, cx);
+            let focus = self.focus_handle.clone();
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx).is_none() {
+                    focus.focus(window, cx);
+                }
+            });
+        }
+        self.sidebar_expansion = spring(
+            "sidebar-expansion",
+            if self.sidebar_expanded { 1.0_f32 } else { 0.0 },
+            Spring::new(Duration::from_millis(250)).with_travel(!self.theme.reduce_motion),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let stage_progress = spring(
+            "stage-navigation",
+            self.navigation_epoch as f32,
+            Spring::new(Duration::from_millis(220)).with_travel(!self.theme.reduce_motion),
             window,
             cx,
         );
-        let fade_t = if self.backdrop_epoch == 0 {
-            1.0_f32
-        } else {
-            (epoch_val - (self.backdrop_epoch - 1) as f32).clamp(0.0, 1.0)
-        };
+        let stage_opacity =
+            0.45 + 0.55 * (stage_progress - (self.navigation_epoch as f32 - 1.0)).clamp(0.0, 1.0);
+
+        let theme = self.theme;
+        let (top, bottom) = self.ambient_stops(self.app_settings().appearance.ambient_backdrop);
+        let target = [top, bottom];
+        let gradient = self
+            .ambient_gradient
+            .get_or_insert_with(|| AmbientGradient::new(target));
+        gradient.retarget(target);
+        let progress = spring(
+            "ambient-backdrop",
+            gradient.epoch as f32,
+            BACKDROP_SPRING.with_travel(!theme.reduce_motion),
+            window,
+            cx,
+        );
+        let [backdrop_top, backdrop_bottom] = gradient.sample(progress);
 
         div()
             .id("cortland-root")
@@ -965,35 +2280,11 @@ impl Render for CortlandApp {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.text_primary)
-            // Previous native GPU ambient gradient fading out during crossfade
-            .when(fade_t < 0.995, |parent| {
-                parent.when_some(prev_backdrop, |el, (prev_top, prev_bot)| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .bg(linear_gradient(
-                                155.,
-                                linear_color_stop(prev_top, 0.),
-                                linear_color_stop(prev_bot, 1.),
-                            )),
-                    )
-                })
-            })
-            // Current native GPU ambient gradient (full Retina precision, zero PNG artifacts)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .opacity(fade_t)
-                    .bg(linear_gradient(
-                        155.,
-                        linear_color_stop(backdrop.gradient_top, 0.),
-                        linear_color_stop(backdrop.gradient_bottom, 1.),
-                    )),
-            )
+            .child(div().absolute().inset_0().size_full().bg(linear_gradient(
+                AMBIENT_GRADIENT_ANGLE,
+                linear_color_stop(backdrop_top, 0.),
+                linear_color_stop(backdrop_bottom, 1.),
+            )))
             // Flush sidebar + center stage + spring-animated lyrics companion
             .child(
                 div()
@@ -1009,20 +2300,113 @@ impl Render for CortlandApp {
                             .h_full()
                             .overflow_hidden()
                             .flex()
-                            .child(match self.stage_view {
-                                StageView::Collection => {
-                                    render_collection_stage(self, window, cx).into_any_element()
-                                }
-                                StageView::Artist => {
-                                    render_artist_stage(self, window, cx).into_any_element()
-                                }
-                            })
-                            .child(render_now_playing_dock(self, window, cx)),
+                            .child(div().size_full().flex().opacity(stage_opacity).child(match self.stage_view {
+                                StageView::Collection => render_collection_stage(self, &self.active_collection_id, window, cx),
+                                _ if !self.stage_ready() => self.render_catalog_status(window, cx),
+                                StageView::Artist => render_artist_stage(self, window, cx).into_any_element(),
+                                StageView::TopSongs | StageView::Albums => render_artist_section(self, cx),
+                                StageView::Search | StageView::SearchSection(_) => render_search_results(self, window, cx),
+                            }))
+                            .child(render_toolbar(self, window, cx))
+                            .child(render_now_playing_dock(self, window, cx))
+                            .children(self.render_playback_error(window, cx)),
                     )
                     .child(render_companion_panel(self, window, cx)),
             )
+            .child(render_search_preview(self, window, cx))
             // Floating Liquid Glass editorial notes & artist bio sheet overlays
             .child(render_editorial_sheet(self, window, cx))
             .child(render_artist_bio_sheet(self, window, cx))
+            .child(self.tooltips.overlay.clone())
+            .children(self.render_settings(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::{QueuedTrack, TrackJump, append_playlist_tracks, reorder_playback, sample_library};
+
+    #[test]
+    fn later_playlist_pages_append_once_and_keep_duplicate_occurrences() {
+        let sample = sample_library();
+        let first = sample.collections[0].tracks[0].clone();
+        let second = sample.collections[0].tracks[1].clone();
+        let mut queue = vec![QueuedTrack {
+            id: first.id.clone(),
+            source_index: 0,
+        }];
+        let page = [first.clone(), second.clone(), first.clone()];
+        assert!(append_playlist_tracks(&mut queue, &page));
+        assert!(append_playlist_tracks(&mut queue, &page));
+        assert_eq!(
+            queue
+                .iter()
+                .map(|track| (track.id.as_str(), track.source_index))
+                .collect::<Vec<_>>(),
+            [
+                (first.id.as_str(), 0),
+                (second.id.as_str(), 1),
+                (first.id.as_str(), 2)
+            ],
+        );
+        assert!(!append_playlist_tracks(
+            &mut queue,
+            &[second, first.clone(), first]
+        ));
+        assert_eq!(queue.len(), 3);
+    }
+
+    #[test]
+    fn song_jump_prefers_the_played_playlist_occurrence_then_the_recording() {
+        let mut song = sample_library().collections[0].tracks[0].clone();
+        song.isrc = Some("USAAA2600001".into());
+        let mut alternate = song.clone();
+        alternate.id = "alternate-release".into();
+        let jump = TrackJump {
+            id: song.id.clone(),
+            isrc: song.isrc.clone(),
+            source_index: Some(2),
+        };
+
+        assert_eq!(
+            jump.index_in(&[song.clone(), alternate.clone(), song]),
+            Some(2)
+        );
+        assert_eq!(jump.index_in(&[alternate]), Some(0));
+    }
+
+    #[test]
+    fn playlist_shuffle_keeps_the_current_occurrence_and_restores_source_order() {
+        let mut queue = ["repeat", "other", "repeat"]
+            .into_iter()
+            .enumerate()
+            .map(|(source_index, id)| QueuedTrack {
+                id: id.to_owned(),
+                source_index,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(reorder_playback(&mut queue, true, Some(2)), Some(0));
+        assert_eq!(queue[0].source_index, 2);
+        assert_eq!(reorder_playback(&mut queue, false, Some(2)), Some(2));
+        assert_eq!(
+            queue
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            ["repeat", "other", "repeat"]
+        );
+        assert_eq!(queue[2].source_index, 2);
+    }
+    #[test]
+    fn single_song_queue_preserves_its_playlist_position() {
+        let mut queue = [QueuedTrack {
+            id: "song".to_owned(),
+            source_index: 5,
+        }];
+
+        assert_eq!(reorder_playback(&mut queue, true, Some(5)), Some(0));
+        assert_eq!(reorder_playback(&mut queue, false, Some(5)), Some(0));
+        assert_eq!(queue[0].source_index, 5);
     }
 }

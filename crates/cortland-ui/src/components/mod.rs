@@ -1,5 +1,20 @@
+pub(crate) mod destination_link;
 pub mod glass;
 pub mod liquid_glass;
 pub mod lyrics_panel;
 pub mod now_playing_dock;
+pub(crate) mod playback_glyph;
+pub(crate) mod prose;
+pub(crate) mod scroll_edge_blur;
+pub mod settings_controls;
+pub(crate) mod shelf;
 pub mod sidebar;
+pub(crate) mod song_artwork;
+pub(crate) mod song_row_text;
+pub(crate) mod squircle;
+pub(crate) mod staggered_reveal;
+
+pub mod toolbar;
+pub(crate) mod tooltip;
+
+pub(crate) mod loading_indicator;

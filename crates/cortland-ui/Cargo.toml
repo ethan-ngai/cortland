@@ -10,6 +10,15 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+async-channel = "2"
 cortland-core.workspace = true
 gpui-kit.workspace = true
-image.workspace = true
+html5ever = "0.27"
+icu_casemap = "2.4"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = "2.4"
+image = { workspace = true, features = ["png", "webp"] }
+markup5ever_rcdom = "0.3"
+rand = "0.9"
+serde.workspace = true
+unicode-segmentation = "1"

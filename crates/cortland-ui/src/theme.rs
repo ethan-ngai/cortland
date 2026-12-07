@@ -1,8 +1,58 @@
-use cortland_core::ArtworkPalette;
-use gpui_kit::{Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rgba, font, hsla, px};
+use cortland_core::{AccentMode, AppearanceSettings, ArtworkPalette, ThemePreference};
+use gpui_kit::{
+    Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rgba, WindowAppearance,
+    base::input::InputEditorStyle, font, hsla, px,
+};
 use std::sync::{Arc, LazyLock};
 
+pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 64.0;
+pub(crate) const AMBIENT_GRADIENT_ANGLE: f32 = 155.;
+pub(crate) const STAGE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(58.), px(92.)];
+pub(crate) const COMPANION_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(96.)];
+pub(crate) const SHELF_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(36.), px(48.)];
+pub(crate) const COMPACT_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(24.); 2];
+pub const TRAFFIC_LIGHT_INSET: Pixels = px(16.0);
+#[cfg(target_os = "macos")]
+pub(crate) const TRAFFIC_LIGHT_CLEAR_RIGHT: Pixels = px(84.0);
+#[cfg(target_os = "macos")]
+pub(crate) const TRAFFIC_LIGHT_CLEAR_BOTTOM: Pixels = px(40.0);
+#[cfg(target_os = "macos")]
+pub(crate) const TRAFFIC_LIGHT_CLEAR_GAP: Pixels = px(8.0);
+pub(crate) const SQUIRCLE_EXPONENT: f32 = 4.6;
+pub(crate) const ARTWORK_CORNER_FRACTION: f32 = 0.16;
+pub(crate) const TOP_RESULT_RADIUS: Pixels = px(16.);
+pub(crate) const SONG_ARTWORK_GLYPH: Hsla = hsla(0., 0., 1., 0.96);
+pub(crate) const SONG_ARTWORK_DIM: f32 = 0.44;
+pub(crate) const SONG_ARTWORK_WAVEFORM_SHADOW: Hsla = hsla(0., 0., 0., 0.92);
+pub(crate) const SONG_ROW_HEIGHT: f32 = 3.625;
+pub(crate) const SONG_ROW_ARTWORK_INSET: f32 = 0.875;
+pub(crate) const SONG_ROW_TITLE_SIZE: f32 = 0.84375;
+pub(crate) const SONG_ROW_SUBTITLE_SIZE: f32 = 0.75;
+pub(crate) const SONG_ROW_TEXT_LINE_HEIGHT: f32 = 1.15;
+pub(crate) const SONG_ROW_TEXT_TOP_PADDING: f32 = 0.25;
+pub(crate) const SONG_ROW_EXPLICIT_SIZE: f32 = 0.8125;
+pub(crate) const SONG_ROW_EXPLICIT_RADIUS: f32 = 0.15625;
+pub(crate) const SONG_ROW_EXPLICIT_TEXT_SIZE: f32 = 0.5625;
 pub(crate) const RADIUS_FULL: Pixels = px(9999.);
+pub(crate) const TOOLTIP_TEXT_SIZE: Pixels = px(12.0);
+pub(crate) const LOADING_INDICATOR_COMPACT: f32 = 0.875;
+pub(crate) const LOADING_INDICATOR_INLINE: f32 = 1.125;
+pub(crate) const LOADING_INDICATOR_CENTERED: f32 = 1.5;
+pub(crate) const DOCK_TITLE_SIZE: Pixels = px(14.);
+pub(crate) const DOCK_TITLE_LINE_HEIGHT: Pixels = px(16.);
+pub(crate) const DOCK_ARTIST_SIZE: Pixels = px(12.5);
+pub(crate) const DOCK_ARTIST_LINE_HEIGHT: Pixels = px(14.);
+pub(crate) const DOCK_COVER_SIZE: Pixels = px(36.);
+pub(crate) const DOCK_COVER_RADIUS: Pixels = px(7.);
+pub(crate) const DOCK_SKIP_ICON_SIZE: f32 = 22.5;
+pub(crate) const DOCK_PLAY_ICON_SIZE: f32 = 27.;
+pub(crate) const DOCK_RIGHT_ICON_SIZE: f32 = 18.5;
+pub(crate) const DOCK_SKIP_TRAVEL: Pixels = px(24.);
+pub(crate) const SEARCH_PALETTE: ArtworkPalette = ArtworkPalette {
+    dominant_rgb: [80, 83, 90],
+    secondary_rgb: [46, 49, 56],
+    accent_rgb: DEFAULT_ACCENT_RGB,
+};
 
 /// Shared responsive layout metrics derived from the current window width so
 /// sidebar, companion panel, center hero, and Now Playing dock scale cleanly
@@ -15,9 +65,14 @@ pub(crate) struct ViewportMetrics {
 }
 
 impl ViewportMetrics {
-    pub fn from_window(window: &gpui_kit::Window, companion_open: bool) -> Self {
+    pub fn from_window(
+        window: &gpui_kit::Window,
+        companion_open: bool,
+        sidebar_expansion: f32,
+    ) -> Self {
         let vw = f32::from(window.viewport_size().width).max(760.0);
-        let sidebar_w = (vw * 0.17).clamp(184.0, 224.0).round();
+        let expanded_w = (vw * 0.17).clamp(184.0, 224.0).round();
+        let sidebar_w = SIDEBAR_RAIL_WIDTH + (expanded_w - SIDEBAR_RAIL_WIDTH) * sidebar_expansion;
         let companion_w = (vw * 0.27).clamp(256.0, 344.0).round();
         let stage_w = (vw - sidebar_w - if companion_open { companion_w } else { 0.0 }).max(320.0);
         Self {
@@ -39,9 +94,20 @@ pub enum AppearanceMode {
     Light,
 }
 
+impl AppearanceMode {
+    pub(crate) fn from_window(appearance: WindowAppearance) -> Self {
+        match appearance {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::Light,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CortlandTheme {
     pub mode: AppearanceMode,
+    accent_mode: AccentMode,
+    ambient_backdrop: bool,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub background: Hsla,
@@ -57,6 +123,7 @@ pub struct CortlandTheme {
     pub glass_dock: Hsla,
     pub glass_dock_border: Hsla,
     pub glass_dock_specular: Hsla,
+    pub sheet_scrim: Hsla,
     pub row_divider: Hsla,
     pub row_hover: Hsla,
     pub row_active: Hsla,
@@ -71,6 +138,7 @@ pub struct CortlandTheme {
     pub primary_button_bg: Hsla,
     pub primary_button_fg: Hsla,
     pub lyrics_active: Hsla,
+    pub lyrics_active_unsung: Hsla,
     pub lyrics_past: Hsla,
     pub lyrics_upcoming: Hsla,
     pub lyrics_hover: Hsla,
@@ -78,15 +146,75 @@ pub struct CortlandTheme {
     pub scrubber_fill: Hsla,
     pub cover_shadow: Hsla,
     pub dock_shadow_color: Hsla,
+    pub settings_surface: Hsla,
+    pub settings_nav_bg: Hsla,
+    pub settings_card_bg: Hsla,
+    pub settings_card_border: Hsla,
+    pub settings_control_bg: Hsla,
+    pub settings_control_hover: Hsla,
+    pub settings_dropdown_bg: Hsla,
+    pub toggle_track_off: Hsla,
+    pub toggle_thumb: Hsla,
 }
 
 impl CortlandTheme {
+    pub fn search_input_style(self) -> InputEditorStyle {
+        InputEditorStyle {
+            foreground: self.text_primary,
+            muted_foreground: self.text_muted,
+            selection: self.accent.alpha(0.32),
+            // Keep the native caret in the ordered paint pass above the glass.
+            caret: self.accent_text.alpha(0.99),
+            ..InputEditorStyle::default()
+        }
+    }
+
     pub fn from_palette(mode: AppearanceMode, palette: ArtworkPalette) -> Self {
+        Self::from_palette_with_accent(mode, palette, AccentMode::CortlandCoral, true)
+    }
+
+    pub(crate) fn from_settings(
+        settings: &AppearanceSettings,
+        system_mode: AppearanceMode,
+        palette: ArtworkPalette,
+    ) -> Self {
+        let mode = match settings.theme_mode {
+            ThemePreference::System => system_mode,
+            ThemePreference::Dark => AppearanceMode::Dark,
+            ThemePreference::Light => AppearanceMode::Light,
+        };
+        Self::from_palette_with_accent(
+            mode,
+            palette,
+            settings.accent_mode,
+            settings.ambient_backdrop,
+        )
+        .with_accessibility(settings.reduce_transparency, settings.reduce_motion)
+    }
+
+    fn from_palette_with_accent(
+        mode: AppearanceMode,
+        palette: ArtworkPalette,
+        accent_mode: AccentMode,
+        ambient_backdrop: bool,
+    ) -> Self {
         let dark = mode == AppearanceMode::Dark;
         let pick = |d, l| if dark { d } else { l };
 
-        let dominant = ArtworkTone::from_rgb(palette.dominant_rgb, 16.);
-        let vivid = ArtworkTone::from_rgb(DEFAULT_ACCENT_RGB, 18.);
+        let dominant = if ambient_backdrop {
+            ArtworkTone::from_rgb(palette.dominant_rgb, 16.)
+        } else {
+            ArtworkTone {
+                hue: 0.,
+                chroma: 0.,
+            }
+        };
+        let surface_chroma = |chroma| if ambient_backdrop { chroma } else { 0. };
+        let accent_rgb = match accent_mode {
+            AccentMode::CortlandCoral => DEFAULT_ACCENT_RGB,
+            AccentMode::MatchAlbum => palette.accent_rgb,
+        };
+        let vivid = ArtworkTone::from_rgb(accent_rgb, 18.);
 
         let white = hsla(0., 0., 1., 1.);
         let ink = oklch(0.18, 0.008, 260.);
@@ -112,24 +240,32 @@ impl CortlandTheme {
         let accent_text = vivid.color(pick(0.84, 0.42), pick(0.13, 0.15));
         let accent_soft = accent.alpha(pick(0.15, 0.11));
 
-        let sidebar_base = if dark {
-            dominant.color(0.17, 0.016)
-        } else {
-            oklch(0.99, 0.004, 65.)
-        };
+        let sidebar_base = oklch(pick(0.17, 0.99), 0., 0.);
         let pill_base = if dark {
             dominant.color(0.23, 0.014)
         } else {
-            oklch(0.995, 0.003, 65.)
+            oklch(0.995, surface_chroma(0.003), 65.)
         };
         let dock_base = if dark {
             dominant.color(0.19, 0.018)
         } else {
-            oklch(0.995, 0.004, 65.)
+            oklch(0.995, surface_chroma(0.004), 65.)
+        };
+        let settings_surface = if dark {
+            oklch(0.145, 0.005, 260.)
+        } else {
+            oklch(0.98, 0.004, 65.)
+        };
+        let settings_dropdown_bg = if dark {
+            oklch(0.185, 0.006, 260.)
+        } else {
+            oklch(0.992, 0.004, 65.)
         };
 
         Self {
             mode,
+            accent_mode,
+            ambient_backdrop,
             reduce_transparency: false,
             reduce_motion: false,
             background,
@@ -145,6 +281,7 @@ impl CortlandTheme {
             glass_dock: dock_base,
             glass_dock_border: edge.alpha(pick(0.15, 0.12)),
             glass_dock_specular: white.alpha(pick(0.28, 0.88)),
+            sheet_scrim: hsla(0., 0., 0., 0.52),
             row_divider: edge.alpha(pick(0.055, 0.06)),
             row_hover: edge.alpha(pick(0.065, 0.045)),
             row_active: edge.alpha(pick(0.11, 0.075)),
@@ -163,6 +300,7 @@ impl CortlandTheme {
                 white
             },
             lyrics_active: text_primary.alpha(0.96),
+            lyrics_active_unsung: text_primary.alpha(pick(0.42, 0.44)),
             lyrics_past: text_primary.alpha(pick(0.22, 0.28)),
             lyrics_upcoming: text_primary.alpha(pick(0.32, 0.36)),
             lyrics_hover: text_primary.alpha(0.68),
@@ -170,6 +308,23 @@ impl CortlandTheme {
             scrubber_fill: text_primary.alpha(0.88),
             cover_shadow: hsla(0., 0., 0., pick(0.46, 0.18)),
             dock_shadow_color: hsla(0., 0., 0., pick(0.52, 0.22)),
+            settings_surface,
+            settings_nav_bg: if dark {
+                oklch(0.125, 0.005, 260.)
+            } else {
+                oklch(0.955, 0.005, 65.)
+            },
+            settings_card_bg: if dark {
+                oklch(0.175, 0.005, 260.)
+            } else {
+                oklch(0.995, 0.003, 65.)
+            },
+            settings_card_border: edge.alpha(pick(0.09, 0.08)),
+            settings_control_bg: edge.alpha(pick(0.075, 0.055)),
+            settings_control_hover: edge.alpha(pick(0.13, 0.095)),
+            settings_dropdown_bg,
+            toggle_track_off: edge.alpha(pick(0.18, 0.16)),
+            toggle_thumb: white.alpha(0.96),
         }
         .with_accessibility(false, false)
     }
@@ -204,8 +359,20 @@ impl CortlandTheme {
     }
 
     pub fn with_palette(self, palette: ArtworkPalette) -> Self {
-        Self::from_palette(self.mode, palette)
+        Self::from_palette_with_accent(self.mode, palette, self.accent_mode, self.ambient_backdrop)
             .with_accessibility(self.reduce_transparency, self.reduce_motion)
+    }
+
+    pub(crate) fn sheet_stops(self, artwork_tones: [Hsla; 2]) -> [Hsla; 2] {
+        let limits = match self.mode {
+            AppearanceMode::Dark => [(0.22, 0.026), (0.19, 0.022)],
+            AppearanceMode::Light => [(0.968, 0.018), (0.95, 0.023)],
+        };
+        std::array::from_fn(|index| {
+            let Rgba { r, g, b, .. } = artwork_tones[index].to_rgb();
+            let (lightness, chroma) = limits[index];
+            ArtworkTone::from_srgb([r, g, b]).color(lightness, chroma)
+        })
     }
 
     pub fn toggled_mode(self, palette: ArtworkPalette) -> Self {
@@ -213,48 +380,13 @@ impl CortlandTheme {
             AppearanceMode::Dark => AppearanceMode::Light,
             AppearanceMode::Light => AppearanceMode::Dark,
         };
-        Self::from_palette(mode, palette)
+        Self::from_palette_with_accent(mode, palette, self.accent_mode, self.ambient_backdrop)
             .with_accessibility(self.reduce_transparency, self.reduce_motion)
     }
 }
 
-/// OpenType features that tune Cal Sans Text UI into crisp, straight, Apple-like geometry:
-/// - `ss02`: clean double-story `a`
-/// - `ss05`: clean single-story Gothic `g`
-/// - `ss07`: straight-spurred Humanist `G`
-/// - `ss08`: straight constructed `j` and `y` (removes curvy hooks)
-/// - `ss13`: straight vertical-stem `M`
-/// - `ss14`: crisp straight constructed `f` and `t` (removes curvy hooks)
-/// - `ss16`: clean Grotesk `6` and `9`
-/// - `ss19`: straight vertical `l`
-/// - `ss20`: sharp horizontal terminals on `Z`/`z`/`5`
-/// - `cv20`: straight-stemmed `u` (removes trailing curl)
-fn apple_tuned_features(tabular: bool) -> FontFeatures {
-    let mut feats = vec![
-        ("kern".into(), 1),
-        ("calt".into(), 1),
-        ("liga".into(), 1),
-        ("ss02".into(), 1),
-        ("ss05".into(), 1),
-        ("ss07".into(), 1),
-        ("ss08".into(), 1),
-        ("ss13".into(), 1),
-        ("ss14".into(), 1),
-        ("ss16".into(), 1),
-        ("ss19".into(), 1),
-        ("ss20".into(), 1),
-        ("cv20".into(), 1),
-    ];
-    if tabular {
-        feats.push(("tnum".into(), 1));
-    }
-    FontFeatures(Arc::new(feats))
-}
-
-/// Header font (`Cortland Sans Display` — Cal Sans v2.020 instantiated at opsz=32, GEOM=25,
-/// SHRP=100) for album titles, artist headers, and synced lyrics: balanced Apple-like kerning
-/// with maximum corner sharpness and straight non-curvy terminals.
-pub(crate) fn display_font() -> Font {
+/// Cortland Sans Display for album titles, artist headers, and synced lyrics.
+pub fn display_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
@@ -266,17 +398,14 @@ pub(crate) fn display_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: apple_tuned_features(false),
         weight: FontWeight::SEMIBOLD,
         ..font("Cortland Sans Display")
     });
     FONT.clone()
 }
 
-/// UI body font (`Cortland Sans UI` — Cal Sans v2.020 instantiated at opsz=24, GEOM=25,
-/// SHRP=100, refined dark-mode weights 400/485/585/680) with straight non-curvy stylistic sets
-/// for 11–15px interface chrome, metadata, sidebar, and track lists.
-pub(crate) fn ui_font() -> Font {
+/// Cortland Sans UI for interface chrome, metadata, sidebar, and track lists.
+pub fn ui_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
         fallbacks: Some(FontFallbacks(Arc::new(
             [
@@ -288,30 +417,17 @@ pub(crate) fn ui_font() -> Font {
             .map(str::to_owned)
             .into(),
         ))),
-        features: apple_tuned_features(false),
         weight: FontWeight::NORMAL,
         ..font("Cortland Sans UI")
     });
     FONT.clone()
 }
 
-/// `Cortland Sans UI` with straight stylistic sets + tabular numerals (`tnum`)
-/// for aligned track durations and track indices.
-pub(crate) fn tabular_sans_font() -> Font {
+/// Cortland Sans UI with tabular numerals for aligned durations and indices.
+pub fn tabular_sans_font() -> Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| Font {
-        fallbacks: Some(FontFallbacks(Arc::new(
-            [
-                ".AppleSystemUIFont",
-                "SF Pro Text",
-                "Segoe UI",
-                "sans-serif",
-            ]
-            .map(str::to_owned)
-            .into(),
-        ))),
-        features: apple_tuned_features(true),
-        weight: FontWeight::NORMAL,
-        ..font("Cortland Sans UI")
+        features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
+        ..ui_font()
     });
     FONT.clone()
 }
@@ -323,23 +439,26 @@ struct ArtworkTone {
 
 impl ArtworkTone {
     fn from_rgb(rgb: [u8; 3], fallback_hue: f32) -> Self {
-        let [r, g, b] = rgb.map(|channel| srgb_to_linear(f32::from(channel) / 255.));
-        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
-        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-        let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
-        let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
-        let chroma = a.hypot(b);
-
-        if chroma < 0.01 {
+        let tone = Self::from_srgb(rgb.map(|channel| f32::from(channel) / 255.0));
+        if tone.chroma < 0.01 {
             return Self {
                 hue: fallback_hue,
                 chroma: 0.15,
             };
         }
+        tone
+    }
+
+    fn from_srgb(rgb: [f32; 3]) -> Self {
+        let [r, g, b] = rgb.map(srgb_to_linear);
+        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+        let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
         Self {
             hue: b.atan2(a).to_degrees(),
-            chroma,
+            chroma: a.hypot(b),
         }
     }
 
@@ -399,6 +518,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn album_accent_tracks_palette_changes_in_system_appearance() {
+        let warm = ArtworkPalette {
+            accent_rgb: [245, 110, 75],
+            ..ArtworkPalette::default()
+        };
+        let cool = ArtworkPalette {
+            accent_rgb: [40, 140, 230],
+            ..warm
+        };
+        let settings = AppearanceSettings {
+            theme_mode: ThemePreference::System,
+            accent_mode: AccentMode::MatchAlbum,
+            reduce_motion: true,
+            reduce_transparency: true,
+            ..AppearanceSettings::default()
+        };
+
+        let theme = CortlandTheme::from_settings(&settings, AppearanceMode::Light, warm);
+        let recolored = theme.with_palette(cool);
+        assert_eq!(recolored.mode, AppearanceMode::Light);
+        assert_ne!(theme.accent, recolored.accent);
+        assert_ne!(theme.accent_text, recolored.accent_text);
+        assert_ne!(theme.accent_soft, recolored.accent_soft);
+        assert!(recolored.reduce_motion && recolored.reduce_transparency);
+
+        let coral = CortlandTheme::from_palette(AppearanceMode::Light, warm);
+        assert_eq!(coral.accent, coral.with_palette(cool).accent);
+    }
+
+    #[test]
+    fn sidebar_wash_stays_neutral_and_other_surfaces_follow_ambient_setting() {
+        let warm = ArtworkPalette {
+            dominant_rgb: [245, 40, 20],
+            accent_rgb: [245, 110, 75],
+            ..ArtworkPalette::default()
+        };
+        let cool = ArtworkPalette {
+            dominant_rgb: [20, 80, 245],
+            accent_rgb: [40, 140, 230],
+            ..warm
+        };
+        let mut settings = AppearanceSettings {
+            theme_mode: ThemePreference::System,
+            accent_mode: AccentMode::MatchAlbum,
+            ..AppearanceSettings::default()
+        };
+        let glass_surfaces = |theme: CortlandTheme| [theme.glass_pill, theme.glass_dock];
+
+        for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
+            settings.ambient_backdrop = true;
+            let tinted = CortlandTheme::from_settings(&settings, mode, warm);
+            settings.ambient_backdrop = false;
+            let neutral = CortlandTheme::from_settings(&settings, mode, warm);
+            let recolored = neutral.with_palette(cool);
+
+            assert!(tinted.sidebar_surface.s < 1e-4);
+            assert!(tinted.sidebar_surface.a < 1.0);
+            assert_eq!(
+                tinted.sidebar_surface,
+                tinted.with_palette(cool).sidebar_surface
+            );
+            assert_eq!(tinted.sidebar_surface, neutral.sidebar_surface);
+            for (tinted_surface, neutral_surface) in glass_surfaces(tinted)
+                .into_iter()
+                .zip(glass_surfaces(neutral))
+            {
+                assert_ne!(tinted_surface, neutral_surface);
+                assert!(neutral_surface.s < 1e-4);
+            }
+            assert_eq!(glass_surfaces(neutral), glass_surfaces(recolored));
+            assert_eq!(neutral.accent, tinted.accent);
+            assert_ne!(neutral.accent, recolored.accent);
+        }
+    }
+
+    #[test]
     fn appearance_preserves_contrast_and_accessibility() {
         let luminance = |color: Hsla| {
             let Rgba { r, g, b, .. } = color.into();
@@ -416,6 +611,18 @@ mod tests {
             assert!(contrast(theme.text_primary, theme.background) >= 7.0);
             assert!(contrast(theme.accent_text, theme.background) >= 4.5);
             assert!(contrast(theme.primary_button_bg, theme.primary_button_fg) >= 4.5);
+            let warm = hsla(0.05, 0.65, 0.5, 1.0);
+            let cool = hsla(0.65, 0.65, 0.5, 1.0);
+            let warm_stops = theme.sheet_stops([warm; 2]);
+            let cool_stops = theme.sheet_stops([cool; 2]);
+            assert_ne!(warm_stops, cool_stops);
+            for stop in warm_stops.into_iter().chain(cool_stops) {
+                assert_eq!(stop.a, 1.0);
+                assert!(contrast(theme.text_secondary, stop) >= 4.5);
+            }
+            assert_eq!(theme.settings_dropdown_bg.a, 1.0);
+            assert!(contrast(theme.text_primary, theme.settings_dropdown_bg) >= 7.0);
+            assert!(contrast(theme.text_secondary, theme.settings_dropdown_bg) >= 4.5);
 
             let accessible = theme.with_accessibility(true, true);
             assert!(accessible.sidebar_surface.a >= 0.94);

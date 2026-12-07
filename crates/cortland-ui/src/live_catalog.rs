@@ -1,0 +1,1408 @@
+use super::*;
+use crate::{
+    artwork::{bake_remote_backdrops, bake_remote_cover, bake_remote_portrait},
+    components::loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
+    views::{
+        editorial::{editorial_credit_queries, resolve_artist_credit},
+        search::search_artwork,
+    },
+};
+use cortland_core::{
+    ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError, CoreResult, SidebarPin,
+};
+use std::collections::VecDeque;
+
+const BACKGROUND_ARTWORK_CONCURRENCY: usize = 3;
+const ARTWORK_CONCURRENCY: usize = 5;
+const ARTWORK_INTENT_DWELL: Duration = Duration::from_millis(150);
+const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
+
+pub(super) struct LiveCatalog {
+    provider: Arc<dyn CatalogProvider>,
+    featured: Option<CoreResult<()>>,
+    collections: HashMap<String, LoadState>,
+    restored_collection: Option<PlaybackCollection>,
+    artists: HashMap<String, LoadState>,
+    artist_songs_incomplete: HashSet<String>,
+    editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
+    pending_editorial_artist_credits: HashSet<String>,
+    personal_playlists: Vec<String>,
+    playlists_error: Option<CoreError>,
+    searches: HashMap<String, SearchLoad>,
+    searched_playlists: HashSet<String>,
+    preview_search: Option<Task<()>>,
+    preview_query: String,
+    tracks: HashMap<String, Track>,
+    lyrics: HashMap<String, Option<CoreResult<Vec<LyricLine>>>>,
+    recording_albums: HashMap<String, Option<Collection>>,
+    artwork: VecDeque<ArtworkRequest>,
+    artwork_pending: HashSet<ArtworkRequest>,
+    artwork_sources: HashMap<String, Arc<str>>,
+    artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
+    artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
+    artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
+    artwork_scale: f32,
+    artwork_in_flight: usize,
+    artwork_intent: Option<(String, Option<Task<()>>)>,
+    artwork_prefetch: Option<ArtworkRequest>,
+    artwork_search_focus: (String, HashSet<String>),
+}
+
+#[derive(Default)]
+struct SearchLoad {
+    catalog: Option<CoreResult<CatalogResults>>,
+    library: Option<CatalogResults>,
+}
+
+enum LoadState {
+    Loading,
+    Complete(CoreResult<()>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ArtworkRequest {
+    source: Arc<str>,
+    kind: ArtworkKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ArtworkKind {
+    Cover(u32),
+    Backdrop(u32),
+    Portrait,
+}
+
+#[derive(Clone, Copy)]
+enum CoverUse {
+    Thumbnail,
+    Card,
+    Hero,
+}
+
+impl CoverUse {
+    fn side(self, scale: f32) -> u32 {
+        let width = match self {
+            Self::Thumbnail => 48.,
+            Self::Card => 176.,
+            Self::Hero => 240.,
+        };
+        let target = width * scale;
+        cortland_core::traits::ARTWORK_RENDITION_SIDES
+            .iter()
+            .copied()
+            .find(|&side| side as f32 >= target)
+            .unwrap_or(720)
+    }
+}
+
+enum BakedArtwork {
+    Cover(Box<CoverArt>),
+    Backdrops(Box<[BackdropAsset; 2]>),
+    Portrait(Arc<Image>),
+}
+
+impl LiveCatalog {
+    pub(super) fn new(provider: Arc<dyn CatalogProvider>) -> Self {
+        Self {
+            provider,
+            featured: None,
+            collections: HashMap::new(),
+            restored_collection: None,
+            artists: HashMap::new(),
+            artist_songs_incomplete: HashSet::new(),
+            editorial_artist_credits: HashMap::new(),
+            pending_editorial_artist_credits: HashSet::new(),
+            personal_playlists: Vec::new(),
+            playlists_error: None,
+            searches: HashMap::new(),
+            searched_playlists: HashSet::new(),
+            preview_search: None,
+            preview_query: String::new(),
+            tracks: HashMap::new(),
+            lyrics: HashMap::new(),
+            recording_albums: HashMap::new(),
+            artwork: VecDeque::new(),
+            artwork_pending: HashSet::new(),
+            artwork_sources: HashMap::new(),
+            artwork_covers: HashMap::new(),
+            artwork_portraits: HashMap::new(),
+            artwork_backdrops: HashMap::new(),
+            artwork_scale: 2.,
+            artwork_in_flight: 0,
+            artwork_intent: None,
+            artwork_prefetch: None,
+            artwork_search_focus: (String::new(), HashSet::new()),
+        }
+    }
+
+    pub(super) fn set_artwork_scale(&mut self, scale: f32) -> bool {
+        let previous = self.artwork_scale;
+        self.artwork_scale = scale.clamp(1., 3.);
+        self.artwork_scale > previous
+    }
+
+    pub(super) fn cover(&self, id: &str) -> Option<&CoverArt> {
+        self.artwork_covers
+            .get(self.artwork_sources.get(id)?)
+            .map(|(_, cover)| cover)
+    }
+
+    pub(super) fn portrait(&self, id: &str) -> Option<&Arc<Image>> {
+        self.artwork_portraits.get(self.artwork_sources.get(id)?)
+    }
+
+    pub(super) fn backdrop(&self, id: &str, mode: AppearanceMode) -> Option<&BackdropAsset> {
+        let pair = self.artwork_backdrops.get(self.artwork_sources.get(id)?)?;
+        Some(&pair[usize::from(mode == AppearanceMode::Light)])
+    }
+
+    fn request_artwork(
+        &mut self,
+        id: &str,
+        url: &str,
+        kind: ArtworkKind,
+    ) -> Option<ArtworkRequest> {
+        let source: Arc<str> = self.provider.artwork_rendition(url, 480).into();
+        self.artwork_sources.insert(id.to_owned(), source.clone());
+        let request = ArtworkRequest { source, kind };
+        if !self.artwork_cached(&request) && self.artwork_pending.insert(request.clone()) {
+            self.artwork.push_back(request.clone());
+            Some(request)
+        } else {
+            None
+        }
+    }
+
+    fn artwork_cached(&self, request: &ArtworkRequest) -> bool {
+        match request.kind {
+            ArtworkKind::Cover(side) => self
+                .artwork_covers
+                .get(&request.source)
+                .is_some_and(|(existing, _)| *existing >= side),
+            ArtworkKind::Backdrop(_) => self.artwork_backdrops.contains_key(&request.source),
+            ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
+        }
+    }
+
+    pub(super) fn track(&self, id: &str) -> Option<&Track> {
+        self.tracks.get(id)
+    }
+
+    pub(super) fn restore_queue_tracks(&mut self, tracks: Vec<Track>) {
+        for track in tracks {
+            remember_track(&mut self.tracks, &track);
+        }
+    }
+
+    pub(super) fn restore_collection_source(&mut self, collection: Option<PlaybackCollection>) {
+        self.restored_collection = collection;
+    }
+
+    pub(super) fn restored_collection(&self, id: &str) -> Option<&PlaybackCollection> {
+        self.restored_collection
+            .as_ref()
+            .filter(|source| source.id == id)
+    }
+
+    fn is_personal_playlist(&self, id: &str) -> bool {
+        self.personal_playlists.iter().any(|item| item == id)
+            || self.searched_playlists.contains(id)
+            || self
+                .restored_collection(id)
+                .is_some_and(|source| source.personal)
+    }
+}
+
+impl CortlandApp {
+    pub(super) fn load_playing_lyrics(&mut self, retry: bool, cx: &mut Context<Self>) {
+        if !self.companion_open || self.companion_tab != CompanionTab::Lyrics {
+            return;
+        }
+        let (Some(live), Some(id)) = (&mut self.live, self.playback.current_track_id.clone())
+        else {
+            return;
+        };
+        if retry && matches!(live.lyrics.get(&id), Some(Some(Err(_)))) {
+            live.lyrics.remove(&id);
+        }
+        if live.lyrics.contains_key(&id) {
+            return;
+        }
+        live.lyrics.insert(id.clone(), None);
+        let requested = id.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.fetch_lyrics(&requested),
+            move |app, result, _| {
+                app.live.as_mut().unwrap().lyrics.insert(id, Some(result));
+            },
+        );
+    }
+
+    pub(super) fn playing_lyrics_result(&self) -> Option<&CoreResult<Vec<LyricLine>>> {
+        self.live
+            .as_ref()?
+            .lyrics
+            .get(self.playback.current_track_id.as_deref()?)?
+            .as_ref()
+    }
+
+    pub(crate) fn lyrics_loading(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            self.playback
+                .current_track_id
+                .as_ref()
+                .is_some_and(|id| matches!(live.lyrics.get(id), Some(None)))
+        })
+    }
+
+    pub(crate) fn lyrics_status(&self) -> &'static str {
+        match self.playing_lyrics_result() {
+            Some(Err(CoreError::AuthRequired(_))) => {
+                "Connect an Apple Music subscription to load lyrics."
+            }
+            Some(Err(CoreError::Network(_))) => "Couldn’t load lyrics. Reopen Lyrics to retry.",
+            _ if self.playback.current_track_id.is_none() => "Play a song to follow its lyrics.",
+            _ => "No synced lyrics for this song.",
+        }
+    }
+
+    fn catalog_request<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&dyn CatalogProvider) -> CoreResult<T> + Send + 'static,
+        complete: impl FnOnce(&mut Self, CoreResult<T>, &mut Context<Self>) + 'static,
+    ) {
+        let provider = self.live.as_ref().unwrap().provider.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { request(provider.as_ref()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                complete(app, result, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn catalog_request_progressively<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&dyn CatalogProvider, &mut dyn FnMut(T)) -> CoreResult<T> + Send + 'static,
+        preview: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+        complete: impl FnOnce(&mut Self, CoreResult<T>, &mut Context<Self>) + 'static,
+    ) {
+        let provider = self.live.as_ref().unwrap().provider.clone();
+        cx.spawn(async move |this, cx| {
+            let (updates, incoming) = async_channel::bounded(1);
+            let task = cx.background_executor().spawn(async move {
+                request(provider.as_ref(), &mut |page| {
+                    let _ = updates.send_blocking(page);
+                })
+            });
+            while let Ok(page) = incoming.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    preview(app, page, cx);
+                    cx.notify();
+                });
+            }
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                complete(app, result, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_featured(&self, cx: &mut Context<Self>) {
+        self.catalog_request(
+            cx,
+            |provider| provider.featured_collections(),
+            |app, result, cx| {
+                let result = result.and_then(|collections| {
+                    let first = collections
+                        .first()
+                        .ok_or_else(|| CoreError::NotFound("Featured albums".into()))?;
+                    if app.active_collection_id.is_empty() {
+                        app.active_collection_id = first.id.clone();
+                    }
+                    app.library.pins = collections
+                        .iter()
+                        .map(|collection| SidebarPin {
+                            collection_id: collection.id.clone(),
+                            label: collection.title.clone(),
+                            palette: collection.palette,
+                        })
+                        .collect();
+                    for collection in collections {
+                        app.cache_collection(collection, false, CoverUse::Thumbnail);
+                    }
+                    app.start_artwork(cx);
+                    app.load_current_stage(cx);
+                    Ok(())
+                });
+                app.live.as_mut().unwrap().featured = Some(result);
+            },
+        );
+    }
+
+    pub(super) fn load_personal_playlists(&self, cx: &mut Context<Self>) {
+        self.catalog_request(
+            cx,
+            |provider| provider.personal_playlists(),
+            |app, result, cx| match result {
+                Ok(items) => {
+                    let live = app.live.as_mut().unwrap();
+                    live.playlists_error = None;
+                    live.personal_playlists = items.iter().map(|item| item.id.clone()).collect();
+                    for item in items {
+                        app.cache_collection(item, false, CoverUse::Thumbnail);
+                    }
+                    app.start_artwork(cx);
+                }
+                Err(error) => app.live.as_mut().unwrap().playlists_error = Some(error),
+            },
+        );
+    }
+
+    pub(crate) fn playlist_list(&self) -> Vec<(String, String)> {
+        let collections = &self.library.collections;
+        let items: Vec<_> = match &self.live {
+            Some(live) => live
+                .personal_playlists
+                .iter()
+                .filter_map(|id| self.library.collection(id))
+                .collect(),
+            None => collections
+                .iter()
+                .filter(|item| item.kind == CollectionKind::Playlist)
+                .collect(),
+        };
+        items
+            .into_iter()
+            .map(|item| (item.id.clone(), item.title.clone()))
+            .collect()
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    pub(crate) fn personal_playlists_error(&self) -> Option<String> {
+        self.live
+            .as_ref()?
+            .playlists_error
+            .as_ref()
+            .map(ToString::to_string)
+    }
+
+    pub(super) fn load_current_stage(&mut self, cx: &mut Context<Self>) {
+        if self.live.is_none() {
+            return;
+        }
+        match self.stage_view {
+            StageView::Collection if !self.active_collection_id.is_empty() => {
+                self.load_collection(self.active_collection_id.clone(), cx);
+            }
+            StageView::Artist | StageView::TopSongs | StageView::Albums
+                if !self.active_artist_id.is_empty() =>
+            {
+                self.load_artist(self.active_artist_id.clone(), cx);
+            }
+            StageView::Search | StageView::SearchSection(_) => {
+                self.load_search(self.search_query.to_string(), cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn load_collection(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.stage_view == StageView::Collection
+            && self.active_collection_id == id
+            && let Some(collection) = self.library.collection(&id)
+        {
+            let url = collection.artwork_url.clone();
+            let playlist = collection.kind == CollectionKind::Playlist;
+            self.enqueue_collection_artwork(&id, url.as_deref(), CoverUse::Hero, playlist);
+        }
+        self.start_artwork(cx);
+        let live = self.live.as_ref().unwrap();
+        if live.collections.contains_key(&id) {
+            return;
+        }
+        let source = self.collection_source_hint(&id);
+        let kind = self
+            .library
+            .collection(&id)
+            .map(|item| item.kind)
+            .or_else(|| source.map(|source| source.kind))
+            .unwrap_or(CollectionKind::Album);
+        let personal =
+            source.is_some_and(|source| source.personal) || live.is_personal_playlist(&id);
+        self.live
+            .as_mut()
+            .unwrap()
+            .collections
+            .insert(id.clone(), LoadState::Loading);
+        let requested = id.clone();
+        if personal || kind == CollectionKind::Playlist {
+            self.catalog_request_progressively(
+                cx,
+                move |provider, preview| {
+                    provider.fetch_playlist_progressively(&requested, personal, preview)
+                },
+                |app, preview, cx| {
+                    if app
+                        .library
+                        .collection(&preview.id)
+                        .is_none_or(|previous| previous.tracks.len() <= preview.tracks.len())
+                    {
+                        app.apply_collection_page(preview, false, cx);
+                    }
+                },
+                move |app, result, cx| app.finish_collection(id, result, cx),
+            );
+        } else {
+            self.catalog_request(
+                cx,
+                move |provider| provider.fetch_collection_of_kind(&requested, kind),
+                move |app, result, cx| app.finish_collection(id, result, cx),
+            );
+        }
+    }
+
+    fn apply_collection_page(
+        &mut self,
+        collection: Collection,
+        complete: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let active =
+            self.stage_view == StageView::Collection && self.active_collection_id == collection.id;
+        let was_ready = active && self.stage_ready();
+        let id = collection.id.clone();
+        self.cache_collection(collection, true, CoverUse::Thumbnail);
+        self.extend_playlist_queue(&id, complete);
+        self.load_playing_artwork(cx);
+        if active {
+            let (_, palette) = self.active_backdrop_source();
+            self.apply_stage_palette(palette, cx);
+            if !was_ready && self.stage_ready() {
+                self.navigation_epoch += 1;
+            }
+        }
+    }
+
+    fn finish_collection(
+        &mut self,
+        id: String,
+        result: CoreResult<Collection>,
+        cx: &mut Context<Self>,
+    ) {
+        let status = result.map(|collection| self.apply_collection_page(collection, true, cx));
+        self.live
+            .as_mut()
+            .unwrap()
+            .collections
+            .insert(id, LoadState::Complete(status));
+    }
+
+    pub(super) fn is_personal_playlist(&self, id: &str) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.is_personal_playlist(id))
+    }
+
+    pub(crate) fn open_artist_credit(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = id.or_else(|| {
+            self.editorial_artist_credit(name)
+                .map(|credit| credit.id.as_str())
+        }) {
+            let id = id.to_owned();
+            self.select_artist(&id, cx);
+            return;
+        }
+        if self.live.is_none() {
+            return;
+        }
+        let name = name.to_owned();
+        let navigation_epoch = self.navigation_epoch;
+        self.catalog_request(
+            cx,
+            move |provider| {
+                provider.search_artists(&name).map(|artists| {
+                    resolve_artist_credit(&name, &artists).map(|credit| (name, credit))
+                })
+            },
+            move |app, result, cx| {
+                if let Ok(Some((name, credit))) = result {
+                    let id = credit.id.clone();
+                    app.live
+                        .as_mut()
+                        .unwrap()
+                        .editorial_artist_credits
+                        .insert(name, Some(credit));
+                    if app.navigation_epoch == navigation_epoch {
+                        app.select_artist(&id, cx);
+                    }
+                }
+            },
+        );
+    }
+
+    pub(super) fn load_editorial_artists(&mut self, cx: &mut Context<Self>) {
+        if self.live.is_none() {
+            return;
+        }
+        let Some(album) = self
+            .active_collection()
+            .filter(|item| item.kind == CollectionKind::Album)
+        else {
+            return;
+        };
+        let queries = editorial_credit_queries(album);
+        if let Some(id) = self.artist_id_for(album) {
+            self.load_artist(id, cx);
+        }
+        let live = self.live.as_mut().unwrap();
+        let queries: Vec<_> = queries
+            .into_iter()
+            .filter(|name| {
+                !live.editorial_artist_credits.contains_key(name)
+                    && live.pending_editorial_artist_credits.insert(name.clone())
+            })
+            .collect();
+        if queries.is_empty() {
+            return;
+        }
+        self.catalog_request(
+            cx,
+            move |provider| {
+                Ok(queries
+                    .into_iter()
+                    .map(|name| {
+                        let credit = provider
+                            .search_artists(&name)
+                            .map(|artists| resolve_artist_credit(&name, &artists));
+                        (name, credit)
+                    })
+                    .collect::<Vec<_>>())
+            },
+            |app, result, _| {
+                let live = app.live.as_mut().unwrap();
+                for (name, credit) in result.unwrap_or_default() {
+                    live.pending_editorial_artist_credits.remove(&name);
+                    if let Ok(credit) = credit {
+                        live.editorial_artist_credits.insert(name, credit);
+                    }
+                }
+            },
+        );
+    }
+
+    pub(crate) fn editorial_artist_credit(&self, name: &str) -> Option<&ArtistCredit> {
+        self.live
+            .as_ref()?
+            .editorial_artist_credits
+            .get(name)?
+            .as_ref()
+    }
+
+    fn load_artist(&mut self, id: String, cx: &mut Context<Self>) {
+        let live = self.live.as_mut().unwrap();
+        if live.artists.contains_key(&id) {
+            return;
+        }
+        live.artists.insert(id.clone(), LoadState::Loading);
+        if let Some((portrait_id, url)) = self
+            .library
+            .artist(&id)
+            .and_then(|artist| Some((artist.portrait_id.clone(), artist.artwork_url.clone()?)))
+        {
+            self.enqueue_artist_portrait(&portrait_id, Some(&url));
+            self.start_artwork(cx);
+        }
+        let requested = id.clone();
+        self.catalog_request_progressively(
+            cx,
+            move |provider, preview| provider.fetch_artist_progressively(&requested, preview),
+            Self::apply_artist_page,
+            move |app, result, cx| {
+                let status = result.map(|page| app.apply_artist_page(page, cx));
+                app.live
+                    .as_mut()
+                    .unwrap()
+                    .artists
+                    .insert(id, LoadState::Complete(status));
+            },
+        );
+    }
+
+    fn enqueue_artist_portrait(&mut self, id: &str, url: Option<&str>) {
+        self.enqueue_cover(id, url, CoverUse::Card);
+        self.enqueue_artwork(id, url, ArtworkKind::Portrait);
+    }
+
+    fn apply_artist_page(&mut self, page: ArtistPage, cx: &mut Context<Self>) {
+        let active = self.stage_view.is_artist() && self.active_artist_id == page.artist.id;
+        let was_ready = active && self.stage_ready();
+        let palette = page.artist.palette;
+        let incomplete = &mut self.live.as_mut().unwrap().artist_songs_incomplete;
+        if page.top_songs_complete {
+            incomplete.remove(&page.artist.id);
+        } else {
+            incomplete.insert(page.artist.id.clone());
+        }
+        self.enqueue_artist_portrait(&page.artist.portrait_id, page.artist.artwork_url.as_deref());
+        self.cache_artist(page.artist, true);
+        for track in page.tracks {
+            self.cache_track(track);
+        }
+        for collection in page.collections {
+            self.cache_collection(collection, false, CoverUse::Card);
+        }
+        self.load_playing_artwork(cx);
+        if active {
+            self.apply_stage_palette(palette, cx);
+            if !was_ready {
+                self.navigation_epoch += 1;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn artist_needs_status(&self) -> bool {
+        self.live.is_some() && !self.stage_loading().is_some_and(Result::is_ok)
+    }
+
+    pub(crate) fn artist_songs_complete(&self) -> bool {
+        self.live.as_ref().is_none_or(|live| {
+            !live
+                .artist_songs_incomplete
+                .contains(&self.active_artist_id)
+        })
+    }
+
+    pub(crate) fn stage_catalog_error(&self) -> Option<&CoreError> {
+        self.stage_loading()
+            .and_then(|result| result.as_ref().err())
+    }
+
+    pub(super) fn debounce_search(&mut self, query: String, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.artwork_intent = None;
+            live.preview_query = query.trim().to_owned();
+            live.preview_search = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let _ = this.update(cx, |app, cx| app.load_search(query, cx));
+            }));
+        }
+    }
+
+    pub(super) fn load_search(&mut self, query: String, cx: &mut Context<Self>) {
+        let query = query.trim().to_owned();
+        if self.live.is_none() || query.is_empty() {
+            return;
+        }
+        let live = self.live.as_mut().unwrap();
+        if live.searches.contains_key(&query) {
+            self.load_search_artwork(&query, cx);
+            return;
+        }
+        live.searches.insert(query.clone(), SearchLoad::default());
+        cx.notify();
+        let term = query.clone();
+        let catalog_query = query.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.search(&term),
+            move |app, mut result, cx| {
+                let state = app
+                    .live
+                    .as_mut()
+                    .unwrap()
+                    .searches
+                    .get_mut(&catalog_query)
+                    .unwrap();
+                if let Some(library) = state.library.take() {
+                    result = combine_search_results(result, library);
+                }
+                state.catalog = Some(result);
+                app.search_updated(&catalog_query, cx);
+            },
+        );
+        let term = query.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.search_library(&term),
+            move |app, result, cx| {
+                let Ok(library) = result else { return };
+                if library.is_empty() {
+                    return;
+                }
+                let state = app.live.as_mut().unwrap().searches.get_mut(&query).unwrap();
+                if let Some(catalog) = state.catalog.take() {
+                    state.catalog = Some(combine_search_results(catalog, library));
+                } else {
+                    state.library = Some(library);
+                    return;
+                }
+                app.search_updated(&query, cx);
+            },
+        );
+    }
+
+    fn search_updated(&mut self, query: &str, cx: &mut Context<Self>) {
+        let live = self.live.as_mut().unwrap();
+        let state = &live.searches[query];
+        let results = state
+            .catalog
+            .as_ref()
+            .and_then(|result| result.as_ref().ok());
+        if let Some(results) = results {
+            live.searched_playlists
+                .extend(results.library_playlist_ids.iter().cloned());
+            for artist in &results.artists {
+                upsert(
+                    &mut self.library.artists,
+                    artist.clone(),
+                    |item| &item.id,
+                    false,
+                );
+            }
+            for collection in &results.collections {
+                upsert(
+                    &mut self.library.collections,
+                    collection.clone(),
+                    |item| &item.id,
+                    false,
+                );
+            }
+            for track in &results.tracks {
+                remember_track(&mut live.tracks, track);
+            }
+        }
+        self.load_search_artwork(query, cx);
+        self.load_playing_artwork(cx);
+    }
+
+    fn load_search_artwork(&mut self, query: &str, cx: &mut Context<Self>) {
+        let live = self.live.as_ref().unwrap();
+        let Some(Ok(results)) = self.live_search(query) else {
+            return;
+        };
+        let submitted = self.stage_view.is_search() && self.search_query.as_ref() == query;
+        if !submitted && live.preview_query != query {
+            return;
+        }
+        let requests: Vec<_> = search_artwork(results, query, submitted)
+            .into_iter()
+            .map(|(id, url, priority)| (id.to_owned(), url.to_owned(), priority))
+            .collect();
+        self.live.as_mut().unwrap().artwork_search_focus = (
+            query.to_owned(),
+            requests
+                .iter()
+                .filter(|(_, _, priority)| *priority)
+                .map(|(id, _, _)| id.clone())
+                .collect(),
+        );
+        for (id, url, _) in requests {
+            let card = submitted
+                && (self.library.collection(&id).is_some() || self.library.artist(&id).is_some());
+            self.enqueue_cover(
+                &id,
+                Some(&url),
+                if card {
+                    CoverUse::Card
+                } else {
+                    CoverUse::Thumbnail
+                },
+            );
+        }
+        self.start_artwork(cx);
+    }
+
+    pub(crate) fn search_fetching(&self, query: &str) -> bool {
+        self.live
+            .as_ref()
+            .and_then(|live| live.searches.get(query.trim()))
+            .is_some_and(|state| state.catalog.is_none())
+    }
+
+    pub(crate) fn live_search(
+        &self,
+        query: &str,
+    ) -> Option<Result<&CatalogResults, Option<&CoreError>>> {
+        let live = self.live.as_ref()?;
+        Some(
+            live.searches
+                .get(query.trim())
+                .and_then(|state| state.catalog.as_ref())
+                .ok_or(None)
+                .and_then(|catalog| catalog.as_ref().map_err(Some)),
+        )
+    }
+
+    pub(crate) fn render_catalog_status(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.active_artist_id.is_empty() && matches!(self.stage_view, StageView::Artist) {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(self.theme.text_secondary)
+                .child("Find an artist in Search.")
+                .into_any_element();
+        }
+        let status = if let Some(error) = self.stage_catalog_error() {
+            Some(self.catalog_error_status(error, cx))
+        } else if self.stage_view == StageView::Collection {
+            self.collection_loading_status(window, cx)
+        } else {
+            Some(self.catalog_loading_status())
+        };
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(status)
+            .into_any_element()
+    }
+
+    pub(crate) fn collection_loading_status(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let opacity = delayed_loading_opacity(
+            ElementId::from((
+                ElementId::from("collection-loading"),
+                self.active_collection_id.as_str(),
+            )),
+            COLLECTION_LOADING_DELAY,
+            self.theme.reduce_motion,
+            window,
+            cx,
+        );
+        (opacity > 0.)
+            .then(|| centered_loading_indicator(&self.theme, "Loading Apple Music", opacity))
+    }
+
+    pub(crate) fn catalog_loading_status(&self) -> AnyElement {
+        centered_loading_indicator(&self.theme, "Loading Apple Music", 1.)
+    }
+
+    pub(crate) fn catalog_error_status(
+        &self,
+        error: &CoreError,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_color(theme.text_secondary)
+            .child(error.to_string())
+            .child(
+                gpui_kit::base::Link::new("retry-apple-music")
+                    .child("Retry")
+                    .text_color(theme.accent_text)
+                    .on_click(cx.listener(|app, _, _, cx| app.retry_catalog(cx))),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn stage_loading(&self) -> Option<&CoreResult<()>> {
+        let live = self.live.as_ref()?;
+        let state = match self.stage_view {
+            StageView::Collection if self.active_collection_id.is_empty() => {
+                return live.featured.as_ref();
+            }
+            StageView::Collection => live.collections.get(&self.active_collection_id),
+            StageView::Artist | StageView::TopSongs | StageView::Albums => {
+                live.artists.get(&self.active_artist_id)
+            }
+            _ => None,
+        };
+        match state {
+            Some(LoadState::Complete(result)) => Some(result),
+            _ => None,
+        }
+    }
+
+    pub(super) fn stage_ready(&self) -> bool {
+        if self.live.is_none() || self.stage_view.is_search() {
+            return true;
+        }
+        if self.stage_view.is_artist() && self.active_artist().is_some() {
+            return true;
+        }
+        if self.stage_view == StageView::Collection && self.active_collection().is_some() {
+            return true;
+        }
+        self.stage_loading().is_some_and(Result::is_ok)
+    }
+
+    pub(crate) fn collection_tracks_ready(&self) -> bool {
+        self.live.is_none() || self.stage_loading().is_some_and(Result::is_ok)
+    }
+
+    pub(super) fn collection_load_complete(&self, id: &str) -> bool {
+        self.live
+            .as_ref()
+            .and_then(|live| live.collections.get(id))
+            .is_none_or(|state| matches!(state, LoadState::Complete(Ok(()))))
+    }
+
+    pub(crate) fn placeholder_cover(&self) -> Arc<Image> {
+        self.fallback_cover.image.clone()
+    }
+
+    pub(crate) fn retry_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = &mut self.live else { return };
+        match self.stage_view {
+            StageView::Collection if self.active_collection_id.is_empty() => {
+                live.featured = None;
+                self.load_featured(cx);
+            }
+            StageView::Collection => {
+                live.collections.remove(&self.active_collection_id);
+            }
+            StageView::Artist | StageView::TopSongs | StageView::Albums => {
+                live.artists.remove(&self.active_artist_id);
+            }
+            _ => {
+                live.searches.remove(self.search_query.as_ref());
+            }
+        }
+        self.load_current_stage(cx);
+        cx.notify();
+    }
+
+    fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
+        let playlist = collection.kind == CollectionKind::Playlist;
+        let active =
+            self.stage_view == StageView::Collection && self.active_collection_id == collection.id;
+        let usage = if active { CoverUse::Hero } else { usage };
+        self.enqueue_collection_artwork(
+            &collection.id,
+            collection.artwork_url.as_deref(),
+            usage,
+            playlist && active,
+        );
+        for track in &collection.tracks {
+            remember_track(&mut self.live.as_mut().unwrap().tracks, track);
+            if playlist {
+                self.enqueue_cover(&track.id, track.artwork_url.as_deref(), CoverUse::Thumbnail);
+            }
+        }
+        upsert(
+            &mut self.library.collections,
+            collection,
+            |item| &item.id,
+            full,
+        );
+    }
+
+    fn enqueue_collection_artwork(
+        &mut self,
+        id: &str,
+        url: Option<&str>,
+        usage: CoverUse,
+        backdrop: bool,
+    ) {
+        self.enqueue_cover(id, url, usage);
+        if backdrop {
+            // Share the hero transfer and use the cached rendition on subsequent visits.
+            let side = usage.side(self.live.as_ref().unwrap().artwork_scale);
+            self.enqueue_artwork(id, url, ArtworkKind::Backdrop(side));
+        }
+    }
+
+    fn cache_artist(&mut self, artist: Artist, full: bool) {
+        upsert(&mut self.library.artists, artist, |item| &item.id, full);
+    }
+
+    fn cache_track(&mut self, track: Track) {
+        self.enqueue_cover(&track.id, track.artwork_url.as_deref(), CoverUse::Thumbnail);
+        remember_track(&mut self.live.as_mut().unwrap().tracks, &track);
+    }
+
+    fn enqueue_cover(&mut self, id: &str, url: Option<&str>, usage: CoverUse) {
+        let side = usage.side(self.live.as_ref().unwrap().artwork_scale);
+        self.enqueue_artwork(id, url, ArtworkKind::Cover(side));
+    }
+
+    fn enqueue_artwork(&mut self, id: &str, url: Option<&str>, kind: ArtworkKind) {
+        if let Some(url) = url {
+            self.live.as_mut().unwrap().request_artwork(id, url, kind);
+        }
+    }
+
+    pub(crate) fn collection_artwork_intent(
+        &mut self,
+        id: &str,
+        entered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = &mut self.live else { return };
+        if entered {
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ARTWORK_INTENT_DWELL).await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some((_, timer)) = &mut app.live.as_mut().unwrap().artwork_intent {
+                        *timer = None;
+                    }
+                    app.start_artwork(cx);
+                });
+            });
+            live.artwork_intent = Some((id.to_owned(), Some(task)));
+        } else if live
+            .artwork_intent
+            .as_ref()
+            .is_some_and(|(target, _)| target == id)
+        {
+            live.artwork_intent = None;
+        }
+    }
+
+    pub(super) fn cancel_artwork_intent(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.artwork_intent = None;
+        }
+    }
+
+    fn enqueue_artwork_prefetch(&mut self) {
+        let live = self.live.as_mut().unwrap();
+        // At most one speculative cover, and leave the queue to visible artwork.
+        if live.artwork_prefetch.is_some()
+            || !live.artwork.is_empty()
+            || live.artwork_in_flight >= BACKGROUND_ARTWORK_CONCURRENCY
+        {
+            return;
+        }
+        let Some((_, None)) = &live.artwork_intent else {
+            return;
+        };
+        let (id, _) = live.artwork_intent.take().unwrap();
+        if self.stage_view == StageView::Collection && self.active_collection_id == id {
+            return;
+        }
+        let Some(url) = self
+            .library
+            .collection(&id)
+            .and_then(|collection| collection.artwork_url.as_deref())
+        else {
+            return;
+        };
+        let side = CoverUse::Hero.side(live.artwork_scale);
+        live.artwork_prefetch = live.request_artwork(&id, url, ArtworkKind::Cover(side));
+    }
+
+    pub(super) fn canonical_album_for_track(&self, track: &Track) -> Option<&Collection> {
+        self.live
+            .as_ref()?
+            .recording_albums
+            .get(self.recording_track(&track.id)?.isrc.as_deref()?)?
+            .as_ref()
+    }
+
+    fn load_recording_album(&mut self, cx: &mut Context<Self>) {
+        let Some(isrc) = self
+            .playback
+            .current_track_id
+            .as_deref()
+            .and_then(|id| self.recording_track(id)?.isrc.as_deref())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let live = self.live.as_mut().unwrap();
+        if live.recording_albums.contains_key(&isrc) {
+            return;
+        }
+        live.recording_albums.insert(isrc.clone(), None);
+        let code = isrc.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.recording_album(&code),
+            move |app, result, cx| {
+                if let Ok(Some(album)) = result {
+                    if app.cached_cover(&album.id).is_none() {
+                        app.enqueue_cover(
+                            &album.id,
+                            album.artwork_url.as_deref(),
+                            CoverUse::Thumbnail,
+                        );
+                    }
+                    app.live
+                        .as_mut()
+                        .unwrap()
+                        .recording_albums
+                        .insert(isrc, Some(album));
+                    app.start_artwork(cx);
+                } else if result.is_err() {
+                    app.live.as_mut().unwrap().recording_albums.remove(&isrc);
+                }
+            },
+        );
+    }
+
+    pub(super) fn load_playing_artwork(&mut self, cx: &mut Context<Self>) {
+        if self.live.is_none() {
+            return;
+        }
+        if let Some((id, url)) = self
+            .current_track()
+            .filter(|track| self.cached_cover(&track.id).is_none())
+            .and_then(|track| Some((track.id.clone(), track.artwork_url.clone()?)))
+        {
+            self.enqueue_cover(&id, Some(&url), CoverUse::Thumbnail);
+        }
+        self.load_recording_album(cx);
+        self.start_artwork(cx);
+    }
+
+    fn start_artwork(&mut self, cx: &mut Context<Self>) {
+        let stage_id = match self.stage_view {
+            StageView::Collection => Some(self.active_collection_id.as_str()),
+            StageView::Artist | StageView::TopSongs | StageView::Albums => self
+                .active_artist()
+                .map(|artist| artist.portrait_id.as_str()),
+            _ => None,
+        };
+        let live = self.live.as_ref().unwrap();
+        let stage_source = stage_id
+            .and_then(|id| live.artwork_sources.get(id))
+            .cloned();
+        let playback_source = self
+            .playback
+            .current_track_id
+            .as_ref()
+            .and_then(|id| live.artwork_sources.get(id))
+            .cloned();
+        let playback_album_source = self
+            .current_track()
+            .and_then(|track| self.canonical_album_for_track(track))
+            .and_then(|album| live.artwork_sources.get(&album.id))
+            .cloned();
+        let (focus_query, focus_ids) = &live.artwork_search_focus;
+        let search_focused = (self.search_preview_open && &live.preview_query == focus_query)
+            || (self.stage_view.is_search() && self.search_query.as_ref() == focus_query);
+        let search_sources: HashSet<_> = focus_ids
+            .iter()
+            .filter(|_| search_focused)
+            .filter_map(|id| live.artwork_sources.get(id).cloned())
+            .collect();
+        let song_sources: HashSet<_> = match self.stage_view {
+            StageView::Artist | StageView::TopSongs => self
+                .active_artist()
+                .into_iter()
+                .flat_map(|artist| artist.top_songs.iter())
+                .take(9)
+                .filter_map(|song| live.artwork_sources.get(&song.id))
+                .cloned()
+                .collect(),
+            StageView::Collection => self
+                .active_collection()
+                .filter(|collection| collection.kind == CollectionKind::Playlist)
+                .into_iter()
+                .flat_map(|collection| collection.tracks.iter())
+                .take(10)
+                .filter_map(|track| live.artwork_sources.get(&track.id))
+                .cloned()
+                .collect(),
+            _ => HashSet::new(),
+        };
+        loop {
+            self.enqueue_artwork_prefetch();
+            let live = self.live.as_mut().unwrap();
+            if live.artwork_in_flight == ARTWORK_CONCURRENCY {
+                return;
+            }
+            let is_stage = |item: &ArtworkRequest| Some(&item.source) == stage_source.as_ref();
+            let priority_index = live
+                .artwork
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    is_stage(item) && !matches!(item.kind, ArtworkKind::Backdrop(_))
+                })
+                .max_by_key(|(_, item)| match item.kind {
+                    ArtworkKind::Cover(side) => side,
+                    ArtworkKind::Portrait => u32::MAX,
+                    ArtworkKind::Backdrop(_) => 0,
+                })
+                .map(|(index, _)| index)
+                .or_else(|| {
+                    live.artwork.iter().position(|item| {
+                        Some(&item.source) == playback_source.as_ref()
+                            || Some(&item.source) == playback_album_source.as_ref()
+                    })
+                })
+                .or_else(|| {
+                    live.artwork
+                        .iter()
+                        .position(|item| search_sources.contains(&item.source))
+                })
+                .or_else(|| live.artwork.iter().position(is_stage))
+                .or_else(|| {
+                    live.artwork
+                        .iter()
+                        .position(|item| song_sources.contains(&item.source))
+                });
+            // Keep room for a selected cover or search hit while the shelves fill in.
+            let item = match priority_index {
+                Some(index) => live.artwork.remove(index),
+                None if live.artwork_in_flight < BACKGROUND_ARTWORK_CONCURRENCY => {
+                    live.artwork.pop_front()
+                }
+                None => return,
+            };
+            let Some(item) = item else { return };
+            if live.artwork_cached(&item) {
+                live.artwork_pending.remove(&item);
+                continue;
+            }
+            let request = item.clone();
+            live.artwork_in_flight += 1;
+            self.catalog_request(
+                cx,
+                move |provider| {
+                    let side = match request.kind {
+                        ArtworkKind::Cover(side) | ArtworkKind::Backdrop(side) => side,
+                        ArtworkKind::Portrait => 640,
+                    };
+                    let bytes =
+                        provider.artwork(&provider.artwork_rendition(&request.source, side))?;
+                    match request.kind {
+                        ArtworkKind::Cover(side) => bake_remote_cover(&bytes, side)
+                            .map(|cover| BakedArtwork::Cover(Box::new(cover))),
+                        ArtworkKind::Backdrop(_) => bake_remote_backdrops(&bytes)
+                            .map(|backdrops| BakedArtwork::Backdrops(Box::new(backdrops))),
+                        ArtworkKind::Portrait => {
+                            bake_remote_portrait(&bytes).map(BakedArtwork::Portrait)
+                        }
+                    }
+                    .ok_or(CoreError::Unavailable("Artwork"))
+                },
+                move |app, result, cx| {
+                    let live = app.live.as_mut().unwrap();
+                    if live.artwork_prefetch.as_ref() == Some(&item) {
+                        live.artwork_prefetch = None;
+                    }
+                    live.artwork_pending.remove(&item);
+                    live.artwork_in_flight -= 1;
+                    match (item.kind, result) {
+                        (ArtworkKind::Cover(side), Ok(BakedArtwork::Cover(cover))) => {
+                            if live
+                                .artwork_covers
+                                .get(&item.source)
+                                .is_none_or(|(size, _)| *size < side)
+                            {
+                                live.artwork_covers.insert(item.source, (side, *cover));
+                            }
+                        }
+                        (_, Ok(BakedArtwork::Portrait(portrait))) => {
+                            live.artwork_portraits.insert(item.source, portrait);
+                        }
+                        (_, Ok(BakedArtwork::Backdrops(backdrops))) => {
+                            live.artwork_backdrops.insert(item.source, *backdrops);
+                        }
+                        _ => {}
+                    }
+                    app.start_artwork(cx);
+                },
+            );
+        }
+    }
+}
+
+fn remember_track(tracks: &mut HashMap<String, Track>, track: &Track) {
+    let cached = tracks
+        .entry(track.id.clone())
+        .or_insert_with(|| track.clone());
+    if cached.isrc.is_none() {
+        cached.isrc.clone_from(&track.isrc);
+    }
+    if cached.artist_id.is_none() {
+        cached.artist_id.clone_from(&track.artist_id);
+    }
+    if cached.album_id.is_none() {
+        cached.album_id.clone_from(&track.album_id);
+    }
+    if cached.artwork_url.is_none() {
+        cached.artwork_url.clone_from(&track.artwork_url);
+    }
+}
+
+fn combine_search_results(
+    catalog: CoreResult<CatalogResults>,
+    library: CatalogResults,
+) -> CoreResult<CatalogResults> {
+    match catalog {
+        Ok(mut catalog) => {
+            catalog.apply_library_prior(library);
+            Ok(catalog)
+        }
+        Err(_) => Ok(library),
+    }
+}
+
+fn upsert<T>(items: &mut Vec<T>, item: T, id: impl Fn(&T) -> &str, replace: bool) {
+    match items.iter_mut().find(|previous| id(previous) == id(&item)) {
+        Some(previous) if replace => *previous = item,
+        Some(_) => {}
+        None => items.push(item),
+    }
+}
+
+#[cfg(test)]
+mod artwork_tests {
+    use super::{ArtworkKind, CoverUse, LiveCatalog};
+    use crate::{artwork::load_cover_image, theme::SEARCH_PALETTE};
+    use cortland_core::SampleCatalogProvider;
+    use std::sync::Arc;
+
+    #[test]
+    fn track_aliases_share_downloads_and_reuse_a_sharper_cover() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let url = "https://example.test/shared.jpg";
+        for id in ["track-a", "track-b", "album"] {
+            live.request_artwork(id, url, ArtworkKind::Cover(96));
+        }
+        assert_eq!(live.artwork.len(), 1);
+        assert_eq!(live.artwork_pending.len(), 1);
+        let request = live.artwork.pop_front().unwrap();
+        live.artwork_pending.remove(&request);
+        let cover = load_cover_image("angel", SEARCH_PALETTE);
+        live.artwork_covers.insert(request.source, (480, cover));
+        live.request_artwork("track-c", url, ArtworkKind::Cover(96));
+        assert!(live.artwork.is_empty());
+        assert!(Arc::ptr_eq(
+            &live.cover("album").unwrap().image,
+            &live.cover("track-c").unwrap().image,
+        ));
+        assert_eq!(CoverUse::Thumbnail.side(1.), 48);
+        assert_eq!(CoverUse::Thumbnail.side(2.), 96);
+    }
+}

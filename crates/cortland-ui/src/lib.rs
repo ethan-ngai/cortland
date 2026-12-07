@@ -6,8 +6,9 @@ pub mod liquid_glass_optics;
 pub mod theme;
 pub mod views;
 
-pub use app::CortlandApp;
+pub use app::{CortlandApp, SavedPage};
 pub use assets::{CortlandAssets, register_fonts};
+pub use components::loading_indicator::loading_indicator;
 pub use theme::{AppearanceMode, CortlandTheme};
 
 #[cfg(test)]

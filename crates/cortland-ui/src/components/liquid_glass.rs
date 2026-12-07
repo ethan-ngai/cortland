@@ -38,6 +38,13 @@ pub enum GlassKind {
     PrimaryPill,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GlassClarity {
+    #[default]
+    Clear,
+    Frosted,
+}
+
 #[derive(Clone, Copy)]
 struct InteractiveGlassState {
     bounds: Bounds<Pixels>,
@@ -65,6 +72,7 @@ impl Default for InteractiveGlassState {
     }
 }
 
+type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
@@ -72,16 +80,19 @@ pub struct LiquidGlass {
     id: SharedString,
     theme: CortlandTheme,
     kind: GlassKind,
+    clarity: GlassClarity,
     active: bool,
     squircle: bool,
     radius: Pixels,
     width: f32,
     height: f32,
+    height_motion: Option<(Spring, Pixels)>,
     backdrop: Option<BackdropAsset>,
     backdrop_id: u64,
     style: StyleRefinement,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
+    on_hover: Option<HoverHandler>,
 }
 
 impl LiquidGlass {
@@ -95,21 +106,29 @@ impl LiquidGlass {
             id: id.into(),
             theme,
             kind,
+            clarity: GlassClarity::default(),
             active: false,
             squircle,
             radius,
             width,
             height,
+            height_motion: None,
             backdrop: None,
             backdrop_id: 0,
             style: StyleRefinement::default(),
             children: Vec::new(),
             on_click: None,
+            on_hover: None,
         }
     }
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub fn clarity(mut self, clarity: GlassClarity) -> Self {
+        self.clarity = clarity;
         self
     }
 
@@ -134,9 +153,19 @@ impl LiquidGlass {
         self.glass_size(diameter, diameter)
     }
 
+    pub(crate) fn animate_height(mut self, motion: Spring, maximum: Pixels) -> Self {
+        self.height_motion = Some((motion, maximum));
+        self
+    }
+
     pub fn backdrop(mut self, backdrop: BackdropAsset, backdrop_id: u64) -> Self {
         self.backdrop = Some(backdrop);
         self.backdrop_id = backdrop_id;
+        self
+    }
+
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(Box::new(handler));
         self
     }
 
@@ -147,54 +176,6 @@ impl LiquidGlass {
         self.on_click = Some(Box::new(handler));
         self
     }
-}
-
-/// Progressive GPU backdrop-blur + subtle tint fade for the top or bottom border
-/// of a scroll viewport (macOS 26 `ScrollEdgeEffectStyle.soft` equivalent).
-pub fn scroll_edge_blur(top: bool, edge_tint: Hsla, height: Pixels) -> Div {
-    #[cfg(target_os = "macos")]
-    let bg = linear_gradient(
-        if top { -7335.0 } else { -7336.0 },
-        linear_color_stop(edge_tint.alpha(1.0), 0.),
-        linear_color_stop(edge_tint.alpha(1.0), edge_tint.a),
-    );
-    #[cfg(not(target_os = "macos"))]
-    let bg = linear_gradient(
-        if top { 0. } else { 180. },
-        linear_color_stop(edge_tint.alpha(0.0), 0.),
-        linear_color_stop(edge_tint, 1.),
-    );
-
-    let base = div().absolute().left_0().right_0().h(height).bg(bg);
-    if top { base.top_0() } else { base.bottom_0() }
-}
-
-/// Progressive GPU backdrop-blur + exact ambient gradient dissolve for the left
-/// or right border of a horizontal side-scroll shelf.
-pub fn scroll_edge_blur_x(
-    left: bool,
-    gradient_top: Hsla,
-    gradient_bottom: Hsla,
-    width: Pixels,
-) -> Div {
-    #[cfg(target_os = "macos")]
-    let bg = linear_gradient(
-        if left { -7337.0 } else { -7338.0 },
-        linear_color_stop(gradient_top.alpha(1.0), 0.),
-        linear_color_stop(gradient_bottom.alpha(1.0), 1.),
-    );
-    #[cfg(not(target_os = "macos"))]
-    let bg = {
-        let mid = gradient_top.blend(gradient_bottom.alpha(0.65));
-        linear_gradient(
-            if left { 270. } else { 90. },
-            linear_color_stop(mid.alpha(0.0), 0.),
-            linear_color_stop(mid.alpha(0.95), 1.),
-        )
-    };
-
-    let base = div().absolute().top_0().bottom_0().w(width).bg(bg);
-    if left { base.left_0() } else { base.right_0() }
 }
 
 impl ParentElement for LiquidGlass {
@@ -210,12 +191,24 @@ impl Styled for LiquidGlass {
 }
 
 impl RenderOnce for LiquidGlass {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state_key = ElementId::from(SharedString::from(format!("lg-phys-{}", self.id)));
         let state = window.use_keyed_state(state_key, cx, |_, _| InteractiveGlassState::default());
         let snap = *state.read(cx);
 
         let reduce_motion = self.theme.reduce_motion || cx.reduce_motion();
+        #[cfg(not(target_os = "macos"))]
+        let lens_height = self.height;
+        if let Some((motion, maximum)) = self.height_motion {
+            self.height = spring(
+                ("lg-height", self.id.clone()),
+                self.height,
+                motion.with_travel(!reduce_motion),
+                window,
+                cx,
+            )
+            .clamp(1.0, f32::from(maximum).max(1.0));
+        }
         let active_press = snap.pressed && !cx.has_active_drag();
 
         // Channel 1: Press scale (1.00 -> 1.04 on pills, 1.014 on large squircle dock)
@@ -317,6 +310,7 @@ impl RenderOnce for LiquidGlass {
         };
 
         let dark = self.theme.mode == AppearanceMode::Dark;
+        let frosted = self.clarity == GlassClarity::Frosted;
         let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
         let glass_tint = if self.active {
             self.theme.accent
@@ -327,14 +321,25 @@ impl RenderOnce for LiquidGlass {
         // On macOS, our patched `gpui-fast-apple` Metal renderer executes a real-time
         // GPU framebuffer snapshot + 13-tap separable Gaussian blur + Snell refraction
         // pass directly on the GPU for any quad tagged with the Liquid Glass sentinel
-        // (`angle = -7331.0` dark / `-7332.0` light), blurring & refracting live
+        // (angles -7331 through -7334), blurring & refracting live
         // underlying UI (tracklist, covers, text) with zero CPU PNG baking.
         #[cfg(target_os = "macos")]
         let (lens_image, gpu_glass_bg) = {
             let _ = (uv_rect, effective_radius);
             let bg = if self.kind != GlassKind::PrimaryPill {
-                let sentinel_angle = if dark { -7331.0_f32 } else { -7332.0_f32 };
-                let tint_strength = if self.theme.reduce_transparency {
+                let sentinel_angle = match (frosted, dark) {
+                    (false, true) => -7331.0,
+                    (false, false) => -7332.0,
+                    (true, true) => -7333.0,
+                    (true, false) => -7334.0,
+                };
+                let tint_strength = if frosted {
+                    if self.theme.reduce_transparency {
+                        0.94
+                    } else {
+                        0.78
+                    }
+                } else if self.theme.reduce_transparency {
                     if dark { 0.80 } else { 0.84 }
                 } else if self.active {
                     if dark { 0.26 } else { 0.22 }
@@ -346,7 +351,8 @@ impl RenderOnce for LiquidGlass {
                 let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
                 Some(linear_gradient(
                     sentinel_angle,
-                    linear_color_stop(glass_tint, tint_strength),
+                    // Keep material density separate from element opacity in Metal.
+                    linear_color_stop(glass_tint.alpha(1.0), tint_strength),
                     linear_color_stop(self.theme.accent, active_flag),
                 ))
             } else {
@@ -358,17 +364,25 @@ impl RenderOnce for LiquidGlass {
         #[cfg(not(target_os = "macos"))]
         let (lens_image, gpu_glass_bg) = {
             let lens = if self.kind != GlassKind::PrimaryPill {
+                // Stretch the target lens during resize instead of baking a texture per frame.
+                let mut lens_uv = uv_rect;
+                let mut lens_radius = effective_radius;
+                if self.height_motion.is_some() {
+                    lens_uv[3] = lens_height / win_h;
+                    lens_radius = f32::from(self.radius).min(self.width.min(lens_height) * 0.5);
+                }
                 Some(cached_glass_lens(
                     GlassLensParams {
                         width: self.width.round() as u32,
-                        height: self.height.round() as u32,
-                        radius: effective_radius,
+                        height: lens_height.round() as u32,
+                        radius: lens_radius,
                         squircle: self.squircle,
                         dark,
                         active: self.active,
+                        frosted,
                         reduce_transparency: self.theme.reduce_transparency,
                         tint: glass_tint,
-                        uv_rect,
+                        uv_rect: lens_uv,
                         backdrop_id: self.backdrop_id,
                     },
                     self.backdrop.as_ref(),
@@ -597,6 +611,7 @@ impl RenderOnce for LiquidGlass {
             .w(px(self.width))
             .h(px(self.height))
             .occlude()
+            .when_some(self.on_hover, |el, handler| el.on_hover(handler))
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)
             })

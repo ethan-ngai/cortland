@@ -33,6 +33,7 @@ pub struct GlassLensKey {
     pub squircle: bool,
     pub dark: bool,
     pub active: bool,
+    pub frosted: bool,
     pub reduce_transparency: bool,
     pub tint_rgb: [u8; 3],
     /// Quantized normalized window position (u0, v0, uw, vh in 0..100) for backdrop sampling
@@ -50,6 +51,7 @@ pub struct GlassLensParams {
     pub squircle: bool,
     pub dark: bool,
     pub active: bool,
+    pub frosted: bool,
     pub reduce_transparency: bool,
     pub tint: Hsla,
     /// Normalized window UV rect `[u0, v0, uw, vh]` where the glass surface sits.
@@ -68,6 +70,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         squircle: params.squircle,
         dark: params.dark,
         active: params.active,
+        frosted: params.frosted,
         reduce_transparency: params.reduce_transparency,
         tint_rgb: [
             (r * 255.0).round() as u8,
@@ -181,7 +184,11 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let sharp = [r_col, g_col, b_col];
 
             // Soft interior scatter (5-tap local frost weighted toward interior)
-            let blur_r = (3.0 * e * scale).max(0.75);
+            let blur_r = if params.frosted {
+                9.0 * scale
+            } else {
+                (3.0 * e * scale).max(0.75)
+            };
             let soft = average5(
                 sample_bg(px, py),
                 sample_bg(px + blur_r, py),
@@ -189,7 +196,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 sample_bg(px, py + blur_r),
                 sample_bg(px, py - blur_r),
             );
-            let rim_crispness = (1.0 - e) * (1.0 - e);
+            let rim_crispness = (1.0 - e).powi(2) * if params.frosted { 0.22 } else { 1.0 };
             let mut color = mix3(soft, sharp, rim_crispness);
 
             // 3 — Mirrored edge band (broad soft reflection of surrounding content)
@@ -204,7 +211,13 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             // 4 — Per-pixel adaptive tone-mapped tinting
             let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
-            let base_tint_strength = if params.reduce_transparency {
+            let base_tint_strength = if params.frosted {
+                if params.reduce_transparency {
+                    0.94
+                } else {
+                    0.78
+                }
+            } else if params.reduce_transparency {
                 if params.dark { 0.78 } else { 0.82 }
             } else if params.active {
                 if params.dark { 0.34 } else { 0.24 }
@@ -214,7 +227,9 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 0.56
             };
 
-            let adaptive_tint = if params.active {
+            let adaptive_tint = if params.frosted {
+                tint_rgb
+            } else if params.active {
                 // Tone-map active accent glass per pixel against backdrop brightness
                 let lift = if params.dark { 0.14 } else { 0.0 };
                 [
@@ -266,7 +281,13 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let out_alpha = if params.reduce_transparency {
                 aa_alpha * 0.96
             } else {
-                let base_a = if params.dark { 0.72 } else { 0.78 };
+                let base_a = if params.frosted {
+                    0.92
+                } else if params.dark {
+                    0.72
+                } else {
+                    0.78
+                };
                 let rim_a = (base_a + bevel_band * 0.16 + specular * 0.22).min(0.95);
                 aa_alpha * rim_a
             };
@@ -379,23 +400,35 @@ mod tests {
     }
 
     #[test]
-    fn bakes_valid_png_lens() {
-        let lens = bake_glass_lens(
+    fn frosted_lens_has_a_distinct_cache_entry_and_a_denser_center() {
+        let params = GlassLensParams {
+            width: 120,
+            height: 40,
+            radius: 16.0,
+            squircle: true,
+            dark: true,
+            active: false,
+            frosted: false,
+            reduce_transparency: false,
+            tint: gpui_kit::hsla(0.05, 0.5, 0.5, 1.0),
+            uv_rect: [0.2, 0.8, 0.5, 0.1],
+            backdrop_id: 1,
+        };
+        let clear = cached_glass_lens(params, None);
+        let frosted = cached_glass_lens(
             GlassLensParams {
-                width: 120,
-                height: 40,
-                radius: 16.0,
-                squircle: true,
-                dark: true,
-                active: false,
-                reduce_transparency: false,
-                tint: gpui_kit::hsla(0.05, 0.5, 0.5, 1.0),
-                uv_rect: [0.2, 0.8, 0.5, 0.1],
-                backdrop_id: 1,
+                frosted: true,
+                ..params
             },
             None,
         );
-        assert_eq!(lens.format(), ImageFormat::Png);
-        assert!(lens.bytes().starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
+        assert!(!Arc::ptr_eq(&clear, &frosted));
+        let center_alpha = |lens: &Image| {
+            let image = image::load_from_memory(lens.bytes())
+                .expect("glass lens encodes to PNG")
+                .to_rgba8();
+            image.get_pixel(image.width() / 2, image.height() / 2)[3]
+        };
+        assert!(center_alpha(&frosted) > center_alpha(&clear));
     }
 }

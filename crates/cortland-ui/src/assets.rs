@@ -16,8 +16,7 @@ const CORTLAND_UI_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Med
 const CORTLAND_UI_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-SemiBold.ttf");
 const CORTLAND_UI_BOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Bold.ttf");
 
-/// Registers bundled Cortland Sans Display (Cal Sans v2.020 instantiated at opsz=32, GEOM=25,
-/// SHRP=100) and Cortland Sans UI (opsz=24, GEOM=25, SHRP=100) weights with GPUI.
+/// Registers the static Cortland Sans Display and UI faces specified in DESIGN.md.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(vec![
@@ -65,6 +64,10 @@ const CUSTOM_ICONS: &[(&str, &[u8])] = &[
     (
         "cortland/dolby-atmos.svg",
         include_bytes!("../assets/icons/dolby-atmos.svg"),
+    ),
+    (
+        "cortland/dolby-mark.svg",
+        include_bytes!("../assets/icons/dolby-mark.svg"),
     ),
     (
         "cortland/lossless-wave.svg",
@@ -151,6 +154,7 @@ pub enum CortlandIcon {
     HeartFilled,
     HeartOutline,
     DolbyAtmos,
+    DolbyMark,
     LosslessWave,
     LyricsFilled,
     LyricsOutline,
@@ -180,7 +184,9 @@ pub enum CortlandIcon {
     ChevronRight,
     Share,
     Ellipsis,
+    Settings,
     Search,
+    Sidebar,
     Plus,
     Check,
     Close,
@@ -189,6 +195,27 @@ pub enum CortlandIcon {
     Star,
     StarFilled,
     Calendar,
+    Birthday,
+    Location,
+    SlidersHorizontal,
+    Palette,
+    Keyboard,
+    Speaker,
+    RotateCcw,
+    HardDrive,
+    Plug,
+    Shield,
+    Sparkles,
+    Headphones,
+    Library,
+    BookOpen,
+    Disc3,
+    Accessibility,
+    LogOut,
+    Trash,
+    Sun,
+    Moon,
+    Monitor,
 }
 
 impl CortlandIcon {
@@ -201,6 +228,7 @@ impl CortlandIcon {
             Self::HeartFilled => "cortland/heart-filled.svg".into(),
             Self::HeartOutline => "cortland/heart-outline.svg".into(),
             Self::DolbyAtmos => "cortland/dolby-atmos.svg".into(),
+            Self::DolbyMark => "cortland/dolby-mark.svg".into(),
             Self::LosslessWave => "cortland/lossless-wave.svg".into(),
             Self::LyricsFilled => "cortland/lyrics-filled.svg".into(),
             Self::LyricsOutline => "cortland/lyrics-outline.svg".into(),
@@ -233,7 +261,9 @@ impl CortlandIcon {
             Self::ChevronRight => IconName::ChevronRight.path(),
             Self::Share => IconName::Share.path(),
             Self::Ellipsis => IconName::Ellipsis.path(),
+            Self::Settings => IconName::Settings.path(),
             Self::Search => IconName::Search.path(),
+            Self::Sidebar => IconName::PanelLeft.path(),
             Self::Plus => IconName::Plus.path(),
             Self::Check => IconName::Check.path(),
             Self::Close => IconName::X.path(),
@@ -242,6 +272,27 @@ impl CortlandIcon {
             Self::Star => IconName::Star.path(),
             Self::StarFilled => IconName::StarFill.path(),
             Self::Calendar => IconName::Calendar.path(),
+            Self::Birthday => IconName::Cake.path(),
+            Self::Location => IconName::MapPin.path(),
+            Self::SlidersHorizontal => IconName::SlidersHorizontal.path(),
+            Self::Palette => IconName::Palette.path(),
+            Self::Keyboard => IconName::Keyboard.path(),
+            Self::Speaker => IconName::Speaker.path(),
+            Self::RotateCcw => IconName::RotateCcw.path(),
+            Self::HardDrive => IconName::HardDrive.path(),
+            Self::Plug => IconName::Plug.path(),
+            Self::Shield => IconName::Shield.path(),
+            Self::Sparkles => IconName::Sparkles.path(),
+            Self::Headphones => IconName::Headphones.path(),
+            Self::Library => IconName::Library.path(),
+            Self::BookOpen => IconName::BookOpen.path(),
+            Self::Disc3 => IconName::Disc3.path(),
+            Self::Accessibility => IconName::Accessibility.path(),
+            Self::LogOut => IconName::LogOut.path(),
+            Self::Trash => IconName::Trash.path(),
+            Self::Sun => IconName::Sun.path(),
+            Self::Moon => IconName::Moon.path(),
+            Self::Monitor => IconName::Monitor.path(),
         }
     }
 }
@@ -263,6 +314,7 @@ mod tests {
             CortlandIcon::HeartFilled,
             CortlandIcon::HeartOutline,
             CortlandIcon::DolbyAtmos,
+            CortlandIcon::DolbyMark,
             CortlandIcon::LosslessWave,
             CortlandIcon::LyricsFilled,
             CortlandIcon::LyricsOutline,
@@ -292,7 +344,9 @@ mod tests {
             CortlandIcon::ChevronRight,
             CortlandIcon::Share,
             CortlandIcon::Ellipsis,
+            CortlandIcon::Settings,
             CortlandIcon::Search,
+            CortlandIcon::Sidebar,
             CortlandIcon::Plus,
             CortlandIcon::Check,
             CortlandIcon::Close,
@@ -301,6 +355,27 @@ mod tests {
             CortlandIcon::Star,
             CortlandIcon::StarFilled,
             CortlandIcon::Calendar,
+            CortlandIcon::Birthday,
+            CortlandIcon::Location,
+            CortlandIcon::SlidersHorizontal,
+            CortlandIcon::Palette,
+            CortlandIcon::Keyboard,
+            CortlandIcon::Speaker,
+            CortlandIcon::RotateCcw,
+            CortlandIcon::HardDrive,
+            CortlandIcon::Plug,
+            CortlandIcon::Shield,
+            CortlandIcon::Sparkles,
+            CortlandIcon::Headphones,
+            CortlandIcon::Library,
+            CortlandIcon::BookOpen,
+            CortlandIcon::Disc3,
+            CortlandIcon::Accessibility,
+            CortlandIcon::LogOut,
+            CortlandIcon::Trash,
+            CortlandIcon::Sun,
+            CortlandIcon::Moon,
+            CortlandIcon::Monitor,
         ];
         for glyph in all {
             let path = glyph.path();

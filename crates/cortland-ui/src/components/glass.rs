@@ -1,10 +1,15 @@
 use crate::{
     assets::CortlandIcon,
-    theme::{CortlandTheme, RADIUS_FULL},
+    components::{
+        playback_glyph::{PlaybackGlyph, PlaybackIndicator},
+        scroll_edge_blur::ScrollEdgeSurface,
+        tooltip::{TooltipHint, hover_with_tooltip},
+    },
+    theme::{CortlandTheme, RADIUS_FULL, SONG_ARTWORK_WAVEFORM_SHADOW},
 };
 use gpui_kit::{
     base::{
-        Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, Spring,
+        Placement, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, Spring,
         slider::{SliderEvent, SliderState, SliderValue},
         spring,
     },
@@ -12,15 +17,23 @@ use gpui_kit::{
     *,
 };
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 const BUTTON_SPRING: Spring = Spring::new(Duration::from_millis(190)).with_damping(0.58);
 const POP_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(0.46);
-const PLAY_PAUSE_MORPH_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.56);
+const ICON_SWAP_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(1.0);
 const SLIDER_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.95);
 const SLIDER_VALUE_SPRING: Spring = Spring::new(Duration::from_millis(135)).with_damping(0.96);
+const SLIDER_WHEEL_TRAVEL: f32 = 240.0;
+const SLIDER_PRECISE_TRAVEL: f32 = 300.0;
+const SLIDER_MOMENTUM_GAIN: f32 = 0.25;
+const SLIDER_MOMENTUM_GAP: Duration = Duration::from_millis(150);
+const SHEET_OPEN_SPRING: Spring = Spring::new(Duration::from_millis(270)).with_damping(0.84);
+const SHEET_CLOSE_SPRING: Spring = Spring::new(Duration::from_millis(100));
 
 pub fn icon(glyph: CortlandIcon, size: Pixels, color: Hsla) -> Svg {
     svg().path(glyph.path()).size(size).text_color(color)
@@ -34,6 +47,60 @@ pub fn icon_wh(glyph: CortlandIcon, width: Pixels, height: Pixels, color: Hsla) 
         .text_color(color)
 }
 
+pub(crate) fn sheet_progress(
+    id: &'static str,
+    open: bool,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let (target, motion) = if open {
+        (1.0_f32, SHEET_OPEN_SPRING)
+    } else {
+        (0.0, SHEET_CLOSE_SPRING)
+    };
+    spring(
+        id,
+        target,
+        motion.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0)
+}
+
+pub(crate) fn opaque_sheet(
+    theme: CortlandTheme,
+    artwork_tones: [Hsla; 2],
+) -> (Div, ScrollEdgeSurface) {
+    let stops @ [top, bottom] = theme.sheet_stops(artwork_tones);
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+    let surface = ScrollEdgeSurface::Sheet {
+        stops,
+        bounds: bounds.clone(),
+    };
+    let sheet = div()
+        .max_w_full()
+        .rounded(rems(1.5))
+        // Opaque gradient stops keep the sheet in the ordered paint pass above artwork.
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(top, 0.),
+            linear_color_stop(bottom, 1.),
+        ))
+        .border_1()
+        .border_color(theme.glass_dock_border)
+        .shadow(vec![
+            BoxShadow::new(Pixels::ZERO, px(24.), theme.dock_shadow_color)
+                .blur_radius(px(58.)),
+        ])
+        .child(
+            canvas(move |sheet_bounds, _, _| bounds.set(sheet_bounds), |_, (), _, _| {})
+                .absolute().inset_0(),
+        );
+    (sheet, surface)
+}
+
 pub fn format_duration(secs: u64) -> String {
     let mins = secs / 60;
     let rem = secs % 60;
@@ -44,6 +111,7 @@ pub fn format_duration(secs: u64) -> String {
 struct PressState {
     hovered: bool,
     pressed: bool,
+    clicks: u32,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -53,6 +121,10 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct SpringIconButton {
     id: SharedString,
     glyph: CortlandIcon,
+    accessibility_label: Option<SharedString>,
+    tooltip_style: Option<(CortlandTheme, Placement)>,
+    disabled: bool,
+    active_glyph: Option<(CortlandIcon, Hsla)>,
     size: f32,
     icon_size: f32,
     active: bool,
@@ -60,6 +132,7 @@ pub struct SpringIconButton {
     active_bg: Hsla,
     hover_bg: Hsla,
     pop_key: bool,
+    slide_distance: Pixels,
     on_click: ClickHandler,
 }
 
@@ -79,6 +152,10 @@ impl SpringIconButton {
         Self {
             id: id.into(),
             glyph,
+            accessibility_label: None,
+            tooltip_style: None,
+            disabled: false,
+            active_glyph: None,
             size,
             icon_size,
             active,
@@ -86,8 +163,40 @@ impl SpringIconButton {
             active_bg,
             hover_bg,
             pop_key: active,
+            slide_distance: Pixels::ZERO,
             on_click: Box::new(on_click),
         }
+    }
+
+    pub fn slide_on_click(mut self, distance: Pixels) -> Self {
+        self.slide_distance = distance;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn tooltip(
+        mut self,
+        label: impl Into<SharedString>,
+        theme: CortlandTheme,
+        placement: Placement,
+    ) -> Self {
+        self.accessibility_label = Some(label.into());
+        self.tooltip_style = Some((theme, placement));
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn active_glyph(mut self, glyph: CortlandIcon, color: Hsla) -> Self {
+        self.active_glyph = Some((glyph, color));
+        self
     }
 }
 
@@ -99,6 +208,22 @@ impl RenderOnce for SpringIconButton {
             |_, _| PressState::default(),
         );
         let snap = *press_state.read(cx);
+        let directional = self.slide_distance != Pixels::ZERO && !cx.reduce_motion();
+        let swap_t = if directional {
+            // Each whole step replaces the outgoing copy. Rapid clicks extend the same spring.
+            let target = snap.clicks as f32;
+            spring(
+                ("sb-swap", self.id.clone()),
+                target,
+                ICON_SWAP_SPRING,
+                window,
+                cx,
+            )
+            .min(target)
+            .fract()
+        } else {
+            0.0
+        };
 
         let press_t = spring(
             ("sb-press", self.id.clone()),
@@ -109,7 +234,11 @@ impl RenderOnce for SpringIconButton {
         );
         let hover_t = spring(
             ("sb-hover", self.id.clone()),
-            if snap.hovered { 1.0_f32 } else { 0.0 },
+            if snap.hovered && !self.disabled {
+                1.0_f32
+            } else {
+                0.0
+            },
             Spring::new(Duration::from_millis(160)).with_damping(0.88),
             window,
             cx,
@@ -132,13 +261,37 @@ impl RenderOnce for SpringIconButton {
             self.hover_bg.alpha(self.hover_bg.a * hover_t)
         };
 
+        let tooltip =
+            self.tooltip_style
+                .filter(|_| !self.disabled)
+                .and_then(|(theme, placement)| {
+                    self.accessibility_label
+                        .clone()
+                        .map(|label| TooltipHint::new(label, theme, placement))
+                });
         let hover_state = press_state.clone();
         let down_state = press_state.clone();
         let up_state = press_state.clone();
+        let click_state = press_state.clone();
         let up_out_state = press_state;
+        let active_t = self.active_glyph.map_or(0.0, |_| pop_t.clamp(0.0, 1.0));
+        let glyph = |offset: f32, opacity: f32| {
+            icon(self.glyph, px(animated_icon), self.fg).with_transformation(
+                Transformation::translate(point(self.slide_distance * offset, Pixels::ZERO))
+                    .with_alpha(opacity),
+            )
+        };
+        let overlay = if swap_t > 0.0 {
+            Some(glyph(swap_t - 1.0, swap_t))
+        } else {
+            self.active_glyph
+                .filter(|_| active_t > 0.0)
+                .map(|(glyph, color)| icon(glyph, px(animated_icon), color.opacity(active_t)))
+        };
 
         div()
             .id(self.id)
+            .relative()
             .size(px(self.size))
             .flex_none()
             .rounded(RADIUS_FULL)
@@ -146,15 +299,27 @@ impl RenderOnce for SpringIconButton {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .on_hover(move |entered, _, cx| {
-                let entered = *entered;
-                hover_state.update(cx, |s, cx| {
-                    if s.hovered != entered {
-                        s.hovered = entered;
-                        cx.notify();
-                    }
-                });
+            .role(Role::Button)
+            .when_some(self.accessibility_label, |element, label| {
+                element.aria_label(label)
+            })
+            .when(!self.disabled, |element| {
+                element
+                    .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(|style| style.opacity(0.72))
+            })
+            .when(directional, |el| el.overflow_hidden())
+            .map(|button| {
+                hover_with_tooltip(button, tooltip, snap.hovered, move |entered, _, cx| {
+                    hover_state.update(cx, |s, cx| {
+                        if s.hovered != *entered {
+                            s.hovered = *entered;
+                            cx.notify();
+                        }
+                    });
+                })
             })
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 down_state.update(cx, |s, cx| {
@@ -174,8 +339,30 @@ impl RenderOnce for SpringIconButton {
                     cx.notify();
                 });
             })
-            .on_click(self.on_click)
-            .child(icon(self.glyph, px(animated_icon), self.fg))
+            .on_click(move |event, window, cx| {
+                if self.disabled {
+                    return;
+                }
+                if directional && matches!(event, ClickEvent::Mouse(_)) {
+                    click_state.update(cx, |s, cx| {
+                        s.clicks += 1;
+                        cx.notify();
+                    });
+                }
+                (self.on_click)(event, window, cx);
+            })
+            .child(glyph(swap_t, (1.0 - swap_t) * (1.0 - active_t)))
+            .when_some(overlay, |el, overlay| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(overlay),
+                )
+            })
     }
 }
 
@@ -238,22 +425,19 @@ impl RenderOnce for PlayPauseButton {
             cx,
         )
         .clamp(0.0, 1.0);
-        let playing_t = spring(
-            ("pp-morph", self.id.clone()),
-            if self.is_playing { 1.0_f32 } else { 0.0 },
-            PLAY_PAUSE_MORPH_SPRING,
-            window,
-            cx,
-        );
-
-        let interaction_scale = (1.0 + hover_t * 0.06 - press_t * 0.16).clamp(0.76, 1.12);
-        let play_alpha = (1.0 - playing_t).clamp(0.0, 1.0);
-        let pause_alpha = playing_t.clamp(0.0, 1.0);
-        let play_size =
-            (self.icon_size * interaction_scale * (0.58 + (1.0 - playing_t).max(0.0) * 0.42))
-                .clamp(6.0, self.icon_size * 1.24);
-        let pause_size = (self.icon_size * interaction_scale * (0.58 + playing_t.max(0.0) * 0.42))
-            .clamp(6.0, self.icon_size * 1.24);
+        let indicator = PlaybackIndicator {
+            id: self.id.clone(),
+            glyph: if self.is_playing {
+                PlaybackGlyph::Pause
+            } else {
+                PlaybackGlyph::Play
+            },
+            size: px(self.icon_size * (1.0 + hover_t * 0.06 - press_t * 0.16).clamp(0.76, 1.12)),
+            color: self.fg,
+            reduce_motion: cx.reduce_motion(),
+            waveform_gradient: None,
+            waveform_on_artwork: false,
+        };
 
         let hover_state = press_state.clone();
         let down_state = press_state.clone();
@@ -299,31 +483,7 @@ impl RenderOnce for PlayPauseButton {
                 });
             })
             .on_click(self.on_click)
-            .when(play_alpha > 0.01, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .pl(px(1.2))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(play_alpha)
-                        .child(icon(CortlandIcon::Play, px(play_size), self.fg)),
-                )
-            })
-            .when(pause_alpha > 0.01, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(pause_alpha)
-                        .child(icon(CortlandIcon::Pause, px(pause_size), self.fg)),
-                )
-            })
+            .child(indicator)
     }
 }
 
@@ -511,6 +671,7 @@ pub struct AnimatedWaveform {
     playing: bool,
     reduce_motion: bool,
     bar_gradients: [(Hsla, Hsla); 6],
+    on_artwork: bool,
 }
 
 impl AnimatedWaveform {
@@ -525,7 +686,13 @@ impl AnimatedWaveform {
             playing,
             reduce_motion,
             bar_gradients,
+            on_artwork: false,
         }
+    }
+
+    pub(crate) fn on_artwork(mut self, on_artwork: bool) -> Self {
+        self.on_artwork = on_artwork;
+        self
     }
 }
 
@@ -586,13 +753,24 @@ impl RenderOnce for AnimatedWaveform {
             };
 
             let (top_col, bot_col) = self.bar_gradients[i];
-            container = container.child(div().w(px(BAR_W)).h(px(h)).rounded(RADIUS_FULL).bg(
-                linear_gradient(
-                    180.,
-                    linear_color_stop(top_col, 0.),
-                    linear_color_stop(bot_col, 1.),
-                ),
-            ));
+            container = container.child(
+                div()
+                    .w(px(BAR_W))
+                    .h(px(h))
+                    .rounded(RADIUS_FULL)
+                    .when(self.on_artwork, |bar| {
+                        bar.shadow(vec![
+                            BoxShadow::new(Pixels::ZERO, px(0.35), SONG_ARTWORK_WAVEFORM_SHADOW)
+                                .blur_radius(px(0.8))
+                                .spread_radius(px(0.4)),
+                        ])
+                    })
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(top_col, 0.),
+                        linear_color_stop(bot_col, 1.),
+                    )),
+            );
         }
 
         container
@@ -606,6 +784,11 @@ pub fn cover_image(
     theme: &CortlandTheme,
     elevated: bool,
 ) -> Div {
+    cover_frame(size, radius, theme, elevated)
+        .child(img(image).size(size).object_fit(ObjectFit::Cover))
+}
+
+fn cover_frame(size: Pixels, radius: Pixels, theme: &CortlandTheme, elevated: bool) -> Div {
     let shadow = if elevated {
         vec![
             BoxShadow::new(Pixels::ZERO, px(2.), hsla(0., 0., 0., 0.28)).blur_radius(px(6.)),
@@ -617,12 +800,149 @@ pub fn cover_image(
         vec![]
     };
 
-    div()
-        .size(size)
-        .flex_none()
-        .rounded(radius)
-        .shadow(shadow)
-        .child(img(image).size(size).object_fit(ObjectFit::Cover))
+    div().size(size).flex_none().rounded(radius).shadow(shadow)
+}
+
+#[derive(IntoElement)]
+pub(crate) struct ArtworkReveal {
+    id: SharedString,
+    image: Arc<Image>,
+    placeholder: Arc<Image>,
+    content: Option<AnyElement>,
+    size: Pixels,
+    radius: Pixels,
+    theme: CortlandTheme,
+    elevated: bool,
+}
+
+#[derive(Clone)]
+struct ArtworkLayers {
+    visible: Arc<Image>,
+    previous: Option<Arc<Image>>,
+    epoch: u64,
+}
+
+impl ArtworkLayers {
+    fn show(&mut self, ready_image: Option<&Arc<Image>>) {
+        if let Some(image) = ready_image.filter(|image| image.id() != self.visible.id()) {
+            self.previous = Some(std::mem::replace(&mut self.visible, image.clone()));
+            self.epoch += 1;
+        }
+    }
+}
+
+impl ArtworkReveal {
+    pub(crate) fn new(
+        id: impl Into<SharedString>,
+        image: Arc<Image>,
+        placeholder: Arc<Image>,
+        size: Pixels,
+        radius: Pixels,
+        theme: CortlandTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            image,
+            placeholder,
+            content: None,
+            size,
+            radius,
+            theme,
+            elevated: false,
+        }
+    }
+
+    pub(crate) fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
+    }
+
+    pub(crate) fn elevated(mut self) -> Self {
+        self.elevated = true;
+        self
+    }
+}
+
+impl RenderOnce for ArtworkReveal {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let artwork = window.use_keyed_state(
+            (ElementId::from(self.id.clone()), "artwork-layers"),
+            cx,
+            |_, _| ArtworkLayers {
+                visible: self.placeholder.clone(),
+                previous: None,
+                epoch: 0,
+            },
+        );
+        // A baked cover still needs a GPUI decode before it can replace the visible one.
+        if self.image.id() != self.placeholder.id()
+            && self.image.id() != artwork.read(cx).visible.id()
+            && self.image.clone().use_render_image(window, cx).is_some()
+        {
+            artwork.update(cx, |layers, _| layers.show(Some(&self.image)));
+        }
+        let ArtworkLayers {
+            visible,
+            previous,
+            epoch,
+        } = artwork.read(cx).clone();
+        let progress = spring(
+            (self.id, "artwork-reveal"),
+            epoch as f32,
+            Spring::new(Duration::from_millis(175)).with_travel(!self.theme.reduce_motion),
+            window,
+            cx,
+        );
+        let progress = if epoch == 0 {
+            1.
+        } else {
+            (progress - (epoch - 1) as f32).clamp(0., 1.)
+        };
+        if previous.is_some() && progress == 1. {
+            artwork.update(cx, |layers, _| layers.previous = None);
+        }
+        let cover = |image| cover_image(image, self.size, self.radius, &self.theme, false);
+        let content = if visible.id() == self.image.id() {
+            self.content
+        } else {
+            None
+        };
+        let content = content.unwrap_or_else(|| cover(visible).into_any_element());
+        cover_frame(self.size, self.radius, &self.theme, self.elevated).child(
+            div()
+                .relative()
+                .size_full()
+                .rounded(self.radius)
+                .overflow_hidden()
+                .children(previous.filter(|_| progress < 1.).map(cover))
+                .child(div().absolute().inset_0().opacity(progress).child(content)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod artwork_reveal_tests {
+    use super::ArtworkLayers;
+    use gpui_kit::{Image, ImageFormat};
+    use std::sync::Arc;
+
+    #[test]
+    fn thumbnail_stays_visible_until_the_upgrade_is_ready() {
+        let thumbnail = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1]));
+        let upgrade = Arc::new(Image::from_bytes(ImageFormat::Png, vec![2]));
+        let mut layers = ArtworkLayers {
+            visible: thumbnail.clone(),
+            previous: None,
+            epoch: 0,
+        };
+        layers.show(None);
+        assert_eq!(layers.visible.id(), thumbnail.id());
+        layers.show(Some(&upgrade));
+        layers.show(Some(&upgrade));
+        assert_eq!(layers.visible.id(), upgrade.id());
+        assert_eq!(layers.previous.unwrap().id(), thumbnail.id());
+        assert_eq!(layers.epoch, 1);
+    }
 }
 
 /// True continuous draggable Alcove-style hairline slider backed by `gpui_base::Slider`
@@ -636,7 +956,11 @@ pub struct HairlineSlider {
     thumb_color: Hsla,
     base_track_height: f32,
     hit_height: Pixels,
+    scroll_epoch: Option<Rc<Cell<u64>>>,
+    on_scroll_change: Option<Box<SliderScrollChange>>,
 }
+
+type SliderScrollChange = dyn Fn(&f32, &mut Window, &mut App);
 
 impl HairlineSlider {
     pub fn new(
@@ -656,6 +980,66 @@ impl HairlineSlider {
             thumb_color,
             base_track_height,
             hit_height,
+            scroll_epoch: None,
+            on_scroll_change: None,
+        }
+    }
+
+    pub(crate) fn scroll_epoch(mut self, epoch: Rc<Cell<u64>>) -> Self {
+        self.scroll_epoch = Some(epoch);
+        self
+    }
+
+    pub(crate) fn on_scroll_change(
+        mut self,
+        handler: impl Fn(&f32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_scroll_change = Some(Box::new(handler));
+        self
+    }
+}
+
+#[derive(Default)]
+struct SliderScroll {
+    epoch: u64,
+    last_tick: Option<Instant>,
+    active: bool,
+    released: bool,
+}
+
+impl SliderScroll {
+    fn gain(&mut self, phase: TouchPhase, epoch: u64, now: Instant, source: ScrollSource) -> f32 {
+        let recent = self
+            .last_tick
+            .is_some_and(|last| now.saturating_duration_since(last) < SLIDER_MOMENTUM_GAP);
+        let awaiting_start = self.epoch != epoch && self.released;
+        if phase == TouchPhase::Started || !(self.active || awaiting_start || recent) {
+            *self = Self {
+                epoch,
+                ..Self::default()
+            };
+        }
+        self.last_tick = Some(now);
+        match phase {
+            TouchPhase::Started => self.active = true,
+            TouchPhase::Ended => {
+                self.active = false;
+                self.released = true;
+            }
+            TouchPhase::Cancelled => {
+                *self = Self::default();
+                return 0.0;
+            }
+            TouchPhase::Moved => {}
+        }
+
+        // Subsequent packets still belong to the old track until a new gesture starts.
+        if self.epoch != epoch {
+            0.0
+        } else if self.released && phase == TouchPhase::Moved && source == ScrollSource::Pointer {
+            SLIDER_MOMENTUM_GAIN
+        } else {
+            1.0
         }
     }
 }
@@ -770,6 +1154,13 @@ impl RenderOnce for HairlineSlider {
         .size_full();
 
         let scroll_state = self.state.clone();
+        let scroll_gesture = window.use_keyed_state(
+            (ElementId::from(self.id.clone()), "scroll-momentum"),
+            cx,
+            |_, _| SliderScroll::default(),
+        );
+        let scroll_epoch = self.scroll_epoch;
+        let rendered_epoch = scroll_epoch.as_ref().map_or(0, |epoch| epoch.get());
 
         div()
             .id(self.id)
@@ -787,32 +1178,61 @@ impl RenderOnce for HairlineSlider {
                 });
             })
             .on_scroll(move |event: &ScrollEvent, window, cx| {
+                let precise = event.delta.precise();
+                let travel = if precise {
+                    SLIDER_PRECISE_TRAVEL
+                } else {
+                    SLIDER_WHEEL_TRAVEL
+                };
+                let epoch = scroll_epoch.as_ref().map_or(0, |epoch| epoch.get());
+                let gain = if precise {
+                    scroll_gesture.update(cx, |gesture, cx| {
+                        gesture.gain(
+                            event.touch_phase,
+                            epoch,
+                            cx.background_executor().now(),
+                            event.source,
+                        )
+                    })
+                } else {
+                    1.0
+                };
                 let delta = event.delta.pixel_delta(window.line_height());
                 let dx = f32::from(delta.x);
                 let dy = f32::from(delta.y);
-                let dominant = if dx.abs() > dy.abs() { dx } else { dy };
+                let dominant = if dx.abs() > dy.abs() { dx } else { -dy };
                 if dominant.abs() < 0.01 {
                     return;
                 }
                 cx.stop_propagation();
-                scroll_state.update(cx, |s, cx| {
+                if gain == 0.0 || epoch != rendered_epoch {
+                    return;
+                }
+                let change = scroll_state.update(cx, |s, cx| {
                     let min_v = s.min_value();
                     let max_v = s.max_value();
                     let span = (max_v - min_v).max(0.0);
                     if span <= 0.0 {
-                        return;
+                        return None;
                     }
                     let cur_v = match s.value() {
                         SliderValue::Single(v) => v,
                         SliderValue::Range(_, end) => end,
                     };
-                    // Up / Right (positive delta) -> move right; Down / Left (negative) -> move left.
-                    let next_v = (cur_v + (dominant / 240.0) * span).clamp(min_v, max_v);
+                    let next_v = (cur_v + (dominant * gain / travel) * span).clamp(min_v, max_v);
                     if (next_v - cur_v).abs() > 1e-4 {
                         s.set_value(next_v, window, cx);
-                        cx.emit(SliderEvent::Change(SliderValue::Single(next_v)));
+                        if self.on_scroll_change.is_none() {
+                            cx.emit(SliderEvent::Change(SliderValue::Single(next_v)));
+                        }
+                        Some(next_v)
+                    } else {
+                        None
                     }
                 });
+                if let (Some(handler), Some(value)) = (&self.on_scroll_change, change) {
+                    handler(&value, window, cx);
+                }
             })
             .child(
                 BaseSlider::new(&self.state)
@@ -847,5 +1267,52 @@ impl RenderOnce for HairlineSlider {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod slider_scroll_tests {
+    use super::{SLIDER_MOMENTUM_GAIN, SliderScroll};
+    use gpui_kit::{ScrollSource, TouchPhase};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn scrub_scroll_cannot_seek_the_next_track_until_a_new_gesture() {
+        let mut gesture = SliderScroll::default();
+        let start = Instant::now();
+        let mut gain = |phase, epoch, ms| {
+            gesture.gain(
+                phase,
+                epoch,
+                start + Duration::from_millis(ms),
+                ScrollSource::Pointer,
+            )
+        };
+        assert_eq!(gain(TouchPhase::Started, 0, 0), 1.0);
+        assert_eq!(gain(TouchPhase::Moved, 1, 20), 0.0);
+        assert_eq!(gain(TouchPhase::Ended, 1, 30), 0.0);
+        assert_eq!(gain(TouchPhase::Moved, 1, 40), 0.0);
+        assert_eq!(gain(TouchPhase::Moved, 2, 300), 0.0);
+        assert_eq!(gain(TouchPhase::Started, 2, 320), 1.0);
+        assert_eq!(gain(TouchPhase::Ended, 2, 330), 1.0);
+        assert_eq!(gain(TouchPhase::Moved, 2, 340), SLIDER_MOMENTUM_GAIN);
+    }
+
+    #[test]
+    fn unphased_scroll_can_resume_after_a_pause() {
+        let mut gesture = SliderScroll::default();
+        let start = Instant::now();
+        let mut gain = |epoch, ms| {
+            gesture.gain(
+                TouchPhase::Moved,
+                epoch,
+                start + Duration::from_millis(ms),
+                ScrollSource::Pointer,
+            )
+        };
+        assert_eq!(gain(0, 0), 1.0);
+        assert_eq!(gain(1, 30), 0.0);
+        assert_eq!(gain(1, 60), 0.0);
+        assert_eq!(gain(1, 250), 1.0);
     }
 }

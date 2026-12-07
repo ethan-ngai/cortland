@@ -18,8 +18,8 @@ colors:
       light: "oklch(0.965 0.006 65)"
       dark: "oklch(0.115 0.006 260)"
     surface:
-      light: "oklch(0.99 0.004 65 / 0.72)"
-      dark: "oklch(0.17 0.016 16 / 0.56)"
+      light: "oklch(0.99 0 0 / 0.72)"
+      dark: "oklch(0.17 0 0 / 0.56)"
     overlay:
       light: "oklch(0.995 0.004 65 / 0.86)"
       dark: "oklch(0.19 0.018 16 / 0.76)"
@@ -77,6 +77,14 @@ typography:
     fontWeight: "400"
     lineHeight: "1.40"
     letterSpacing: "0em"
+  nowPlayingTitle:
+    fontSize: "14px"
+    fontWeight: "500"
+    lineHeight: "16px"
+  nowPlayingArtist:
+    fontSize: "12.5px"
+    fontWeight: "400"
+    lineHeight: "14px"
 
 rounded:
   sm: "6px"
@@ -101,24 +109,28 @@ elevation:
 ## Overview
 Cortland is a quiet, intimate listening room: real-time Apple Liquid Glass fused with Alcove's dark-first minimalism. A native full-Retina GPU ambient gradient derived from the active album cover or artist portrait flows edge-to-edge behind a flush translucent sidebar, seamless floating Liquid Glass toolbar pills, an editorial album or artist hero, uncluttered track lists, pure floating lyrics, and one signature Alcove-compact floating Now Playing capsule.
 
+Use references to tune specific details such as spacing and hierarchy within Cortland's own visual language. Keep frequently used controls easy to scan, with compact text and generous glyphs. Start typography adjustments from the established size and tune in small increments.
+
 ## Colors
 - **Native GPU Ambient Canvas:** Rendered as a full-Retina `155°` GPU `linear_gradient` sampled from the darkroom-graded top and bottom tones of the active album cover or artist portrait—silky smooth with native shader dithering, zero upscaled-PNG banding or block artifacts, and spring-crossfaded on every switch.
+- **Search Results Canvas:** The full results page crossfades to a neutral slate palette. The search preview sits over the current page’s artwork colors.
 - **Fixed Uniform UI Accent vs. Adaptive Atmosphere:** Interactive icons, sidebar accents, artist links, favorite hearts, and active shuffle/save states use Cortland's fixed warm coral-rose default (`DEFAULT_ACCENT_RGB = [236, 128, 122]`, derived from *Angel*) so iconography stays consistent across the entire library. Play/pause glyphs and active-track row indicators remain neutral (`row_active`, preserving inset dividers and popularity dots), while the **ambient backdrop** and **6-bar Alcove-style animated waveform** (masked over each album's 2D blurred spatial cover gradient) adapt dynamically to the active record.
 - **Crystal-Clear Liquid Glass with Luminance-Adaptive Readability:** Liquid Glass surfaces are optically clear over dark backdrops (no smoked dark tint) while applying a per-pixel **luminance-adaptive readability shoulder** in the GPU shader: dark pixels pass through untouched, while bright highlights underneath (`luma > 0.34` in dark mode, e.g. white album covers or bright studio walls) smoothly compress into a translucent mid-tone ceiling (`~0.51` luma) so white foreground text and icons remain legible everywhere (and symmetrically lift dark backdrops in light mode).
 - **Zero Chrome Noise:** No status dots, no boxed lyric callouts, and no developer monospace badges. Explicit `"E"` marks use compact Apple-style rounded-square badges (`explicit_badge_bg` / `explicit_badge_fg`).
 
 ## Typography
-- **Tuned Humanist Sans (`Cortland Sans Display` / `Cortland Sans UI`):** Cal Sans v2.020 instantiated with straight, Apple-like stylistic sets (`ss02`, `ss05`, `ss07`, `ss08`, `ss13`, `ss14`, `ss16`, `ss19`, `ss20`, `cv20`); numeric track indices, durations, and dock timestamps use OpenType tabular numerals (`tnum`) in the same sans face so columns align cleanly.
+- **Cal Sans (`Cortland Sans Display` / `Cortland Sans UI`):** Cal Sans v2.020 with `GEOM=60`, `SHRP=100`, `YTAS=755`, and `ital=0` across all faces. Display uses `opsz=32` and UI uses `opsz=24`. Both use `wght=400/485/585/680` and Cal Sans’s default OpenType shaping so the geometry setting governs letterforms. Track indices, durations, and dock timestamps use tabular numerals (`tnum`).
 - **Editorial Album & Artist Heroes:** Album titles at `26px–34px` semibold paired with clickable coral-accent artist links (`17.5px–22px`) and inline metadata (`Alternative · 2026 · Dolby Atmos · Lossless`). Artist page names step up to `44px–52px` bold display with tight `-0.025em` tracking.
 - **Stable-Layout Floating Lyrics:** Confident `24px–26px` bold active lines (`0.96` luminance) with smaller inactive lines (`0.22–0.32` luminance, warming on hover) sized without reflowing or shifting neighboring lines, ending with quiet songwriter credits (`Written by ...`).
 
 ## Layout & Spacing
 - **Edge-to-Edge Continuous Atmosphere:** No opaque vertical dividing walls between the main stage and companion panel.
-- **Flush Full-Height Sidebar (Left, `184px–224px`):** Anchored flush to the window edge with a subtle translucent wash and `1px` vertical hairline edge—no floating card container. Traffic lights nest cleanly at top-left.
-- **Seamless Floating Top Toolbar:** Floated `.absolute().top_0()` directly over full-height scrollable stages so artwork, portraits, and tracklists scroll and refract live right behind the `<` back button, `Share | ...` capsule, and search pill—eliminating any horizontal toolbar cutoff seam.
-- **Progressive Scroll-Edge Blur:** Top (`58px`) and bottom (`92px`) GPU backdrop-blur + subtle atmosphere dissolve fades scrolling content smoothly into the window borders instead of hard-clipping.
+- **Flush Full-Height Sidebar (Left, `184px–224px`):** Anchor a neutral translucent wash and `1px` hairline to the window edge. The ambient canvas supplies the visible hue. The collapsed rail centers its icon-only controls.
+- **Seamless Window Chrome:** Float Back and Share/More over the full-height stage. On macOS, place native traffic lights in the continuous top-left canvas with a spring-driven sidebar tint and divider fade as the rail collapses and expands. Keep that area free of a visible titlebar or glass bubble.
+- **Progressive Scroll-Edge Blur** fades overflowing content into its local surface at the top, bottom, left, and right of every scroll viewport. Never hard-clip scrolling content at a visible edge. Use the shared scroll-edge component for stages, shelves, sidebars, settings, sheets, and popovers. Show the fade only where more content can scroll into view, and clear it at the scroll limit. Full-height stages use `58px` at the top and `92px` at the bottom. Use shorter fades in compact surfaces. Use a color fade on renderers without backdrop blur.
 - **Artist Page — Atmospheric Editorial Portrait Stage:** Replaces Apple Music's disconnected floating circular headshot with an asymmetric, edge-feathered editorial portrait hero. The artist's studio portrait sits cleanly framed on the right/upper stage with wide analytical alpha feathering along its left and bottom edges so it melts organically into the portrait-derived ambient canvas—allowing the artist name, optional `"Upcoming Concerts"` glass pill, and primary `Play` / `i` / `Star` Liquid Glass actions to anchor effortlessly on the left with high contrast, while the portrait's warm tones refract live behind the top-right toolbar pills. Below the hero: a two-column split of **Latest Release** (squircle cover + release date + track count + `+` glass button) and **Top Songs** (2-column × 3-row spring-animated compact song rows with horizontal paging), followed by a full-width **Albums** squircle shelf.
-- **Signature Floating Now Playing Dock:** `68px`-tall Liquid Glass squircle (`rounded 20px`, `420px–700px` responsive width) hovering `18px` above the bottom edge with enlarged sculpted transport controls, `42×42` squircle artwork + title/artist stacked above a full-width continuous hairline scrub bar with tabular current/total timestamps (no album name), right-side-only animated volume waves/mute X, and lyrics/queue toggles.
+- **Signature Floating Now Playing Dock:** `68px`-tall Liquid Glass squircle (`rounded 20px`, `420px–700px` responsive width) hovering `18px` above the bottom edge. Tight outer insets give the transport and utility controls room to flank the flexible track and scrub area. The artist line aligns with the bottom of the `36×36` squircle artwork, above a continuous hairline scrub bar with tabular timestamps. Play/pause and skip glyphs are `24.5px–27px` and `20.5px–22.5px`. Lyrics, queue, and volume glyphs are `18.5px`.
+- **Stable Layout During Interaction:** Reserve room for shelf arrows. Opening or closing lyrics may change available width. Keep artist shelves vertically anchored through the transition.
 
 ## Elevation & Depth
 - **Level 0:** Seamless full-bleed native GPU ambient gradient canvas.
@@ -130,28 +142,52 @@ Cortland is a quiet, intimate listening room: real-time Apple Liquid Glass fused
 - **All Album Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius, subtle `1.5px` inner glass catchlight) across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Floating Dock & Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).
-- **Primary Play Pill, Search & Toolbar Controls:** `rounded.full`.
+- **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.
+- **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.
+- **Primary Play Pill & Toolbar Controls:** `rounded.full`. Global search uses Liquid Glass squircles for its field and preview, with a coral caret and a centered icon on the collapsed rail.
+
+## Navigation & Playback
+
+- Use the global search above Home as the search entry point. Clicking the field or pressing Cmd/Ctrl+F focuses it. Show a visible caret and preview suggestions and artwork matches as the query changes. Enter or the expanded magnifier opens the full results page. Back restores the previous destination, submitted query, and page scroll position.
+- The sidebar springs between its expanded width and a 64px icon rail.
+- Artist and search shelves share horizontal scrolling and paging. Keep the full section reachable by scrolling and show paging arrows only on overflow. When content exceeds two shelf widths, make the heading a link to the full section with a chevron. Tint the chevron on hover and keep the heading background clear.
+- Horizontal swipes over a shelf stay with that shelf through momentum, including at its edges. Vertical swipes scroll the page.
+- The album Shuffle action starts playback with shuffle enabled. The dock toggle changes the queue order without interrupting the current song.
+- The hollow dock heart appears beside the title on dock hover. A favorited song keeps its filled heart visible. Apply feedback to the glyph on a clear background. A compact badge before the utility controls identifies active Dolby Atmos or Lossless playback.
 
 ## Animation
+- **Album and playlist loading:** Wait 180 ms before showing the spinner. Fade newly loaded songs in quickly from top to bottom, preserving the positions of rows already visible. With Reduce Motion, show songs immediately.
+- **Dock track details:** Cover, title, and artist crossfade independently when their displayed values change. Reduce Motion displays the current details immediately.
+- **Dock controls:** Previous sends its glyph left and Next sends its glyph right, with a fresh copy arriving from behind in the same direction. Reduce Motion suppresses the swap. Use a compact gap between pause bars. Swiping up on sliders moves the thumb right and swiping down moves it left. Keep scroll momentum restrained and reset scrub momentum on track changes.
+- **Playback Indicators:** Share playback indicators across song appearances by playback ID or recording code (ISRC). Keep each appearance's assigned artwork. When it has no artwork, prefer the recording's standard album cover. Dim current-song artwork through the full squircle mask, including its corners. Show the waveform while playing at rest and spring-crossfade to Pause on hover. Use the same play/pause transition for playback changes across song rows and transport controls.
+- **Overlay Dismissal:** Start closing immediately and keep the exit lightweight so the stage and controls stay responsive. Use brief spring motion and keep dismissal work off the interaction path.
 - **Motion & Interaction Invariant:** Every user interaction and every visible state change must animate via calibrated `gpui_kit::base::spring` transitions (structurally enforced by `no_unanimated_raw_hover_styles`), honoring `Reduce Motion` and `Reduce Transparency`. Dynamic lists (e.g., Playing Next queue) key springs by stable domain ID and reveal newly inserted items one-by-one as physical space opens.
 - **Real-Time GPU Liquid Glass Optics (macOS Metal pass + cross-platform fallback):**
   - **Framebuffer Snapshot & Light Frost:** Captures live underlying UI and applies a light `~2.5pt` separable Gaussian blur so scrolled text and covers stay softly recognizable through the glass.
+  - **Frosted Glass:** Text-dense overlays such as the search preview use broader backdrop blur and a stronger palette tint. The toolbar and dock use clear glass.
   - **Convex Squircle Snell Refraction:** Exact rounded-rect/squircle SDF with convex profile `h(t) = (1 - (1 - t)^4)^(1/4)` and **inward sampling (`base_uv - n * disp`)** using physical slab-height displacement so underlying text and artwork stretch and wrap realistically around curved edges and endcaps.
   - **Physical Optical Depth:** 3-channel Cauchy chromatic dispersion (`IOR = 1.43 / 1.50 / 1.59`), caustic light concentration along the inner bevel shoulder, Beer–Lambert path absorption, grazing-angle Fresnel environment bounce, `1.14×` optical vibrancy retention, and a crisp two-sided specular rim.
   - **Interactive Gel Motion:** Fixed outer layout slot (zero sibling jitter); press scales to `1.04` (`damping = 0.55`) and releases to `1.00` (`damping = 0.72`); smooth monotonic `tanh` drag elasticity; calibrated `+0.06` Gaussian internal touch glow tracking pointer during press and fading over `260ms` on release.
 
 ## Components
+- **Loading indicator:** Use a thin ring with a rotating rounded arc and a muted track. Center page-level indicators in the viewport, outside the scroll flow. Keep inline indicators sized to their controls. With Reduce Motion, keep the arc still.
+- **Tooltips:** Use short, fully opaque labels for controls whose actions need explanation. Show the first after one second of hover. Choose placement by context, typically below the toolbar, above the dock, and beside the collapsed rail. Reveal and hide with a horizontal spring from the center above or below a control and from the nearest edge beside it. Moving directly between triggers shows the new label immediately with a subtle scale spring. Keep opacity steady throughout.
 - **Primary Play Pill:** High-contrast solid pill (`38px` tall, `primary_button_bg` / `primary_button_fg`) with sculpted filled Play glyph flanked by `38px` circular Liquid Glass controls (`Shuffle`/`Save` on albums; `i` Info/`Star` Favorite on artist pages).
-- **Continuous Sliders (`HairlineSlider`):** GPU-canvas hairline tracks (`2.5px–3px`) built on `gpui_base::Slider` with zero Taffy rounding jitter, spring hover thickening, and smooth thumb bloom.
+- **Continuous Sliders (`HairlineSlider`):** GPU-canvas hairline tracks (`2.5px–3px`) built on `gpui_base::Slider` with zero Taffy rounding jitter, spring hover thickening, and smooth thumb bloom. Precise scrolls use gentler steps, with extra damping after a gesture ends.
 - **Animated Volume Icon (`VolumeIconButton`):** Rock-steady speaker cone with only the right-side acoustic waves or mute `X` sliding/fading in and out.
-- **6-Bar Album Waveform (`AnimatedWaveform`):** Independent tall-swinging bars (`2.5pt` dot floor to `16.5pt` peaks) masked over the active album cover's 2D spatial color gradient.
+- **Album and Artist Links:** Dock artwork opens the album and artist names open the artist. The dock song title opens its playback collection and scrolls to the song. Playlist song rows use tight title and artist spacing with separate artist and album links. Keep hover feedback and keyboard focus visible.
+- **6-Bar Album Waveform (`AnimatedWaveform`):** Independent tall-swinging bars (`2.5pt` dot floor to `16.5pt` peaks) masked over the active album cover's 2D spatial color gradient. Over artwork, a tight shadow follows each bar to separate it from similar colors in the cover.
 - **Track Favorite Heart:** Filled coral-accent heart with spring overshoot pop when favorited; hollow outline heart fading in smoothly on row hover; completely hidden at rest when not favorited.
-- **Editorial & Artist Bio Sheets:** Centered Liquid Glass overlay sheets with two-column metadata/editorial layout, full release date/bio, and smooth backdrop scrim fade.
+- **Editorial & Artist Bio Sheets:** Use centered opaque sheets with a restrained gradient sampled from the relevant album cover or artist portrait. The card and scrim fade together on dismissal. Scroll long prose within the sheet and keep the close control visible. Preserve editorial emphasis and use the link accent for resolved catalog titles. Place all artist metadata below the imagery. A cake, music note, and map pin identify birth date, genre, and location without duplicate labels. Keep Top Songs on the artist page.
+- **Settings Panel:** Quiet, flat two-pane sheet (`settings_surface` neutral opaque surface with zero gradients, `glass_dock_border`, soft elevation) over `sheet_scrim` with spring open/close transitions honoring `Reduce Motion` and `Reduce Transparency`. Reserve the coral brand accent exclusively for active `SettingsToggle` tracks and destructive/error states; keep navigation, segmented pills, selects, and badges quiet neutral.
+  - **Left Rail:** Recessed neutral rail (`settings_nav_bg`) separated by a `1px` `settings_card_border` hairline, containing a top search bar with `/` `SettingsKeycap` hint, grouped icon navigation (`SettingsNavItem` with neutral spring hover/active pill), and a pinned bottom account pill.
+  - **Right Pane:** Sticky breadcrumb header using `display_font()`, a ghost `Restore defaults` pill (`SettingsActionButton`), and a `×` close button above scrollable `settings_section_header` headings and rounded `12px` grouped cards (`settings_card` with `settings_card_bg`, `settings_card_border`, and `1px` `row_divider` hairlines between rows).
+  - **Row Controls (`settings_row`):** Left title + secondary description paired with right-aligned spring-animated controls: `SettingsToggle` (thumb slide + `toggle_track_off` to `theme.accent` track interpolation with `Role::Switch`), `SettingsSegmented` / `SettingsOptionPill` (compact neutral pill group for 2–3 choices), `SettingsSelect` (compact pill trigger opening a spring-animated anchored dropdown with flat opaque `settings_dropdown_bg` and neutral checkmarks), and `SettingsKeycap` (tabular-numeral shortcut badges).
 
 ## Rules
 - Anchor every visual value in `cortland-ui::theme` to this document; never hard-code raw colors in views or components.
 - Render ambient backdrops as native full-Retina GPU linear gradients derived from the active album cover or artist portrait—never upscaled low-res raster textures or geometric CSS blobs.
-- Keep Liquid Glass optically clear with light frost and inward convex Snell refraction—never dark-tinted smoked glass.
+- Use clear Liquid Glass with light frost for controls and the frosted material for overlays that carry dense text.
 - Keep the sidebar flush and full-height with no floating card wrapper, and float top toolbars seamlessly over full-height scrollable stages with progressive scroll-edge blur.
 - Pre-mask all album covers into true continuous Apple squircles (`p = 4.6`), and integrate artist portraits via edge-feathered atmospheric editorial framing rather than floating circular cutouts.
-- Animate every interaction and visible state change with calibrated springs keyed by stable domain IDs, honoring `Reduce Transparency` and `Reduce Motion`.
+- Animate visible changes with calibrated springs keyed by stable domain IDs. Keep unchanged parts steady and honor `Reduce Transparency` and `Reduce Motion`.

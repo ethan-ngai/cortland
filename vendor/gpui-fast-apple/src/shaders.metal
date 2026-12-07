@@ -1459,59 +1459,45 @@ fragment float4 lg_glass_fragment(
   float radius = min(quad.corner_radii.top_left, min_dim * 0.5);
 
   // Decode sentinel mode:
-  // -7331.0 = dark Liquid Glass, -7332.0 = light Liquid Glass,
-  // -7335.0 = progressive top scroll-edge blur, -7336.0 = progressive bottom scroll-edge blur,
-  // -7337.0 = progressive left scroll-edge blur, -7338.0 = progressive right scroll-edge blur
+  // -7331.0/-7332.0 = clear dark/light glass, -7333.0/-7334.0 = frosted dark/light glass,
+  // -7335.0/-7336.0 = top/bottom scroll-edge blur,
+  // -7337.0/-7338.0 = left/right scroll-edge blur
   float sentinel = quad.background.gradient_angle_or_pattern_height;
   float2 inv_vp = 1.0 / max(float2(float(viewport_size->width), float(viewport_size->height)), float2(1.0));
   float2 base_uv = input.position.xy * inv_vp;
 
   if (sentinel < -7334.5) {
-    // Progressive ScrollEdgeEffect: smooth ramp from 0 at inner edge to 1 at viewport border
-    float edge_t;
     bool horizontal = sentinel < -7336.5;
-    bool left_edge = horizontal && sentinel > -7337.5;
-    if (horizontal) {
-      float local_u = clamp((input.position.x - q_origin.x) / max(q_size.x, 1.0), 0.0, 1.0);
-      edge_t = left_edge ? (1.0 - local_u) : local_u;
-    } else {
-      float local_v = clamp((input.position.y - q_origin.y) / max(q_size.y, 1.0), 0.0, 1.0);
-      edge_t = (sentinel > -7335.5) ? (1.0 - local_v) : local_v;
-    }
-    float frost_t = smoothstep(0.0, 1.0, edge_t);
-    float3 sharp_bg = backdrop_sharp.sample(linear_clamp, base_uv).rgb;
-    float3 blur_bg = backdrop_blur.sample(linear_clamp, base_uv).rgb;
-    float3 blended = mix(sharp_bg, blur_bg, frost_t);
+    bool leading = horizontal ? sentinel > -7337.5 : sentinel > -7335.5;
+    float2 local = saturate((input.position.xy - q_origin) / max(q_size, float2(1.0)));
+    float progress = horizontal ? local.x : local.y;
+    float edge_t = leading ? 1.0 - progress : progress;
+    float frost = smoothstep(0.0, 1.0, edge_t);
 
-    if (horizontal) {
-      // Evaluate the EXACT same 155° viewport ambient gradient as GPUI's background pass
-      // so both left and right horizontal shelf edges dissolve 100% into the exact pixel
-      // behind them at any vertical scroll offset with zero visible box or seam.
-      float2 vp_size = max(float2(float(viewport_size->width), float(viewport_size->height)), float2(1.0));
-      float radians = (155.0 - 90.0) * (M_PI_F / 180.0);
-      float2 direction = float2(cos(radians), sin(radians));
-      if (vp_size.x > vp_size.y) {
-        direction.y *= vp_size.y / vp_size.x;
-      } else {
-        direction.x *= vp_size.x / vp_size.y;
-      }
-      float extent = abs(direction.x) > abs(direction.y) ? vp_size.x : vp_size.y;
-      float dir_len = max(length(direction), 1e-5);
-      float2 grad_xy = direction / (dir_len * extent);
-      float grad_t = saturate(dot(input.position.xy - vp_size * 0.5, grad_xy) + 0.5);
-      float3 g_top = hsla_to_rgba(quad.background.colors[0].color).rgb;
-      float3 g_bot = hsla_to_rgba(quad.background.colors[1].color).rgb;
-      float3 exact_bg = mix(g_top, g_bot, grad_t) + dither_offset(input.position.xy) * (1.0 / 255.0);
-      float dissolve = smoothstep(0.0, 1.0, pow(edge_t, 1.35));
-      blended = mix(blended, exact_bg, dissolve);
-    } else {
-      float4 edge_tint = hsla_to_rgba(quad.background.colors[0].color);
-      float tint_amt = quad.background.colors[1].percentage;
-      if (tint_amt > 0.001) {
-        blended = mix(blended, edge_tint.rgb, frost_t * frost_t * tint_amt);
-      }
+    // Opaque surfaces supply their actual gradient. Frosted popovers reserve a
+    // clear gutter inside the glass so the effect never samples neighboring chrome.
+    Background surface = quad.background;
+    float placement = surface.colors[1].percentage;
+    bool ambient = placement > 0.75;
+    surface.gradient_angle_or_pattern_height = ambient ? surface.colors[0].percentage * 360.0 : 180.0;
+    surface.colors[0].percentage = 0.0;
+    surface.colors[1].percentage = 1.0;
+    Bounds_ScaledPixels surface_bounds = quad.bounds;
+    if (ambient) {
+      surface_bounds = {{0.0, 0.0}, {float(viewport_size->width), float(viewport_size->height)}};
     }
-    return float4(blended, frost_t);
+    float3 clean;
+    if (placement < 0.25) {
+      float2 direction = horizontal ? float2(1.0, 0.0) : float2(0.0, 1.0);
+      float distance = leading ? -progress * dot(q_size, direction) - 2.0
+                               : (1.0 - progress) * dot(q_size, direction) + 2.0;
+      clean = backdrop_sharp.sample(linear_clamp, base_uv + direction * distance * inv_vp).rgb;
+    } else {
+      clean = background_color(prepare_background(surface), surface, surface_bounds, input.position.xy).rgb;
+    }
+    float3 blurred = backdrop_blur.sample(linear_clamp, base_uv).rgb;
+    float3 blended = mix(blurred, clean, frost * frost);
+    return float4(blended, frost * quad.background.colors[0].color.a);
   }
 
   float3 sdf = lg_sd_round_rect_with_normal(local_p, half_size, radius);
@@ -1523,7 +1509,8 @@ fragment float4 lg_glass_fragment(
   float aa_alpha = smoothstep(0.75, -0.75, d);
   float depth = max(-d, 0.0);
 
-  bool dark = sentinel > -7331.5;
+  bool frosted = sentinel < -7332.5;
+  bool dark = sentinel > -7331.5 || (frosted && sentinel > -7333.5);
   float tint_strength = clamp(quad.background.colors[0].percentage, 0.0, 0.96);
   bool active = quad.background.colors[1].percentage > 0.5;
   float4 tint_rgba = hsla_to_rgba(quad.background.colors[0].color);
@@ -1571,7 +1558,17 @@ fragment float4 lg_glass_fragment(
     backdrop_blur.sample(linear_clamp, uv_b).b
   );
 
-  float rim_crispness = pow(1.0 - t, 1.45) * 0.82;
+  if (frosted) {
+    float2 scatter = clamp(radius * 0.55, 8.0, 24.0) * inv_vp;
+    float2 dx = float2(scatter.x, 0.0);
+    float2 dy = float2(0.0, scatter.y);
+    blur_col = (2.0 * blur_col
+      + backdrop_blur.sample(linear_clamp, uv_g + dx).rgb
+      + backdrop_blur.sample(linear_clamp, uv_g - dx).rgb
+      + backdrop_blur.sample(linear_clamp, uv_g + dy).rgb
+      + backdrop_blur.sample(linear_clamp, uv_g - dy).rgb) / 6.0;
+  }
+  float rim_crispness = pow(1.0 - t, 1.45) * (frosted ? 0.18 : 0.82);
   float3 color = mix(blur_col, sharp_col, rim_crispness);
 
   // 2. Optical glass vibrancy: refracted colors retain richness instead of washing out
@@ -1595,7 +1592,9 @@ fragment float4 lg_glass_fragment(
 
   float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
   float3 adaptive_tint;
-  if (active) {
+  if (frosted) {
+    adaptive_tint = tint_rgba.rgb;
+  } else if (active) {
     float lift = dark ? 0.10 : 0.0;
     adaptive_tint = clamp(tint_rgba.rgb * (0.86 + 0.24 * luma) + lift, 0.0, 1.0);
   } else if (dark) {
@@ -1608,7 +1607,7 @@ fragment float4 lg_glass_fragment(
     float bright = 0.95 + luma * 0.04;
     adaptive_tint = float3(bright);
   }
-  color = mix(color, adaptive_tint, beer_tint);
+  color = mix(color, adaptive_tint, frosted ? tint_strength : beer_tint);
 
   // 4b. Luminance-adaptive readability shoulder (matching native Apple Liquid Glass):
   //     Leaves dark backdrops crystal clear (zero dark smoked tint!) while smoothly
@@ -1657,5 +1656,5 @@ fragment float4 lg_glass_fragment(
   float specular = ((key_lobe + counter_lobe) * bevel_band * 0.36 + dir_edge * 0.78 + fresnel * 0.30) * spec_gain;
   color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.90)), 0.0, 1.0);
 
-  return float4(color, aa_alpha);
+  return float4(color, aa_alpha * tint_rgba.a);
 }

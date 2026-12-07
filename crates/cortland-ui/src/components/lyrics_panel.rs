@@ -1,18 +1,29 @@
 use crate::{
     app::CortlandApp,
+    artwork::CoverArt,
     components::{
-        glass::{cover_image, format_duration},
-        liquid_glass::scroll_edge_blur,
+        glass::format_duration,
+        loading_indicator::loading_indicator,
+        playback_glyph::PlaybackGlyph,
+        scroll_edge_blur::scroll_edge_blur,
+        song_artwork::SongArtwork,
+        song_row_text::{SongRowText, song_row_subtitle},
     },
-    theme::{CortlandTheme, ViewportMetrics, display_font, tabular_sans_font},
+    theme::{COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font, tabular_sans_font},
 };
-use cortland_core::{LyricLine, Track};
+use cortland_core::{
+    LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricTextSize, LyricVocalist,
+    LyricsSettings, Track,
+};
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
@@ -26,11 +37,31 @@ const QUEUE_ROW_STRIDE: f32 = 54.0;
 const LYRICS_STAGGER_STEP_SECS: f32 = 0.032;
 const LYRICS_LINE_ENTER_SECS: f32 = 0.30;
 const LYRICS_TOTAL_ENTER_SECS: f32 = 0.62;
+const INTRO_BREAK_MIN: Duration = Duration::from_millis(3_500);
+const INTERLUDE_BREAK_MIN: Duration = Duration::from_millis(4_000);
+const INSTRUMENTAL_SLOT_H: f32 = 34.0;
+const SWEEP_FEATHER_STRIPS: usize = 12;
+const SCROLL_SETTLE_SECS: f32 = 0.40;
+const REJOIN_HOLD_SECS: f32 = 1.20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LyricsFollowTarget {
+    Line(usize),
+    Break(usize),
+}
 
 #[derive(Default, Clone)]
 struct LyricsTrackTransition {
     last_track_id: Option<String>,
     started_at: Option<Instant>,
+    content_ready: bool,
+    follow_target: Option<LyricsFollowTarget>,
+    scroll_target: f32,
+    applied_scroll: Option<f32>,
+    smooth_playhead: Option<Duration>,
+    user_detached: bool,
+    last_user_scroll_at: Option<Instant>,
+    in_viewport_since: Option<Instant>,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -51,7 +82,7 @@ pub fn render_companion_panel(
     let open_t = spring(
         "companion-panel-open",
         if app.companion_open() { 1.0_f32 } else { 0.0 },
-        PANEL_SPRING,
+        PANEL_SPRING.with_travel(!app.theme().reduce_motion),
         window,
         cx,
     )
@@ -63,14 +94,13 @@ pub fn render_companion_panel(
 
     let theme = app.theme();
     let tab = app.companion_tab();
-    let lyrics: Vec<LyricLine> = app.current_lyrics().to_vec();
-    let current_track_id = app.playback_state().current_track_id.clone();
-    let active_lyric_idx = app.active_lyric_index();
+    let lyrics = app.current_lyrics();
+    let playhead = app.lyrics_playhead();
+    let loading = app.lyrics_loading();
     let writers: Vec<String> = app
         .current_track()
         .map(|t| t.writers.clone())
         .unwrap_or_default();
-    let queue_tracks: Vec<Track> = app.upcoming_queue();
 
     let tab_t = spring(
         "companion-tab-queue",
@@ -85,11 +115,37 @@ pub fn render_companion_panel(
     )
     .clamp(0.0, 1.0);
     let lyrics_alpha = (1.0 - tab_t).clamp(0.0, 1.0);
+    if app.companion_open()
+        && tab == CompanionTab::Lyrics
+        && app.playback_state().is_playing
+        && !app.playback_pending()
+        && !theme.reduce_motion
+        && ((app.app_settings().lyrics.highlight_mode == LyricHighlightMode::WordByWord
+            && lyrics.iter().any(|line| {
+                !line.spans.is_empty()
+                    || line.background.iter().any(|bg| !bg.spans.is_empty())
+                    || line
+                        .romanization
+                        .as_ref()
+                        .is_some_and(|rom| !rom.spans.is_empty())
+            }))
+            || active_instrumental_break(lyrics, playhead).is_some())
+    {
+        window.request_animation_frame();
+    }
     let queue_alpha = tab_t;
 
-    let metrics = ViewportMetrics::from_window(window, app.companion_open());
+    let metrics = app.viewport_metrics(window);
     let panel_w = metrics.companion_w;
-    let (backdrop, _) = app.active_backdrop();
+    let surface = app.displayed_ambient_stops();
+    let lyrics_scroll = window
+        .use_keyed_state("lyrics-scroll-handle", cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
+    let queue_scroll = window
+        .use_keyed_state("queue-scroll-handle", cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
 
     div()
         .w(px(panel_w * open_t))
@@ -114,15 +170,27 @@ pub fn render_companion_panel(
                             .flex_col()
                             .opacity(lyrics_alpha)
                             .child(render_lyrics_body(
-                                current_track_id,
+                                app.playback_state().current_track_id.clone(),
                                 lyrics,
-                                active_lyric_idx,
+                                playhead,
                                 writers,
+                                loading,
+                                app.lyrics_status(),
                                 panel_w,
+                                &app.app_settings().lyrics,
                                 &theme,
+                                &lyrics_scroll,
                                 window,
                                 cx,
-                            )),
+                            ))
+                            .when(!loading && !lyrics.is_empty(), |el| {
+                                el.child(scroll_edge_blur(
+                                    &lyrics_scroll,
+                                    Axis::Vertical,
+                                    surface,
+                                    COMPANION_SCROLL_EDGE_LENGTHS,
+                                ))
+                            }),
                     )
                 })
                 .when(queue_alpha > 0.01, |el| {
@@ -133,53 +201,61 @@ pub fn render_companion_panel(
                             .flex()
                             .flex_col()
                             .opacity(queue_alpha)
-                            .child(render_queue_body(queue_tracks, app, &theme, window, cx)),
+                            .child(render_queue_body(app, &theme, &queue_scroll, window, cx))
+                            .child(scroll_edge_blur(
+                                &queue_scroll,
+                                Axis::Vertical,
+                                surface,
+                                COMPANION_SCROLL_EDGE_LENGTHS,
+                            )),
                     )
-                })
-                .child(scroll_edge_blur(
-                    true,
-                    backdrop.gradient_top.alpha(0.58),
-                    px(54.),
-                ))
-                .child(scroll_edge_blur(
-                    false,
-                    backdrop.gradient_bottom.alpha(0.68),
-                    px(96.),
-                )),
+                }),
         )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_lyrics_body(
     track_id: Option<String>,
-    lyrics: Vec<LyricLine>,
-    active_idx: Option<usize>,
+    lyrics: &[LyricLine],
+    playhead: Duration,
     writers: Vec<String>,
+    loading: bool,
+    status: &'static str,
     panel_w: f32,
+    settings: &LyricsSettings,
     theme: &CortlandTheme,
+    lyrics_scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
     let reduce_motion = theme.reduce_motion || cx.reduce_motion();
-    let lyrics_scroll = window
-        .use_keyed_state("lyrics-scroll-handle", cx, |_, _| ScrollHandle::new())
-        .read(cx)
-        .clone();
     let transition_state = window.use_keyed_state("lyrics-track-transition", cx, |_, _| {
         LyricsTrackTransition::default()
     });
-    let changed = transition_state.read(cx).last_track_id != track_id;
-    if changed {
-        let had_prev = transition_state.read(cx).last_track_id.is_some();
+    let transition = transition_state.read(cx);
+    let changed_track = transition.last_track_id != track_id;
+    let content_ready = !lyrics.is_empty();
+    if changed_track || transition.content_ready != content_ready {
         transition_state.update(cx, |st, _| {
-            st.last_track_id = track_id.clone();
-            st.started_at = if had_prev { Some(Instant::now()) } else { None };
+            *st = LyricsTrackTransition {
+                last_track_id: track_id,
+                content_ready,
+                started_at: Some(Instant::now()),
+                smooth_playhead: Some(playhead),
+                ..Default::default()
+            };
         });
-        if had_prev {
-            lyrics_scroll.set_offset(point(px(0.), px(0.)));
-        }
+        lyrics_scroll.set_offset(point(px(0.), px(0.)));
     }
+    let playhead = {
+        let prev = transition_state.read(cx).smooth_playhead;
+        let smoothed = stabilize_lyrics_playhead(prev, playhead);
+        if prev != Some(smoothed) {
+            transition_state.update(cx, |st, _| st.smooth_playhead = Some(smoothed));
+        }
+        smoothed
+    };
 
     let transition_elapsed = transition_state
         .read(cx)
@@ -207,6 +283,16 @@ fn render_lyrics_body(
         (eased, y)
     };
 
+    if loading {
+        return div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(loading_indicator(&theme, theme.text_muted))
+            .into_any_element();
+    }
+
     if lyrics.is_empty() {
         let (empty_alpha, empty_y) = line_enter(0.0, 0.26);
         return div()
@@ -217,84 +303,169 @@ fn render_lyrics_body(
             .flex()
             .flex_col()
             .justify_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.lyrics_upcoming)
-                    .child("No synced lyrics"),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(theme.text_muted)
-                    .child("Play a track with time-synced lyrics to follow along."),
-            )
+            .text_size(px(13.))
+            .text_color(theme.text_muted)
+            .child(status)
             .into_any_element();
     }
 
     let compact = panel_w < 300.0;
-    let inactive_size = if compact { 21.0_f32 } else { 24.5_f32 };
-    let active_size = if compact { 23.5_f32 } else { 27.0_f32 };
-    let inactive_line_h = if compact { 27.0_f32 } else { 31.0_f32 };
-    let active_line_h = if compact { 29.5_f32 } else { 33.5_f32 };
-    let pad_l = if compact { 18.0_f32 } else { 24.0_f32 };
-    let pad_r = if compact { 22.0_f32 } else { 32.0_f32 };
+    let scale = spring(
+        "lyrics-text-size",
+        match settings.text_size {
+            LyricTextSize::Small => 0.85_f32,
+            LyricTextSize::Default => 1.0,
+            LyricTextSize::Large => 1.15,
+        },
+        LYRIC_SPRING.with_travel(!reduce_motion),
+        window,
+        cx,
+    );
+    let centered = settings.alignment == LyricAlignment::Centered;
+    let has_duet = lyrics
+        .iter()
+        .any(|line| line.vocalist == LyricVocalist::Secondary);
+    let inactive_size = scale * if compact { 21.0 } else { 24.5 };
+    let active_size = scale * if compact { 23.5 } else { 27.0 };
+    let inactive_line_h = scale * if compact { 27.0 } else { 31.0 };
+    let active_line_h = scale * if compact { 29.5 } else { 33.5 };
+    let mut pad_l = if compact { 18.0_f32 } else { 24.0_f32 };
+    let mut pad_r = if compact { 22.0_f32 } else { 32.0_f32 };
+    if centered || has_duet {
+        let sym = pad_l.min(pad_r);
+        pad_l = sym;
+        pad_r = sym;
+    }
     let lyric_text_w = px((panel_w - pad_l - pad_r).max(160.0));
-    let lyric_font = display_font();
+    let lyric_font = Font {
+        weight: FontWeight::SEMIBOLD,
+        ..display_font()
+    };
+    let subline_font = Font {
+        weight: FontWeight::MEDIUM,
+        ..display_font()
+    };
+    let word_by_word = settings.highlight_mode == LyricHighlightMode::WordByWord;
+    let follow_index = lyrics.iter().rposition(|line| line.start <= playhead);
+    let active_break = active_instrumental_break(lyrics, playhead);
+    let follow_target = active_break
+        .map(|(idx, _, _)| LyricsFollowTarget::Break(idx))
+        .or_else(|| follow_index.map(LyricsFollowTarget::Line));
+    let gap = if compact { 16.0 } else { 20.0 };
+    let top_padding = 56.0;
+    let bottom_padding = 120.0;
+    let mut line_top = top_padding;
+    let mut follow_top = top_padding;
+    let mut follow_h = active_line_h;
+    let mut rendered_items: Vec<AnyElement> = Vec::with_capacity(lyrics.len() + 2);
+    for (idx, line) in lyrics.iter().enumerate() {
+        let line_align = if centered {
+            TextAlign::Center
+        } else if line.vocalist == LyricVocalist::Secondary {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        };
 
-    let rendered_lines: Vec<Stateful<Div>> = lyrics
-        .into_iter()
-        .enumerate()
-        .map(|(idx, line)| {
-            let is_active = active_idx == Some(idx);
-            let is_past = active_idx.is_some_and(|active| idx < active);
-            let seek_to = line.start;
-
-            let focus_t = spring(
-                SharedString::from(format!("lyric-focus-{idx}")),
-                if is_active { 1.0_f32 } else { 0.0 },
-                LYRIC_SPRING,
+        if let Some((break_start, break_end)) = instrumental_break_before(lyrics, idx) {
+            let is_break_active = playhead >= break_start && playhead < break_end;
+            let break_open = spring(
+                SharedString::from(format!("lyric-break-open-{idx}")),
+                if is_break_active { 1.0_f32 } else { 0.0 },
+                LYRIC_SPRING.with_travel(!reduce_motion),
                 window,
                 cx,
             )
             .clamp(0.0, 1.0);
+            if break_open > 0.01 {
+                let break_h = INSTRUMENTAL_SLOT_H * break_open;
+                if follow_target == Some(LyricsFollowTarget::Break(idx)) {
+                    follow_top = line_top;
+                    follow_h = break_h;
+                }
+                line_top += break_h + gap;
+                let break_transition = transition_state.clone();
+                rendered_items.push(render_instrumental_break(
+                    idx,
+                    break_start,
+                    break_end,
+                    playhead,
+                    break_open,
+                    break_h,
+                    line_align,
+                    &theme,
+                    reduce_motion,
+                    break_transition,
+                    cx,
+                ));
+            }
+        }
 
-            let lyric_hover_state = window.use_keyed_state(
-                ElementId::from(SharedString::from(format!("lyric-hover-st-{idx}"))),
-                cx,
-                |_, _| false,
-            );
-            let lyric_hovered = *lyric_hover_state.read(cx);
-            let lyric_hover_t = spring(
-                SharedString::from(format!("lyric-hover-{idx}")),
-                if lyric_hovered && !is_active {
-                    1.0_f32
-                } else {
-                    0.0
-                },
-                QUEUE_HOVER_SPRING,
-                window,
-                cx,
-            )
-            .clamp(0.0, 1.0);
+        let started = line.start <= playhead;
+        let is_active = started
+            && line
+                .end
+                .map_or(follow_index == Some(idx), |end| playhead < end);
+        let is_past = started && !is_active;
+        let seek_to = line.start;
 
-            let base_alpha = if is_past {
-                theme.lyrics_past.a
+        let focus_t = spring(
+            SharedString::from(format!("lyric-focus-{idx}")),
+            if is_active { 1.0_f32 } else { 0.0 },
+            LYRIC_SPRING.with_travel(!reduce_motion),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        let lyric_hover_state = window.use_keyed_state(
+            ElementId::from(SharedString::from(format!("lyric-hover-st-{idx}"))),
+            cx,
+            |_, _| false,
+        );
+        let lyric_hovered = *lyric_hover_state.read(cx);
+        let lyric_hover_t = spring(
+            SharedString::from(format!("lyric-hover-{idx}")),
+            if lyric_hovered && !is_active {
+                1.0_f32
             } else {
-                theme.lyrics_upcoming.a
-            };
-            let rest_alpha =
-                (base_alpha + (theme.lyrics_active.a - base_alpha) * focus_t).clamp(0.18, 0.98);
-            let animated_alpha = (rest_alpha
-                + (theme.lyrics_hover.a - rest_alpha).max(0.0) * lyric_hover_t)
-                .clamp(0.18, 0.98);
-            let color = theme.lyrics_active.alpha(animated_alpha);
+                0.0
+            },
+            QUEUE_HOVER_SPRING.with_travel(!reduce_motion),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
 
-            // Pre-wrap at the active 28px font size and reserve that fixed vertical
-            // slot so non-current lyrics render smaller (24.5px -> 27px on focus) with
-            // zero word re-wrapping and zero vertical shifting of surrounding lines.
+        let base_alpha = if is_past {
+            theme.lyrics_past.a
+        } else {
+            theme.lyrics_upcoming.a
+        };
+        let rest_alpha =
+            (base_alpha + (theme.lyrics_active.a - base_alpha) * focus_t).clamp(0.18, 0.98);
+        let animated_alpha = (rest_alpha
+            + (theme.lyrics_hover.a - rest_alpha).max(0.0) * lyric_hover_t)
+            .clamp(0.18, 0.98);
+        let color = theme.lyrics_active.alpha(animated_alpha);
+
+        let font_size = inactive_size + (active_size - inactive_size) * focus_t;
+        let line_h = inactive_line_h + (active_line_h - inactive_line_h) * focus_t;
+        let sweep_dim =
+            (base_alpha + (theme.lyrics_active_unsung.a - base_alpha) * focus_t).clamp(0.18, 0.98);
+        let sweep_bright = (base_alpha
+            + ((theme.lyrics_active.a + 0.02).min(0.99) - base_alpha) * focus_t)
+            .max(animated_alpha)
+            .clamp(0.18, 0.99);
+        let use_sweep = word_by_word && (is_active || focus_t > 0.02);
+
+        let mut slot_h = 0.0_f32;
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        // Pre-wrap at the active font size and reserve that fixed vertical
+        // slot so non-current lyrics render smaller with zero word re-wrapping
+        // and zero vertical shifting of surrounding lines.
+        if !line.text.is_empty() {
             let wrapped = wrap_lyric_lines(
                 &line.text,
                 lyric_text_w,
@@ -302,15 +473,222 @@ fn render_lyrics_body(
                 &lyric_font,
                 window,
             );
-            let slot_h = wrapped.len().max(1) as f32 * active_line_h;
-            let font_size = inactive_size + (active_size - inactive_size) * focus_t;
-            let line_h = inactive_line_h + (active_line_h - inactive_line_h) * focus_t;
+            slot_h += wrapped.len().max(1) as f32 * active_line_h;
+            let has_spans = use_sweep && !line.spans.is_empty();
+            for segment in wrapped {
+                if has_spans {
+                    rows.push(render_swept_segment(
+                        &line.text,
+                        segment,
+                        &line.spans,
+                        playhead,
+                        font_size,
+                        line_h,
+                        &lyric_font,
+                        line_align,
+                        theme.lyrics_active,
+                        sweep_dim,
+                        sweep_bright,
+                        focus_t,
+                        1.0,
+                        reduce_motion,
+                    ));
+                } else {
+                    rows.push(
+                        div()
+                            .whitespace_nowrap()
+                            .child(StyledText::new(line.text[segment].to_owned()))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
 
-            let (enter_alpha, enter_y) = line_enter(
-                (idx.min(8) as f32) * LYRICS_STAGGER_STEP_SECS,
-                LYRICS_LINE_ENTER_SECS,
+        let bg_active_size = active_size * 0.68;
+        let bg_inactive_size = inactive_size * 0.68;
+        let bg_active_line_h = active_line_h * 0.72;
+        let bg_inactive_line_h = inactive_line_h * 0.72;
+        let bg_font_size = bg_inactive_size + (bg_active_size - bg_inactive_size) * focus_t;
+        let bg_line_h = bg_inactive_line_h + (bg_active_line_h - bg_inactive_line_h) * focus_t;
+        let bg_gap = 4.0_f32;
+
+        for bg in &line.background {
+            if bg.text.is_empty() {
+                continue;
+            }
+            let wrapped = wrap_lyric_lines(
+                &bg.text,
+                lyric_text_w,
+                px(bg_active_size),
+                &subline_font,
+                window,
             );
+            if slot_h > 0.0 {
+                slot_h += bg_gap;
+            }
+            slot_h += wrapped.len().max(1) as f32 * bg_active_line_h;
 
+            let bg_has_spans = use_sweep && !bg.spans.is_empty();
+            let bg_alpha = (animated_alpha * 0.84).clamp(0.16, 0.86);
+            let bg_dim = (sweep_dim * 0.85).clamp(0.16, 0.86);
+            let bg_bright = (sweep_bright * 0.86).clamp(0.16, 0.88);
+            let bg_color = theme.lyrics_active.alpha(bg_alpha);
+
+            let mut bg_rows = div()
+                .when(!rows.is_empty(), |el| el.pt(px(bg_gap)))
+                .flex()
+                .flex_col()
+                .font(subline_font.clone())
+                .text_size(px(bg_font_size))
+                .line_height(px(bg_line_h))
+                .text_color(bg_color);
+            for segment in wrapped {
+                if bg_has_spans {
+                    bg_rows = bg_rows.child(render_swept_segment(
+                        &bg.text,
+                        segment,
+                        &bg.spans,
+                        playhead,
+                        bg_font_size,
+                        bg_line_h,
+                        &subline_font,
+                        line_align,
+                        theme.lyrics_active,
+                        bg_dim,
+                        bg_bright,
+                        focus_t,
+                        0.65,
+                        reduce_motion,
+                    ));
+                } else {
+                    bg_rows = bg_rows.child(
+                        div()
+                            .whitespace_nowrap()
+                            .child(StyledText::new(bg.text[segment].to_owned())),
+                    );
+                }
+            }
+            rows.push(bg_rows.into_any_element());
+        }
+
+        if settings.show_translations {
+            if let Some(rom) = line.romanization.as_ref().filter(|r| !r.text.is_empty()) {
+                let rom_active_size = active_size * 0.60;
+                let rom_inactive_size = inactive_size * 0.60;
+                let rom_active_line_h = active_line_h * 0.66;
+                let rom_inactive_line_h = inactive_line_h * 0.66;
+                let rom_font_size =
+                    rom_inactive_size + (rom_active_size - rom_inactive_size) * focus_t;
+                let rom_line_h =
+                    rom_inactive_line_h + (rom_active_line_h - rom_inactive_line_h) * focus_t;
+                let rom_gap = 4.0_f32;
+                let wrapped = wrap_lyric_lines(
+                    &rom.text,
+                    lyric_text_w,
+                    px(rom_active_size),
+                    &subline_font,
+                    window,
+                );
+                if slot_h > 0.0 {
+                    slot_h += rom_gap;
+                }
+                slot_h += wrapped.len().max(1) as f32 * rom_active_line_h;
+
+                let rom_has_spans = use_sweep && !rom.spans.is_empty();
+                let rom_alpha = (animated_alpha * 0.78).clamp(0.15, 0.80);
+                let rom_dim = (sweep_dim * 0.80).clamp(0.15, 0.80);
+                let rom_bright = (sweep_bright * 0.82).clamp(0.15, 0.84);
+                let mut rom_rows = div()
+                    .when(!rows.is_empty(), |el| el.pt(px(rom_gap)))
+                    .flex()
+                    .flex_col()
+                    .font(subline_font.clone())
+                    .text_size(px(rom_font_size))
+                    .line_height(px(rom_line_h))
+                    .text_color(theme.lyrics_active.alpha(rom_alpha));
+                for segment in wrapped {
+                    if rom_has_spans {
+                        rom_rows = rom_rows.child(render_swept_segment(
+                            &rom.text,
+                            segment,
+                            &rom.spans,
+                            playhead,
+                            rom_font_size,
+                            rom_line_h,
+                            &subline_font,
+                            line_align,
+                            theme.lyrics_active,
+                            rom_dim,
+                            rom_bright,
+                            focus_t,
+                            0.0,
+                            reduce_motion,
+                        ));
+                    } else {
+                        rom_rows = rom_rows.child(
+                            div()
+                                .whitespace_nowrap()
+                                .child(StyledText::new(rom.text[segment].to_owned())),
+                        );
+                    }
+                }
+                rows.push(rom_rows.into_any_element());
+            }
+
+            if let Some(translation) = line.translation.as_deref().filter(|t| !t.is_empty()) {
+                let tr_active_size = active_size * 0.58;
+                let tr_inactive_size = inactive_size * 0.58;
+                let tr_active_line_h = active_line_h * 0.64;
+                let tr_inactive_line_h = inactive_line_h * 0.64;
+                let tr_font_size = tr_inactive_size + (tr_active_size - tr_inactive_size) * focus_t;
+                let tr_line_h =
+                    tr_inactive_line_h + (tr_active_line_h - tr_inactive_line_h) * focus_t;
+                let tr_gap = 3.0_f32;
+                let wrapped = wrap_lyric_lines(
+                    translation,
+                    lyric_text_w,
+                    px(tr_active_size),
+                    &subline_font,
+                    window,
+                );
+                if slot_h > 0.0 {
+                    slot_h += tr_gap;
+                }
+                slot_h += wrapped.len().max(1) as f32 * tr_active_line_h;
+                let tr_alpha = (animated_alpha * 0.72).clamp(0.14, 0.74);
+                rows.push(
+                    div()
+                        .when(!rows.is_empty(), |el| el.pt(px(tr_gap)))
+                        .flex()
+                        .flex_col()
+                        .font(subline_font.clone())
+                        .text_size(px(tr_font_size))
+                        .line_height(px(tr_line_h))
+                        .text_color(theme.lyrics_active.alpha(tr_alpha))
+                        .children(wrapped.into_iter().map(|segment| {
+                            div()
+                                .whitespace_nowrap()
+                                .child(StyledText::new(translation[segment].to_owned()))
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        slot_h = slot_h.max(active_line_h);
+        if follow_target == Some(LyricsFollowTarget::Line(idx)) {
+            follow_top = line_top;
+            follow_h = slot_h;
+        }
+        line_top += slot_h + gap;
+
+        let (enter_alpha, enter_y) = line_enter(
+            (idx.min(8) as f32) * LYRICS_STAGGER_STEP_SECS,
+            LYRICS_LINE_ENTER_SECS,
+        );
+        let click_transition = transition_state.clone();
+
+        rendered_items.push(
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
                 .relative()
@@ -323,8 +701,9 @@ fn render_lyrics_body(
                 .cursor_pointer()
                 .text_size(px(font_size))
                 .line_height(px(line_h))
-                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
+                .when(line_align == TextAlign::Center, |el| el.text_center())
+                .when(line_align == TextAlign::Right, |el| el.text_right())
                 .on_hover(move |entered, _, cx| {
                     let entered = *entered;
                     lyric_hover_state.update(cx, |h, cx| {
@@ -335,6 +714,11 @@ fn render_lyrics_body(
                     });
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    click_transition.update(cx, |st, _| {
+                        st.user_detached = false;
+                        st.in_viewport_since = None;
+                        st.last_user_scroll_at = None;
+                    });
                     this.seek_to(seek_to, cx);
                 }))
                 .child(
@@ -343,31 +727,132 @@ fn render_lyrics_body(
                         .top(px(enter_y))
                         .flex()
                         .flex_col()
-                        .children(
-                            wrapped
-                                .into_iter()
-                                .map(|segment| div().whitespace_nowrap().child(segment)),
-                        ),
+                        .children(rows),
                 )
-        })
-        .collect();
+                .into_any_element(),
+        );
+    }
+
+    let viewport = f32::from(lyrics_scroll.bounds().size.height);
+    let actual_scroll = (-f32::from(lyrics_scroll.offset().y)).max(0.0);
+    if viewport > 0.0 || follow_target.is_some() {
+        let now = Instant::now();
+        let snap = transition_state.read(cx).clone();
+        let mut user_detached = snap.user_detached;
+
+        // Detect manual scrollbar drags even without wheel events.
+        if !user_detached
+            && let Some(applied) = snap.applied_scroll
+            && (actual_scroll - applied).abs() > 6.0
+        {
+            user_detached = true;
+            transition_state.update(cx, |st, _| {
+                st.user_detached = true;
+                st.last_user_scroll_at = Some(now);
+                st.in_viewport_since = None;
+            });
+        }
+
+        if user_detached {
+            // Re-engage auto-follow once the user brings the active lyric back into
+            // the viewport and lets scrolling settle for REJOIN_HOLD_SECS.
+            let settled = snap.last_user_scroll_at.is_none_or(|t| {
+                now.saturating_duration_since(t).as_secs_f32() >= SCROLL_SETTLE_SECS
+            });
+            let active_in_view = follow_target.is_some()
+                && viewport > 0.0
+                && is_active_in_viewport(follow_top, follow_h, actual_scroll, viewport);
+            if active_in_view && settled {
+                let since = snap.in_viewport_since.unwrap_or(now);
+                if now.saturating_duration_since(since).as_secs_f32() >= REJOIN_HOLD_SECS {
+                    user_detached = false;
+                    transition_state.update(cx, |st, _| {
+                        st.user_detached = false;
+                        st.in_viewport_since = None;
+                        st.follow_target = follow_target;
+                        st.scroll_target =
+                            follow_target.map_or(0.0, |_| (follow_top - viewport * 0.35).max(0.0));
+                    });
+                } else {
+                    if snap.in_viewport_since.is_none() {
+                        transition_state.update(cx, |st, _| st.in_viewport_since = Some(now));
+                    }
+                    window.request_animation_frame();
+                }
+            } else if snap.in_viewport_since.is_some() {
+                transition_state.update(cx, |st, _| st.in_viewport_since = None);
+            } else if active_in_view && !settled {
+                window.request_animation_frame();
+            }
+        }
+
+        if user_detached {
+            // Keep the spring parked at the user's live scroll offset so rejoining
+            // later glides from their current position with zero jump.
+            let _ = spring(
+                "lyrics-follow",
+                actual_scroll,
+                LYRIC_SPRING.with_travel(false),
+                window,
+                cx,
+            );
+            transition_state.update(cx, |st, _| {
+                st.applied_scroll = Some(actual_scroll);
+                st.scroll_target = actual_scroll;
+            });
+        } else {
+            let transition = transition_state.read(cx);
+            if viewport > 0.0 && transition.follow_target != follow_target {
+                transition_state.update(cx, |st, _| {
+                    st.follow_target = follow_target;
+                    st.scroll_target =
+                        follow_target.map_or(0.0, |_| (follow_top - viewport * 0.35).max(0.0));
+                });
+            } else if viewport <= 0.0 {
+                window.request_animation_frame();
+            }
+            let scroll = spring(
+                "lyrics-follow",
+                transition_state.read(cx).scroll_target,
+                LYRIC_SPRING.with_travel(!reduce_motion),
+                window,
+                cx,
+            );
+            if transition_state.read(cx).applied_scroll != Some(scroll) {
+                transition_state.update(cx, |st, _| st.applied_scroll = Some(scroll));
+                lyrics_scroll.set_offset(point(
+                    px(0.),
+                    -px(scroll.clamp(0.0, f32::from(lyrics_scroll.max_offset().y))),
+                ));
+            }
+        }
+    }
 
     let (writers_alpha, writers_y) = line_enter(0.24, LYRICS_LINE_ENTER_SECS);
+    let wheel_transition = transition_state.clone();
 
     div()
         .id("lyrics-scroll")
         .flex_1()
         .overflow_y_scroll()
         .restrict_scroll_to_axis()
-        .track_scroll(&lyrics_scroll)
+        .track_scroll(lyrics_scroll)
+        .on_scroll(move |_, _, cx| {
+            wheel_transition.update(cx, |st, _| {
+                st.user_detached = true;
+                st.last_user_scroll_at = Some(Instant::now());
+                st.in_viewport_since = None;
+            });
+        })
         .pl(px(pad_l))
         .pr(px(pad_r))
-        .pt(px(56.))
-        .pb(px(120.))
+        .pt(px(top_padding))
+        .pb(px(bottom_padding))
         .flex()
         .flex_col()
-        .gap(px(if compact { 16.0 } else { 20.0 }))
-        .children(rendered_lines)
+        .gap(px(gap))
+        .when(centered, |el| el.text_center())
+        .children(rendered_items)
         .when(!writers.is_empty(), |el| {
             el.child(
                 div()
@@ -385,20 +870,19 @@ fn render_lyrics_body(
         .into_any_element()
 }
 
-/// Greedily wraps a lyric line at its maximum (active) font size using GPUI's
-/// text shaper (cached by text + width so animations never re-shape every frame).
+// Keep the source byte ranges so timed spans survive wrapping.
 fn wrap_lyric_lines(
     text: &str,
     max_width: Pixels,
     font_size: Pixels,
     font: &Font,
     window: &Window,
-) -> Vec<String> {
+) -> Vec<Range<usize>> {
     use std::{
         collections::HashMap,
         sync::{Mutex, OnceLock},
     };
-    type WrapCacheMap = HashMap<(String, u32, u32), Vec<String>>;
+    type WrapCacheMap = HashMap<(String, u32, u32), Vec<Range<usize>>>;
     static WRAP_CACHE: OnceLock<Mutex<WrapCacheMap>> = OnceLock::new();
     let cache = WRAP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (
@@ -413,40 +897,32 @@ fn wrap_lyric_lines(
     }
 
     let mut lines = Vec::new();
-    let mut current = String::new();
-    let text_system = window.text_system();
-
+    let mut current = 0..0;
     for word in text.split_whitespace() {
+        let start = current.end + text[current.end..].find(word).unwrap();
+        let end = start + word.len();
         if current.is_empty() {
-            current.push_str(word);
+            current = start..end;
             continue;
         }
-        let mut candidate = String::with_capacity(current.len() + 1 + word.len());
-        candidate.push_str(&current);
-        candidate.push(' ');
-        candidate.push_str(word);
-
+        let candidate = &text[current.start..end];
         let run = TextRun {
             len: candidate.len(),
             font: font.clone(),
             ..Default::default()
         };
-        let shaped = text_system.shape_line(candidate.clone().into(), font_size, &[run], None);
+        let shaped =
+            window
+                .text_system()
+                .shape_line(candidate.to_owned().into(), font_size, &[run], None);
         if shaped.width <= max_width {
-            current = candidate;
+            current.end = end;
         } else {
             lines.push(current);
-            current = word.to_owned();
+            current = start..end;
         }
     }
-
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-
+    lines.push(current);
     if let Ok(mut guard) = cache.lock() {
         if guard.len() > 512 {
             guard.clear();
@@ -456,15 +932,579 @@ fn wrap_lyric_lines(
     lines
 }
 
+fn is_active_in_viewport(top: f32, height: f32, scroll_y: f32, viewport_h: f32) -> bool {
+    let margin = 24.0_f32.min(viewport_h * 0.12);
+    let view_top = scroll_y + margin;
+    let view_bottom = scroll_y + viewport_h - margin;
+    top >= view_top && (top + height) <= view_bottom
+}
+
+fn instrumental_break_before(lyrics: &[LyricLine], idx: usize) -> Option<(Duration, Duration)> {
+    let line = lyrics.get(idx)?;
+    if idx == 0 {
+        return (line.start >= INTRO_BREAK_MIN).then_some((Duration::ZERO, line.start));
+    }
+    let prev_end = lyrics[idx - 1].end?;
+    let gap = line.start.saturating_sub(prev_end);
+    (gap >= INTERLUDE_BREAK_MIN).then_some((prev_end, line.start))
+}
+
+fn active_instrumental_break(
+    lyrics: &[LyricLine],
+    playhead: Duration,
+) -> Option<(usize, Duration, Duration)> {
+    for idx in 0..lyrics.len() {
+        if let Some((start, end)) = instrumental_break_before(lyrics, idx)
+            && playhead >= start
+            && playhead < end
+        {
+            return Some((idx, start, end));
+        }
+    }
+    None
+}
+
+fn instrumental_dot_alphas(
+    playhead: Duration,
+    start: Duration,
+    end: Duration,
+    dim: f32,
+    bright: f32,
+) -> [f32; 3] {
+    let total = end.saturating_sub(start).as_secs_f32();
+    if total <= 0.0 {
+        return [dim; 3];
+    }
+    let elapsed = playhead.saturating_sub(start).as_secs_f32();
+    let progress = (elapsed / total).clamp(0.0, 1.0);
+    // Gentle anticipation fade right before the next vocal enters.
+    let remaining = (total - elapsed).max(0.0);
+    let handoff = (remaining / 0.35).clamp(0.0, 1.0);
+    std::array::from_fn(|dot| {
+        let seg_start = dot as f32 * 0.32;
+        let t = ((progress - seg_start) / 0.32).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let base = dim + (bright - dim) * smooth;
+        dim * 0.6 + (base - dim * 0.6) * handoff
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_instrumental_break(
+    idx: usize,
+    start: Duration,
+    end: Duration,
+    playhead: Duration,
+    open_t: f32,
+    slot_h: f32,
+    align: TextAlign,
+    theme: &CortlandTheme,
+    reduce_motion: bool,
+    transition_state: Entity<LyricsTrackTransition>,
+    cx: &mut Context<CortlandApp>,
+) -> AnyElement {
+    let alphas = instrumental_dot_alphas(
+        playhead,
+        start,
+        end,
+        theme.lyrics_upcoming.a * 0.9,
+        theme.lyrics_active.a,
+    );
+    let elapsed = playhead.saturating_sub(start).as_secs_f32();
+    let justify = match align {
+        TextAlign::Left => div().justify_start(),
+        TextAlign::Center => div().justify_center(),
+        TextAlign::Right => div().justify_end(),
+    };
+    let dots = alphas.into_iter().enumerate().map(|(dot_idx, alpha)| {
+        let pulse = if reduce_motion {
+            1.0
+        } else {
+            let phase = elapsed * 4.2 - dot_idx as f32 * 0.65;
+            0.94 + 0.08 * (0.5 + 0.5 * phase.sin())
+        };
+        let size = 9.0 * pulse * (0.65 + 0.35 * open_t);
+        div()
+            .w(px(size))
+            .h(px(size))
+            .rounded_full()
+            .bg(theme.lyrics_active.alpha((alpha * open_t).clamp(0.0, 1.0)))
+    });
+
+    justify
+        .id(SharedString::from(format!("lyric-break-{idx}")))
+        .h(px(slot_h))
+        .opacity(open_t)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            transition_state.update(cx, |st, _| {
+                st.user_detached = false;
+                st.in_viewport_since = None;
+                st.last_user_scroll_at = None;
+            });
+            this.seek_to(start, cx);
+        }))
+        .children(dots)
+        .into_any_element()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SegmentSpan {
+    range: Range<usize>,
+    start: Duration,
+    end: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WordGroup {
+    visual_range: Range<usize>,
+    spans: Vec<SegmentSpan>,
+    start: Duration,
+    end: Duration,
+}
+
+fn group_segment_words(
+    segment_text: &str,
+    segment_offset: usize,
+    spans: &[LyricSpan],
+) -> Vec<WordGroup> {
+    let seg_end = segment_offset + segment_text.len();
+    let mut local_spans: Vec<SegmentSpan> = spans
+        .iter()
+        .filter_map(|span| {
+            if span.end <= span.start {
+                return None;
+            }
+            let s = span.range.start.max(segment_offset);
+            let e = span.range.end.min(seg_end);
+            (s < e).then(|| SegmentSpan {
+                range: (s - segment_offset)..(e - segment_offset),
+                start: span.start,
+                end: span.end,
+            })
+        })
+        .collect();
+    local_spans.sort_by_key(|s| (s.range.start, s.start));
+
+    let mut groups: Vec<WordGroup> = Vec::new();
+    for span in local_spans {
+        let merge_with_prev = groups.last().is_some_and(|prev| {
+            prev.visual_range.end <= span.range.start
+                && !segment_text[prev.visual_range.end..span.range.start]
+                    .chars()
+                    .any(char::is_whitespace)
+        });
+        if merge_with_prev {
+            let prev = groups.last_mut().unwrap();
+            prev.visual_range.end = prev.visual_range.end.max(span.range.end);
+            prev.start = prev.start.min(span.start);
+            prev.end = prev.end.max(span.end);
+            prev.spans.push(span);
+        } else {
+            groups.push(WordGroup {
+                visual_range: span.range.clone(),
+                start: span.start,
+                end: span.end,
+                spans: vec![span],
+            });
+        }
+    }
+
+    // Expand each word's visual bounds across adjacent non-whitespace punctuation
+    // (e.g. quotes, commas, parentheses) so punctuation sweeps & lifts with its word.
+    for i in 0..groups.len() {
+        let left_limit = if i == 0 {
+            0
+        } else {
+            groups[i - 1].visual_range.end
+        };
+        let mut start = groups[i].visual_range.start;
+        while start > left_limit {
+            let Some((ch_idx, ch)) = segment_text[left_limit..start].char_indices().next_back()
+            else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            start = left_limit + ch_idx;
+        }
+        groups[i].visual_range.start = start;
+
+        let right_limit = if i + 1 < groups.len() {
+            groups[i + 1].visual_range.start
+        } else {
+            segment_text.len()
+        };
+        let mut end = groups[i].visual_range.end;
+        while end < right_limit {
+            let Some(ch) = segment_text[end..right_limit].chars().next() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        groups[i].visual_range.end = end;
+    }
+
+    groups
+}
+
+fn word_raw_sweep_x(
+    word: &WordGroup,
+    shaped: &LineLayout,
+    playhead: Duration,
+    word_x0: f32,
+    word_x1: f32,
+) -> f32 {
+    let last_idx = word.spans.len().saturating_sub(1);
+    let mut reached_x = word_x0;
+    for (idx, span) in word.spans.iter().enumerate() {
+        let sx0 = if idx == 0 {
+            word_x0
+        } else {
+            f32::from(shaped.x_for_index(span.range.start))
+        };
+        let sx1 = if idx == last_idx {
+            word_x1
+        } else {
+            f32::from(shaped.x_for_index(span.range.end))
+        };
+        if playhead < span.start {
+            return reached_x;
+        }
+        if playhead < span.end {
+            let dur = span.end.saturating_sub(span.start).as_secs_f32();
+            let p = if dur > 0.0 {
+                (playhead.saturating_sub(span.start).as_secs_f32() / dur).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            return sx0 + (sx1 - sx0) * p;
+        }
+        reached_x = sx1;
+    }
+    word_x1
+}
+
+fn stabilize_lyrics_playhead(previous: Option<Duration>, raw: Duration) -> Duration {
+    const MAX_JITTER_BACKSTEP: Duration = Duration::from_millis(180);
+    match previous {
+        Some(prev) if raw < prev && prev.saturating_sub(raw) < MAX_JITTER_BACKSTEP => prev,
+        _ => raw,
+    }
+}
+
+fn smootherstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Computes a smooth, syllable-aware vertical lift for an individual glyph
+/// riding the word's piecewise-linear syllable sweep wave.
+#[allow(clippy::too_many_arguments)]
+fn glyph_wave_lift_px(
+    glyph_center_x: f32,
+    wave_x: f32,
+    wave_w: f32,
+    font_size: f32,
+    lift_scale: f32,
+    focus_t: f32,
+    held_syllable_progress: Option<(f32, f32)>,
+) -> f32 {
+    if lift_scale <= 0.0 || focus_t <= 0.0 || wave_w <= 0.0 {
+        return 0.0;
+    }
+    let wave_half = wave_w * 0.5;
+    let progress = smootherstep((wave_x - (glyph_center_x - wave_half)) / wave_w);
+    let base_lift = font_size * 0.088 * lift_scale;
+    let swell = match held_syllable_progress {
+        Some((dur, p)) if dur >= 0.75 => {
+            let strength = ((dur - 0.75) / 0.85).clamp(0.0, 1.0);
+            let bell = (std::f32::consts::PI * p.clamp(0.0, 1.0)).sin().powi(2);
+            font_size * 0.025 * lift_scale * strength * bell
+        }
+        _ => 0.0,
+    };
+    (base_lift * progress + swell) * focus_t
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_swept_segment(
+    full_text: &str,
+    segment: Range<usize>,
+    spans: &[LyricSpan],
+    playhead: Duration,
+    font_size: f32,
+    line_h: f32,
+    font: &Font,
+    align: TextAlign,
+    base_color: Hsla,
+    dim_alpha: f32,
+    bright_alpha: f32,
+    focus_t: f32,
+    lift_scale: f32,
+    reduce_motion: bool,
+) -> AnyElement {
+    let segment_text = full_text[segment.clone()].to_owned();
+    let words = group_segment_words(&segment_text, segment.start, spans);
+    let font = font.clone();
+
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _cx| {
+            if segment_text.is_empty() {
+                return;
+            }
+            let run = TextRun {
+                len: segment_text.len(),
+                font: font.clone(),
+                color: base_color.alpha(dim_alpha),
+                ..Default::default()
+            };
+            let shaped = window.text_system().shape_line(
+                segment_text.clone().into(),
+                px(font_size),
+                &[run],
+                None,
+            );
+            let line_w = f32::from(shaped.width);
+            let box_x = f32::from(bounds.origin.x);
+            let box_w = f32::from(bounds.size.width);
+            let text_left = match align {
+                TextAlign::Left => box_x,
+                TextAlign::Center => box_x + ((box_w - line_w) * 0.5).max(0.0),
+                TextAlign::Right => box_x + (box_w - line_w).max(0.0),
+            };
+            let padding_top = (px(line_h) - shaped.ascent - shaped.descent) * 0.5;
+            let baseline_y = bounds.origin.y + padding_top + shaped.ascent;
+            let scale = window.scale_factor().max(1.0);
+            let snap = |v: f32| (v * scale).round() / scale;
+            let clip_top = bounds.origin.y - px(8.0);
+            let clip_h = bounds.size.height + px(16.0);
+            let wave_w = (font_size * 1.15).max(26.0);
+            let wave_half = wave_w * 0.5;
+
+            struct WordSweepState {
+                wx0: f32,
+                wx1: f32,
+                feather: f32,
+                grad_l: f32,
+                grad_r: f32,
+                wave_x: f32,
+                unsung: bool,
+                fully_sung: bool,
+            }
+
+            let word_states: Vec<WordSweepState> = words
+                .iter()
+                .map(|word| {
+                    let wx0 = f32::from(shaped.x_for_index(word.visual_range.start));
+                    let wx1 = f32::from(shaped.x_for_index(word.visual_range.end));
+                    let word_w = (wx1 - wx0).max(1.0);
+                    let feather = (font_size * 0.80)
+                        .clamp(12.0, 26.0)
+                        .min(word_w * 0.95)
+                        .max(4.0);
+                    let half_f = feather * 0.5;
+                    let unsung = playhead < word.start;
+                    let fully_sung = playhead >= word.end || (!unsung && reduce_motion);
+                    let (grad_l, grad_r) = if unsung {
+                        (text_left + wx0, text_left + wx0)
+                    } else if fully_sung {
+                        (text_left + wx1 + 4.0, text_left + wx1 + 4.0)
+                    } else {
+                        let raw_x = word_raw_sweep_x(word, &shaped, playhead, wx0, wx1);
+                        let u = ((raw_x - wx0) / word_w).clamp(0.0, 1.0);
+                        let sweep_x = (wx0 - half_f) + (word_w + feather) * u;
+                        (text_left + sweep_x - half_f, text_left + sweep_x + half_f)
+                    };
+                    let wave_x = if unsung {
+                        wx0 - wave_w
+                    } else if playhead < word.end {
+                        word_raw_sweep_x(word, &shaped, playhead, wx0, wx1)
+                    } else {
+                        // Glide the wave smoothly past the final letter after word.end
+                        // so trailing glyphs finish rising without stopping short.
+                        let tail_t = (playhead.saturating_sub(word.end).as_secs_f32() / 0.22)
+                            .clamp(0.0, 1.0);
+                        wx1 + (wave_half + 4.0) * tail_t
+                    };
+                    WordSweepState {
+                        wx0,
+                        wx1,
+                        feather,
+                        grad_l,
+                        grad_r,
+                        wave_x,
+                        unsung,
+                        fully_sung,
+                    }
+                })
+                .collect();
+
+            // Flatten shaped glyphs so we know each glyph's horizontal advance.
+            let mut glyphs = Vec::new();
+            for run in &shaped.runs {
+                for glyph in &run.glyphs {
+                    glyphs.push((run.font_id, glyph));
+                }
+            }
+
+            for (g_idx, &(font_id, glyph)) in glyphs.iter().enumerate() {
+                let gx0 = f32::from(glyph.position.x);
+                let gx1 = glyphs
+                    .get(g_idx + 1)
+                    .map_or(line_w, |&(_, next)| f32::from(next.position.x))
+                    .max(gx0 + 1.0);
+                let gx_center = (gx0 + gx1) * 0.5;
+                let gx_screen_l = text_left + gx0;
+                let gx_screen_r = text_left + gx1;
+
+                let word_idx = words
+                    .iter()
+                    .position(|w| w.visual_range.contains(&glyph.index));
+
+                let (alpha_mode, lift) = if let Some(wi) = word_idx {
+                    let word = &words[wi];
+                    let st = &word_states[wi];
+                    let lift = if reduce_motion {
+                        0.0
+                    } else {
+                        let held = word
+                            .spans
+                            .iter()
+                            .find(|s| s.range.contains(&glyph.index))
+                            .and_then(|s| {
+                                if playhead > s.start && playhead < s.end {
+                                    let dur = s.end.saturating_sub(s.start).as_secs_f32();
+                                    let p = playhead.saturating_sub(s.start).as_secs_f32() / dur;
+                                    Some((dur, p))
+                                } else {
+                                    None
+                                }
+                            });
+                        glyph_wave_lift_px(
+                            gx_center.clamp(st.wx0, st.wx1),
+                            st.wave_x,
+                            wave_w,
+                            font_size,
+                            lift_scale,
+                            focus_t,
+                            held,
+                        )
+                    };
+                    if st.unsung {
+                        (None, 0.0)
+                    } else if st.fully_sung || gx_screen_r <= st.grad_l {
+                        (Some(bright_alpha), lift)
+                    } else if gx_screen_l >= st.grad_r {
+                        (Some(dim_alpha), lift)
+                    } else {
+                        (Some(-1.0), lift) // mid-letter feathered sweep
+                    }
+                } else {
+                    let lead_bright = words.first().is_some_and(|first| {
+                        glyph.index < first.visual_range.start && playhead >= first.start
+                    });
+                    (
+                        Some(if lead_bright { bright_alpha } else { dim_alpha }),
+                        0.0,
+                    )
+                };
+
+                let origin = point(
+                    px(text_left) + glyph.position.x,
+                    baseline_y + glyph.position.y - px(lift),
+                );
+                let paint_one = |alpha: f32, window: &mut Window| {
+                    let color = base_color.alpha(alpha);
+                    if glyph.is_emoji {
+                        let _ = window.paint_emoji(origin, font_id, glyph.id, px(font_size));
+                    } else {
+                        let _ = window.paint_glyph(origin, font_id, glyph.id, px(font_size), color);
+                    }
+                };
+
+                match alpha_mode {
+                    None => paint_one(dim_alpha, window),
+                    Some(a) if a >= 0.0 => paint_one(a, window),
+                    Some(_) => {
+                        // Mid-letter feathered sweep across this glyph.
+                        let st = &word_states[word_idx.unwrap()];
+                        let clip_l = snap(gx_screen_l - 3.0);
+                        let clip_r = snap(gx_screen_r + 3.0);
+                        let f_left = snap(st.grad_l.clamp(clip_l, clip_r));
+                        let f_right = snap(st.grad_r.clamp(clip_l, clip_r));
+                        let paint_clipped = |l: f32, r: f32, alpha: f32, window: &mut Window| {
+                            if r <= l {
+                                return;
+                            }
+                            let mask_bounds = Bounds {
+                                origin: point(px(l), clip_top),
+                                size: size(px(r - l), clip_h),
+                            };
+                            window.with_content_mask(
+                                Some(ContentMask {
+                                    bounds: mask_bounds,
+                                }),
+                                |window| paint_one(alpha, window),
+                            );
+                        };
+                        if f_left > clip_l {
+                            paint_clipped(clip_l, f_left, bright_alpha, window);
+                        }
+                        if f_right > f_left {
+                            let span_w = f_right - f_left;
+                            let mut prev_edge = f_left;
+                            for step in 1..=SWEEP_FEATHER_STRIPS {
+                                let edge = if step == SWEEP_FEATHER_STRIPS {
+                                    f_right
+                                } else {
+                                    snap(
+                                        f_left
+                                            + span_w * (step as f32 / SWEEP_FEATHER_STRIPS as f32),
+                                    )
+                                };
+                                if edge > prev_edge {
+                                    let mid = (prev_edge + edge) * 0.5;
+                                    let t = ((mid - st.grad_l) / st.feather).clamp(0.0, 1.0);
+                                    let s = 1.0 - t * t * (3.0 - 2.0 * t);
+                                    let alpha = dim_alpha + (bright_alpha - dim_alpha) * s;
+                                    paint_clipped(prev_edge, edge, alpha, window);
+                                    prev_edge = edge;
+                                }
+                            }
+                        }
+                        if clip_r > f_right {
+                            paint_clipped(f_right, clip_r, dim_alpha, window);
+                        }
+                    }
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(px(line_h))
+    .into_any_element()
+}
+
 fn render_queue_body(
-    upcoming: Vec<Track>,
     app: &CortlandApp,
     theme: &CortlandTheme,
+    scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
-    let cover = app.cover_for(&app.active_collection().id);
+    let upcoming: Vec<_> = app.upcoming_queue_entries().collect();
+    let placeholder = app.placeholder_cover();
     let is_empty = upcoming.is_empty();
     let target_list_h = (upcoming.len() as f32 * QUEUE_ROW_STRIDE).max(0.0);
     let list_h = spring(
@@ -491,9 +1531,9 @@ fn render_queue_body(
     let slot_ys: Vec<f32> = upcoming
         .iter()
         .enumerate()
-        .map(|(idx, track)| {
+        .map(|(idx, (source_index, track))| {
             spring(
-                ("queue-y", SharedString::from(track.id.clone())),
+                ("queue-y", queue_row_id(*source_index, track)),
                 idx as f32 * QUEUE_ROW_STRIDE,
                 QUEUE_REORDER_SPRING,
                 window,
@@ -512,7 +1552,7 @@ fn render_queue_body(
     let rows: Vec<SpringQueueRow> = upcoming
         .into_iter()
         .enumerate()
-        .map(|(idx, track)| {
+        .map(|(idx, (source_index, track))| {
             let slot_y = slot_ys[idx];
             let clearance = if curtain_below[idx].is_finite() {
                 ((curtain_below[idx] - (slot_y + QUEUE_ROW_STRIDE * 0.45))
@@ -523,13 +1563,17 @@ fn render_queue_body(
             };
             let track_id = track.id.clone();
             SpringQueueRow {
-                track,
+                id: queue_row_id(source_index, track),
+                cover: app.track_cover_art(track).clone(),
+                placeholder: placeholder.clone(),
+                current: app.is_current_track(&track.id),
+                playing: app.playback_state().is_playing,
+                track: track.clone(),
                 slot_y,
                 reveal_alpha: clearance,
-                cover: cover.clone(),
                 theme,
                 on_play: Box::new(cx.listener(move |this, _, _, cx| {
-                    this.play_track_by_id(&track_id, cx);
+                    this.play_queue_entry(source_index, &track_id, cx);
                 })),
             }
         })
@@ -539,6 +1583,8 @@ fn render_queue_body(
         .id("queue-scroll")
         .flex_1()
         .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .track_scroll(scroll)
         .pl_5()
         .pr_6()
         .pt(px(56.))
@@ -585,25 +1631,33 @@ struct QueueRowInteract {
     pressed: bool,
 }
 
-/// Spring-animated Playing Next row keyed by stable `track.id`:
+fn queue_row_id(source_index: usize, track: &Track) -> SharedString {
+    format!("queue-{}-{source_index}", track.id).into()
+}
+
+/// Spring-animated Playing Next row keyed by queue entry:
 /// - Glides smoothly to its new vertical slot whenever the queue advances or reorders
 /// - Reveals one-by-one as rows below glide down to open physical space
 /// - Animates hover highlight, subtle horizontal nudge, and tactile press feedback
 #[derive(IntoElement)]
 struct SpringQueueRow {
+    id: SharedString,
     track: Track,
     slot_y: f32,
     reveal_alpha: f32,
-    cover: std::sync::Arc<Image>,
+    cover: CoverArt,
+    placeholder: std::sync::Arc<Image>,
+    current: bool,
+    playing: bool,
     theme: CortlandTheme,
     on_play: ClickHandler,
 }
 
 impl RenderOnce for SpringQueueRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let key = SharedString::from(self.track.id.clone());
+        let key = self.id.clone();
         let interact = window.use_keyed_state(
-            ElementId::from(SharedString::from(format!("qrow-state-{}", self.track.id))),
+            (ElementId::from(self.id.clone()), "interaction"),
             cx,
             |_, _| QueueRowInteract::default(),
         );
@@ -639,7 +1693,7 @@ impl RenderOnce for SpringQueueRow {
         let up_out_st = interact;
 
         div()
-            .id(SharedString::from(format!("queue-{}", self.track.id)))
+            .id(self.id.clone())
             .absolute()
             .left_0()
             .right_0()
@@ -684,30 +1738,32 @@ impl RenderOnce for SpringQueueRow {
                 });
             })
             .on_click(self.on_play)
-            .child(cover_image(self.cover, px(36.), px(6.), &theme, false))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pl(px(nudge_x.max(0.0)))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_primary.alpha(0.92 + hover_t * 0.08))
-                            .whitespace_nowrap()
-                            .child(self.track.title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.text_secondary)
-                            .whitespace_nowrap()
-                            .child(self.track.artist),
-                    ),
+                SongArtwork {
+                    id: self.id,
+                    cover: self.cover,
+                    size: px(36.),
+                    theme,
+                    glyph: PlaybackGlyph::for_song(self.current, self.playing, snap.hovered),
+                }
+                .revealed(self.placeholder),
+            )
+            .child(
+                SongRowText {
+                    title: self.track.title.into(),
+                    title_weight: if self.current {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    },
+                    title_color: theme.text_primary.alpha(0.92 + hover_t * 0.08),
+                    explicit: false,
+                    title_accessory: None,
+                    subtitle: (!self.track.artist.trim().is_empty())
+                        .then(|| song_row_subtitle(self.track.artist, &theme).into_any_element()),
+                }
+                .into_div(&theme)
+                .pl(px(nudge_x.max(0.0))),
             )
             .child(
                 div()
@@ -716,5 +1772,141 @@ impl RenderOnce for SpringQueueRow {
                     .text_color(theme.text_muted)
                     .child(format_duration(self.track.duration.as_secs())),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        LyricLine, active_instrumental_break, glyph_wave_lift_px, group_segment_words,
+        instrumental_break_before, instrumental_dot_alphas, is_active_in_viewport,
+        stabilize_lyrics_playhead,
+    };
+    use cortland_core::{LyricSpan, LyricVocalist};
+    use std::time::Duration;
+
+    fn sample_line(start_ms: u64, end_ms: u64, text: &str) -> LyricLine {
+        LyricLine {
+            start: Duration::from_millis(start_ms),
+            end: Some(Duration::from_millis(end_ms)),
+            text: text.to_owned(),
+            spans: Vec::new(),
+            vocalist: LyricVocalist::Primary,
+            background: Vec::new(),
+            romanization: None,
+            translation: None,
+        }
+    }
+
+    #[test]
+    fn groups_adjacent_syllables_and_attached_punctuation_into_single_word() {
+        let text = "\"cafe\u{301},\" now!";
+        let spans = vec![
+            LyricSpan {
+                range: 1..4, // "caf"
+                start: Duration::from_millis(1000),
+                end: Duration::from_millis(1300),
+            },
+            LyricSpan {
+                range: 4..7, // "e\u{301}"
+                start: Duration::from_millis(1300),
+                end: Duration::from_millis(1700),
+            },
+            LyricSpan {
+                range: 10..13, // "now"
+                start: Duration::from_millis(1900),
+                end: Duration::from_millis(2300),
+            },
+        ];
+
+        let words = group_segment_words(text, 0, &spans);
+        assert_eq!(words.len(), 2);
+        assert_eq!(&text[words[0].visual_range.clone()], "\"cafe\u{301},\"");
+        assert_eq!(words[0].spans.len(), 2);
+        assert_eq!(words[0].start, Duration::from_millis(1000));
+        assert_eq!(words[0].end, Duration::from_millis(1700));
+        assert_eq!(&text[words[1].visual_range.clone()], "now!");
+        assert_eq!(words[1].spans.len(), 1);
+
+        // Wrapped second segment must ignore earlier spans without underflowing.
+        let second_seg = group_segment_words("now!", 10, &spans);
+        assert_eq!(second_seg.len(), 1);
+        assert_eq!(&"now!"[second_seg[0].visual_range.clone()], "now!");
+    }
+
+    #[test]
+    fn playhead_stabilizer_filters_jitter_and_allows_seeks() {
+        let prev = Some(Duration::from_millis(5_000));
+        assert_eq!(
+            stabilize_lyrics_playhead(prev, Duration::from_millis(4_980)),
+            Duration::from_millis(5_000)
+        );
+        assert_eq!(
+            stabilize_lyrics_playhead(prev, Duration::from_millis(5_020)),
+            Duration::from_millis(5_020)
+        );
+        assert_eq!(
+            stabilize_lyrics_playhead(prev, Duration::from_millis(4_200)),
+            Duration::from_millis(4_200)
+        );
+    }
+
+    #[test]
+    fn glyph_wave_lift_ripples_smoothly_across_letters_and_swells_on_held_notes() {
+        let wave_w = 32.0;
+        let left_glyph = glyph_wave_lift_px(10.0, 26.0, wave_w, 27.0, 1.0, 1.0, None);
+        let mid_glyph = glyph_wave_lift_px(26.0, 26.0, wave_w, 27.0, 1.0, 1.0, None);
+        let right_glyph = glyph_wave_lift_px(42.0, 26.0, wave_w, 27.0, 1.0, 1.0, None);
+        assert!(left_glyph > mid_glyph);
+        assert!(mid_glyph > right_glyph);
+        assert_eq!(right_glyph, 0.0);
+
+        let held_peak = glyph_wave_lift_px(10.0, 60.0, wave_w, 27.0, 1.0, 1.0, Some((1.4, 0.5)));
+        let resting = glyph_wave_lift_px(10.0, 60.0, wave_w, 27.0, 1.0, 1.0, None);
+        assert!(held_peak > resting);
+    }
+
+    #[test]
+    fn detects_intro_and_interlude_instrumental_breaks() {
+        let lyrics = vec![
+            sample_line(5_000, 8_000, "First line"),
+            sample_line(10_000, 12_000, "Short pause"),
+            sample_line(18_500, 21_000, "After solo"),
+        ];
+
+        assert_eq!(
+            instrumental_break_before(&lyrics, 0),
+            Some((Duration::ZERO, Duration::from_millis(5_000)))
+        );
+        assert_eq!(instrumental_break_before(&lyrics, 1), None);
+        assert_eq!(
+            instrumental_break_before(&lyrics, 2),
+            Some((Duration::from_millis(12_000), Duration::from_millis(18_500)))
+        );
+        assert_eq!(
+            active_instrumental_break(&lyrics, Duration::from_millis(15_000)),
+            Some((
+                2,
+                Duration::from_millis(12_000),
+                Duration::from_millis(18_500)
+            ))
+        );
+
+        let dots = instrumental_dot_alphas(
+            Duration::from_millis(14_500),
+            Duration::from_millis(12_000),
+            Duration::from_millis(18_500),
+            0.3,
+            0.96,
+        );
+        assert!(dots[0] > dots[1]);
+        assert!(dots[1] >= dots[2]);
+    }
+
+    #[test]
+    fn viewport_check_requires_active_line_comfortably_visible() {
+        assert!(is_active_in_viewport(200.0, 40.0, 100.0, 400.0));
+        assert!(!is_active_in_viewport(50.0, 40.0, 100.0, 400.0));
+        assert!(!is_active_in_viewport(480.0, 40.0, 100.0, 400.0));
     }
 }

@@ -1,0 +1,1100 @@
+use crate::{
+    app::{CortlandApp, StageView},
+    assets::CortlandIcon,
+    components::{
+        glass::{ArtworkReveal, SpringIconButton, icon},
+        liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
+        loading_indicator::{centered_loading_indicator, sized_loading_indicator},
+        playback_glyph::PlaybackGlyph,
+        scroll_edge_blur::{ScrollEdgeSurface, scroll_handle, vertical_scroll_viewport},
+        shelf::{Shelf, ShelfLayout},
+        sidebar::SIDEBAR_CONTENT_TOP,
+        song_artwork::SongArtwork,
+        song_row_text::{SongRowText, song_row_subtitle},
+        squircle::squircle_surface,
+    },
+    theme::{
+        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
+        SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS, display_font,
+    },
+};
+use cortland_core::{
+    Artist, ArtistTopSong, CatalogCache, CatalogResults, Collection, CollectionKind,
+    SearchResultId, Track,
+};
+use gpui_kit::{
+    base::{Input, Link, Spring, spring},
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::{collections::HashMap, time::Duration};
+
+const SEARCH_HEIGHT: Rems = rems(2.);
+const SEARCH_INSET: Rems = rems(0.625);
+const SEARCH_SPRING: Spring = Spring::new(Duration::from_millis(175));
+const PREVIEW_CLOSE_SPRING: Spring = Spring::new(Duration::from_millis(110));
+const PREVIEW_RESIZE_SPRING: Spring = Spring::new(Duration::from_millis(125))
+    .with_damping(1.0)
+    .with_epsilon(0.5);
+const PREVIEW_LOADING_SPRING: Spring = Spring::new(Duration::from_millis(125)).with_damping(1.0);
+const SEARCH_ICON_SIZE: Pixels = px(15.);
+const SEARCH_BUTTON_SIZE: Pixels = px(22.);
+const PREVIEW_SUGGESTION_HEIGHT: Rems = rems(2.125);
+const PREVIEW_HIT_HEIGHT: Rems = rems(3.5);
+const PREVIEW_HIT_LIMIT: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSection {
+    TopResults,
+    Artists,
+    Albums,
+    Playlists,
+    Songs,
+}
+
+impl SearchSection {
+    const ALL: [Self; 5] = [
+        Self::TopResults,
+        Self::Artists,
+        Self::Albums,
+        Self::Playlists,
+        Self::Songs,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::TopResults => "Top Results",
+            Self::Artists => "Artists",
+            Self::Albums => "Albums",
+            Self::Playlists => "Playlists",
+            Self::Songs => "Songs",
+        }
+    }
+
+    fn hits<'a>(
+        self,
+        ranked: &[SearchHit<'a>],
+        category_order: &[SearchHit<'a>],
+    ) -> Vec<SearchHit<'a>> {
+        let hits = if self == Self::TopResults {
+            ranked
+        } else {
+            category_order
+        };
+        hits.iter().copied().filter(|hit| match self {
+            Self::TopResults => true,
+            Self::Artists => matches!(hit, SearchHit::Artist(_)),
+            Self::Albums => matches!(hit, SearchHit::Collection(album) if album.kind == CollectionKind::Album),
+            Self::Playlists => matches!(hit, SearchHit::Collection(playlist) if playlist.kind != CollectionKind::Album),
+            Self::Songs => matches!(hit, SearchHit::Song(..) | SearchHit::ArtistSong(..)),
+        }).take(if self == Self::TopResults { 6 } else { hits.len() }).collect()
+    }
+
+    fn rows_per_column(self) -> usize {
+        match self {
+            Self::TopResults => 2,
+            Self::Songs => 3,
+            _ => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SearchHit<'a> {
+    Artist(&'a Artist),
+    Collection(&'a Collection),
+    Song(&'a Track, &'a str),
+    ArtistSong(&'a Artist, &'a ArtistTopSong),
+}
+
+impl<'a> SearchHit<'a> {
+    fn title(self) -> &'a str {
+        match self {
+            Self::Artist(artist) => &artist.name,
+            Self::Collection(collection) => &collection.title,
+            Self::Song(track, _) => &track.title,
+            Self::ArtistSong(_, song) => &song.title,
+        }
+    }
+
+    fn creator(self) -> Option<&'a str> {
+        match self {
+            Self::Artist(_) => None,
+            Self::Collection(collection) => Some(&collection.subtitle),
+            Self::Song(track, _) => Some(&track.artist),
+            Self::ArtistSong(artist, _) => Some(&artist.name),
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Artist(_) => "Artist",
+            Self::Collection(collection) if collection.kind == CollectionKind::Album => "Album",
+            Self::Collection(_) => "Playlist",
+            Self::Song(..) | Self::ArtistSong(..) => "Song",
+        }
+    }
+
+    fn artwork_id(self) -> &'a str {
+        match self {
+            Self::Artist(artist) => &artist.portrait_id,
+            Self::Collection(collection) => &collection.id,
+            Self::Song(_, artwork_id) => artwork_id,
+            Self::ArtistSong(_, song) => &song.album_id,
+        }
+    }
+
+    fn id(self) -> &'a str {
+        match self {
+            Self::Artist(artist) => &artist.id,
+            Self::Collection(collection) => &collection.id,
+            Self::Song(track, _) => &track.id,
+            Self::ArtistSong(_, song) => &song.id,
+        }
+    }
+
+    fn playback_id(self) -> Option<&'a str> {
+        match self {
+            Self::Song(track, _) => Some(&track.id),
+            Self::ArtistSong(_, song) => Some(song.playback_id()),
+            _ => None,
+        }
+    }
+
+    fn matches(self, terms: &[&str]) -> bool {
+        let album = match self {
+            Self::Song(track, _) => track.album.as_str(),
+            Self::ArtistSong(_, song) => song.album_title.as_str(),
+            _ => "",
+        };
+        let searchable = format!(
+            "{} {} {album}",
+            self.title(),
+            self.creator().unwrap_or_default()
+        )
+        .to_lowercase();
+        terms.iter().all(|term| searchable.contains(term))
+    }
+}
+
+fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
+    let normalized = query.trim().to_lowercase();
+    let terms: Vec<_> = normalized.split_whitespace().collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+
+    let mut hits: Vec<_> = library
+        .artists
+        .iter()
+        .map(SearchHit::Artist)
+        .chain(library.collections.iter().map(SearchHit::Collection))
+        .chain(library.artists.iter().flat_map(|artist| {
+            artist
+                .top_songs
+                .iter()
+                .filter(|song| song.track_id.is_none())
+                .map(|song| SearchHit::ArtistSong(artist, song))
+        }))
+        .chain(library.collections.iter().flat_map(|collection| {
+            collection
+                .tracks
+                .iter()
+                .map(|track| SearchHit::Song(track, &collection.id))
+        }))
+        .filter(|hit| hit.matches(&terms))
+        .collect();
+
+    hits.sort_by_cached_key(|hit| {
+        let title = hit.title().to_lowercase();
+        (
+            title != normalized,
+            !title.starts_with(&normalized),
+            !title.contains(&normalized),
+        )
+    });
+    hits
+}
+
+fn search_hits<'a>(app: &'a CortlandApp, query: &str) -> Vec<SearchHit<'a>> {
+    match app.live_search(query) {
+        Some(Ok(results)) => ranked_catalog_hits(results, query),
+        Some(Err(_)) => Vec::new(),
+        None => search(app.library(), query),
+    }
+}
+
+fn catalog_hits(results: &CatalogResults) -> impl Iterator<Item = SearchHit<'_>> {
+    results
+        .artists
+        .iter()
+        .map(SearchHit::Artist)
+        .chain(results.collections.iter().map(SearchHit::Collection))
+        .chain(
+            results
+                .tracks
+                .iter()
+                .map(|track| SearchHit::Song(track, &track.id)),
+        )
+}
+
+fn ranked_catalog_hits<'a>(results: &'a CatalogResults, query: &str) -> Vec<SearchHit<'a>> {
+    let mut hits = catalog_hits(results).collect::<Vec<_>>();
+    let query = query.to_lowercase();
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let top_order: HashMap<_, _> = results
+        .top_results
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect();
+    hits.sort_by_cached_key(|hit| {
+        let id = match hit {
+            SearchHit::Artist(item) => SearchResultId::Artist(item.id.clone()),
+            SearchHit::Collection(item) => SearchResultId::collection(item),
+            SearchHit::Song(item, _) => SearchResultId::Song(item.id.clone()),
+            SearchHit::ArtistSong(_, song) => SearchResultId::Song(song.id.clone()),
+        };
+        let rank = top_order.get(&id).copied().unwrap_or(usize::MAX);
+        let exact = hit.title().to_lowercase() == query;
+        let preferred = results.library_matches.contains(&id) && hit.matches(&terms);
+        (rank, !exact, !preferred)
+    });
+    hits
+}
+
+pub(crate) fn search_artwork<'a>(
+    results: &'a CatalogResults,
+    query: &str,
+    submitted: bool,
+) -> Vec<(&'a str, &'a str, bool)> {
+    let hits = ranked_catalog_hits(results, query);
+    let priority: std::collections::HashSet<_> = if submitted {
+        let category_order = catalog_hits(results).collect::<Vec<_>>();
+        SearchSection::ALL
+            .into_iter()
+            .flat_map(|section| section.hits(&hits, &category_order).into_iter().take(6))
+            .map(SearchHit::artwork_id)
+            .collect()
+    } else {
+        hits.iter()
+            .take(PREVIEW_HIT_LIMIT)
+            .map(|hit| hit.artwork_id())
+            .collect()
+    };
+    hits.into_iter()
+        .filter_map(|hit| {
+            let id = hit.artwork_id();
+            let ready_first = priority.contains(id);
+            if !submitted && !ready_first {
+                return None;
+            }
+            let url = match hit {
+                SearchHit::Artist(item) => item.artwork_url.as_deref(),
+                SearchHit::Collection(item) => item.artwork_url.as_deref(),
+                SearchHit::Song(item, _) => item.artwork_url.as_deref(),
+                SearchHit::ArtistSong(..) => None,
+            }?;
+            Some((id, url, ready_first))
+        })
+        .collect()
+}
+
+pub(crate) fn render_search_box(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> impl IntoElement {
+    let theme = app.theme();
+    let (backdrop, backdrop_id) = app.active_backdrop();
+    let input = app.search_input();
+    let expanded = app.sidebar_expansion();
+    let rem = window.rem_size();
+    let inset = SEARCH_INSET.to_pixels(rem);
+    let expanded_padding = rems(0.5).to_pixels(rem);
+    let rail_padding = (px(SIDEBAR_RAIL_WIDTH) - inset * 2. - SEARCH_ICON_SIZE) / 2.;
+    let left_padding = rail_padding + (expanded_padding - rail_padding) * expanded;
+    let button_inset = (SEARCH_BUTTON_SIZE - SEARCH_ICON_SIZE) / 2.;
+    let width = px(app.viewport_metrics(window).sidebar_w) - inset * 2.;
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    let query = input.read(cx).value();
+    let has_query = !query.is_empty();
+    let can_submit = app.sidebar_expanded() && !query.trim().is_empty();
+    let focus_t = spring(
+        "sidebar-search-focus",
+        if focused { 1.0_f32 } else { 0.0 },
+        SEARCH_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+
+    LiquidGlass::new("sidebar-search", GlassKind::Pill, theme)
+        .glass_size(f32::from(width), f32::from(SEARCH_HEIGHT.to_pixels(rem)))
+        .squircle(rems(0.6875).to_pixels(rem))
+        .backdrop(backdrop, backdrop_id)
+        .rounded(rems(0.6875))
+        .border_1()
+        .border_color(theme.glass_border.blend(theme.accent.alpha(focus_t * 0.65)))
+        .flex()
+        .items_center()
+        .gap((rems(0.5).to_pixels(rem) - button_inset) * expanded)
+        .pl(left_padding - button_inset - px(1.))
+        .pr_2()
+        .cursor_text()
+        .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
+        .child(
+            SpringIconButton::new(
+                "submit-search",
+                CortlandIcon::Search,
+                f32::from(SEARCH_BUTTON_SIZE),
+                f32::from(SEARCH_ICON_SIZE),
+                false,
+                theme.text_secondary,
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    let query = this.search_input().read(cx).value();
+                    if this.sidebar_expanded() && !query.trim().is_empty() {
+                        this.submit_search(&query, window, cx);
+                    } else {
+                        this.focus_search(window, cx);
+                    }
+                }),
+            )
+            .accessibility_label(if can_submit {
+                "Show search results"
+            } else {
+                "Search music"
+            }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .opacity(expanded)
+                .text_sm()
+                .child(Input::new(input)),
+        )
+        .when(expanded > 0.5 && has_query, |row| {
+            row.child(
+                SpringIconButton::new(
+                    "clear-search",
+                    CortlandIcon::Close,
+                    19.,
+                    10.,
+                    false,
+                    theme.text_muted,
+                    theme.accent_soft,
+                    theme.row_hover,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.clear_search(window, cx);
+                    }),
+                )
+                .accessibility_label("Clear search"),
+            )
+        })
+}
+
+pub(crate) fn render_search_preview(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> impl IntoElement {
+    let theme = app.theme();
+    let query = app.search_input().read(cx).value();
+    let query = query.trim();
+    let open = app.search_preview_open() && !query.is_empty();
+    let fetching = open && app.search_fetching(query);
+    let loading_opacity = spring(
+        "search-preview-loading",
+        f32::from(fetching),
+        PREVIEW_LOADING_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let motion = if open {
+        SEARCH_SPRING
+    } else {
+        PREVIEW_CLOSE_SPRING
+    };
+    let progress = spring(
+        "search-preview-open",
+        if open { 1.0_f32 } else { 0.0 },
+        motion.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let last_query =
+        window.use_keyed_state("search-preview-query", cx, |_, _| SharedString::default());
+    if open && last_query.read(cx).as_ref() != query {
+        last_query.update(cx, |last, _| *last = query.into());
+    }
+    if progress < 0.01 {
+        return div().into_any_element();
+    }
+    let query = last_query.read(cx).clone();
+    let query = query.as_ref();
+
+    let hits = search_hits(app, query);
+    let query_lower = query.to_lowercase();
+    let mut suggestions = Vec::new();
+    for hit in &hits {
+        let title = hit.title();
+        if title.to_lowercase().starts_with(&query_lower)
+            && !title.eq_ignore_ascii_case(query)
+            && !suggestions.contains(&title)
+        {
+            suggestions.push(title);
+            if suggestions.len() == 2 {
+                break;
+            }
+        }
+    }
+    suggestions.push(query);
+
+    let rem = window.rem_size();
+    let inset = SEARCH_INSET.to_pixels(rem);
+    let height = SEARCH_HEIGHT.to_pixels(rem);
+    let input_bounds = Bounds::new(
+        point(inset, SIDEBAR_CONTENT_TOP),
+        size(
+            px(app.viewport_metrics(window).sidebar_w) - inset * 2.,
+            height,
+        ),
+    );
+
+    let hit_count = hits.len().min(PREVIEW_HIT_LIMIT);
+    let has_hits = hit_count > 0;
+    let row_count = suggestions.len() + hit_count + usize::from(has_hits);
+    let separator_height = if has_hits {
+        px(1.) + rems(0.5).to_pixels(rem)
+    } else {
+        Pixels::ZERO
+    };
+    let content_height = rems(1. + (row_count - 1) as f32 * 0.25).to_pixels(rem)
+        + PREVIEW_SUGGESTION_HEIGHT.to_pixels(rem) * suggestions.len() as f32
+        + PREVIEW_HIT_HEIGHT.to_pixels(rem) * hit_count as f32
+        + separator_height;
+    let top = SIDEBAR_CONTENT_TOP + height + px(6. + (1.0 - progress) * 6.);
+    let available_height = (window.viewport_size().height - top - px(8.)).max(px(1.));
+    let panel_height = content_height.min(available_height);
+    let (backdrop, backdrop_id) = app.active_backdrop();
+    let scroll = scroll_handle("search-preview-scroll-handle", window, cx);
+    let content = div()
+        .id("search-preview")
+        .size_full()
+        .rounded(rems(1.125))
+        .when(open, |preview| {
+            preview.on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if !input_bounds.contains(&event.position) {
+                    this.dismiss_search_preview(cx);
+                }
+            }))
+        })
+        .flex()
+        .flex_col()
+        .gap_1()
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .children(
+            suggestions
+                .into_iter()
+                .enumerate()
+                .map(|(index, suggestion)| {
+                    let submit = suggestion.to_owned();
+                    let is_query = suggestion == query;
+                    result_link(
+                        format!("search-suggestion-{index}").into(),
+                        theme,
+                        false,
+                        None,
+                        window,
+                        move |this, window, cx| this.submit_search(&submit, window, cx),
+                        cx,
+                    )
+                    .0
+                    .h(PREVIEW_SUGGESTION_HEIGHT)
+                    .flex_none()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h_full()
+                            .gap_2()
+                            .px_2()
+                            .text_sm()
+                            .child(
+                                icon(CortlandIcon::Search, px(14.), theme.text_secondary)
+                                    .flex_none(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(suggestion.to_owned()),
+                            )
+                            .when(is_query, |row| {
+                                row.child(
+                                    div()
+                                        .id("search-preview-loading-status")
+                                        .size(rems(LOADING_INDICATOR_COMPACT))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(loading_opacity)
+                                        .when(fetching, |indicator| {
+                                            indicator
+                                                .role(Role::Status)
+                                                .aria_label("Loading search results")
+                                        })
+                                        .when(loading_opacity > 0.01, |indicator| {
+                                            indicator.child(sized_loading_indicator(
+                                                &theme,
+                                                theme.text_muted,
+                                                LOADING_INDICATOR_COMPACT,
+                                            ))
+                                        }),
+                                )
+                            }),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .when(has_hits, |preview| {
+            preview.child(div().flex_none().h(px(1.)).my_1().bg(theme.row_divider))
+        })
+        .children(
+            hits.into_iter()
+                .take(PREVIEW_HIT_LIMIT)
+                .map(|hit| {
+                    let (link, hovered, id) = hit_link("preview", hit, false, theme, window, cx);
+                    link.h(PREVIEW_HIT_HEIGHT).flex_none().child(
+                        hit_row(app, hit, px(34.), false, hovered, id)
+                            .h_full()
+                            .py_0(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+    div()
+        .absolute()
+        .left(inset)
+        .top(top)
+        .opacity(progress)
+        .child(
+            LiquidGlass::new("search-preview-glass", GlassKind::Dock, theme)
+                .clarity(GlassClarity::Frosted)
+                .glass_size(f32::from(rems(19.).to_pixels(rem)), f32::from(panel_height))
+                .animate_height(PREVIEW_RESIZE_SPRING, available_height)
+                .squircle(rems(1.125).to_pixels(rem))
+                .backdrop(backdrop, backdrop_id)
+                .child(
+                    div().size_full().p_2().child(
+                        vertical_scroll_viewport(
+                            content,
+                            &scroll,
+                            ScrollEdgeSurface::Frosted {
+                                fallback: theme.glass_dock,
+                            },
+                            COMPACT_SCROLL_EDGE_LENGTHS,
+                        )
+                        .size_full(),
+                    ),
+                ),
+        )
+        .into_any_element()
+}
+
+pub fn render_search_results(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> AnyElement {
+    let theme = app.theme();
+    let query = app.search_query();
+    let hits = search_hits(app, query);
+    let category_order = match app.live_search(query) {
+        Some(Ok(results)) => catalog_hits(results).collect::<Vec<_>>(),
+        _ => hits.clone(),
+    };
+    let results_ready = !matches!(app.live_search(query), Some(Err(None)));
+    let transition = window.use_keyed_state("search-query-transition", cx, |_, _| {
+        (query.to_owned(), results_ready, 0_u64)
+    });
+    let revision = transition.update(cx, |(previous, ready, revision), _| {
+        if previous != query || *ready != results_ready {
+            *previous = query.to_owned();
+            *ready = results_ready;
+            *revision += 1;
+        }
+        *revision as f32
+    });
+    let progress = spring(
+        "search-results-opacity",
+        revision,
+        SEARCH_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    );
+    let section = match app.stage_view() {
+        StageView::SearchSection(section) => Some(section),
+        _ => None,
+    };
+    let width = app.viewport_metrics(window).stage_w;
+    let inset = if width < 600. { 18. } else { 32. };
+    let viewport = |page| {
+        vertical_scroll_viewport(
+            page,
+            app.stage_scroll(),
+            app.displayed_ambient_stops(),
+            STAGE_SCROLL_EDGE_LENGTHS,
+        )
+        .size_full()
+        .opacity(0.62 + 0.38 * (progress - revision + 1.0).clamp(0.0, 1.0))
+        .when(!results_ready, |stage| {
+            stage.child(centered_loading_indicator(
+                &theme,
+                "Loading search results",
+                1.,
+            ))
+        })
+        .into_any_element()
+    };
+    let mut page = div()
+        .id("search-results")
+        .size_full()
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .pt_16()
+        .pb_24()
+        .flex()
+        .flex_col()
+        .gap_6()
+        .child(
+            div()
+                .px(px(inset))
+                .font(display_font())
+                .text_2xl()
+                .flex_none()
+                .truncate()
+                .child(match section {
+                    Some(section) => section.title().to_owned(),
+                    None => format!("Results for “{query}”"),
+                }),
+        );
+    if let Some(Err(error)) = app.live_search(query) {
+        return viewport(page.when_some(error, |page, error| {
+            page.child(app.catalog_error_status(error, cx))
+        }));
+    }
+    if hits.is_empty() {
+        return viewport(
+            page.child(
+                div()
+                    .px(px(inset))
+                    .text_color(theme.text_secondary)
+                    .child("No matching music."),
+            ),
+        );
+    }
+
+    let groups = if section.is_some() {
+        section.as_slice()
+    } else {
+        &SearchSection::ALL
+    };
+    for &group in groups {
+        let matching = group.hits(&hits, &category_order);
+        if matching.is_empty() {
+            continue;
+        }
+        let rows_per_column = group.rows_per_column();
+        let layout = if rows_per_column == 1 {
+            ShelfLayout::cards(width, inset, width < 560.)
+        } else {
+            ShelfLayout::rows(width, inset, width < 560.)
+        };
+        let column_width = px(layout.column_width);
+        if section.is_some() {
+            page = page
+                .child(
+                    div()
+                        .px(px(inset))
+                        .text_color(theme.text_secondary)
+                        .child(format!("Results for “{query}”")),
+                )
+                .child(
+                    div()
+                        .px(px(inset))
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(layout.gap))
+                        .children(matching.iter().copied().enumerate().map(|(index, hit)| {
+                            div().w(column_width).flex_none().child(search_result_item(
+                                app,
+                                hit,
+                                group,
+                                column_width,
+                                index + 1 < matching.len(),
+                                window,
+                                cx,
+                            ))
+                        })),
+                );
+        } else {
+            let columns = matching
+                .chunks(rows_per_column)
+                .map(|hits| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .when(group != SearchSection::Songs, |column| column.gap_2())
+                        .children(hits.iter().copied().enumerate().map(|(index, hit)| {
+                            search_result_item(
+                                app,
+                                hit,
+                                group,
+                                column_width,
+                                index + 1 < hits.len(),
+                                window,
+                                cx,
+                            )
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            page = page.child(
+                Shelf {
+                    id: format!("search-{group:?}-{query}").into(),
+                    title: group.title(),
+                    layout,
+                    collection_targets: matching
+                        .chunks(rows_per_column)
+                        .map(|hits| {
+                            hits.iter().find_map(|hit| match hit {
+                                SearchHit::Collection(collection) => Some(collection.id.clone()),
+                                _ => None,
+                            })
+                        })
+                        .collect(),
+                    columns,
+                }
+                .render(
+                    theme,
+                    app.displayed_ambient_stops(),
+                    cx.listener(move |app, _, _, cx| {
+                        app.open_section(StageView::SearchSection(group), cx)
+                    }),
+                    window,
+                    cx,
+                )
+                .flex_none(),
+            );
+        }
+    }
+    viewport(page)
+}
+
+fn search_result_item(
+    app: &CortlandApp,
+    hit: SearchHit<'_>,
+    group: SearchSection,
+    width: Pixels,
+    show_divider: bool,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Link {
+    let theme = app.theme();
+    let (link, hovered, id) = hit_link(
+        group.title(),
+        hit,
+        group == SearchSection::TopResults,
+        theme,
+        window,
+        cx,
+    );
+    let link = link.w_full();
+    match group {
+        SearchSection::TopResults => {
+            link.child(hit_row(app, hit, px(45.), false, hovered, id).py_3())
+        }
+        SearchSection::Songs => link.child(hit_row(app, hit, px(38.), show_divider, hovered, id)),
+        _ => {
+            let portrait = matches!(hit, SearchHit::Artist(_));
+            let artwork = app.cover_for(hit.artwork_id());
+            let size = width - px(16.);
+            let radius = if portrait { RADIUS_FULL } else { px(9.) };
+            link.child(
+                div()
+                    .p_2()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(ArtworkReveal::new(
+                        id,
+                        artwork,
+                        app.placeholder_cover(),
+                        size,
+                        radius,
+                        theme,
+                    ))
+                    .child(hit_text(hit, &theme, false)),
+            )
+        }
+    }
+}
+
+enum SearchAction {
+    Artist(String),
+    Collection(String),
+    Song(String),
+    ArtistSong(String, ArtistTopSong),
+}
+
+fn hit_link(
+    group: &'static str,
+    hit: SearchHit<'_>,
+    card: bool,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> (Link, bool, SharedString) {
+    let id = hit.id().to_owned();
+    let key: SharedString = format!("search-{group}-{}-{id}", hit.kind()).into();
+    let prefetch = matches!(hit, SearchHit::Collection(_)).then(|| id.clone());
+    let action = match hit {
+        SearchHit::Artist(_) => SearchAction::Artist(id),
+        SearchHit::Collection(_) => SearchAction::Collection(id),
+        SearchHit::Song(..) => SearchAction::Song(id),
+        SearchHit::ArtistSong(artist, song) => {
+            SearchAction::ArtistSong(artist.id.clone(), song.clone())
+        }
+    };
+    let (link, hovered) = result_link(
+        key.clone(),
+        theme,
+        card,
+        prefetch,
+        window,
+        move |app, _, cx| match &action {
+            SearchAction::Artist(id) => app.select_artist(id, cx),
+            SearchAction::Collection(id) => app.select_collection(id, cx),
+            SearchAction::Song(id) => app.play_or_toggle_track(id, cx),
+            SearchAction::ArtistSong(artist, song) => app.play_artist_song(artist, song, cx),
+        },
+        cx,
+    );
+    (link, hovered, key)
+}
+
+fn result_link(
+    id: SharedString,
+    theme: CortlandTheme,
+    card: bool,
+    prefetch: Option<String>,
+    window: &mut Window,
+    activate: impl Fn(&mut CortlandApp, &mut Window, &mut Context<CortlandApp>) + 'static,
+    cx: &mut Context<CortlandApp>,
+) -> (Link, bool) {
+    let hover = window.use_keyed_state((ElementId::from(id.clone()), "hover"), cx, |_, _| false);
+    let hovered = *hover.read(cx);
+    let strength = spring(
+        (id.clone(), "result-hover"),
+        f32::from(hovered),
+        SEARCH_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    );
+    let link = Link::new(id)
+        .min_w_0()
+        .cursor_pointer()
+        .when(card, |link| link.rounded(TOP_RESULT_RADIUS))
+        .when(!card, |link| link.rounded_md())
+        .focus_visible(move |style| {
+            if card {
+                style.opacity(0.78)
+            } else {
+                style.bg(theme.row_hover)
+            }
+        })
+        .on_hover(cx.listener(move |app, entered, _, cx| {
+            if let Some(id) = &prefetch {
+                app.collection_artwork_intent(id, *entered, cx);
+            }
+            hover.update(cx, |hover, cx| {
+                if *hover != *entered {
+                    *hover = *entered;
+                    cx.notify();
+                }
+            });
+        }))
+        .on_activate(cx.listener(move |app, _, window, cx| {
+            app.dismiss_search_preview(cx);
+            activate(app, window, cx);
+        }))
+        .when(card, |link| {
+            link.child(squircle_surface(
+                TOP_RESULT_RADIUS,
+                theme.row_hover.blend(theme.row_hover.opacity(strength)),
+                theme.row_divider,
+            ))
+        })
+        .when(!card, |link| {
+            link.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_md()
+                    .bg(theme.row_hover.opacity(strength)),
+            )
+        })
+        .relative();
+    (link, hovered)
+}
+
+fn hit_row(
+    app: &CortlandApp,
+    hit: SearchHit<'_>,
+    size: Pixels,
+    show_divider: bool,
+    hovered: bool,
+    id: SharedString,
+) -> Div {
+    let theme = app.theme();
+    let placeholder = app.placeholder_cover();
+    let artwork = if let Some(playback_id) = hit.playback_id() {
+        SongArtwork {
+            id,
+            cover: app.song_cover_art(playback_id, hit.artwork_id()).clone(),
+            size,
+            theme,
+            glyph: PlaybackGlyph::for_song(
+                app.is_current_track(playback_id),
+                app.playback_state().is_playing,
+                hovered,
+            ),
+        }
+        .revealed(placeholder)
+    } else {
+        ArtworkReveal::new(
+            id,
+            app.cover_for(hit.artwork_id()),
+            placeholder,
+            size,
+            px(7.),
+            theme,
+        )
+    };
+    div()
+        .relative()
+        .px_2()
+        .py_1p5()
+        .flex()
+        .items_center()
+        .gap_2p5()
+        .child(artwork)
+        .child(hit_text(hit, &theme, true))
+        .when(show_divider, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right_2()
+                    .left_2()
+                    .pl_2p5()
+                    .h(px(1.))
+                    .flex()
+                    .child(div().w(size).flex_none())
+                    .child(div().flex_1().bg(theme.row_divider)),
+            )
+        })
+}
+
+fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
+    let subtitle = match (show_kind, hit.creator()) {
+        (true, Some(creator)) => Some(format!("{} · {creator}", hit.kind())),
+        (true, None) => Some(hit.kind().to_owned()),
+        (false, creator) => creator.map(str::to_owned),
+    };
+    if hit.playback_id().is_some() {
+        return SongRowText {
+            title: hit.title().to_owned().into(),
+            title_weight: FontWeight::MEDIUM,
+            title_color: theme.text_primary,
+            explicit: false,
+            title_accessory: None,
+            subtitle: subtitle.map(|text| song_row_subtitle(text, theme).into_any_element()),
+        }
+        .into_div(theme);
+    }
+
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .child(hit.title().to_owned()),
+        )
+        .when_some(subtitle, |row, subtitle| {
+            row.child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.text_secondary)
+                    .child(subtitle),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ranked_catalog_hits;
+    use cortland_core::{CatalogResults, SearchResultId, sample_library};
+
+    #[test]
+    fn apple_order_survives_exact_and_library_matches() {
+        let sample = sample_library();
+        let mut artist = sample.artists[0].clone();
+        let mut album = sample.collections[0].clone();
+        let mut unrelated = album.clone();
+        artist.name = "Angel".into();
+        album.title = "Angel Deluxe".into();
+        unrelated.id = "unrelated".into();
+        unrelated.title = "Unrelated".into();
+        unrelated.subtitle = "Different".into();
+        let album_id = SearchResultId::collection(&album);
+        let artist_id = SearchResultId::Artist(artist.id.clone());
+        let mut results = CatalogResults {
+            top_results: vec![album_id, artist_id],
+            collections: vec![album.clone()],
+            artists: vec![artist.clone()],
+            ..CatalogResults::default()
+        };
+        assert_eq!(ranked_catalog_hits(&results, "angel")[0].id(), album.id);
+        results.apply_library_prior(CatalogResults {
+            collections: vec![unrelated],
+            artists: vec![artist.clone()],
+            ..CatalogResults::default()
+        });
+        let hits = ranked_catalog_hits(&results, "angel");
+        assert_eq!(
+            hits.iter().map(|hit| hit.id()).collect::<Vec<_>>(),
+            [album.id.as_str(), artist.id.as_str()]
+        );
+    }
+}
