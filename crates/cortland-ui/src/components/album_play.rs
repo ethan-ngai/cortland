@@ -3,7 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::icon,
-        liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
+        liquid_glass::{GlassKind, LiquidGlass},
     },
     theme::CortlandTheme,
 };
@@ -87,7 +87,6 @@ impl RenderOnce for AlbumPlay {
             .when(opacity > 0., |button| {
                 let glass = LiquidGlass::new("surface", GlassKind::Pill, self.theme)
                     .embedded()
-                    .clarity(GlassClarity::Tinted)
                     .glass_circle(f32::from(diameter))
                     .flex()
                     .items_center()
