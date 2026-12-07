@@ -364,7 +364,7 @@ pub fn render_collection_stage(
                         .when_some(below_snippet, |parent, snippet| parent.child(snippet)),
                 )
                 .when(!pending || !collection.tracks.is_empty(), |stage| {
-                    let rows = render_tracklist(collection, app, theme, album_column_width, app.can_play_collection_row(collection), cx);
+                    let rows = render_tracklist(collection, app, theme, album_column_width, app.can_play_collection_row(collection), window, cx);
                     let reveal = reveal.read(cx);
                     stage.children(rows
                         .into_iter().enumerate().map(|(index, row)| {
@@ -585,6 +585,7 @@ fn render_tracklist(
     theme: CortlandTheme,
     album_column_width: f32,
     can_play: bool,
+    window: &Window,
     cx: &mut Context<CortlandApp>,
 ) -> Vec<AnyElement> {
     let playback = app.playback_state();
@@ -639,7 +640,7 @@ fn render_tracklist(
             if playlist {
                 menu_target.playlist_row = Some((collection.id.clone(), idx));
             }
-            SpringTrackRow {
+            let row = SpringTrackRow {
                 swipe: SongQueueSwipe::for_song(app, &track.id, None, cx),
                 on_menu: menu_trigger(cx.weak_entity(), menu_target),
                 row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
@@ -674,8 +675,24 @@ fn render_tracklist(
                     cx.stop_propagation();
                     this.toggle_favorite_track(&track_id_fav, cx);
                 })),
-            }
-            .into_any_element()
+            };
+            div()
+                .relative()
+                .children(
+                    playlist
+                        .then(|| {
+                            app.demand_cover(
+                                &track.id,
+                                track.artwork_url.as_deref(),
+                                rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET)
+                                    .to_pixels(window.rem_size()),
+                                cx,
+                            )
+                        })
+                        .flatten(),
+                )
+                .child(row)
+                .into_any_element()
         })
         .collect();
 

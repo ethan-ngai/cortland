@@ -1,4 +1,3 @@
-use super::live_catalog::CoverUse;
 use super::*;
 use crate::{
     assets::CortlandIcon,
@@ -29,6 +28,7 @@ pub(super) struct PlaylistPages {
     favorites: Option<Result<Option<String>, String>>,
     pinned: Vec<String>,
     pin_changes_during_load: Option<Vec<(String, bool)>>,
+    pins_failed: bool,
 }
 
 impl CortlandApp {
@@ -50,11 +50,18 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         self.playlist_pages.favorites = Some(favorite);
-        match self.stage_view {
-            StageView::AllPlaylists => self.load_playlist_grid_artwork(cx),
-            StageView::FavoriteSongs => self.load_playlist_page(cx),
-            _ => {}
+        if self.stage_view == StageView::FavoriteSongs {
+            self.load_playlist_page(cx);
         }
+    }
+
+    pub(crate) fn favorite_playlist_id(&self) -> Option<&str> {
+        self.playlist_pages
+            .favorites
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .as_deref()
     }
 
     fn playlist_folder_key(&self) -> String {
@@ -74,9 +81,6 @@ impl CortlandApp {
             }
             return;
         }
-        if self.stage_view == StageView::AllPlaylists {
-            self.load_playlist_grid_artwork(cx);
-        }
         let key = self.playlist_folder_key();
         if self.playlist_pages.folders.contains_key(&key) {
             return;
@@ -90,37 +94,22 @@ impl CortlandApp {
         self.catalog_request(
             cx,
             move |provider| provider.playlist_folder((!requested.is_empty()).then_some(&requested)),
-            move |app, result, cx| {
+            move |app, result, _| {
                 if !matches!(app.playlist_pages.folders.get(&key), Some(FolderLoad::Pending(active)) if *active == request) {
                     return;
                 }
                 let result = result.map(|PlaylistPage { folder_title, folders, playlists, .. }| {
                     let playlist_ids: Vec<_> = playlists.iter().map(|item| item.id.clone()).collect();
-                    app.cache_browse_results(
-                        CatalogResults {
+                    app.cache_browse_results(CatalogResults {
                             library_playlist_ids: playlist_ids.iter().cloned().collect(),
                             collections: playlists,
                             ..CatalogResults::default()
-                        },
-                        cx,
-                    );
+                        });
                     FolderContents { title: folder_title, folders, playlists: playlist_ids }
                 });
                 app.playlist_pages.folders.insert(key, FolderLoad::Ready(result));
             },
         );
-    }
-
-    fn load_playlist_grid_artwork(&mut self, cx: &mut Context<Self>) {
-        let artwork: Vec<_> = self
-            .personal_playlists()
-            .into_iter()
-            .filter_map(|item| Some((item.id.clone(), item.artwork_url.as_ref()?.clone())))
-            .collect();
-        for (id, url) in artwork {
-            self.enqueue_cover(&id, Some(&url), CoverUse::Card);
-        }
-        self.start_artwork(cx);
     }
 
     pub(super) fn retry_playlist_page(&mut self, cx: &mut Context<Self>) {
@@ -157,29 +146,31 @@ impl CortlandApp {
         }
     }
 
-    pub(super) fn load_playlist_pins(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_playlist_pins(&mut self, cx: &mut Context<Self>) {
+        if !self.is_live() || self.playlist_pages.pin_changes_during_load.is_some() {
+            return;
+        }
+        self.playlist_pages.pins_failed = false;
         self.playlist_pages.pin_changes_during_load = Some(Vec::new());
         self.catalog_request(
             cx,
             |provider| provider.pinned_playlists(),
-            |app, result, cx| {
+            |app, result, _| {
                 let changes = app
                     .playlist_pages
                     .pin_changes_during_load
                     .take()
                     .unwrap_or_default();
                 let Ok(collections) = result else {
+                    app.playlist_pages.pins_failed = true;
                     return;
                 };
                 let mut ids: Vec<_> = collections.iter().map(|item| item.id.clone()).collect();
-                app.cache_browse_results(
-                    CatalogResults {
-                        library_playlist_ids: ids.iter().cloned().collect(),
-                        collections,
-                        ..CatalogResults::default()
-                    },
-                    cx,
-                );
+                app.cache_browse_results(CatalogResults {
+                    library_playlist_ids: ids.iter().cloned().collect(),
+                    collections,
+                    ..CatalogResults::default()
+                });
                 // Keep writes confirmed while the startup snapshot was in flight.
                 for (id, pinned) in changes {
                     set_pinned(&mut ids, &id, pinned);
@@ -187,6 +178,14 @@ impl CortlandApp {
                 app.playlist_pages.pinned = ids;
             },
         );
+    }
+
+    pub(crate) fn pins_loading(&self) -> bool {
+        self.playlist_pages.pin_changes_during_load.is_some()
+    }
+
+    pub(crate) fn pins_failed(&self) -> bool {
+        self.playlist_pages.pins_failed
     }
 
     pub(super) fn playlist_pin_ids(&self) -> &[String] {

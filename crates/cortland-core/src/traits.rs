@@ -65,8 +65,8 @@ pub trait CatalogProvider: Send + Sync {
         self.fetch_collection(id)
     }
 
-    fn personal_playlists(&self) -> CoreResult<PlaylistPage> {
-        Ok(PlaylistPage::default())
+    fn fetch_personal_playlists(&self, _publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {
+        Ok(())
     }
 
     /// Returns immediate children of a folder, or of the library root without an ID.

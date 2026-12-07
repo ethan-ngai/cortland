@@ -388,17 +388,24 @@ impl CatalogProvider for AppleCatalog {
         Ok(collection.collection_with_tracks(&songs))
     }
 
-    fn personal_playlists(&self) -> CoreResult<PlaylistPage> {
+    fn fetch_personal_playlists(&self, publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {
         let Some(token) = self.tokens.media_user_token()? else {
-            return Ok(PlaylistPage::default());
+            return Ok(());
         };
         let mut url = Url::parse(&format!("{API}/v1/me/library/playlists")).unwrap();
         url.query_pairs_mut().extend_pairs(LIBRARY_PLAYLIST_OPTIONS);
         let page = self
             .request::<Page>(&url, Some(&token))?
             .resolve_resources();
-        let resources = self.pages_with_query(page, Some(&token), LIBRARY_PLAYLIST_OPTIONS)?;
-        Ok(Resource::playlist_page(resources))
+        publish(Resource::playlist_page(page.data));
+        self.visit_continuation(
+            page.next,
+            Some(&token),
+            LIBRARY_PLAYLIST_OPTIONS,
+            |data, _| {
+                publish(Resource::playlist_page(data));
+            },
+        )
     }
 
     fn playlist_folder(&self, id: Option<&str>) -> CoreResult<PlaylistPage> {

@@ -4,6 +4,7 @@ use crate::{
     components::{
         glass::{ArtworkReveal, icon},
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
+        loading_indicator::loading_indicator,
         scroll_edge_blur::{scroll_handle, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
     },
@@ -57,6 +58,7 @@ pub fn render_sidebar(
     let visibility = &app.app_settings().appearance.sidebar_entries;
     let active_collection_id = app
         .active_collection()
+        .filter(|_| app.stage_view() == crate::app::StageView::Collection)
         .map(|collection| collection.id.clone())
         .unwrap_or_default();
     let pins_expanded = app.pins_expanded();
@@ -64,7 +66,7 @@ pub fn render_sidebar(
     let pin_motion = PINS_SPRING.with_travel(!theme.reduce_motion);
     let pins_open_t = spring(
         "sidebar-pins-open",
-        f32::from(pins_expanded && !pins.is_empty()),
+        f32::from(pins_expanded),
         pin_motion,
         window,
         cx,
@@ -73,7 +75,11 @@ pub fn render_sidebar(
     let pins_height = spring(
         "sidebar-pins-height",
         if pins_expanded {
-            pins.len() as f32 * 34.
+            if pins.is_empty() {
+                28. * expansion
+            } else {
+                pins.len() as f32 * 34.
+            }
         } else {
             0.
         },
@@ -206,7 +212,7 @@ pub fn render_sidebar(
                         .flex_col()
                         .gap(px(2.))
                         .child(section_label("Library", &theme, expansion))
-                        .children(
+                        .child(
                             SpringNavRow::new(
                                 "pins-toggle",
                                 "Pins",
@@ -216,8 +222,7 @@ pub fn render_sidebar(
                                 expansion,
                                 cx.listener(|this, _, _, cx| this.toggle_pins(cx)),
                             )
-                            .with_disclosure(pins_open_t)
-                            .visible(!pins.is_empty(), window, cx),
+                            .with_disclosure(pins_open_t),
                         )
                         .when(pins_height > 0. && pins_open_t > 0., |parent| {
                             parent.child(
@@ -228,22 +233,23 @@ pub fn render_sidebar(
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
-                                    .children(pins.into_iter().map(|pin| {
-                                        let is_active = active_nav == SidebarNav::Collection
-                                            && active_collection_id == pin.id;
-                                        let id = pin.id.clone();
-                                        SidebarCoverRow::new(
-                                            SharedString::from(format!("pin-{}", pin.id)),
-                                            pin.title.clone(),
-                                            (app.cover_for(&pin.id), app.placeholder_cover()),
-                                            is_active,
-                                            theme,
-                                            expansion,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.select_collection(&id, cx);
-                                            }),
+                                    .when(pins.is_empty(), |panel| {
+                                        panel.child(
+                                            div().pl_2().py_1().text_xs().text_color(theme.text_secondary)
+                                                .child(if app.pins_loading() {
+                                                    loading_indicator(&theme, theme.text_secondary)
+                                                } else if app.pins_failed() {
+                                                    gpui_kit::base::Link::new("retry-pins")
+                                                        .child("Retry loading pins")
+                                                        .on_activate(cx.listener(|this, _, _, cx| this.load_playlist_pins(cx)))
+                                                        .into_any_element()
+                                                } else {
+                                                    div().child("No pinned playlists").into_any_element()
+                                                }),
                                         )
-                                        .for_collection(Some(pin), cx.weak_entity())
+                                    })
+                                    .children(pins.into_iter().map(|pin| {
+                                        sidebar_playlist(app, pin, "pin", active_collection_id == pin.id, window, cx)
                                     })),
                             )
                         })
@@ -368,6 +374,17 @@ pub fn render_sidebar(
                                 cx,
                             ),
                         )
+                        .children(app.personal_playlists().into_iter().filter(|playlist| {
+                            !visibility.favorite_songs || app.favorite_playlist_id() != Some(playlist.id.as_str())
+                        }).map(|playlist| {
+                            sidebar_playlist(app, playlist, "playlist", active_collection_id == playlist.id, window, cx)
+                        }))
+                        .when(expansion > 0.5 && app.personal_playlists_error().is_some(), |list| {
+                            list.child(gpui_kit::base::Link::new("retry-sidebar-playlists")
+                                .px_2().py_1().text_xs().text_color(theme.text_secondary)
+                                .child("Retry loading playlists")
+                                .on_activate(cx.listener(|app, _, _, cx| app.load_personal_playlists(cx))))
+                        })
                 )
                 .map(|viewport| {
                     vertical_scroll_viewport(
@@ -386,6 +403,38 @@ pub fn render_sidebar(
                 .px_2p5()
                 .pb_2()
                 .child(render_search_box(app, window, cx)),
+        )
+}
+
+fn sidebar_playlist(
+    app: &CortlandApp,
+    playlist: &Collection,
+    group: &str,
+    active: bool,
+    window: &Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let id = playlist.id.clone();
+    div()
+        .relative()
+        .flex_none()
+        .children(app.demand_cover(
+            &id,
+            playlist.artwork_url.as_deref(),
+            rems(1.5).to_pixels(window.rem_size()),
+            cx,
+        ))
+        .child(
+            SidebarCoverRow::new(
+                SharedString::from(format!("{group}-{id}")),
+                playlist.title.clone(),
+                (app.cover_for(&id), app.placeholder_cover()),
+                active,
+                app.theme(),
+                app.sidebar_expansion(),
+                cx.listener(move |app, _, _, cx| app.select_collection(&id, cx)),
+            )
+            .for_collection(Some(playlist), cx.weak_entity()),
         )
 }
 

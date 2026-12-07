@@ -149,6 +149,15 @@ impl<'a> SearchHit<'a> {
         }
     }
 
+    fn artwork_url(self) -> Option<&'a str> {
+        match self {
+            Self::Artist(item) => item.artwork_url.as_deref(),
+            Self::Collection(item) => item.artwork_url.as_deref(),
+            Self::Song(item, _) => item.artwork_url.as_deref(),
+            Self::ArtistSong(..) => None,
+        }
+    }
+
     fn id(self) -> &'a str {
         match self {
             Self::Artist(artist) => &artist.id,
@@ -296,12 +305,7 @@ pub(crate) fn search_artwork<'a>(
             if !submitted && !ready_first {
                 return None;
             }
-            let url = match hit {
-                SearchHit::Artist(item) => item.artwork_url.as_deref(),
-                SearchHit::Collection(item) => item.artwork_url.as_deref(),
-                SearchHit::Song(item, _) => item.artwork_url.as_deref(),
-                SearchHit::ArtistSong(..) => None,
-            }?;
+            let url = hit.artwork_url()?;
             Some((id, url, ready_first))
         })
         .collect()
@@ -904,7 +908,16 @@ pub(crate) fn artwork_grid<'a>(
             let hit = hits[index];
             let (link, _, key) = hit_link(id, hit, false, theme, window, cx);
             link.w_full()
-                .child(artwork_card(app, hit, key, width, show_kind))
+                .child(
+                    artwork_card(app, hit, key, width, show_kind)
+                        .relative()
+                        .children(app.demand_cover(
+                            hit.artwork_id(),
+                            hit.artwork_url(),
+                            width - px(16.),
+                            cx,
+                        )),
+                )
                 .into_any_element()
         },
     )
@@ -966,7 +979,11 @@ pub(crate) fn library_song_rows(
                 window,
                 cx,
             );
-            div().opacity(reveal.read(cx).opacity(index)).child(row)
+            div()
+                .relative()
+                .opacity(reveal.read(cx).opacity(index))
+                .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), px(38.), cx))
+                .child(row)
         }))
 }
 

@@ -1,9 +1,9 @@
-use super::live_catalog::CoverUse;
 use super::*;
 use crate::{
     components::loading_indicator::{
         centered_loading_indicator, delayed_loading_opacity, sized_loading_indicator,
     },
+    components::viewport_intent::viewport_intent,
     views::search::{SearchHit, artwork_grid, library_song_rows},
 };
 use cortland_core::{
@@ -55,7 +55,7 @@ impl CortlandApp {
         self.catalog_request(
             cx,
             move |provider| provider.fetch_library_page(section, cursor.as_deref()),
-            move |app, result, cx| app.apply_library_page(section, request, result, cx),
+            move |app, result, _| app.apply_library_page(section, request, result),
         );
         cx.notify();
     }
@@ -80,7 +80,6 @@ impl CortlandApp {
         section: LibrarySection,
         request: u64,
         result: CoreResult<LibraryPage>,
-        cx: &mut Context<Self>,
     ) {
         let Some(load) = self.library_pages.loads.get_mut(&section) else {
             return;
@@ -125,12 +124,7 @@ impl CortlandApp {
                 load.items.push(id);
             }
         }
-        if section == LibrarySection::RecentlyAdded {
-            for track in &cache.tracks {
-                self.enqueue_cover(&track.id, track.artwork_url.as_deref(), CoverUse::Hero);
-            }
-        }
-        self.cache_browse_results(cache, cx);
+        self.cache_browse_results(cache);
     }
 
     fn library_hit<'a>(&'a self, id: &SearchResultId) -> Option<SearchHit<'a>> {
@@ -240,19 +234,41 @@ pub(super) fn render(
         content = content.child(app.catalog_error_status(error, cx));
     } else if let Some(load) = load.filter(|load| load.next.is_some()) {
         let theme = app.theme();
+        let entity = cx.weak_entity();
+        let request = load.request;
         content = content.child(
-            Link::new("library-load-more")
-                .text_color(theme.accent_text)
+            div()
+                .relative()
                 .self_start()
-                .flex()
-                .items_center()
-                .gap_2()
-                .disabled(load.pending)
-                .child("Load more")
-                .when(load.pending && !empty, |link| {
-                    link.child(sized_loading_indicator(&theme, theme.text_secondary, 0.875))
+                .when(!load.pending, |footer| {
+                    footer.child(viewport_intent(rems(12.), move |cx| {
+                        let _ = entity.update(cx, |app, cx| {
+                            if app.stage_view == StageView::Library(section)
+                                && app.library_pages.loads.get(&section).is_some_and(|load| {
+                                    load.request == request && load.error.is_none()
+                                })
+                            {
+                                app.load_more_library(section, cx);
+                            }
+                        });
+                    }))
                 })
-                .on_activate(cx.listener(move |app, _, _, cx| app.load_more_library(section, cx))),
+                .child(
+                    Link::new("library-load-more")
+                        .text_color(theme.accent_text)
+                        .self_start()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .disabled(load.pending)
+                        .child("Load more")
+                        .when(load.pending && !empty, |link| {
+                            link.child(sized_loading_indicator(&theme, theme.text_secondary, 0.875))
+                        })
+                        .on_activate(
+                            cx.listener(move |app, _, _, cx| app.load_more_library(section, cx)),
+                        ),
+                ),
         );
     }
     let Some(request) = load.filter(|_| loading && empty).map(|load| load.request) else {

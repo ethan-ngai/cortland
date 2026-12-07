@@ -643,7 +643,6 @@ impl CortlandApp {
         .detach();
 
         if app.live.is_some() {
-            app.load_current_stage(cx);
             app.load_personal_playlists(cx);
             app.load_playlist_pins(cx);
             return app;
@@ -2415,10 +2414,12 @@ mod ambient_gradient_tests {
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_sliders(window, cx);
+        let first_render = self.search_input.is_none();
         if self
             .live
             .as_mut()
             .is_some_and(|live| live.set_artwork_scale(window.scale_factor()))
+            || first_render && self.is_live()
         {
             let app = cx.weak_entity();
             window.defer(cx, move |_, cx| {
@@ -2428,7 +2429,7 @@ impl Render for CortlandApp {
                 });
             });
         }
-        if self.search_input.is_none() {
+        if first_render {
             self.initialize_search(window, cx);
             let focus = self.focus_handle.clone();
             window.defer(cx, move |window, cx| {

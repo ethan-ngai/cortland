@@ -1,20 +1,24 @@
 use super::*;
 use crate::{
     artwork::{bake_remote_backdrops, bake_remote_card, bake_remote_cover, bake_remote_portrait},
-    components::loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
+    components::{
+        loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
+        viewport_intent::viewport_intent,
+    },
     views::{
         editorial::{editorial_credit_queries, resolve_artist_credit},
         search::search_artwork,
     },
 };
 use cortland_core::{
-    ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError, CoreResult,
+    ArtistCredit, ArtistPage, CatalogProvider, CatalogResults, CoreError, CoreResult, PlaylistPage,
 };
 use std::collections::VecDeque;
 
 const BACKGROUND_ARTWORK_CONCURRENCY: usize = 3;
 const ARTWORK_CONCURRENCY: usize = 5;
 const ARTWORK_INTENT_DWELL: Duration = Duration::from_millis(150);
+const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 
 pub(super) struct LiveCatalog {
@@ -28,6 +32,7 @@ pub(super) struct LiveCatalog {
     pending_editorial_artist_credits: HashSet<String>,
     personal_playlists: Vec<String>,
     playlists_request: u64,
+    playlist_scan: PlaylistScan,
     playlists_error: Option<CoreError>,
     searches: HashMap<String, SearchLoad>,
     known_personal_playlists: HashSet<String>,
@@ -39,6 +44,7 @@ pub(super) struct LiveCatalog {
     recording_albums: HashMap<String, Option<Collection>>,
     artwork: VecDeque<ArtworkRequest>,
     artwork_pending: HashSet<ArtworkRequest>,
+    artwork_failures: HashMap<ArtworkRequest, (Arc<str>, std::time::Instant)>,
     artwork_sources: HashMap<String, Arc<str>>,
     artwork_locations: HashMap<Arc<str>, Arc<str>>,
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
@@ -57,6 +63,13 @@ pub(super) struct LiveCatalog {
 struct SearchLoad {
     catalog: Option<CoreResult<CatalogResults>>,
     library: Option<CatalogResults>,
+}
+
+#[derive(Default)]
+struct PlaylistScan {
+    order: Vec<String>,
+    seen: HashSet<String>,
+    favorite: Option<String>,
 }
 
 enum LoadState {
@@ -92,13 +105,16 @@ impl CoverUse {
             Self::Card => 176.,
             Self::Hero => 240.,
         };
-        let target = width * scale;
-        cortland_core::traits::ARTWORK_RENDITION_SIDES
-            .iter()
-            .copied()
-            .find(|&side| side as f32 >= target)
-            .unwrap_or(720)
+        rendition_side(width * scale)
     }
+}
+
+fn rendition_side(target: f32) -> u32 {
+    cortland_core::traits::ARTWORK_RENDITION_SIDES
+        .iter()
+        .copied()
+        .find(|&side| side as f32 >= target)
+        .unwrap_or(720)
 }
 
 enum BakedArtwork {
@@ -121,6 +137,7 @@ impl LiveCatalog {
             pending_editorial_artist_credits: HashSet::new(),
             personal_playlists: Vec::new(),
             playlists_request: 0,
+            playlist_scan: PlaylistScan::default(),
             playlists_error: None,
             searches: HashMap::new(),
             known_personal_playlists: HashSet::new(),
@@ -132,6 +149,7 @@ impl LiveCatalog {
             recording_albums: HashMap::new(),
             artwork: VecDeque::new(),
             artwork_pending: HashSet::new(),
+            artwork_failures: HashMap::new(),
             artwork_sources: HashMap::new(),
             artwork_locations: HashMap::new(),
             artwork_covers: HashMap::new(),
@@ -182,16 +200,32 @@ impl LiveCatalog {
         url: &str,
         kind: ArtworkKind,
     ) -> Option<ArtworkRequest> {
+        let (request, location) = self.artwork_request(url, kind);
+        self.artwork_locations
+            .insert(request.source.clone(), location.into());
+        self.artwork_sources
+            .insert(id.to_owned(), request.source.clone());
+        self.queue_artwork(request)
+    }
+
+    fn artwork_request(&self, url: &str, kind: ArtworkKind) -> (ArtworkRequest, String) {
         let location = if matches!(kind, ArtworkKind::Card(_)) {
             url.to_owned()
         } else {
             self.provider.artwork_rendition(url, 480)
         };
-        let source: Arc<str> = self.provider.artwork_identity(&location).into();
-        self.artwork_locations
-            .insert(source.clone(), location.into());
-        self.artwork_sources.insert(id.to_owned(), source.clone());
-        self.queue_artwork(ArtworkRequest { source, kind })
+        let source = self.provider.artwork_identity(&location).into();
+        (ArtworkRequest { source, kind }, location)
+    }
+
+    fn artwork_waiting(&self, request: &ArtworkRequest, location: &str) -> bool {
+        self.artwork_pending.contains(request)
+            || self
+                .artwork_failures
+                .get(request)
+                .is_some_and(|(failed_url, time)| {
+                    failed_url.as_ref() == location && time.elapsed() < ARTWORK_RETRY_DELAY
+                })
     }
 
     fn queue_artwork(&mut self, request: ArtworkRequest) -> Option<ArtworkRequest> {
@@ -318,12 +352,12 @@ impl CortlandApp {
         .detach();
     }
 
-    fn catalog_request_progressively<T: Send + 'static>(
+    fn catalog_request_progressively<T: Send + 'static, U: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
-        request: impl FnOnce(&dyn CatalogProvider, &mut dyn FnMut(T)) -> CoreResult<T> + Send + 'static,
+        request: impl FnOnce(&dyn CatalogProvider, &mut dyn FnMut(T)) -> CoreResult<U> + Send + 'static,
         preview: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
-        complete: impl FnOnce(&mut Self, CoreResult<T>, &mut Context<Self>) + 'static,
+        complete: impl FnOnce(&mut Self, CoreResult<U>, &mut Context<Self>) + 'static,
     ) {
         let provider = self.live.as_ref().unwrap().provider.clone();
         cx.spawn(async move |this, cx| {
@@ -348,39 +382,72 @@ impl CortlandApp {
         .detach();
     }
 
-    pub(super) fn load_personal_playlists(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_personal_playlists(&mut self, cx: &mut Context<Self>) {
         let Some(live) = &mut self.live else { return };
         live.playlists_request += 1;
+        live.playlist_scan = PlaylistScan::default();
+        live.playlists_error = None;
         let request = live.playlists_request;
-        self.catalog_request(
+        self.catalog_request_progressively(
             cx,
-            |provider| provider.personal_playlists(),
+            |provider, publish| provider.fetch_personal_playlists(publish),
+            move |app, page, cx| app.append_personal_playlists(request, page, cx),
             move |app, result, cx| {
-                if app.live.as_ref().unwrap().playlists_request != request {
+                let live = app.live.as_mut().unwrap();
+                if live.playlists_request != request {
                     return;
                 }
+                let scan = std::mem::take(&mut live.playlist_scan);
                 match result {
-                    Ok(page) => {
-                        let live = app.live.as_mut().unwrap();
-                        live.playlists_error = None;
-                        live.personal_playlists =
-                            page.playlists.iter().map(|item| item.id.clone()).collect();
-                        for item in page.playlists {
-                            app.cache_collection(item, false, CoverUse::Thumbnail);
-                        }
-                        app.start_artwork(cx);
-                        app.finish_personal_playlists(Ok(page.favorite_songs_id), cx);
+                    Ok(()) => {
+                        live.personal_playlists = scan.order;
+                        app.finish_personal_playlists(Ok(scan.favorite), cx);
                     }
                     Err(error) => {
-                        app.finish_personal_playlists(Err(error.to_string()), cx);
-                        app.live.as_mut().unwrap().playlists_error = Some(error);
+                        let message = error.to_string();
+                        live.playlists_error = Some(error);
+                        if scan.favorite.is_none() && app.favorite_playlist_id().is_none() {
+                            app.finish_personal_playlists(Err(message), cx);
+                        }
                     }
                 }
             },
         );
     }
 
-    pub(super) fn personal_playlists(&self) -> Vec<&Collection> {
+    fn append_personal_playlists(
+        &mut self,
+        request: u64,
+        page: PlaylistPage,
+        cx: &mut Context<Self>,
+    ) {
+        let live = self.live.as_mut().unwrap();
+        if live.playlists_request != request {
+            return;
+        }
+        let mut existing: HashSet<_> = live.personal_playlists.iter().cloned().collect();
+        for playlist in &page.playlists {
+            let id = &playlist.id;
+            if live.playlist_scan.seen.insert(id.clone()) {
+                live.playlist_scan.order.push(id.clone());
+            }
+            if existing.insert(id.clone()) {
+                live.personal_playlists.push(id.clone());
+            }
+        }
+        let favorite = page.favorite_songs_id;
+        if favorite.is_some() {
+            live.playlist_scan.favorite.clone_from(&favorite);
+        }
+        for playlist in page.playlists {
+            self.cache_collection_summary(playlist);
+        }
+        if favorite.is_some() {
+            self.finish_personal_playlists(Ok(favorite), cx);
+        }
+    }
+
+    pub(crate) fn personal_playlists(&self) -> Vec<&Collection> {
         match &self.live {
             Some(live) => live
                 .personal_playlists
@@ -1045,40 +1112,100 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub(super) fn cache_browse_results(&mut self, results: CatalogResults, cx: &mut Context<Self>) {
+    pub(super) fn cache_browse_results(&mut self, results: CatalogResults) {
         let Some(live) = &mut self.live else { return };
         live.known_personal_playlists
             .extend(results.library_playlist_ids);
         live.known_library_items.extend(results.library_matches);
         for collection in results.collections {
-            self.cache_collection(collection, false, CoverUse::Hero);
+            self.cache_collection_summary(collection);
         }
         for artist in results.artists {
-            self.enqueue_cover(
-                &artist.portrait_id,
-                artist.artwork_url.as_deref(),
-                CoverUse::Hero,
-            );
             self.cache_artist(artist, false);
         }
         for track in results.tracks {
-            self.cache_track(track);
-        }
-        self.start_artwork(cx);
-    }
-
-    pub(super) fn cache_browse_artwork(&mut self, id: &str, url: &str, cx: &mut Context<Self>) {
-        if self.live.is_some() {
-            self.enqueue_cover(id, Some(url), CoverUse::Card);
-            self.start_artwork(cx);
+            remember_track(&mut self.live.as_mut().unwrap().tracks, &track);
         }
     }
 
-    pub(super) fn enqueue_browse_card_artwork(&mut self, id: &str, url: &str, size: (u32, u32)) {
-        if let Some(live) = &mut self.live {
-            live.artwork_card_sizes.insert(id.to_owned(), size);
-            live.request_artwork(id, url, ArtworkKind::Card(size));
+    fn cache_collection_summary(&mut self, collection: Collection) {
+        upsert(
+            &mut self.library.collections,
+            collection,
+            |item| &item.id,
+            false,
+        );
+    }
+
+    pub(crate) fn demand_cover(
+        &self,
+        id: &str,
+        url: Option<&str>,
+        width: Pixels,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let scale = self.live.as_ref()?.artwork_scale;
+        let side = rendition_side(f32::from(width) * scale);
+        self.demand_artwork(id, url?, ArtworkKind::Cover(side), cx)
+    }
+
+    pub(super) fn demand_browse_card(
+        &self,
+        id: &str,
+        url: &str,
+        size: (u32, u32),
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        self.demand_artwork(id, url, ArtworkKind::Card(size), cx)
+    }
+
+    fn demand_artwork(
+        &self,
+        id: &str,
+        url: &str,
+        kind: ArtworkKind,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let live = self.live.as_ref()?;
+        let (request, location) = live.artwork_request(url, kind);
+        if live.artwork_sources.get(id) == Some(&request.source)
+            && (live.artwork_cached(&request) || live.artwork_waiting(&request, &location))
+        {
+            return None;
         }
+        let app = cx.weak_entity();
+        let id = id.to_owned();
+        let epoch = self.navigation_epoch;
+        Some(
+            viewport_intent(rems(4.), move |cx| {
+                let _ = app.update(cx, |app, cx| {
+                    let live = app.live.as_mut().unwrap();
+                    if app.navigation_epoch != epoch
+                        || live.artwork.len() >= ARTWORK_CONCURRENCY * 2
+                    {
+                        return;
+                    }
+                    let previous = live
+                        .artwork_sources
+                        .insert(id.clone(), request.source.clone());
+                    if let ArtworkKind::Card(size) = kind {
+                        live.artwork_card_sizes.insert(id.clone(), size);
+                    }
+                    live.artwork_locations
+                        .insert(request.source.clone(), location.as_str().into());
+                    if !live.artwork_waiting(&request, &location)
+                        && live.queue_artwork(request.clone()).is_some()
+                    {
+                        app.start_artwork(cx);
+                    } else if previous.as_ref() != Some(&request.source)
+                        && live.artwork_cached(&request)
+                    {
+                        cx.notify();
+                    }
+                });
+            })
+            .into_any_element(),
+        )
     }
 
     pub(super) fn browse_card_image(&self, id: &str) -> Option<Arc<Image>> {
@@ -1091,7 +1218,6 @@ impl CortlandApp {
     }
 
     fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
-        let playlist = collection.kind == CollectionKind::Playlist;
         let active =
             self.stage_view == StageView::Collection && self.active_collection_id == collection.id;
         let usage = if active { CoverUse::Hero } else { usage };
@@ -1103,9 +1229,6 @@ impl CortlandApp {
         );
         for track in &collection.tracks {
             remember_track(&mut self.live.as_mut().unwrap().tracks, track);
-            if playlist {
-                self.enqueue_cover(&track.id, track.artwork_url.as_deref(), CoverUse::Thumbnail);
-            }
         }
         upsert(
             &mut self.library.collections,
@@ -1422,6 +1545,14 @@ impl CortlandApp {
                         }
                         app.start_artwork(cx);
                         return;
+                    }
+                    if result.is_err() {
+                        live.artwork_failures.insert(
+                            item.clone(),
+                            (requested_location, std::time::Instant::now()),
+                        );
+                    } else {
+                        live.artwork_failures.remove(&item);
                     }
                     match (item.kind, result) {
                         (ArtworkKind::Cover(side), Ok(BakedArtwork::Cover(cover))) => {

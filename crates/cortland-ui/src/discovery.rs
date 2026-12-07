@@ -34,10 +34,10 @@ impl CortlandApp {
         self.catalog_request(
             cx,
             move |provider| provider.discovery(page),
-            move |app, result, cx| {
+            move |app, result, _| {
                 let load = match result {
                     Ok(feed) => {
-                        app.cache_discovery(&feed, cx);
+                        app.cache_discovery(&feed);
                         DiscoveryLoad::Ready(feed)
                     }
                     Err(error) => DiscoveryLoad::Failed(error),
@@ -59,27 +59,18 @@ impl CortlandApp {
         cx.notify();
     }
 
-    fn cache_discovery(&mut self, feed: &DiscoveryFeed, cx: &mut Context<Self>) {
+    fn cache_discovery(&mut self, feed: &DiscoveryFeed) {
         if self.live.is_none() {
             return;
         }
         let mut results = CatalogResults::default();
         for section in &feed.sections {
             for item in &section.items {
-                if section.layout == DiscoveryLayout::Portrait
-                    && let Some(url) = discovery_item_artwork(item)
-                {
-                    self.enqueue_browse_card_artwork(
-                        &discovery_artwork_key(section, item),
-                        url,
-                        (384, 448),
-                    );
-                }
                 match item {
                     DiscoveryItem::Collection {
                         collection,
                         personal,
-                        feature,
+                        ..
                     } => {
                         if *personal {
                             results.library_playlist_ids.insert(collection.id.clone());
@@ -88,32 +79,14 @@ impl CortlandApp {
                                 .insert(SearchResultId::collection(collection));
                         }
                         results.collections.push(collection.clone());
-                        if let Some(url) = feature
-                            .as_ref()
-                            .and_then(|feature| feature.artwork_url.as_deref())
-                        {
-                            self.enqueue_browse_card_artwork(
-                                &discovery_artwork_key(section, item),
-                                url,
-                                (576, 324),
-                            );
-                        }
                     }
                     DiscoveryItem::Artist(artist) => results.artists.push(artist.clone()),
                     DiscoveryItem::Song(track) => results.tracks.push(track.clone()),
-                    DiscoveryItem::External(link) => {
-                        if let Some(url) = &link.artwork_url {
-                            self.cache_browse_artwork(
-                                &discovery_artwork_key(section, item),
-                                url,
-                                cx,
-                            );
-                        }
-                    }
+                    DiscoveryItem::External(_) => {}
                 }
             }
         }
-        self.cache_browse_results(results, cx);
+        self.cache_browse_results(results);
     }
 
     pub(super) fn render_discovery(
@@ -347,6 +320,21 @@ impl CortlandApp {
             section.layout,
             DiscoveryLayout::Feature | DiscoveryLayout::Portrait
         );
+        let feature = match item {
+            DiscoveryItem::Collection { feature, .. } => feature.as_ref(),
+            _ => None,
+        };
+        let editorial_art = match section.layout {
+            DiscoveryLayout::Portrait => discovery_item_artwork(item).map(|url| (url, (384, 448))),
+            DiscoveryLayout::Feature => feature
+                .and_then(|feature| feature.artwork_url.as_deref())
+                .map(|url| (url, (576, 324))),
+            _ => None,
+        };
+        let artwork_intent = match editorial_art {
+            Some((url, size)) => self.demand_browse_card(&artwork_key, url, size, cx),
+            None => self.demand_cover(cover_key, discovery_item_artwork(item), size.width, cx),
+        };
         let baked = feature_card
             .then(|| self.browse_card_image(&artwork_key))
             .flatten();
@@ -367,6 +355,7 @@ impl CortlandApp {
         let radius = size.width.min(size.height) * ARTWORK_CORNER_FRACTION;
         let artwork = div()
             .relative()
+            .children(artwork_intent)
             .flex_none()
             .w(size.width)
             .h(size.height)
@@ -399,10 +388,6 @@ impl CortlandApp {
                     parent.child(artwork.size_full().object_fit(ObjectFit::Fill))
                 }
             });
-        let feature = match item {
-            DiscoveryItem::Collection { feature, .. } => feature.as_ref(),
-            _ => None,
-        };
         let label = div()
             .flex()
             .flex_col()
