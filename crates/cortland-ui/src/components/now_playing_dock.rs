@@ -13,9 +13,10 @@ use crate::{
         tooltip::{TooltipHint, hover_with_tooltip},
     },
     theme::{
-        CortlandTheme, DOCK_ARTIST_LINE_HEIGHT, DOCK_ARTIST_SIZE, DOCK_COVER_RADIUS,
-        DOCK_COVER_SIZE, DOCK_PLAY_ICON_SIZE, DOCK_RIGHT_ICON_SIZE, DOCK_SKIP_ICON_SIZE,
-        DOCK_SKIP_TRAVEL, DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE, tabular_sans_font,
+        CortlandTheme, DOCK_ARTIST_LINE_HEIGHT, DOCK_ARTIST_SIZE, DOCK_CORNER_WIDTH,
+        DOCK_COVER_RADIUS, DOCK_COVER_SIZE, DOCK_PLAY_ICON_SIZE, DOCK_RIGHT_ICON_SIZE,
+        DOCK_SKIP_ICON_SIZE, DOCK_SKIP_TRAVEL, DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE,
+        tabular_sans_font,
     },
 };
 use cortland_core::{AudioQuality, PcmRate, RepeatMode};
@@ -396,6 +397,7 @@ pub fn render_now_playing_dock(
                     });
                 })
                 .glass_size(dock_w, 68.0)
+                .corner_width(DOCK_CORNER_WIDTH)
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
                 .px(rems(if compact { 0.5 } else { 0.625 }))

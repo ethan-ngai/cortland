@@ -33,6 +33,7 @@ pub struct GlassLensKey {
     pub width: u32,
     pub height: u32,
     pub radius_x2: u32,
+    pub corner_stretch: u32,
     pub dark: bool,
     pub active: bool,
     pub frosted: bool,
@@ -48,6 +49,7 @@ pub struct GlassLensParams {
     pub width: u32,
     pub height: u32,
     pub radius: f32,
+    pub corner_stretch: f32,
     pub dark: bool,
     pub active: bool,
     pub frosted: bool,
@@ -66,6 +68,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         width: params.width.max(4),
         height: params.height.max(4),
         radius_x2: (params.radius * 2.0).round() as u32,
+        corner_stretch: params.corner_stretch.to_bits(),
         dark: params.dark,
         active: params.active,
         frosted: params.frosted,
@@ -109,7 +112,12 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     let half_w = w as f32 * 0.5;
     let half_h = h as f32 * 0.5;
     let min_dim = (w as f32).min(h as f32);
-    let shape = ContinuousRect::new(half_w, half_h, params.radius * scale);
+    let shape = ContinuousRect::with_corner_stretch(
+        half_w,
+        half_h,
+        params.radius * scale,
+        params.corner_stretch,
+    );
 
     // Optical geometry parameters scaled proportionally to Retina pixel dimensions
     let band = (min_dim * 0.36).clamp(10.0, 38.0);
@@ -381,6 +389,7 @@ mod tests {
             width: 120,
             height: 40,
             radius: 16.0,
+            corner_stretch: 1.0,
             dark: true,
             active: false,
             frosted: false,

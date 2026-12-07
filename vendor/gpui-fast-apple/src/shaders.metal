@@ -1414,18 +1414,18 @@ fragment float4 lg_blur_v_fragment(
   return acc;
 }
 
-float3 lg_squircle_distance_and_normal(float2 p, float2 half_size, float r) {
-  float2 b = max(half_size - float2(r), float2(0.0));
-  float2 q = abs(p) - b;
+float3 lg_squircle_distance_and_normal(float2 p, float2 half_size, float2 radii) {
+  float2 edge = abs(p) - half_size;
+  float2 q = edge + radii;
   float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
-  if (r > 0.0 && q.x > 0.0 && q.y > 0.0) {
-    float3 corner = superellipse_corner(q, float2(r), corner_exponent(float2(r), half_size));
+  if (radii.y > 0.0 && q.x > 0.0 && q.y > 0.0) {
+    float3 corner = superellipse_corner(q, radii, corner_exponent(radii, half_size));
     return float3(corner.x, s * corner.yz);
   }
-  if (q.x > q.y) {
-    return float3(q.x - r, s.x, 0.0);
+  if (edge.x > edge.y) {
+    return float3(edge.x, s.x, 0.0);
   } else {
-    return float3(q.y - r, 0.0, s.y);
+    return float3(edge.y, 0.0, s.y);
   }
 }
 
@@ -1498,7 +1498,10 @@ fragment float4 lg_glass_fragment(
     return float4(blended, frost * quad.background.colors[0].color.a);
   }
 
-  float3 sdf = lg_squircle_distance_and_normal(local_p, half_size, radius);
+  float shape_stop = quad.background.colors[1].percentage;
+  float corner_stretch = 1.0 + fract(shape_stop) * 4.0;
+  float2 radii = float2(min(radius * corner_stretch, half_size.x), radius);
+  float3 sdf = lg_squircle_distance_and_normal(local_p, half_size, radii);
   float d = sdf.x;
   float2 n = sdf.yz; // outward unit normal
   if (d > 0.75) {
@@ -1510,7 +1513,7 @@ fragment float4 lg_glass_fragment(
   bool frosted = sentinel < -7332.5;
   bool dark = sentinel > -7331.5 || (frosted && sentinel > -7333.5);
   float tint_strength = clamp(quad.background.colors[0].percentage, 0.0, 0.96);
-  bool active = quad.background.colors[1].percentage > 0.5;
+  bool active = shape_stop >= 1.0;
   float4 tint_rgba = hsla_to_rgba(quad.background.colors[0].color);
 
   // Convex squircle lens geometry in device pixels (calibrated for Apple Liquid Glass's

@@ -40,6 +40,7 @@ pub(crate) const LOADING_INDICATOR_COMPACT: f32 = 0.875;
 pub(crate) const LOADING_INDICATOR_INLINE: f32 = 1.125;
 pub(crate) const LOADING_INDICATOR_CENTERED: f32 = 1.5;
 pub(crate) const DOCK_CORNER_RADIUS: Pixels = px(30.);
+pub(crate) const DOCK_CORNER_WIDTH: Pixels = px(50.);
 pub(crate) const DOCK_TITLE_SIZE: Pixels = px(14.);
 pub(crate) const DOCK_TITLE_LINE_HEIGHT: Pixels = px(16.);
 pub(crate) const DOCK_ARTIST_SIZE: Pixels = px(12.5);
