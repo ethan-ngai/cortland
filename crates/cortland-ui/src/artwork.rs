@@ -1,6 +1,6 @@
 use crate::{shape::ContinuousRect, theme::ARTWORK_CORNER_FRACTION};
 use cortland_core::ArtworkPalette;
-use gpui_kit::{Hsla, Image, ImageFormat, RenderImage, Rgba};
+use gpui_kit::{AppContext, Entity, Hsla, Image, ImageFormat, ImageSource, RenderImage, Rgba};
 use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder},
@@ -163,9 +163,50 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
     ))
 }
 
+/// Baked cover pixels and the lifetime of their uploaded atlas entries.
+#[derive(Clone)]
+pub struct CoverImage(Arc<CoverPixels>);
+
+struct CoverPixels {
+    image: Arc<RenderImage>,
+    atlas_owner: OnceLock<Entity<()>>,
+}
+
+impl CoverImage {
+    pub(crate) fn from_rgba(rgba: image::RgbaImage) -> Self {
+        Self(Arc::new(CoverPixels {
+            image: render_artwork(rgba),
+            atlas_owner: OnceLock::new(),
+        }))
+    }
+}
+
+impl PartialEq for CoverImage {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl From<CoverImage> for ImageSource {
+    fn from(cover: CoverImage) -> Self {
+        Self::Custom(Arc::new(move |_, cx| {
+            let pixels = &cover.0;
+            pixels.atlas_owner.get_or_init(|| {
+                let owner = cx.new(|_| ());
+                let image = pixels.image.clone();
+                // Keep atlas entries alive for every retained cover, including outgoing fades.
+                cx.observe_release(&owner, move |_, cx| cx.drop_image(image, None))
+                    .detach();
+                owner
+            });
+            Some(Ok(pixels.image.clone()))
+        }))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CoverArt {
-    pub(crate) image: Arc<Image>,
+    pub(crate) image: CoverImage,
     pub(crate) shade: Arc<Image>,
     pub(crate) waveform_gradient: [(Hsla, Hsla); 6],
 }
@@ -206,10 +247,7 @@ pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Opt
         pixel[3] = ((u16::from(pixel[3]) * u16::from(alpha) + 127) / 255) as u8;
     }
     Some(CoverArt {
-        image: Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            encode_rgba_png(width, height, rgba.as_raw()),
-        )),
+        image: CoverImage::from_rgba(rgba),
         shade: mask.shade.clone(),
         waveform_gradient,
     })
@@ -361,24 +399,17 @@ fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
         ),
     };
     let mask = squircle_mask((size, size));
-    let mut rgba = vec![0u8; mask.alpha.len() * 4];
-    for ((source, pixel), &alpha) in rgb
-        .pixels()
-        .zip(rgba.as_chunks_mut::<4>().0)
-        .zip(&mask.alpha)
-    {
+    let mut rgba = image::RgbaImage::new(size, size);
+    for ((source, pixel), &alpha) in rgb.pixels().zip(rgba.pixels_mut()).zip(&mask.alpha) {
         if alpha == 0 {
             continue;
         }
-        pixel[..3].copy_from_slice(&source.0);
+        pixel.0[..3].copy_from_slice(&source.0);
         pixel[3] = alpha;
     }
 
     CoverArt {
-        image: Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            encode_rgba_png(size, size, &rgba),
-        )),
+        image: CoverImage::from_rgba(rgba),
         shade: mask.shade.clone(),
         waveform_gradient: extract_waveform_gradient(decoded, true),
     }
@@ -832,14 +863,44 @@ mod tests {
         );
     }
 
+    fn cover_rgba(cover: &CoverImage, width: u32, height: u32) -> image::RgbaImage {
+        let mut rgba = cover.0.image.as_bytes(0).unwrap().to_vec();
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        image::RgbaImage::from_raw(width, height, rgba).unwrap()
+    }
+
+    #[test]
+    fn direct_cover_pixels_match_the_gpui_png_decoder() {
+        let rgba = image::RgbaImage::from_fn(8, 8, |x, y| {
+            image::Rgba([(x * 27) as u8, (y * 31) as u8, 72, ((x + y) * 17) as u8])
+        });
+        let previous = Image::from_bytes(ImageFormat::Png, encode_rgba_png(8, 8, rgba.as_raw()))
+            .to_image_data(gpui_kit::SvgRenderer::new(Arc::new(())))
+            .unwrap();
+        let direct = CoverImage::from_rgba(rgba);
+
+        assert_eq!(previous.size(0), direct.0.image.size(0));
+        assert_eq!(previous.as_bytes(0), direct.0.image.as_bytes(0));
+    }
+
+    #[test]
+    fn cover_source_retains_pixels_until_the_element_releases_them() {
+        let cover = CoverImage::from_rgba(image::RgbaImage::new(1, 1));
+        let owner = Arc::downgrade(&cover.0);
+        let source = ImageSource::from(cover);
+        assert!(owner.upgrade().is_some());
+        drop(source);
+        assert!(owner.upgrade().is_none());
+    }
+
     #[test]
     fn cover_mask_preserves_source_color_at_the_edge() {
         let source = image::Rgb([24, 42, 64]);
         let input = image::RgbImage::from_pixel(32, 32, source).into();
         let art = bake_squircle_cover(&input, 32);
-        let cover = image::load_from_memory(art.image.bytes())
-            .unwrap()
-            .to_rgba8();
+        let cover = cover_rgba(&art.image, 32, 32);
         let edge = cover.get_pixel(16, 0);
         assert!(edge[3] > 0);
         assert_eq!(edge.0[..3], source.0);
@@ -849,9 +910,10 @@ mod tests {
     fn landscape_card_shade_follows_the_artwork_mask() {
         let dimensions = (64, 36);
         let art = bake_remote_card(LATE_NIGHT_DRIVE_COVER, dimensions).unwrap();
-        let decode = |image: &Image| image::load_from_memory(image.bytes()).unwrap().to_rgba8();
-        let image = decode(&art.image);
-        let shade = decode(&art.shade);
+        let image = cover_rgba(&art.image, dimensions.0, dimensions.1);
+        let shade = image::load_from_memory(art.shade.bytes())
+            .unwrap()
+            .to_rgba8();
         assert_eq!(image.dimensions(), dimensions);
         assert_eq!(shade.dimensions(), dimensions);
         assert!(
@@ -866,17 +928,8 @@ mod tests {
     fn loads_squircle_cover_and_samples_blurred_backdrop() {
         let palette = ArtworkPalette::default();
         let art = load_cover_image("angel", palette);
-        let cover = art.image;
         let backdrop = generate_ambient_backdrop("angel", palette, true);
-        assert_eq!(cover.format(), ImageFormat::Png);
-        assert!(
-            cover
-                .bytes()
-                .starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
-        );
-        let decoded = image::load_from_memory(cover.bytes())
-            .expect("squircle cover PNG decodes")
-            .to_rgba8();
+        let decoded = cover_rgba(&art.image, COVER_SIZE, COVER_SIZE);
         let shade = image::load_from_memory(art.shade.bytes())
             .expect("squircle shade PNG decodes")
             .to_rgba8();

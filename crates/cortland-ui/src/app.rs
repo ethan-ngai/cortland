@@ -24,7 +24,7 @@ mod settings;
 
 use crate::{
     artwork::{
-        BackdropAsset, CoverArt, generate_ambient_backdrop, load_artist_portrait_hero,
+        BackdropAsset, CoverArt, CoverImage, generate_ambient_backdrop, load_artist_portrait_hero,
         load_cover_image,
     },
     components::{
@@ -787,7 +787,7 @@ impl CortlandApp {
         self.favorite_artists.contains(id)
     }
 
-    pub fn cover_for(&self, collection_id: &str) -> Arc<Image> {
+    pub fn cover_for(&self, collection_id: &str) -> CoverImage {
         self.cover_art(collection_id).image.clone()
     }
 
@@ -821,7 +821,7 @@ impl CortlandApp {
             .or_else(|| self.library_track(id))
     }
 
-    pub fn playing_cover(&self) -> Arc<Image> {
+    pub fn playing_cover(&self) -> CoverImage {
         self.current_track()
             .map_or(&self.fallback_cover, |track| self.track_cover_art(track))
             .image

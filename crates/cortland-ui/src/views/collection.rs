@@ -1,6 +1,6 @@
 use crate::{
     app::CortlandApp,
-    artwork::CoverArt,
+    artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
     components::{
         destination_link::{DestinationLinkAction, destination_link},
@@ -34,7 +34,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 mod album_details;
 
@@ -1063,7 +1063,7 @@ enum TrackRowLeading {
     },
     Artwork {
         cover: CoverArt,
-        placeholder: Arc<Image>,
+        placeholder: CoverImage,
     },
 }
 

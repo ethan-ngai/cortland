@@ -1,6 +1,6 @@
 use crate::{
     app::{CortlandApp, QueueEnding},
-    artwork::CoverArt,
+    artwork::{CoverArt, CoverImage},
     components::{
         glass::format_duration,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
@@ -1692,7 +1692,7 @@ struct QueueRowVisual {
     artist: String,
     duration: u64,
     cover: CoverArt,
-    placeholder: std::sync::Arc<Image>,
+    placeholder: CoverImage,
     current: bool,
     glyph: PlaybackGlyph,
     hover_t: f32,
@@ -1837,7 +1837,7 @@ struct SpringQueueRow {
     slot_y: f32,
     reveal_alpha: f32,
     cover: CoverArt,
-    placeholder: std::sync::Arc<Image>,
+    placeholder: CoverImage,
     current: bool,
     playing: bool,
     theme: CortlandTheme,

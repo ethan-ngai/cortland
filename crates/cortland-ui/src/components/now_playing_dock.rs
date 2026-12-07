@@ -27,7 +27,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 const TRACK_DETAILS_SPRING: Spring = Spring::new(Duration::from_millis(240));
 const DOCK_LINK_SPRING: Spring = Spring::new(Duration::from_millis(160));
@@ -116,7 +116,7 @@ fn render_track_details(
         let cover = fade_detail(
             "cover",
             app.playing_cover(),
-            Arc::ptr_eq,
+            PartialEq::eq,
             travel,
             window,
             cx,

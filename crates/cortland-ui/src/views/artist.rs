@@ -1,6 +1,6 @@
 use crate::{
     app::{CortlandApp, StageView},
-    artwork::PORTRAIT_ASPECT_RATIO,
+    artwork::{CoverImage, PORTRAIT_ASPECT_RATIO},
     assets::CortlandIcon,
     components::{
         collection_play::CollectionPlay,
@@ -35,7 +35,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 mod artwork;
 mod music_videos;
@@ -1035,7 +1035,7 @@ fn lifted_artwork_slot(size: Pixels, lift: Pixels, artwork: Div) -> Div {
 #[derive(IntoElement)]
 struct SpringLatestReleaseCard {
     release: ArtistReleaseSummary,
-    cover: Arc<Image>,
+    cover: CoverImage,
     is_saved: bool,
     theme: CortlandTheme,
     backdrop: crate::artwork::BackdropAsset,
@@ -1049,7 +1049,7 @@ impl SpringLatestReleaseCard {
     #[allow(clippy::too_many_arguments)]
     fn new(
         release: ArtistReleaseSummary,
-        cover: Arc<Image>,
+        cover: CoverImage,
         is_saved: bool,
         theme: CortlandTheme,
         backdrop: crate::artwork::BackdropAsset,
@@ -1339,7 +1339,7 @@ impl RenderOnce for SpringTopSongRow {
 struct SpringAlbumCard {
     album: ArtistReleaseSummary,
     subtitle: Option<String>,
-    cover: Arc<Image>,
+    cover: CoverImage,
     width: f32,
     theme: CortlandTheme,
     app: WeakEntity<CortlandApp>,

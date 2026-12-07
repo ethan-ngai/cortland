@@ -3,7 +3,7 @@ use super::{
     playback_glyph::{PlaybackGlyph, PlaybackIndicator},
 };
 use crate::{
-    artwork::CoverArt,
+    artwork::{CoverArt, CoverImage},
     theme::{CortlandTheme, SONG_ARTWORK_DIM, SONG_ARTWORK_GLYPH},
 };
 use gpui_kit::{
@@ -23,7 +23,7 @@ pub(crate) struct SongArtwork {
 }
 
 impl SongArtwork {
-    pub(crate) fn revealed(self, placeholder: std::sync::Arc<Image>) -> ArtworkReveal {
+    pub(crate) fn revealed(self, placeholder: CoverImage) -> ArtworkReveal {
         ArtworkReveal::new(
             self.id.clone(),
             self.cover.image.clone(),

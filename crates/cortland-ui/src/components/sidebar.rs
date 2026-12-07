@@ -1,5 +1,6 @@
 use crate::{
     app::CortlandApp,
+    artwork::CoverImage,
     assets::CortlandIcon,
     components::{
         glass::{ArtworkReveal, icon},
@@ -18,7 +19,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[cfg(target_os = "macos")]
 use crate::theme::{TRAFFIC_LIGHT_CLEAR_BOTTOM, TRAFFIC_LIGHT_CLEAR_GAP};
@@ -781,7 +782,7 @@ impl RenderOnce for SpringNavRow {
 struct SidebarCoverRow {
     id: SharedString,
     label: SharedString,
-    cover: (Arc<Image>, Arc<Image>),
+    cover: (CoverImage, CoverImage),
     active: bool,
     theme: CortlandTheme,
     labels: f32,
@@ -794,7 +795,7 @@ impl SidebarCoverRow {
     fn new(
         id: impl Into<SharedString>,
         label: impl Into<SharedString>,
-        cover: (Arc<Image>, Arc<Image>),
+        cover: (CoverImage, CoverImage),
         active: bool,
         theme: CortlandTheme,
         labels: f32,

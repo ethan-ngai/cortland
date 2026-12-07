@@ -1,4 +1,5 @@
 use crate::{
+    artwork::CoverImage,
     assets::CortlandIcon,
     components::{
         playback_glyph::{PlaybackGlyph, PlaybackIndicator},
@@ -19,7 +20,6 @@ use gpui_kit::{
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -819,7 +819,7 @@ impl Render for WaveformView {
 }
 
 pub fn cover_image(
-    image: Arc<Image>,
+    image: impl Into<ImageSource>,
     size: Pixels,
     radius: Pixels,
     theme: &CortlandTheme,
@@ -847,8 +847,8 @@ fn cover_frame(size: Pixels, radius: Pixels, theme: &CortlandTheme, elevated: bo
 #[derive(IntoElement)]
 pub(crate) struct ArtworkReveal {
     id: SharedString,
-    image: Arc<Image>,
-    placeholder: Arc<Image>,
+    image: CoverImage,
+    placeholder: CoverImage,
     content: Option<AnyElement>,
     size: Pixels,
     radius: Pixels,
@@ -858,14 +858,14 @@ pub(crate) struct ArtworkReveal {
 
 #[derive(Clone)]
 struct ArtworkLayers {
-    visible: Arc<Image>,
-    previous: Option<Arc<Image>>,
+    visible: CoverImage,
+    previous: Option<CoverImage>,
     epoch: u64,
 }
 
 impl ArtworkLayers {
-    fn show(&mut self, ready_image: Option<&Arc<Image>>) {
-        if let Some(image) = ready_image.filter(|image| image.id() != self.visible.id()) {
+    fn show(&mut self, image: &CoverImage) {
+        if *image != self.visible {
             self.previous = Some(std::mem::replace(&mut self.visible, image.clone()));
             self.epoch += 1;
         }
@@ -875,8 +875,8 @@ impl ArtworkLayers {
 impl ArtworkReveal {
     pub(crate) fn new(
         id: impl Into<SharedString>,
-        image: Arc<Image>,
-        placeholder: Arc<Image>,
+        image: CoverImage,
+        placeholder: CoverImage,
         size: Pixels,
         radius: Pixels,
         theme: CortlandTheme,
@@ -915,12 +915,8 @@ impl RenderOnce for ArtworkReveal {
                 epoch: 0,
             },
         );
-        // A baked cover still needs a GPUI decode before it can replace the visible one.
-        if self.image.id() != self.placeholder.id()
-            && self.image.id() != artwork.read(cx).visible.id()
-            && self.image.clone().use_render_image(window, cx).is_some()
-        {
-            artwork.update(cx, |layers, _| layers.show(Some(&self.image)));
+        if self.image != self.placeholder && self.image != artwork.read(cx).visible {
+            artwork.update(cx, |layers, _| layers.show(&self.image));
         }
         let ArtworkLayers {
             visible,
@@ -943,7 +939,7 @@ impl RenderOnce for ArtworkReveal {
             artwork.update(cx, |layers, _| layers.previous = None);
         }
         let cover = |image| cover_image(image, self.size, self.radius, &self.theme, false);
-        let content = if visible.id() == self.image.id() {
+        let content = if visible == self.image {
             self.content
         } else {
             None
@@ -964,24 +960,22 @@ impl RenderOnce for ArtworkReveal {
 #[cfg(test)]
 mod artwork_reveal_tests {
     use super::ArtworkLayers;
-    use gpui_kit::{Image, ImageFormat};
-    use std::sync::Arc;
+    use crate::artwork::CoverImage;
+    use image::RgbaImage;
 
     #[test]
-    fn thumbnail_stays_visible_until_the_upgrade_is_ready() {
-        let thumbnail = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1]));
-        let upgrade = Arc::new(Image::from_bytes(ImageFormat::Png, vec![2]));
+    fn artwork_replacement_retains_the_outgoing_thumbnail_for_the_fade() {
+        let thumbnail = CoverImage::from_rgba(RgbaImage::new(1, 1));
+        let upgrade = CoverImage::from_rgba(RgbaImage::new(2, 2));
         let mut layers = ArtworkLayers {
             visible: thumbnail.clone(),
             previous: None,
             epoch: 0,
         };
-        layers.show(None);
-        assert_eq!(layers.visible.id(), thumbnail.id());
-        layers.show(Some(&upgrade));
-        layers.show(Some(&upgrade));
-        assert_eq!(layers.visible.id(), upgrade.id());
-        assert_eq!(layers.previous.unwrap().id(), thumbnail.id());
+        layers.show(&upgrade);
+        layers.show(&upgrade);
+        assert!(layers.visible == upgrade);
+        assert!(layers.previous.as_ref() == Some(&thumbnail));
         assert_eq!(layers.epoch, 1);
     }
 }

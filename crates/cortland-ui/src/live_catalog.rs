@@ -1588,7 +1588,7 @@ impl CortlandApp {
             .is_none_or(|state| matches!(state, LoadState::Complete(Ok(()))))
     }
 
-    pub(crate) fn placeholder_cover(&self) -> Arc<Image> {
+    pub(crate) fn placeholder_cover(&self) -> CoverImage {
         self.fallback_cover.image.clone()
     }
 
@@ -2149,10 +2149,7 @@ mod artwork_tests {
         live.artwork_covers.insert(request.source, (480, cover));
         live.request_artwork("track-c", url, ArtworkKind::Cover(96));
         assert!(live.artwork.is_empty());
-        assert!(Arc::ptr_eq(
-            &live.cover("album").unwrap().image,
-            &live.cover("track-c").unwrap().image,
-        ));
+        assert!(live.cover("album").unwrap().image == live.cover("track-c").unwrap().image);
         assert_eq!(CoverUse::Thumbnail.side(1.), 48);
         assert_eq!(CoverUse::Thumbnail.side(2.), 96);
     }
