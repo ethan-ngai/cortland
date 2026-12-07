@@ -30,6 +30,12 @@ pub(super) struct Init {
 pub(super) struct Sample {
     pub(super) range: Range<usize>,
     pub(super) duration: u32,
+    pub(super) protected: Range<usize>,
+}
+
+pub(super) struct FragmentSamples {
+    pub(super) samples: Vec<Sample>,
+    // Sample ranges index this shared table to avoid a heap allocation per packet.
     pub(super) protected: Vec<Range<usize>>,
 }
 
@@ -151,10 +157,15 @@ impl Init {
         self.eac3_description.as_deref()
     }
 
-    pub(super) fn samples(&self, segment: &[u8], segment_offset: u64) -> CoreResult<Vec<Sample>> {
+    pub(super) fn samples(
+        &self,
+        segment: &[u8],
+        segment_offset: u64,
+    ) -> CoreResult<FragmentSamples> {
         let mut input = Bytes(segment);
         let mut fragment = None;
         let mut samples = Vec::new();
+        let mut protected = Vec::new();
         let mut range_budget = MAX_RANGES;
         while !input.0.is_empty() {
             let offset = segment.len() - input.0.len();
@@ -172,7 +183,12 @@ impl Init {
                     let start = end - atom.data.len();
                     let first = samples.len();
                     self.read_runs(track, moof_offset, segment_offset, start..end, &mut samples)?;
-                    protection(track, &mut samples[first..], &mut range_budget)?;
+                    protection(
+                        track,
+                        &mut samples[first..],
+                        &mut protected,
+                        &mut range_budget,
+                    )?;
                 }
                 _ => {}
             }
@@ -180,7 +196,7 @@ impl Init {
         if fragment.is_some() || samples.is_empty() {
             return Err(invalid("incomplete audio fragment"));
         }
-        Ok(samples)
+        Ok(FragmentSamples { samples, protected })
     }
 
     fn read_runs(
@@ -253,7 +269,7 @@ impl Init {
                 samples.push(Sample {
                     range,
                     duration,
-                    protected: Vec::new(),
+                    protected: 0..0,
                 });
             }
             run.finish()?;
@@ -341,7 +357,12 @@ fn aac_config(atom: Atom<'_>) -> CoreResult<&[u8]> {
     Ok(config)
 }
 
-fn protection(track: Atom<'_>, samples: &mut [Sample], range_budget: &mut usize) -> CoreResult<()> {
+fn protection(
+    track: Atom<'_>,
+    samples: &mut [Sample],
+    protected: &mut Vec<Range<usize>>,
+    range_budget: &mut usize,
+) -> CoreResult<()> {
     let mut children = track.body();
     let mut box_data = None;
     let mut external_auxiliary_info = false;
@@ -386,24 +407,25 @@ fn protection(track: Atom<'_>, samples: &mut [Sample], range_budget: &mut usize)
         *range_budget = range_budget
             .checked_sub(range_count)
             .ok_or_else(|| invalid("too many audio encryption ranges"))?;
+        let first = protected.len();
         if parts == 0 {
-            sample.protected.push(0..sample.range.len());
-            continue;
-        }
-
-        let mut offset = 0;
-        for _ in 0..parts {
-            let start = offset + usize::from(encryption.u16()?);
-            let length = encryption.u32()? as usize;
-            let end = start
-                .checked_add(length)
-                .filter(|&end| end <= sample.range.len())
-                .ok_or_else(|| invalid("encryption range outside audio sample"))?;
-            if length != 0 {
-                sample.protected.push(start..end);
+            protected.push(0..sample.range.len());
+        } else {
+            let mut offset = 0;
+            for _ in 0..parts {
+                let start = offset + usize::from(encryption.u16()?);
+                let length = encryption.u32()? as usize;
+                let end = start
+                    .checked_add(length)
+                    .filter(|&end| end <= sample.range.len())
+                    .ok_or_else(|| invalid("encryption range outside audio sample"))?;
+                if length != 0 {
+                    protected.push(start..end);
+                }
+                offset = end;
             }
-            offset = end;
         }
+        sample.protected = first..protected.len();
     }
     encryption.finish()
 }
@@ -713,13 +735,13 @@ mod tests {
         let init = Init::parse(&fixture_init(b"alac", b"alac", &[0; 28])).unwrap();
         let senc = atom(b"senc", &[word(0), word(2)].concat());
         let segment = fixture_fragment(&senc, &[31, 34]);
-        let samples = init.samples(&segment, 17_000).unwrap();
+        let FragmentSamples { samples, protected } = init.samples(&segment, 17_000).unwrap();
         assert_eq!(samples.len(), 2);
         assert_eq!(samples[0].duration, 4096);
         assert_eq!(samples[0].protected.len(), 1);
-        assert_eq!(samples[0].protected[0], 0..31);
+        assert_eq!(protected[samples[0].protected.start], 0..31);
         assert_eq!(samples[1].protected.len(), 1);
-        assert_eq!(samples[1].protected[0], 0..34);
+        assert_eq!(protected[samples[1].protected.start], 0..34);
         assert_eq!(samples[0].range.end, samples[1].range.start);
         assert_eq!(&segment[samples[0].range.clone()], &[0xee; 31]);
         assert_eq!(&segment[samples[1].range.clone()], &[0xee; 34]);
@@ -741,12 +763,40 @@ mod tests {
         ]
         .concat();
         let segment = fixture_fragment(&atom(b"uuid", &table), &[35, 26]);
-        let samples = init.samples(&segment, 0).unwrap();
+        let FragmentSamples { samples, protected } = init.samples(&segment, 0).unwrap();
         assert_eq!(samples[0].duration, 1536);
-        assert_eq!(samples[0].protected, [2..18, 19..35]);
+        assert_eq!(protected[samples[0].protected.clone()], [2..18, 19..35]);
         assert_eq!(samples[1].protected.len(), 1);
-        assert_eq!(samples[1].protected[0], 5..26);
+        assert_eq!(protected[samples[1].protected.start], 5..26);
         assert!(init.samples(&segment[..segment.len() - 1], 0).is_err());
+    }
+
+    #[test]
+    fn indexes_protection_across_fragments_with_clear_subsamples() {
+        let init = Init::parse(&fixture_init(b"ec-3", b"dec3", &[0; 5])).unwrap();
+        let clear = atom(
+            b"senc",
+            &[
+                word(2).as_slice(),
+                &word(2),
+                &[0, 1, 0, 32],
+                &word(0),
+                &[0, 0],
+            ]
+            .concat(),
+        );
+        let segment = [
+            fixture_fragment(&clear, &[32, 64]),
+            fixture_fragment(&[], &[128, 256]),
+        ]
+        .concat();
+        let FragmentSamples { samples, protected } = init.samples(&segment, 0).unwrap();
+        assert_eq!(samples.len(), 4);
+        assert!(protected[samples[0].protected.clone()].is_empty());
+        for (sample, end) in samples[1..].iter().zip([64, 128, 256]) {
+            assert_eq!(sample.protected.len(), 1);
+            assert_eq!(protected[sample.protected.start], 0..end);
+        }
     }
 
     #[cfg(target_os = "macos")]

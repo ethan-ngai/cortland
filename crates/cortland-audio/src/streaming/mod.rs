@@ -25,7 +25,7 @@ use openjoc_api::OpenJocSession;
 use crate::native::{StreamFormat, atmos::binaural_session};
 pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
 use decoder::PacketDecoder;
-use fragment::{Codec, Init, Sample};
+use fragment::{Codec, FragmentSamples, Init, Sample};
 use runtime::{PlaybackRuntime, Runtime, StreamLicense};
 use source::{
     MasterPlaylist, ProfileTokens, Rendition, RenditionChoice, StreamPlaylist, StreamSource,
@@ -748,7 +748,7 @@ impl Producer {
                 .byte_range
                 .as_ref()
                 .map_or(0, |range| range.offset);
-            let samples = init.samples(&bytes, offset)?;
+            let FragmentSamples { samples, protected } = init.samples(&bytes, offset)?;
             let skip = if first && init.codec() == Codec::Eac3 {
                 let (skip, skipped) = whole_packets_before(
                     &samples,
@@ -777,7 +777,7 @@ impl Producer {
                     if segment.key_uri.is_empty() {
                         return Err(failure("Encrypted sample has no key context"));
                     }
-                    for region in sample.protected {
+                    for region in protected[sample.protected].iter().cloned() {
                         let region = data
                             .get_mut(region)
                             .ok_or_else(|| failure("Invalid protected sample bounds"))?;
@@ -1055,7 +1055,7 @@ mod seek_tests {
         let samples = [1536, 1536, 1536].map(|duration| Sample {
             range: 0..0,
             duration,
-            protected: vec![],
+            protected: 0..0,
         });
         let skip = |ms| whole_packets_before(&samples, Duration::from_millis(ms), 48_000);
         assert_eq!(skip(31), (0, Duration::ZERO));
