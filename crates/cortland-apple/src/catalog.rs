@@ -3,9 +3,9 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::{
-    AlbumDiscovery, Artist, ArtistPage, ArtistPresentation, CatalogProvider, CatalogResults,
-    Collection, CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate,
-    PlaylistPage, SearchResultId, TokenProvider, Track,
+    AlbumDiscovery, Artist, ArtistConcert, ArtistPage, ArtistPresentation, CatalogProvider,
+    CatalogResults, Collection, CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection,
+    LibraryUpdate, PlaylistPage, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -797,6 +797,10 @@ impl CatalogProvider for AppleCatalog {
 
     fn fetch_artist(&self, id: &str) -> CoreResult<ArtistPage> {
         self.fetch_artist_progressively(id, &mut |_| {})
+    }
+
+    fn artist_concerts(&self, id: &str) -> CoreResult<Vec<ArtistConcert>> {
+        self.fetch_artist_concerts(id)
     }
 
     fn artist_presentation(&self, id: &str) -> CoreResult<ArtistPresentation> {

@@ -1,6 +1,6 @@
 use crate::model::{
-    ArtistPage, ArtistPresentation, CatalogResults, Collection, CollectionKind, LyricLine,
-    PlaybackState, SearchResultId,
+    ArtistConcert, ArtistPage, ArtistPresentation, CatalogResults, Collection, CollectionKind,
+    LyricLine, PlaybackState, SearchResultId,
 };
 use crate::{AlbumDiscovery, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
 use std::time::Duration;
@@ -131,6 +131,10 @@ pub trait CatalogProvider: Send + Sync {
 
     fn fetch_artist(&self, _id: &str) -> CoreResult<ArtistPage> {
         Err(CoreError::Unavailable("Artist details"))
+    }
+
+    fn artist_concerts(&self, _id: &str) -> CoreResult<Vec<ArtistConcert>> {
+        Err(CoreError::Unavailable("Artist concerts"))
     }
 
     fn artist_presentation(&self, _id: &str) -> CoreResult<ArtistPresentation> {

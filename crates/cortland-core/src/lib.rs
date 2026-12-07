@@ -15,11 +15,11 @@ pub use discovery::{
     DiscoverySection,
 };
 pub use model::{
-    AlbumDetails, Artist, ArtistConcert, ArtistConcerts, ArtistCredit, ArtistPage,
-    ArtistPresentation, ArtistRelated, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
-    ArtworkPalette, AudioQuality, CatalogResults, Collection, CollectionKind, LyricLine, LyricSpan,
-    LyricSubLine, LyricVocalist, PcmRate, PlaybackCollection, PlaybackSession, PlaybackState,
-    QueuePlacement, QueuedTrack, RepeatMode, SearchResultId, Track,
+    AlbumDetails, Artist, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation,
+    ArtistRelated, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette,
+    AudioQuality, CatalogResults, Collection, CollectionKind, LyricLine, LyricSpan, LyricSubLine,
+    LyricVocalist, PcmRate, PlaybackCollection, PlaybackSession, PlaybackState, QueuePlacement,
+    QueuedTrack, RepeatMode, SearchResultId, Track,
 };
 pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};
 pub use settings::{

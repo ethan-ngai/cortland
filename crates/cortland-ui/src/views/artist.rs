@@ -4,7 +4,6 @@ use crate::{
     assets::CortlandIcon,
     components::{
         collection_play::CollectionPlay,
-        destination_link::destination_link,
         explicit_badge::explicit_badge,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
         image_replacement::image_replacement,
@@ -30,19 +29,20 @@ use crate::{
     },
 };
 use cortland_core::{Artist, SearchResultId};
-use cortland_core::{ArtistConcerts, ArtistReleaseSummary, ArtistTopSong};
+use cortland_core::{ArtistConcert, ArtistReleaseSummary, ArtistTopSong};
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 mod artwork;
 mod music_videos;
 
 use artwork::ArtworkSection;
 
+const UPCOMING_CONCERTS: &str = "Upcoming Concerts";
 const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const CARD_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(200)).with_damping(0.80);
 const RELEASE_SHELF_STAGES: &[StageView] = &[
@@ -443,7 +443,7 @@ pub fn render_artist_stage(
                                 .flex_col()
                                 .justify_end()
                                 .gap_3()
-                                .when_some(concerts.and_then(|concerts| concerts.all_url.clone()), |el, url| {
+                                .when(concerts.is_some(), |el| {
                                     el.child(
                                         div().flex().opacity(concerts_opacity).child(
                                             LiquidGlass::new(
@@ -458,7 +458,9 @@ pub fn render_artist_stage(
                                             .items_center()
                                             .justify_center()
                                             .gap_1p5()
-                                            .on_click(move |_, _, cx| cx.open_url(&url))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_section(StageView::UpcomingConcerts, cx);
+                                            }))
                                             .child(icon(
                                                 CortlandIcon::Calendar,
                                                 px(12.5),
@@ -469,7 +471,7 @@ pub fn render_artist_stage(
                                                     .text_size(px(11.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.text_primary.alpha(0.92))
-                                                    .child("Upcoming Concerts"),
+                                                    .child(UPCOMING_CONCERTS),
                                             ),
                                         ),
                                     )
@@ -621,78 +623,64 @@ pub fn render_artist_stage(
 fn render_concerts(
     app: &CortlandApp,
     artist_id: &str,
-    concerts: &ArtistConcerts,
+    concerts: &[ArtistConcert],
     layout: ShelfLayout,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let theme = app.theme();
     let columns = concerts
-        .events
         .iter()
-        .map(|event| {
-            let label = format!(
-                "Open concert in {}, {} in Apple Music",
-                event.city, event.details
-            );
-            let content = div()
-                .w_full()
-                .flex()
-                .items_start()
-                .gap_3()
-                .py_2()
-                .border_b_1()
-                .border_color(theme.row_divider)
-                .child(div().flex_none().pt_0p5().child(icon(
-                    CortlandIcon::Calendar,
-                    rems(1.).to_pixels(window.rem_size()),
-                    theme.accent_text,
-                )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_primary)
-                                .child(event.city.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.text_secondary)
-                                .child(event.details.clone()),
-                        ),
-                );
-            let url = event.url.clone();
-            destination_link(
-                format!("artist-{artist_id}-concert-{}", event.id),
-                content,
-                Some((Rc::new(move |_, _, cx| cx.open_url(&url)), label)),
-                &theme,
-                window,
-                cx,
-            )
-        })
+        .map(|event| concert_row(event, theme, window.rem_size()).into_any_element())
         .collect();
     Shelf {
         id: format!("artist-{artist_id}-concerts").into(),
-        title: "Upcoming Concerts".into(),
+        title: UPCOMING_CONCERTS.into(),
         layout,
         columns,
         collection_targets: Vec::new(),
     }
-    .render_optional(
+    .render(
         theme,
         app.displayed_ambient_stops(),
-        concerts
-            .all_url
-            .clone()
-            .map(|url| move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url)),
+        cx.listener(|app, _, _, cx| app.open_section(StageView::UpcomingConcerts, cx)),
         window,
         cx,
     )
+}
+
+fn concert_row(event: &ArtistConcert, theme: CortlandTheme, rem_size: Pixels) -> impl IntoElement {
+    div()
+        .id(format!("concert-{}", event.id))
+        .w_full()
+        .flex()
+        .items_start()
+        .gap_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.row_divider)
+        .child(div().flex_none().pt_0p5().child(icon(
+            CortlandIcon::Calendar,
+            rems(1.).to_pixels(rem_size),
+            theme.accent_text,
+        )))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child(event.city.clone()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(event.details.clone()),
+                ),
+        )
 }
 
 pub fn render_artist_bio_sheet(
@@ -895,6 +883,7 @@ pub fn render_artist_section(
     let stage = app.stage_view();
     let releases = release_section(artist, stage);
     let title = match stage {
+        StageView::UpcomingConcerts => UPCOMING_CONCERTS,
         StageView::SimilarArtists => ArtworkSection::SimilarArtists.title(),
         StageView::FeaturedPlaylists => ArtworkSection::FeaturedPlaylists.title(),
         StageView::TopMusicVideos | StageView::FeaturedMusicVideos => {
@@ -931,7 +920,30 @@ pub fn render_artist_section(
         ),
         _ => None,
     };
-    if let Some(grid) = related_grid {
+    let concerts_loading = stage == StageView::UpcomingConcerts && app.artist_concerts_loading();
+    if stage == StageView::UpcomingConcerts {
+        let opacity = spring(
+            ("artist-concert-schedule", artist.id.clone()),
+            f32::from(!concerts_loading),
+            CARD_HOVER_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        if !concerts_loading {
+            let list = div().flex().flex_col().gap_3().opacity(opacity);
+            page = page.child(if let Some(concerts) = app.artist_concerts() {
+                list.children(
+                    concerts
+                        .iter()
+                        .map(|event| concert_row(event, theme, window.rem_size())),
+                )
+            } else {
+                list.text_color(theme.text_secondary)
+                    .child("No upcoming concerts to display.")
+            });
+        }
+    } else if let Some(grid) = related_grid {
         page = page.child(grid);
     } else if let Some((_, _, releases)) = releases {
         page = page.child(
@@ -967,9 +979,10 @@ pub fn render_artist_section(
         crate::theme::STAGE_SCROLL_EDGE_LENGTHS,
     )
     .size_full()
-    .when(show_status && error.is_none(), |stage| {
-        stage.child(app.catalog_loading_status())
-    })
+    .when(
+        (show_status || concerts_loading) && error.is_none(),
+        |stage| stage.child(app.catalog_loading_status()),
+    )
     .into_any_element()
 }
 

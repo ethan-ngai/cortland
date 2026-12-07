@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use cortland_core::{
-    AlbumDiscovery, ArtistConcerts, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
+    AlbumDiscovery, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
     CatalogResults, CoreError, CoreResult, PlaylistPage,
 };
 use std::collections::VecDeque;
@@ -36,6 +36,7 @@ pub(super) struct LiveCatalog {
     artists: HashMap<String, LoadState>,
     artist_heroes: HashMap<String, ArtistHeroLoad>,
     artist_presentations: HashMap<String, ArtistPresentation>,
+    artist_concert_schedules: HashMap<String, Option<Vec<ArtistConcert>>>,
     artist_songs_incomplete: HashSet<String>,
     editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
     pending_editorial_artist_credits: HashSet<String>,
@@ -167,6 +168,7 @@ impl LiveCatalog {
             artists: HashMap::new(),
             artist_heroes: HashMap::new(),
             artist_presentations: HashMap::new(),
+            artist_concert_schedules: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
             editorial_artist_credits: HashMap::new(),
             pending_editorial_artist_credits: HashSet::new(),
@@ -526,8 +528,11 @@ impl CortlandApp {
                 self.load_playlist_footer(cx);
             }
             stage if stage.is_artist() && !self.active_artist_id.is_empty() => {
-                if self.stage_view == StageView::Artist {
+                if stage == StageView::Artist {
                     self.load_artist_hero(cx);
+                }
+                if stage == StageView::UpcomingConcerts {
+                    self.load_artist_concerts(cx);
                 }
                 self.load_artist(self.active_artist_id.clone(), cx);
                 self.enqueue_fallback_artist_portrait();
@@ -966,9 +971,53 @@ impl CortlandApp {
             .or_else(|| artist.bio.as_deref().filter(|bio| !bio.trim().is_empty()))
     }
 
-    pub(crate) fn artist_concerts(&self) -> Option<&ArtistConcerts> {
-        let concerts = &self.artist_presentation(&self.active_artist_id)?.concerts;
-        (!concerts.events.is_empty()).then_some(concerts)
+    fn load_artist_concerts(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_artist_id.clone();
+        let schedules = &mut self.live.as_mut().unwrap().artist_concert_schedules;
+        if schedules.contains_key(&id) {
+            return;
+        }
+        schedules.insert(id.clone(), None);
+        let request = id.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.artist_concerts(&request),
+            move |app, result, _| {
+                let schedules = &mut app.live.as_mut().unwrap().artist_concert_schedules;
+                match result {
+                    Ok(events) => {
+                        schedules.insert(id, Some(events));
+                    }
+                    Err(_) => {
+                        schedules.remove(&id);
+                    }
+                }
+            },
+        );
+    }
+
+    pub(crate) fn artist_concerts(&self) -> Option<&[ArtistConcert]> {
+        let live = self.live.as_ref()?;
+        let id = &self.active_artist_id;
+        let concerts = live
+            .artist_concert_schedules
+            .get(id)
+            .and_then(Option::as_deref)
+            .or_else(|| {
+                live.artist_presentations
+                    .get(id)
+                    .map(|presentation| presentation.concerts.as_slice())
+            })?;
+        (!concerts.is_empty()).then_some(concerts)
+    }
+
+    pub(crate) fn artist_concerts_loading(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            matches!(
+                live.artist_concert_schedules.get(&self.active_artist_id),
+                Some(None)
+            )
+        })
     }
 
     pub(crate) fn artist_hero(&self) -> Option<&ArtistHero> {

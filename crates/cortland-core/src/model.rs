@@ -464,14 +464,8 @@ pub struct ArtistPresentation {
     pub wide_image: Option<String>,
     pub motion_poster: Option<String>,
     pub motion_url: Option<String>,
-    pub concerts: ArtistConcerts,
+    pub concerts: Vec<ArtistConcert>,
     pub bio: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ArtistConcerts {
-    pub events: Vec<ArtistConcert>,
-    pub all_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,5 +473,4 @@ pub struct ArtistConcert {
     pub id: String,
     pub city: String,
     pub details: String,
-    pub url: String,
 }
