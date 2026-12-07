@@ -1,11 +1,10 @@
 use crate::{
     app::{CortlandApp, StageView},
     components::shelf::{Shelf, ShelfLayout},
+    theme::MUSIC_VIDEO_CARD_WIDTH,
 };
 use cortland_core::{Artist, DiscoveryLink};
 use gpui_kit::*;
-
-const CARD_WIDTH: Rems = rems(15.);
 
 fn music_video_section(
     artist: &Artist,
@@ -37,7 +36,7 @@ pub(super) fn render_music_video_shelf(
     let opacity = super::shelf_opacity(&id, visible, theme, window, cx);
     visible.then(|| {
         let mut layout = ShelfLayout::cards(width, inset, false);
-        let max_card_width = f32::from(CARD_WIDTH.to_pixels(window.rem_size()));
+        let max_card_width = f32::from(MUSIC_VIDEO_CARD_WIDTH.to_pixels(window.rem_size()));
         layout.column_width = max_card_width.min((width - 2. * inset).max(1.));
         let columns = videos
             .iter()
@@ -91,7 +90,7 @@ pub(super) fn render_music_video_grid(
     let rem = window.rem_size();
     let inset = rems(1.25).to_pixels(rem);
     let available_width = app.viewport_metrics(window).stage_w - 2. * f32::from(inset);
-    let card_width = f32::from(CARD_WIDTH.to_pixels(rem)).min(available_width.max(1.));
+    let card_width = f32::from(MUSIC_VIDEO_CARD_WIDTH.to_pixels(rem)).min(available_width.max(1.));
     div()
         .flex()
         .flex_wrap()

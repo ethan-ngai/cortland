@@ -158,11 +158,25 @@ pub struct Collection {
     pub release_year: Option<u16>,
     #[serde(default)]
     pub release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_details: Option<Box<AlbumDetails>>,
     pub editorial_notes: Option<String>,
     pub artwork_url: Option<String>,
     pub palette: ArtworkPalette,
     pub qualities: Vec<AudioQuality>,
     pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumDetails {
+    pub record_label: Option<String>,
+    pub record_label_url: Option<String>,
+    pub copyright: Option<String>,
+    pub digital_master: bool,
+    pub complete: Option<bool>,
+    pub upc: Option<String>,
+    pub url: Option<String>,
+    pub additional_genres: Vec<String>,
 }
 
 impl Collection {

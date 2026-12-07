@@ -85,7 +85,10 @@ impl AppleCatalog {
 
     pub(super) fn library_album(&self, id: &str) -> CoreResult<Collection> {
         let token = self.library_token()?;
-        let mut options = vec![("include", "catalog,tracks")];
+        let mut options = vec![
+            ("include", "catalog,tracks"),
+            ("include[albums]", "record-labels"),
+        ];
         options.extend_from_slice(ALBUM_TRACKS_OPTIONS);
         let url = Self::library_url(&["albums", id], &options);
         let mut album = first(self.request(&url, Some(&token))?, id)?;
@@ -167,6 +170,8 @@ fn library_album_summary(album: &Resource, tracks: Vec<Track>) -> Collection {
         collection.artist_credits = catalog.artist_credits;
         collection.release_year = catalog.release_year.or(collection.release_year);
         collection.release_date = catalog.release_date.or(collection.release_date);
+        collection.genre = catalog.genre.or(collection.genre);
+        collection.album_details = catalog.album_details;
         collection.editorial_notes = catalog.editorial_notes;
         collection.qualities = catalog.qualities;
         if collection.artwork_url.is_none() && catalog.artwork_url.is_some() {
@@ -188,7 +193,9 @@ mod tests {
                 {"id":"p.favorite","type":"library-playlists","attributes":{"name":"Playlist"}},
                 {"id":"i.saved","type":"library-songs","attributes":{"name":"Song","playParams":{"catalogId":"123"}}},
                 {"id":"l.saved","type":"library-albums","attributes":{"name":"Album"},"relationships":{
-                    "catalog":{"data":[{"id":"456","type":"albums","attributes":{"releaseDate":"2024-10-28"}}]}
+                    "catalog":{"data":[{"id":"456","type":"albums","attributes":{
+                        "releaseDate":"2024-10-28","recordLabel":"Example Records"
+                    }}]}
                 }},
                 {"id":"i.imported","type":"library-songs","attributes":{"name":"Imported song"}}
             ]}"#,
@@ -206,6 +213,8 @@ mod tests {
                 && song.id == "123"
                 && album.id == "l.saved"
                 && album.release_year == Some(2024)
+                && album.album_details.as_deref().and_then(|details| details.record_label.as_deref())
+                    == Some("Example Records")
                 && imported.id == "i.imported"
         ));
     }

@@ -1,11 +1,19 @@
-use crate::{Artist, Collection, LyricLine, Track};
+use crate::{Artist, Collection, DiscoveryLink, LyricLine, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
-pub struct AlbumVersion {
+pub struct AlbumListing {
     pub album: Collection,
     pub explicit: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct AlbumDiscovery {
+    pub other_versions: Vec<AlbumListing>,
+    pub related_albums: Vec<AlbumListing>,
+    pub playlists: Vec<Collection>,
+    pub music_videos: Vec<DiscoveryLink>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

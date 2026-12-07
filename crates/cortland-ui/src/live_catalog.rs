@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use cortland_core::{
-    AlbumVersion, ArtistConcerts, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
+    AlbumDiscovery, ArtistConcerts, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
     CatalogResults, CoreError, CoreResult, PlaylistPage,
 };
 use std::collections::VecDeque;
@@ -30,7 +30,7 @@ pub(super) struct LiveCatalog {
     provider: Arc<dyn CatalogProvider>,
     collections: HashMap<String, LoadState>,
     pending_collection_play: Option<(String, u64)>,
-    album_versions: HashMap<String, Option<Vec<AlbumVersion>>>,
+    album_discovery: HashMap<String, Option<AlbumDiscovery>>,
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
@@ -161,7 +161,7 @@ impl LiveCatalog {
             provider,
             collections: HashMap::new(),
             pending_collection_play: None,
-            album_versions: HashMap::new(),
+            album_discovery: HashMap::new(),
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
@@ -593,7 +593,7 @@ impl CortlandApp {
             && self.stage_view == StageView::Collection
             && self.active_collection_id == id
         {
-            self.load_album_versions(&id, cx);
+            self.load_album_discovery(&id, cx);
         }
         if !needs_collection {
             return;
@@ -630,43 +630,41 @@ impl CortlandApp {
         }
     }
 
-    fn load_album_versions(&mut self, id: &str, cx: &mut Context<Self>) {
-        let versions = &mut self.live.as_mut().unwrap().album_versions;
-        if versions.contains_key(id) {
+    fn load_album_discovery(&mut self, id: &str, cx: &mut Context<Self>) {
+        let discovery = &mut self.live.as_mut().unwrap().album_discovery;
+        if discovery.contains_key(id) {
             return;
         }
-        versions.insert(id.to_owned(), None);
+        discovery.insert(id.to_owned(), None);
         let requested = id.to_owned();
         let id = requested.clone();
         self.catalog_request(
             cx,
-            move |provider| provider.fetch_album_versions(&requested),
-            move |app, result, _| {
-                let versions = &mut app.live.as_mut().unwrap().album_versions;
-                match result {
-                    Ok(albums) => {
-                        for version in &albums {
-                            app.cache_collection_summary(version.album.clone());
-                        }
-                        app.live
-                            .as_mut()
-                            .unwrap()
-                            .album_versions
-                            .insert(id, Some(albums));
+            move |provider| provider.fetch_album_discovery(&requested),
+            move |app, result, _| match result {
+                Ok(discovery) => {
+                    let albums = discovery
+                        .other_versions
+                        .iter()
+                        .chain(&discovery.related_albums);
+                    for collection in albums.map(|album| &album.album).chain(&discovery.playlists) {
+                        app.cache_collection_summary(collection.clone());
                     }
-                    Err(_) => {
-                        versions.remove(&id);
-                    }
+                    app.live
+                        .as_mut()
+                        .unwrap()
+                        .album_discovery
+                        .insert(id, Some(discovery));
+                }
+                Err(_) => {
+                    app.live.as_mut().unwrap().album_discovery.remove(&id);
                 }
             },
         );
     }
 
-    pub(crate) fn album_versions(&self, id: &str) -> &[AlbumVersion] {
-        self.live
-            .as_ref()
-            .and_then(|live| live.album_versions.get(id)?.as_deref())
-            .unwrap_or_default()
+    pub(crate) fn album_discovery(&self, id: &str) -> Option<&AlbumDiscovery> {
+        self.live.as_ref()?.album_discovery.get(id)?.as_ref()
     }
 
     fn apply_collection_page(

@@ -2,7 +2,7 @@ use crate::model::{
     ArtistPage, ArtistPresentation, CatalogResults, Collection, CollectionKind, LyricLine,
     PlaybackState, SearchResultId,
 };
-use crate::{AlbumVersion, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
+use crate::{AlbumDiscovery, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -70,8 +70,8 @@ pub trait CatalogProvider: Send + Sync {
         self.fetch_collection(id)
     }
 
-    fn fetch_album_versions(&self, _id: &str) -> CoreResult<Vec<AlbumVersion>> {
-        Ok(Vec::new())
+    fn fetch_album_discovery(&self, _id: &str) -> CoreResult<AlbumDiscovery> {
+        Ok(AlbumDiscovery::default())
     }
 
     fn fetch_personal_playlists(&self, _publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {

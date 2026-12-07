@@ -1,7 +1,7 @@
 use cortland_core::{
-    AlbumVersion, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
-    ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink, PlaylistFolder,
-    PlaylistPage, SearchResultId, Track,
+    AlbumDetails, AlbumListing, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary,
+    ArtistTopSong, ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink,
+    PlaylistFolder, PlaylistPage, SearchResultId, Track,
 };
 use serde::Deserialize;
 use std::{
@@ -68,6 +68,11 @@ pub(crate) struct Attributes {
     isrc: Option<String>,
     is_compilation: bool,
     is_single: bool,
+    is_complete: Option<bool>,
+    is_mastered_for_itunes: bool,
+    record_label: Option<String>,
+    copyright: Option<String>,
+    upc: Option<String>,
     duration_in_millis: u64,
     disc_number: Option<u32>,
     track_number: u32,
@@ -110,6 +115,11 @@ struct Notes {
     standard: Option<String>,
     short: Option<String>,
     tagline: Option<String>,
+}
+
+fn nonempty_text(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 impl Resource {
@@ -184,7 +194,7 @@ impl Resource {
             .map(|album| album.collection(Vec::new()))
     }
 
-    pub fn album_versions(id: &str, resources: Vec<Self>) -> Vec<AlbumVersion> {
+    pub fn album_listings(id: &str, resources: Vec<Self>) -> Vec<AlbumListing> {
         let mut seen = HashSet::from([id]);
         resources
             .iter()
@@ -194,7 +204,7 @@ impl Resource {
                     && !album.attributes.name.trim().is_empty()
                     && seen.insert(&album.id)
             })
-            .map(|album| AlbumVersion {
+            .map(|album| AlbumListing {
                 album: album.collection(Vec::new()),
                 explicit: album.attributes.content_rating == "explicit",
             })
@@ -272,6 +282,7 @@ impl Resource {
             genre: a.genre_names.first().cloned(),
             release_year: a.release_year(),
             release_date: a.release_date.clone(),
+            album_details: (self.kind == "albums").then(|| Box::new(self.album_details())),
             editorial_notes: a
                 .editorial_notes
                 .as_ref()
@@ -324,10 +335,7 @@ impl Resource {
 
     pub fn apple_music_link(&self) -> Option<DiscoveryLink> {
         let attributes = &self.attributes;
-        let url = Url::parse(&attributes.url).ok()?;
-        if url.scheme() != "https" || url.host_str() != Some("music.apple.com") {
-            return None;
-        }
+        let url = self.apple_music_url()?;
         Some(DiscoveryLink {
             id: self.id.clone(),
             title: attributes.name.clone(),
@@ -341,8 +349,33 @@ impl Resource {
             } else {
                 attributes.artwork_url(480)
             },
-            url: url.to_string(),
+            url,
         })
+    }
+
+    fn apple_music_url(&self) -> Option<String> {
+        let url = Url::parse(&self.attributes.url).ok()?;
+        (url.scheme() == "https" && url.host_str() == Some("music.apple.com"))
+            .then(|| url.to_string())
+    }
+
+    fn album_details(&self) -> AlbumDetails {
+        let a = &self.attributes;
+        let label = self.related("record-labels").next();
+        AlbumDetails {
+            record_label: a
+                .record_label
+                .as_deref()
+                .and_then(nonempty_text)
+                .or_else(|| label.and_then(|label| nonempty_text(&label.attributes.name))),
+            record_label_url: label.and_then(Self::apple_music_url),
+            copyright: a.copyright.as_deref().and_then(nonempty_text),
+            digital_master: a.is_mastered_for_itunes,
+            complete: a.is_complete,
+            upc: a.upc.as_deref().and_then(nonempty_text),
+            url: self.apple_music_url(),
+            additional_genres: a.genre_names.iter().skip(1).cloned().collect(),
+        }
     }
 
     pub fn artist(&self) -> Artist {
@@ -545,6 +578,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn album_footer_preserves_catalog_metadata() {
+        let album: Resource = serde_json::from_str(
+            r#"{
+                "id":"album","type":"albums",
+                "attributes":{
+                    "recordLabel":" Example Records ","copyright":"℗ 2024 Example Records",
+                    "isMasteredForItunes":true,"isComplete":false,"upc":"0012345",
+                    "genreNames":["Pop","Alternative"],"url":"https://music.apple.com/us/album/example/123"
+                },
+                "relationships":{"record-labels":{"data":[
+                    {"id":"label","type":"record-labels",
+                     "attributes":{"name":"Example Records","url":"https://music.apple.com/us/record-label/example/456"}}
+                ]}}
+            }"#,
+        )
+        .unwrap();
+        let album = album.collection(Vec::new());
+        let details = album.album_details.unwrap();
+        assert_eq!(album.genre.as_deref(), Some("Pop"));
+        assert_eq!(details.additional_genres, ["Alternative"]);
+        assert_eq!(details.record_label.as_deref(), Some("Example Records"));
+        assert_eq!(
+            details.record_label_url.as_deref(),
+            Some("https://music.apple.com/us/record-label/example/456")
+        );
+        assert_eq!(details.copyright.as_deref(), Some("℗ 2024 Example Records"));
+        assert!(details.digital_master);
+        assert_eq!(details.complete, Some(false));
+        assert_eq!(details.upc.as_deref(), Some("0012345"));
+        assert_eq!(
+            details.url.as_deref(),
+            Some("https://music.apple.com/us/album/example/123")
+        );
+    }
+
+    #[test]
     fn album_versions_preserve_catalog_order_and_edition_identity() {
         let page: Page = serde_json::from_str(
             r#"{"data":[
@@ -558,7 +627,7 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let versions = Resource::album_versions("original", page.data);
+        let versions = Resource::album_listings("original", page.data);
         assert_eq!(
             versions
                 .iter()

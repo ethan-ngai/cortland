@@ -11,6 +11,7 @@ pub(crate) const STAGE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(58.), px(92.)];
 pub(crate) const ARTIST_HERO_EDGE_LENGTH: Rems = rems(4.5);
 pub(crate) const ARTIST_WORDMARK_MAX_WIDTH: Rems = rems(42.);
 pub(crate) const ARTIST_WORDMARK_HEIGHT_RATIO: f32 = 1.88;
+pub(crate) const MUSIC_VIDEO_CARD_WIDTH: Rems = rems(15.);
 pub(crate) const BROWSE_PAGE_TITLE_SIZE: Rems = rems(2.);
 
 pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {

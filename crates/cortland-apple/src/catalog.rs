@@ -3,7 +3,7 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::{
-    AlbumVersion, Artist, ArtistPage, ArtistPresentation, CatalogProvider, CatalogResults,
+    AlbumDiscovery, Artist, ArtistPage, ArtistPresentation, CatalogProvider, CatalogResults,
     Collection, CollectionKind, CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate,
     PlaylistPage, SearchResultId, TokenProvider, Track,
 };
@@ -491,7 +491,10 @@ impl CatalogProvider for AppleCatalog {
         if id.starts_with("l.") {
             return self.library_album(id);
         }
-        let mut query = vec![("include", "artists,tracks"), ("extend", "audioVariants")];
+        let mut query = vec![
+            ("include", "artists,tracks,record-labels"),
+            ("extend", "audioVariants"),
+        ];
         query.extend_from_slice(ALBUM_TRACK_OPTIONS);
         let mut collection = self.resource(&["albums", id], &query)?;
         let songs = self.pages_with_query(
@@ -505,24 +508,49 @@ impl CatalogProvider for AppleCatalog {
         Ok(collection.collection_with_tracks(&songs))
     }
 
-    fn fetch_album_versions(&self, id: &str) -> CoreResult<Vec<AlbumVersion>> {
+    fn fetch_album_discovery(&self, id: &str) -> CoreResult<AlbumDiscovery> {
         let catalog_id;
         let id = if id.starts_with("l.") {
             let Some(resolved_id) = self.library_album_catalog_id(id)? else {
-                return Ok(Vec::new());
+                return Ok(AlbumDiscovery::default());
             };
             catalog_id = resolved_id;
             catalog_id.as_str()
         } else {
             id
         };
-        let url = self.catalog_url(&["albums", id, "view", "other-versions"])?;
-        let page = match self.get::<Page>(&url) {
-            Ok(page) => page.resolve_resources(),
-            Err(CoreError::NotFound(_)) => return Ok(Vec::new()),
+        let query = [
+            (
+                "views",
+                "other-versions,related-albums,appears-on,related-videos",
+            ),
+            ("relate", "tracks"),
+        ];
+        let mut album = match self.resource(&["albums", id], &query) {
+            Ok(album) => album,
+            Err(CoreError::NotFound(_)) => return Ok(AlbumDiscovery::default()),
             Err(error) => return Err(error),
         };
-        Ok(Resource::album_versions(id, self.pages(page, None)?))
+        let mut view = |name: &str| {
+            let page = album
+                .views
+                .remove(name)
+                .unwrap_or_default()
+                .resolve_resources();
+            self.pages(page, None)
+        };
+        let playlists = view("appears-on")?;
+        let videos = view("related-videos")?;
+        Ok(AlbumDiscovery {
+            other_versions: Resource::album_listings(id, view("other-versions")?),
+            related_albums: Resource::album_listings(id, view("related-albums")?),
+            playlists: named_resources(&playlists, "playlists")
+                .map(|playlist| playlist.collection(Vec::new()))
+                .collect(),
+            music_videos: named_resources(&videos, "music-videos")
+                .filter_map(Resource::apple_music_link)
+                .collect(),
+        })
     }
 
     fn fetch_personal_playlists(&self, publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {
