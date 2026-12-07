@@ -130,6 +130,7 @@ struct Section {
 #[serde(rename_all = "camelCase")]
 struct Header {
     id: String,
+    artist_logo: Option<serde_json::Value>,
     wide_artwork: Option<Dictionary<Photo>>,
     wide_video_artwork: Option<Dictionary<WideMotion>>,
 }
@@ -149,6 +150,26 @@ struct Photo {
 }
 
 impl Photo {
+    fn logo_rendition(&self, crop: Option<&str>) -> Option<String> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+
+        // Fit the title's 3x rendition and keep Apple's transparent edges.
+        let scale = (1560. / f64::from(self.width))
+            .min(160. / f64::from(self.height))
+            .min(1.);
+        let width = (f64::from(self.width) * scale).round().max(1.) as u32;
+        let height = (f64::from(self.height) * scale).round().max(1.) as u32;
+        Some(
+            self.url
+                .replace("{w}", &width.to_string())
+                .replace("{h}", &height.to_string())
+                .replace("{c}", crop.unwrap_or("bb"))
+                .replace("{f}", "png"),
+        )
+    }
+
     fn rendition(&self, crop: Option<&str>) -> Option<String> {
         let width = self.width.min(1600);
         let height = u64::from(self.height) * u64::from(width) / u64::from(self.width.max(1));
@@ -195,7 +216,12 @@ fn hero_from_page(html: &str, id: &str) -> Option<ArtistHeroArtwork> {
     let wide_image = header
         .wide_artwork
         .and_then(|artwork| artwork.dictionary.rendition(artwork.crop_style.as_deref()));
+    let logo_url = header
+        .artist_logo
+        .and_then(|logo| serde_json::from_value::<Dictionary<Photo>>(logo).ok())
+        .and_then(|logo| logo.dictionary.logo_rendition(logo.crop_style.as_deref()));
     let mut hero = ArtistHeroArtwork {
+        logo_url,
         wide_image,
         ..Default::default()
     };
@@ -270,5 +296,36 @@ mod tests {
             hero.motion_poster.as_deref(),
             Some("https://is1-ssl.mzstatic.com/preview/1600x900sr.jpg")
         );
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::*;
+
+    #[test]
+    fn artist_header_uses_a_transparent_logo_rendition() {
+        let page = serde_json::json!({
+            "data": [{"data": {"sections": [{
+                "itemKind": "artistDetailHeader",
+                "items": [{
+                    "id": "123",
+                    "artistLogo": {
+                        "dictionary": {
+                            "url": "https://is1-ssl.mzstatic.com/image/thumb/logo/{w}x{h}{c}.{f}",
+                            "width": 4800,
+                            "height": 1200
+                        },
+                        "cropStyle": "bb"
+                    }
+                }, {"id": "456"}]
+            }]}}]
+        });
+        let html = format!(r#"<script id="serialized-server-data">{page}</script>"#);
+        assert_eq!(
+            hero_from_page(&html, "123").unwrap().logo_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/logo/640x160bb.png")
+        );
+        assert!(hero_from_page(&html, "456").unwrap().logo_url.is_none());
     }
 }

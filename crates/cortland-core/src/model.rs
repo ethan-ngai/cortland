@@ -400,6 +400,7 @@ pub struct ArtistPage {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArtistHeroArtwork {
+    pub logo_url: Option<String>,
     pub wide_image: Option<String>,
     pub motion_poster: Option<String>,
     pub motion_url: Option<String>,

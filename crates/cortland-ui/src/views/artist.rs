@@ -4,6 +4,7 @@ use crate::{
     components::{
         explicit_badge::explicit_badge,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
+        image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::PlaybackGlyph,
@@ -131,6 +132,34 @@ pub fn render_artist_stage(
     } else {
         50.0_f32
     };
+
+    let name = artist.name.clone();
+    let name_max_width = px(520.);
+    let name_line_height = 1.06;
+    let (logo, logo_intent) = app.artist_logo(cx);
+    let title = image_replacement(
+        ("artist-logo", artist.id.clone()),
+        div()
+            .font(display_font())
+            .text_size(px(name_size))
+            .line_height(relative(name_line_height))
+            .font_weight(FontWeight::BOLD)
+            .text_color(name_color)
+            .child(name.clone()),
+        logo,
+        size(
+            name_max_width.min(px(stage_w - 2. * stage_px)),
+            px(name_size * name_line_height),
+        ),
+        theme.reduce_motion,
+        window,
+        cx,
+    )
+    .max_w(name_max_width)
+    .children(logo_intent)
+    .id("artist-name")
+    .role(Role::Heading)
+    .aria_label(name);
 
     let latest_release_space = if !compact_stage && artist.latest_release.is_some() {
         LATEST_RELEASE_WIDTH + 2.0 * f32::from(window.rem_size())
@@ -373,16 +402,7 @@ pub fn render_artist_stage(
                                         ),
                                     )
                                 })
-                                .child(
-                                    div()
-                                        .max_w(px(520.))
-                                        .font(display_font())
-                                        .text_size(px(name_size))
-                                        .line_height(relative(1.06))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(name_color)
-                                        .child(artist.name.clone()),
-                                )
+                                .child(title)
                                 .when(!meta_line.is_empty(), |el| {
                                     el.child(
                                         div()

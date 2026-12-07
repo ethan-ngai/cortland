@@ -1,6 +1,7 @@
 pub(crate) mod destination_link;
 pub(crate) mod explicit_badge;
 pub mod glass;
+pub(crate) mod image_replacement;
 pub(crate) mod item_menu;
 pub mod liquid_glass;
 pub mod lyrics_panel;

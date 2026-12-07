@@ -29,6 +29,7 @@ pub(super) struct LiveCatalog {
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
     artist_heroes: HashMap<String, Option<ArtistHero>>,
+    artist_logo_urls: HashMap<String, String>,
     artist_songs_incomplete: HashSet<String>,
     editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
     pending_editorial_artist_credits: HashSet<String>,
@@ -51,7 +52,7 @@ pub(super) struct LiveCatalog {
     artwork_locations: HashMap<Arc<str>, Arc<str>>,
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     artwork_card_sizes: HashMap<String, (u32, u32)>,
-    artwork_cards: HashMap<ArtworkRequest, Arc<Image>>,
+    artwork_images: HashMap<ArtworkRequest, Arc<Image>>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: HashMap<Arc<str>, [BackdropAsset; 2]>,
     artwork_scale: f32,
@@ -101,6 +102,7 @@ struct ArtworkRequest {
 enum ArtworkKind {
     Cover(u32),
     Card((u32, u32)),
+    Wordmark,
     Backdrop(u32),
     Portrait,
 }
@@ -133,7 +135,7 @@ fn rendition_side(target: f32) -> u32 {
 
 enum BakedArtwork {
     Cover(Box<CoverArt>),
-    Card(Arc<Image>),
+    Image(Arc<Image>),
     Backdrops(Box<[BackdropAsset; 2]>),
     Portrait(Arc<Image>),
 }
@@ -147,6 +149,7 @@ impl LiveCatalog {
             restored_collection: None,
             artists: HashMap::new(),
             artist_heroes: HashMap::new(),
+            artist_logo_urls: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
             editorial_artist_credits: HashMap::new(),
             pending_editorial_artist_credits: HashSet::new(),
@@ -169,7 +172,7 @@ impl LiveCatalog {
             artwork_locations: HashMap::new(),
             artwork_covers: HashMap::new(),
             artwork_card_sizes: HashMap::new(),
-            artwork_cards: HashMap::new(),
+            artwork_images: HashMap::new(),
             artwork_portraits: HashMap::new(),
             artwork_backdrops: HashMap::new(),
             artwork_scale: 2.,
@@ -224,7 +227,7 @@ impl LiveCatalog {
     }
 
     fn artwork_request(&self, url: &str, kind: ArtworkKind) -> (ArtworkRequest, String) {
-        let location = if matches!(kind, ArtworkKind::Card(_)) {
+        let location = if matches!(kind, ArtworkKind::Card(_) | ArtworkKind::Wordmark) {
             url.to_owned()
         } else {
             self.provider.artwork_rendition(url, 480)
@@ -258,7 +261,9 @@ impl LiveCatalog {
                 .artwork_covers
                 .get(&request.source)
                 .is_some_and(|(existing, _)| *existing >= side),
-            ArtworkKind::Card(_) => self.artwork_cards.contains_key(request),
+            ArtworkKind::Card(_) | ArtworkKind::Wordmark => {
+                self.artwork_images.contains_key(request)
+            }
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.contains_key(&request.source),
             ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
         }
@@ -785,10 +790,11 @@ impl CortlandApp {
         }
         heroes.insert(id.clone(), None);
         let request = id.clone();
-        self.catalog_request(
+        self.catalog_request_progressively(
             cx,
-            move |provider| {
+            move |provider, preview| {
                 let artwork = provider.artist_hero_artwork(&request)?;
+                preview((request, artwork.logo_url));
                 let mut stills = [artwork.motion_poster, artwork.wide_image]
                     .into_iter()
                     .flatten()
@@ -807,6 +813,14 @@ impl CortlandApp {
                     backdrops,
                     motion_url: artwork.motion_url,
                 }))
+            },
+            |app, (id, logo_url), _| {
+                let logos = &mut app.live.as_mut().unwrap().artist_logo_urls;
+                if let Some(url) = logo_url {
+                    logos.insert(id, url);
+                } else {
+                    logos.remove(&id);
+                }
             },
             move |app, result, _| {
                 let heroes = &mut app.live.as_mut().unwrap().artist_heroes;
@@ -828,6 +842,26 @@ impl CortlandApp {
             .artist_heroes
             .get(&self.active_artist_id)?
             .as_ref()
+    }
+
+    pub(crate) fn artist_logo(
+        &self,
+        cx: &Context<Self>,
+    ) -> (Option<Arc<Image>>, Option<AnyElement>) {
+        let Some(live) = &self.live else {
+            return (None, None);
+        };
+        let Some(url) = live.artist_logo_urls.get(&self.active_artist_id) else {
+            return (None, None);
+        };
+        let kind = ArtworkKind::Wordmark;
+        let (request, _) = live.artwork_request(url, kind);
+        let image = live.artwork_images.get(&request).cloned();
+        let intent = image
+            .is_none()
+            .then(|| self.demand_artwork(url, url, kind, cx))
+            .flatten();
+        (image, intent)
     }
 
     pub(super) fn sync_artist_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1299,7 +1333,7 @@ impl CortlandApp {
             source: live.artwork_sources.get(id)?.clone(),
             kind: ArtworkKind::Card(*live.artwork_card_sizes.get(id)?),
         };
-        live.artwork_cards.get(&request).cloned()
+        live.artwork_images.get(&request).cloned()
     }
 
     fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
@@ -1494,6 +1528,11 @@ impl CortlandApp {
         let stage_source = stage_id
             .and_then(|id| live.artwork_sources.get(id))
             .cloned();
+        let stage_logo_source = (self.stage_view == StageView::Artist)
+            .then(|| live.artist_logo_urls.get(&self.active_artist_id))
+            .flatten()
+            .and_then(|url| live.artwork_sources.get(url))
+            .cloned();
         let playback_source = self
             .playback
             .current_track_id
@@ -1539,7 +1578,10 @@ impl CortlandApp {
             if live.artwork_in_flight == ARTWORK_CONCURRENCY {
                 return;
             }
-            let is_stage = |item: &ArtworkRequest| Some(&item.source) == stage_source.as_ref();
+            let is_stage = |item: &ArtworkRequest| {
+                Some(&item.source) == stage_source.as_ref()
+                    || Some(&item.source) == stage_logo_source.as_ref()
+            };
             let priority_index = live
                 .artwork
                 .iter()
@@ -1549,7 +1591,7 @@ impl CortlandApp {
                 })
                 .max_by_key(|(_, item)| match item.kind {
                     ArtworkKind::Cover(side) | ArtworkKind::Card((side, _)) => side,
-                    ArtworkKind::Portrait => u32::MAX,
+                    ArtworkKind::Portrait | ArtworkKind::Wordmark => u32::MAX,
                     ArtworkKind::Backdrop(_) => 0,
                 })
                 .map(|(index, _)| index)
@@ -1595,14 +1637,17 @@ impl CortlandApp {
                             provider.artwork_rendition(&location, side)
                         }
                         ArtworkKind::Portrait => provider.artwork_rendition(&location, 640),
-                        ArtworkKind::Card(_) => location.to_string(),
+                        ArtworkKind::Card(_) | ArtworkKind::Wordmark => location.to_string(),
                     };
                     let bytes = provider.artwork(&location)?;
                     match request.kind {
                         ArtworkKind::Cover(side) => bake_remote_cover(&bytes, side)
                             .map(|cover| BakedArtwork::Cover(Box::new(cover))),
                         ArtworkKind::Card(size) => {
-                            bake_remote_card(&bytes, size).map(BakedArtwork::Card)
+                            bake_remote_card(&bytes, size).map(BakedArtwork::Image)
+                        }
+                        ArtworkKind::Wordmark => {
+                            crate::artwork::bake_remote_wordmark(&bytes).map(BakedArtwork::Image)
                         }
                         ArtworkKind::Backdrop(_) => bake_remote_backdrops(&bytes)
                             .map(|backdrops| BakedArtwork::Backdrops(Box::new(backdrops))),
@@ -1656,8 +1701,8 @@ impl CortlandApp {
                                 live.artwork_covers.insert(item.source, (side, *cover));
                             }
                         }
-                        (_, Ok(BakedArtwork::Card(image))) => {
-                            live.artwork_cards.insert(item, image);
+                        (_, Ok(BakedArtwork::Image(image))) => {
+                            live.artwork_images.insert(item, image);
                         }
                         (_, Ok(BakedArtwork::Portrait(portrait))) => {
                             live.artwork_portraits.insert(item.source, portrait);
