@@ -3,6 +3,7 @@ use crate::{
     artwork::CoverArt,
     components::{
         glass::format_duration,
+        item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         loading_indicator::loading_indicator,
         playback_glyph::PlaybackGlyph,
         scroll_edge_blur::scroll_edge_blur,
@@ -1572,6 +1573,7 @@ fn render_queue_body(
                 slot_y,
                 reveal_alpha: clearance,
                 theme,
+                on_menu: menu_trigger(cx.weak_entity(), MenuTarget::song(&track.id)),
                 on_play: Box::new(cx.listener(move |this, _, _, cx| {
                     this.play_queue_entry(source_index, &track_id, cx);
                 })),
@@ -1650,6 +1652,7 @@ struct SpringQueueRow {
     current: bool,
     playing: bool,
     theme: CortlandTheme,
+    on_menu: MenuTrigger,
     on_play: ClickHandler,
 }
 
@@ -1737,6 +1740,7 @@ impl RenderOnce for SpringQueueRow {
                     cx.notify();
                 });
             })
+            .on_mouse_down(MouseButton::Right, self.on_menu)
             .on_click(self.on_play)
             .child(
                 SongArtwork {

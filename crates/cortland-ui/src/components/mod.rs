@@ -1,5 +1,6 @@
 pub(crate) mod destination_link;
 pub mod glass;
+pub(crate) mod item_menu;
 pub mod liquid_glass;
 pub mod lyrics_panel;
 pub mod now_playing_dock;

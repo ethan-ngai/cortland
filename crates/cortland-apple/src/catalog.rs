@@ -4,7 +4,7 @@ use crate::{
 };
 use cortland_core::{
     Artist, ArtistPage, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
-    CoreResult, TokenProvider, Track,
+    CoreResult, LibraryUpdate, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -144,6 +144,46 @@ impl AppleCatalog {
             .limit(8 * 1024 * 1024)
             .read_json()
             .map_err(|_| CoreError::Network("Invalid Apple Music response".into()))
+    }
+
+    fn write_library(
+        &self,
+        segments: &[&str],
+        query: Option<(&str, &str)>,
+        body: Option<impl serde::Serialize>,
+        put: bool,
+    ) -> CoreResult<()> {
+        let user_token = self.tokens.media_user_token()?.ok_or_else(|| {
+            CoreError::AuthRequired("Connect Apple Music to modify your library".into())
+        })?;
+        let mut url = Url::parse(API).unwrap();
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["v1", "me"])
+            .extend(segments);
+        if let Some((name, value)) = query {
+            url.query_pairs_mut().append_pair(name, value);
+        }
+        let token = self.tokens.developer_or_web_token()?;
+        let request = if put {
+            self.agent.put(url.as_str())
+        } else {
+            self.agent.post(url.as_str())
+        }
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Music-User-Token", user_token);
+        let response = match body {
+            Some(body) => request.send_json(body),
+            None => request.send_empty(),
+        }
+        .map_err(map_http_error)?;
+        if !response.status().is_success() {
+            return Err(CoreError::Network(format!(
+                "Unexpected Apple Music status {}",
+                response.status()
+            )));
+        }
+        Ok(())
     }
 
     fn get<T: DeserializeOwned>(&self, url: &Url) -> CoreResult<T> {
@@ -337,6 +377,56 @@ impl CatalogProvider for AppleCatalog {
             .iter()
             .map(|item| item.collection(Vec::new()))
             .collect())
+    }
+
+    fn update_library(&self, update: LibraryUpdate) -> CoreResult<()> {
+        match update {
+            LibraryUpdate::Add(item) => {
+                let (kind, id) = resource_parts(&item);
+                self.write_library(
+                    &["library"],
+                    Some((&format!("ids[{kind}]"), id)),
+                    None::<()>,
+                    false,
+                )
+            }
+            LibraryUpdate::Favorite(item) => {
+                let (kind, id) = resource_parts(&item);
+                self.write_library(
+                    &["favorites"],
+                    Some((&format!("ids[{kind}]"), id)),
+                    None::<()>,
+                    false,
+                )
+            }
+            LibraryUpdate::SuggestLess(item, personal) => {
+                let (kind, id) = resource_parts(&item);
+                let kind = if personal { "library-playlists" } else { kind };
+                self.write_library(
+                    &["ratings", kind, id],
+                    None,
+                    Some(Rating {
+                        r#type: "rating",
+                        attributes: RatingAttributes { value: -1 },
+                    }),
+                    true,
+                )
+            }
+            LibraryUpdate::AppendTracks { playlist, songs } => self.write_library(
+                &["library", "playlists", &playlist, "tracks"],
+                None,
+                Some(PlaylistTracks {
+                    data: songs
+                        .into_iter()
+                        .map(|id| PlaylistTrack {
+                            id,
+                            r#type: "songs",
+                        })
+                        .collect(),
+                }),
+                false,
+            ),
+        }
     }
 
     fn fetch_personal_playlist(&self, id: &str) -> CoreResult<Collection> {
@@ -616,6 +706,37 @@ impl CatalogProvider for AppleCatalog {
     fn artwork_identity(&self, url: &str) -> String {
         library_artwork_identity(url).unwrap_or_else(|| url.to_owned())
     }
+}
+
+fn resource_parts(item: &SearchResultId) -> (&'static str, &str) {
+    match item {
+        SearchResultId::Album(id) => ("albums", id),
+        SearchResultId::Artist(id) => ("artists", id),
+        SearchResultId::Playlist(id) => ("playlists", id),
+        SearchResultId::Song(id) => ("songs", id),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Rating {
+    r#type: &'static str,
+    attributes: RatingAttributes,
+}
+
+#[derive(serde::Serialize)]
+struct RatingAttributes {
+    value: i8,
+}
+
+#[derive(serde::Serialize)]
+struct PlaylistTracks {
+    data: Vec<PlaylistTrack>,
+}
+
+#[derive(serde::Serialize)]
+struct PlaylistTrack {
+    id: String,
+    r#type: &'static str,
 }
 
 fn library_artwork_identity(location: &str) -> Option<String> {

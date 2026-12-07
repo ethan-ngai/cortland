@@ -1,6 +1,7 @@
 use crate::PlaybackSettings;
 use crate::model::{
     ArtistPage, CatalogResults, Collection, CollectionKind, LyricLine, PlaybackState,
+    SearchResultId,
 };
 use std::time::Duration;
 use thiserror::Error;
@@ -36,6 +37,16 @@ pub const ARTWORK_RENDITION_SIDES: &[u32] = &[
     48, 64, 80, 96, 112, 128, 144, 176, 224, 240, 288, 352, 384, 480, 544, 640, 720,
 ];
 
+pub enum LibraryUpdate {
+    Add(SearchResultId),
+    Favorite(SearchResultId),
+    SuggestLess(SearchResultId, bool),
+    AppendTracks {
+        playlist: String,
+        songs: Vec<String>,
+    },
+}
+
 pub trait CatalogProvider: Send + Sync {
     fn fetch_collection(&self, id: &str) -> CoreResult<Collection>;
     fn fetch_lyrics(&self, _track_id: &str) -> CoreResult<Vec<LyricLine>> {
@@ -52,6 +63,10 @@ pub trait CatalogProvider: Send + Sync {
 
     fn personal_playlists(&self) -> CoreResult<Vec<Collection>> {
         Ok(Vec::new())
+    }
+
+    fn update_library(&self, _update: LibraryUpdate) -> CoreResult<()> {
+        Err(CoreError::Unavailable("Apple Music library actions"))
     }
 
     fn fetch_personal_playlist(&self, _id: &str) -> CoreResult<Collection> {

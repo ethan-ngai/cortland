@@ -134,6 +134,7 @@ impl CortlandApp {
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_item_menu(window, cx);
         let state = &mut self.preferences;
         if state.open {
             return;

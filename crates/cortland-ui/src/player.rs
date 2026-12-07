@@ -183,9 +183,8 @@ impl CortlandApp {
                 .playing_collection
                 .as_ref()
                 .map(|(source, _)| source.clone()),
-            loading_playlist_queue: self.playlist_queue_progress.is_some()
-                && self.playing_collection.as_ref().map(|(source, _)| source)
-                    == self.queue_collection.as_ref(),
+            loading_playlist_queue: self.playlist_queue_progress.is_some(),
+            queue_collection: self.queue_collection.clone(),
             tracks,
         })
     }
@@ -227,6 +226,12 @@ impl CortlandApp {
             else {
                 return;
             };
+            self.queued_track_details.extend(
+                session
+                    .tracks
+                    .into_iter()
+                    .map(|track| (track.id.clone(), track)),
+            );
             self.start_track(&track);
             self.playing_collection = collection;
             self.ad_hoc_playing_track = Some(track);
@@ -234,7 +239,7 @@ impl CortlandApp {
             self.playback.is_playing = session.playing;
         }
         self.playback_order = session.queue;
-        self.queue_collection = session.collection;
+        self.queue_collection = session.queue_collection.or(session.collection);
         self.playlist_queue_progress = None;
         self.queue_cursor = session.cursor;
         self.playback.volume = session.volume.min(100);
@@ -448,11 +453,15 @@ impl CortlandApp {
                     } if state.current_track_id.as_ref() == Some(id) => {
                         self.playing_collection =
                             collection.clone().map(|source| (source, *source_index));
-                        if *collection == self.queue_collection {
-                            self.queue_cursor = self.playback_order.iter().position(|track| {
-                                track.id == *id && track.source_index == *source_index
-                            });
-                        }
+                        self.queue_cursor = self.playback_order.iter().position(|track| {
+                            let source = self
+                                .queue_collection
+                                .as_ref()
+                                .filter(|_| track.placement.is_none());
+                            source == collection.as_ref()
+                                && track.id == *id
+                                && track.source_index == *source_index
+                        });
                     }
                     PlayerCommand::Restore { id, collection, .. }
                         if state.current_track_id.as_ref() == Some(id) =>

@@ -8,6 +8,7 @@ use crate::{
             ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, icon_wh,
             opaque_sheet, sheet_progress,
         },
+        item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::{PlaybackGlyph, PlaybackIndicator},
         prose::Prose,
@@ -216,6 +217,7 @@ pub fn render_collection_stage(
                 // whenever stage_w < 680px so buttons never extend past the artwork.
                 .child(
                     div()
+                        .on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), MenuTarget::collection(collection)))
                         .mb_7()
                         .flex_none()
                         .flex()
@@ -632,7 +634,12 @@ fn render_tracklist(
                 })
                 .flatten();
 
+            let mut menu_target = MenuTarget::song(&track.id);
+            if playlist {
+                menu_target.playlist_row = Some((collection.id.clone(), idx));
+            }
             SpringTrackRow {
+                on_menu: menu_trigger(cx.weak_entity(), menu_target),
                 row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
                 track: track.clone(),
                 leading: if let Some(waveform_gradient) = waveform_gradient {
@@ -908,6 +915,7 @@ struct SpringTrackRow {
     show_popularity_dot: bool,
     compact: bool,
     theme: CortlandTheme,
+    on_menu: MenuTrigger,
     on_play: Option<ClickHandler>,
     on_fav: ClickHandler,
 }
@@ -1137,6 +1145,7 @@ impl RenderOnce for SpringTrackRow {
                     }
                 });
             })
+            .on_mouse_down(MouseButton::Right, self.on_menu)
             .when_some(self.on_play, |row, play| row.cursor_pointer().on_click(play))
             .when(!playlist, |row| {
                 row.child(

@@ -139,6 +139,8 @@ pub struct LyricSpan {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collection {
     pub id: String,
+    #[serde(default)]
+    pub playlist_editable: bool,
     pub kind: CollectionKind,
     pub title: String,
     pub subtitle: String,
@@ -222,6 +224,14 @@ pub enum RepeatMode {
 pub struct QueuedTrack {
     pub id: String,
     pub source_index: usize,
+    #[serde(default)]
+    pub placement: Option<QueuePlacement>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueuePlacement {
+    Next,
+    Last,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +256,8 @@ pub struct PlaybackSession {
     pub collection: Option<PlaybackCollection>,
     #[serde(default)]
     pub loading_playlist_queue: bool,
+    #[serde(default)]
+    pub queue_collection: Option<PlaybackCollection>,
     pub tracks: Vec<Track>,
 }
 

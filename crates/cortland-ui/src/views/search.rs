@@ -3,6 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{ArtworkReveal, SpringIconButton, icon},
+        item_menu::{MenuTarget, menu_trigger},
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         loading_indicator::{centered_loading_indicator, sized_loading_indicator},
         playback_glyph::PlaybackGlyph,
@@ -892,7 +893,17 @@ fn hit_link(
         },
         cx,
     );
-    (link, hovered, key)
+    let target = match hit {
+        SearchHit::Artist(artist) => MenuTarget::new(SearchResultId::Artist(artist.id.clone())),
+        SearchHit::Collection(collection) => MenuTarget::collection(collection),
+        SearchHit::Song(track, _) => MenuTarget::song(&track.id),
+        SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),
+    };
+    (
+        link.on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), target)),
+        hovered,
+        key,
+    )
 }
 
 fn result_link(

@@ -3,6 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
+        item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::PlaybackGlyph,
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
@@ -13,6 +14,7 @@ use crate::{
     theme::{CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font},
     views::editorial::{Editorial, editorial_prose},
 };
+use cortland_core::SearchResultId;
 use cortland_core::{ArtistReleaseSummary, ArtistTopSong};
 use gpui_kit::{
     base::{Spring, spring},
@@ -253,6 +255,7 @@ pub fn render_artist_stage(
                         .relative()
                         .w_full()
                         .min_h(px(hero_h))
+                        .on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), MenuTarget::new(SearchResultId::Artist(artist.id.clone()))))
                         .when_some(portrait, |hero, portrait_img| {
                             hero.child(
                                 div()
@@ -697,6 +700,10 @@ fn render_top_song_row(
     let click_song = song.clone();
 
     SpringTopSongRow {
+        on_menu: menu_trigger(
+            cx.weak_entity(),
+            MenuTarget::artist_song(&app.active_artist().unwrap().id, &song),
+        ),
         song,
         cover,
         is_active,
@@ -764,6 +771,9 @@ impl RenderOnce for SpringLatestReleaseCard {
 
         let theme = self.theme;
         let prefetch = self.release.collection_id.clone();
+        let menu = prefetch
+            .clone()
+            .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
         let date_label = self
             .release
             .release_date
@@ -800,6 +810,9 @@ impl RenderOnce for SpringLatestReleaseCard {
                         cx.notify();
                     }
                 });
+            })
+            .when_some(menu, |card, menu| {
+                card.on_mouse_down(MouseButton::Right, menu)
             })
             .on_click(self.on_open)
             .child(
@@ -882,6 +895,7 @@ struct SpringTopSongRow {
     is_playing: bool,
     show_divider: bool,
     theme: CortlandTheme,
+    on_menu: MenuTrigger,
     on_play: ClickHandler,
 }
 
@@ -941,6 +955,7 @@ impl RenderOnce for SpringTopSongRow {
                     }
                 });
             })
+            .on_mouse_down(MouseButton::Right, self.on_menu)
             .on_click(self.on_play)
             .child(SongArtwork {
                 id: format!("artist-song-{}", self.song.id).into(),
@@ -1041,6 +1056,9 @@ impl RenderOnce for SpringAlbumCard {
         let theme = self.theme;
         let has_collection = self.album.collection_id.is_some();
         let prefetch = self.album.collection_id.clone();
+        let menu = prefetch
+            .clone()
+            .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
 
         div()
             .id(SharedString::from(format!("album-card-{}", self.album.id)))
@@ -1063,6 +1081,9 @@ impl RenderOnce for SpringAlbumCard {
                         cx.notify();
                     }
                 });
+            })
+            .when_some(menu, |card, menu| {
+                card.on_mouse_down(MouseButton::Right, menu)
             })
             .on_click(self.on_open)
             .child(

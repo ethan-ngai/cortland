@@ -9,8 +9,8 @@ pub use catalog::{CatalogCache, SidebarPin};
 pub use model::{
     Artist, ArtistCredit, ArtistPage, ArtistReleaseSummary, ArtistTopSong, ArtworkPalette,
     AudioQuality, CatalogResults, Collection, CollectionKind, LyricLine, LyricSpan, LyricSubLine,
-    LyricVocalist, PcmRate, PlaybackCollection, PlaybackSession, PlaybackState, QueuedTrack,
-    RepeatMode, SearchResultId, Track,
+    LyricVocalist, PcmRate, PlaybackCollection, PlaybackSession, PlaybackState, QueuePlacement,
+    QueuedTrack, RepeatMode, SearchResultId, Track,
 };
 pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};
 pub use settings::{
@@ -22,6 +22,6 @@ pub use settings::{
     StartupBehavior, StereoQuality, StorageSettings, ThemePreference, TrackClickBehavior,
 };
 pub use traits::{
-    CatalogProvider, CoreError, CoreResult, PlaybackEngine, PlaybackPreference, SecretStore,
-    TokenProvider,
+    CatalogProvider, CoreError, CoreResult, LibraryUpdate, PlaybackEngine, PlaybackPreference,
+    SecretStore, TokenProvider,
 };

@@ -286,6 +286,7 @@ fn angel() -> Collection {
     with_tracks(
         Collection {
             id: "angel".into(),
+            playlist_editable: false,
             kind: CollectionKind::Album,
             title: "Angel".into(),
             artist_id: None,
@@ -353,6 +354,7 @@ fn secret_of_us() -> Collection {
     with_tracks(
         Collection {
             id: "secret-of-us".into(),
+            playlist_editable: false,
             kind: CollectionKind::Album,
             title: "The Secret of Us".into(),
             artist_id: None,
@@ -392,6 +394,7 @@ fn found_heaven() -> Collection {
     with_tracks(
         Collection {
             id: "found-heaven".into(),
+            playlist_editable: false,
             kind: CollectionKind::Album,
             title: "Found Heaven".into(),
             artist_id: None,
@@ -427,6 +430,7 @@ fn guts() -> Collection {
     with_tracks(
         Collection {
             id: "guts".into(),
+            playlist_editable: false,
             kind: CollectionKind::Album,
             title: "GUTS".into(),
             artist_id: None,
@@ -462,6 +466,7 @@ fn late_night_drive() -> Collection {
     with_tracks(
         Collection {
             id: "late-night-drive".into(),
+            playlist_editable: true,
             kind: CollectionKind::Playlist,
             title: "Late Night Drive".into(),
             artist_id: None,

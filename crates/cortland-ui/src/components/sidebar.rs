@@ -3,13 +3,14 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{ArtworkReveal, icon},
+        item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         scroll_edge_blur::{scroll_handle, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
     },
     theme::{CortlandTheme, RADIUS_FULL, STAGE_SCROLL_EDGE_LENGTHS},
     views::search::render_search_box,
 };
-use cortland_core::SidebarPin;
+use cortland_core::{Collection, SidebarPin};
 use gpui_kit::{
     base::{Placement, Spring, spring},
     prelude::FluentBuilder as _,
@@ -304,7 +305,7 @@ pub fn render_sidebar(
                                                 this.select_collection(&pin_id, cx);
                                             }),
                                         )
-                                        .prefetch(pin.collection_id, cx.weak_entity())
+                                        .for_collection(app.library().collection(&pin.collection_id), cx.weak_entity())
                                     })),
                             )
                         })
@@ -455,7 +456,7 @@ pub fn render_sidebar(
                                     this.select_collection(&target_id, cx);
                                 }),
                             )
-                            .prefetch(id, cx.weak_entity())
+                            .for_collection(app.library().collection(&id), cx.weak_entity())
                         })),
                 )
                 .map(|viewport| {
@@ -677,6 +678,7 @@ struct SidebarCoverRow {
     labels: f32,
     on_click: ClickHandler,
     prefetch: Option<(String, WeakEntity<CortlandApp>)>,
+    on_menu: Option<MenuTrigger>,
 }
 
 impl SidebarCoverRow {
@@ -698,11 +700,22 @@ impl SidebarCoverRow {
             labels,
             on_click: Box::new(on_click),
             prefetch: None,
+            on_menu: None,
         }
     }
 
-    fn prefetch(mut self, id: String, app: WeakEntity<CortlandApp>) -> Self {
-        self.prefetch = Some((id, app));
+    fn for_collection(
+        mut self,
+        collection: Option<&Collection>,
+        app: WeakEntity<CortlandApp>,
+    ) -> Self {
+        if let Some(collection) = collection {
+            self.on_menu = Some(menu_trigger(
+                app.clone(),
+                MenuTarget::collection(collection),
+            ));
+            self.prefetch = Some((collection.id.clone(), app));
+        }
         self
     }
 }
@@ -785,6 +798,9 @@ impl RenderOnce for SidebarCoverRow {
                         });
                     },
                 )
+            })
+            .when_some(self.on_menu, |row, menu| {
+                row.on_mouse_down(MouseButton::Right, menu)
             })
             .on_click(self.on_click)
             .child(

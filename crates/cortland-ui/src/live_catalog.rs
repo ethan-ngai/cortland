@@ -21,6 +21,7 @@ pub(super) struct LiveCatalog {
     provider: Arc<dyn CatalogProvider>,
     featured: Option<CoreResult<()>>,
     collections: HashMap<String, LoadState>,
+    playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
     artist_songs_incomplete: HashSet<String>,
@@ -108,6 +109,7 @@ impl LiveCatalog {
             provider,
             featured: None,
             collections: HashMap::new(),
+            playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
@@ -283,7 +285,7 @@ impl CortlandApp {
         }
     }
 
-    fn catalog_request<T: Send + 'static>(
+    pub(super) fn catalog_request<T: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
         request: impl FnOnce(&dyn CatalogProvider) -> CoreResult<T> + Send + 'static,
@@ -522,7 +524,38 @@ impl CortlandApp {
             .as_mut()
             .unwrap()
             .collections
-            .insert(id, LoadState::Complete(status));
+            .insert(id.clone(), LoadState::Complete(status));
+        if self.live.as_mut().unwrap().playlist_refresh.remove(&id) {
+            self.refresh_edited_playlist(id, cx);
+        }
+    }
+
+    pub(super) fn refresh_edited_playlist(&mut self, id: String, cx: &mut Context<Self>) {
+        let live = self.live.as_mut().unwrap();
+        if matches!(live.collections.get(&id), Some(LoadState::Loading)) {
+            live.playlist_refresh.insert(id);
+        } else if live.collections.remove(&id).is_some() {
+            self.load_collection(id, cx);
+        }
+    }
+
+    pub(super) fn collection_loading(&self, id: &str) -> bool {
+        matches!(
+            self.live.as_ref().and_then(|live| live.collections.get(id)),
+            Some(LoadState::Loading)
+        )
+    }
+
+    pub(super) fn known_library_item(&self, item: &SearchResultId) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.searches.values().any(|search| {
+                search
+                    .catalog
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .is_some_and(|result| result.library_matches.contains(item))
+            })
+        })
     }
 
     pub(super) fn is_personal_playlist(&self, id: &str) -> bool {

@@ -7,6 +7,7 @@ use crate::{
             HairlineSlider, PlayPauseButton, SpringIconButton, VolumeIconButton, cover_image,
             format_duration, icon_wh,
         },
+        item_menu::{MenuTarget, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         loading_indicator::loading_indicator,
         lyrics_panel::CompanionTab,
@@ -161,6 +162,12 @@ fn render_track_details(
         let artist = destination_link("dock-artist-name", artist, artist_link, theme, window, cx);
 
         div()
+            .when_some(track, |details, track| {
+                details.on_mouse_down(
+                    MouseButton::Right,
+                    menu_trigger(cx.weak_entity(), MenuTarget::song(&track.id)),
+                )
+            })
             .h(DOCK_COVER_SIZE)
             .flex_none()
             .flex()

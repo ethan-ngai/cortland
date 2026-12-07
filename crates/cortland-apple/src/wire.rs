@@ -39,6 +39,7 @@ pub(crate) struct Attributes {
     name: String,
     artist_name: String,
     curator_name: String,
+    can_edit: bool,
     album_name: String,
     isrc: Option<String>,
     is_compilation: bool,
@@ -170,6 +171,7 @@ impl Resource {
         let playlist = matches!(self.kind.as_str(), "playlists" | "library-playlists");
         Collection {
             id: self.id.clone(),
+            playlist_editable: a.can_edit,
             kind: if playlist {
                 CollectionKind::Playlist
             } else {
