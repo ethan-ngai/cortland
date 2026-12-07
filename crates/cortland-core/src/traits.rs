@@ -1,9 +1,9 @@
 use crate::model::{
     ArtistConcert, ArtistPage, ArtistPresentation, CatalogResults, Collection, CollectionKind,
-    LyricLine, PlaybackState, SearchResultId,
+    LyricLine, PlaybackState, SearchResultId, Track,
 };
 use crate::{AlbumDiscovery, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -31,6 +31,12 @@ pub type CoreResult<T> = Result<T, CoreError>;
 pub trait TokenProvider: Send + Sync {
     fn developer_or_web_token(&self) -> CoreResult<String>;
     fn media_user_token(&self) -> CoreResult<Option<String>>;
+}
+
+/// Initial collection followed by ordered track batches, including duplicates.
+pub enum PlaylistPreview {
+    Initial(Box<Collection>),
+    Append(Vec<Track>),
 }
 
 pub const ARTWORK_RENDITION_SIDES: &[u32] = &[
@@ -119,12 +125,12 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Personal playlists"))
     }
 
-    /// Publishes the first playable tracks while playlist pagination or enrichment runs.
+    /// Publishes playable tracks during pagination. The result contains the final collection.
     fn fetch_playlist_progressively(
         &self,
         id: &str,
         personal: bool,
-        _preview: &mut dyn FnMut(Collection),
+        _preview: &mut dyn FnMut(PlaylistPreview),
     ) -> CoreResult<Collection> {
         if personal {
             self.fetch_personal_playlist(id)
@@ -146,7 +152,7 @@ pub trait CatalogProvider: Send + Sync {
     }
 
     /// Returns the silent motion artwork as a fragmented MP4.
-    fn artwork_video(&self, _url: &str) -> CoreResult<Vec<u8>> {
+    fn artwork_video(&self, _url: &str) -> CoreResult<Arc<Vec<u8>>> {
         Err(CoreError::Unavailable("Motion artwork"))
     }
 

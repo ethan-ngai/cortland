@@ -32,5 +32,5 @@ pub use settings::{
 };
 pub use traits::{
     CatalogProvider, CoreError, CoreResult, LibraryUpdate, PlaybackEngine, PlaybackPreference,
-    SecretStore, TokenProvider,
+    PlaylistPreview, SecretStore, TokenProvider,
 };

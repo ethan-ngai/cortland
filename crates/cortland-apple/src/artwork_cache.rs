@@ -1,17 +1,19 @@
 use cortland_core::{CoreError, CoreResult};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs::File,
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
 };
 
 const MAX_RECENT: usize = 32;
 const MAX_RECENT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DISK_ENTRIES: usize = 512;
 const MAX_DISK_BYTES: u64 = 64 * 1024 * 1024;
+const DISK_RESCAN_INTERVAL: usize = 64;
 
 type Download = Arc<OnceLock<CoreResult<Arc<Vec<u8>>>>>;
 
@@ -19,6 +21,7 @@ type Download = Arc<OnceLock<CoreResult<Arc<Vec<u8>>>>>;
 pub(super) struct ArtworkCache {
     pub directory: Option<PathBuf>,
     recent: Mutex<RecentDownloads>,
+    disk: Mutex<Option<DiskIndex>>,
 }
 
 #[derive(Default)]
@@ -35,7 +38,7 @@ impl ArtworkCache {
         limit: u64,
         cached_alternatives: impl IntoIterator<Item = String>,
         fetch: impl FnOnce() -> CoreResult<Vec<u8>>,
-    ) -> CoreResult<Vec<u8>> {
+    ) -> CoreResult<Arc<Vec<u8>>> {
         let download = {
             let mut recent = self.recent.lock().unwrap();
             recent.order.retain(|key| key != url);
@@ -68,7 +71,7 @@ impl ArtworkCache {
             if let Some(path) = file.as_deref()
                 && looks_like_image(&bytes)
             {
-                write_image(path, &bytes);
+                let _ = self.write_image(path, &bytes);
             }
             Ok(Arc::new(bytes))
         });
@@ -83,15 +86,42 @@ impl ArtworkCache {
             recent.order.retain(|key| key != url);
         }
         recent.prune();
+        drop(recent);
+        result.as_ref().cloned().map_err(|error| match error {
+            CoreError::Network(message) => CoreError::Network(message.clone()),
+            CoreError::NotFound(message) => CoreError::NotFound(message.clone()),
+            CoreError::AuthRequired(message) => CoreError::AuthRequired(message.clone()),
+            CoreError::Unavailable(feature) => CoreError::Unavailable(feature),
+            error => CoreError::Network(error.to_string()),
+        })
+    }
+
+    fn write_image(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let directory = path.parent().expect("artwork cache path has a directory");
+        std::fs::create_dir_all(directory)?;
+        let mut entry = tempfile::NamedTempFile::new_in(directory)?;
+        entry.write_all(bytes)?;
+        let modified = entry.as_file().metadata()?.modified()?;
+
+        // Readers can open files during a write; only publish and eviction share this lock.
+        let mut disk = self.disk.lock().unwrap();
+        entry.persist(path)?;
+        if let Some(index) = disk.as_mut()
+            && index.writes_since_scan < DISK_RESCAN_INTERVAL - 1
+        {
+            index.insert(path.to_owned(), modified, bytes.len() as u64);
+            index.writes_since_scan += 1;
+        } else {
+            // Adopt existing files and periodically pick up other instances' changes.
+            *disk = None;
+            *disk = Some(DiskIndex::scan(directory)?);
+        }
+
+        let result = disk.as_mut().unwrap().prune();
+        if result.is_err() {
+            *disk = None;
+        }
         result
-            .as_ref()
-            .map(|bytes| bytes.as_ref().clone())
-            .map_err(|error| match error {
-                CoreError::Network(message) => CoreError::Network(message.clone()),
-                CoreError::NotFound(message) => CoreError::NotFound(message.clone()),
-                CoreError::AuthRequired(message) => CoreError::AuthRequired(message.clone()),
-                error => CoreError::Network(error.to_string()),
-            })
     }
 }
 
@@ -142,52 +172,62 @@ fn read_image(path: &Path, limit: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= limit && looks_like_image(&bytes)).then_some(bytes)
 }
 
-fn write_image(path: &Path, bytes: &[u8]) {
-    let Some(directory) = path.parent() else {
-        return;
-    };
-    let written = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(directory)?;
-        let mut entry = tempfile::NamedTempFile::new_in(directory)?;
-        entry.write_all(bytes)?;
-        entry.persist(path)?;
-        Ok(())
-    })();
-    if written.is_ok() {
-        prune_disk(directory);
-    }
+#[derive(Default)]
+struct DiskIndex {
+    by_age: BTreeMap<(SystemTime, PathBuf), u64>,
+    modified_by_path: HashMap<PathBuf, SystemTime>,
+    bytes: u64,
+    writes_since_scan: usize,
 }
 
-fn prune_disk(directory: &Path) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    let mut files: Vec<_> = entries
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
+impl DiskIndex {
+    fn scan(directory: &Path) -> io::Result<Self> {
+        let mut index = Self::default();
+        for entry in std::fs::read_dir(directory)?.flatten() {
             let name = entry.file_name();
-            let name = name.to_str()?;
+            let Some(name) = name.to_str() else { continue };
             if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return None;
+                continue;
             }
-            let metadata = entry.metadata().ok()?;
-            Some((metadata.modified().ok()?, metadata.len(), entry.path()))
-        })
-        .collect();
-    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
-    let mut remaining = files.len();
-    if remaining <= MAX_DISK_ENTRIES && total <= MAX_DISK_BYTES {
-        return;
+            if let Ok(metadata) = entry.metadata()
+                && metadata.is_file()
+                && let Ok(modified) = metadata.modified()
+            {
+                index.insert(entry.path(), modified, metadata.len());
+            }
+        }
+        Ok(index)
     }
-    files.sort_unstable_by_key(|(modified, _, _)| *modified);
-    for (_, size, path) in files {
-        if remaining <= MAX_DISK_ENTRIES && total <= MAX_DISK_BYTES {
-            break;
+
+    fn insert(&mut self, path: PathBuf, modified: SystemTime, size: u64) {
+        if let Some(previous) = self.modified_by_path.insert(path.clone(), modified) {
+            self.bytes -= self.by_age.remove(&(previous, path.clone())).unwrap();
         }
-        if std::fs::remove_file(path).is_ok() {
-            remaining -= 1;
-            total -= size;
+        self.by_age.insert((modified, path), size);
+        self.bytes += size;
+    }
+
+    fn prune(&mut self) -> io::Result<()> {
+        let mut blocked = Vec::new();
+        let mut status = Ok(());
+        while self.by_age.len() + blocked.len() > MAX_DISK_ENTRIES || self.bytes > MAX_DISK_BYTES {
+            let Some(((modified, path), size)) = self.by_age.pop_first() else {
+                break;
+            };
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    blocked.push(((modified, path), size));
+                    status = Err(error);
+                    continue;
+                }
+            }
+            self.modified_by_path.remove(&path);
+            self.bytes -= size;
         }
+        self.by_age.extend(blocked);
+        status
     }
 }
 
@@ -212,8 +252,64 @@ mod tests {
                 panic!("the larger rendition is on disk")
             })
             .unwrap();
-        assert_eq!(result, jpeg);
+        assert_eq!(*result, jpeg);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn adopts_existing_files_and_evicts_the_oldest_to_fit_both_limits() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let cache = ArtworkCache {
+            directory: Some(root.to_owned()),
+            ..Default::default()
+        };
+        let old = cache_path(root, "old");
+        let file = File::create(&old).unwrap();
+        file.set_len(MAX_DISK_BYTES).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        for index in 0..MAX_DISK_ENTRIES {
+            let file = File::create(root.join(format!("{index:064x}"))).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+                .unwrap();
+        }
+        let unrelated = root.join("unrelated");
+        File::create(&unrelated).unwrap();
+
+        let newest = cache_path(root, "new");
+        cache.write_image(&newest, &[1, 2, 3]).unwrap();
+        assert!(!old.exists());
+        assert!(unrelated.exists());
+        let disk = cache.disk.lock().unwrap();
+        let index = disk.as_ref().unwrap();
+        assert_eq!(index.by_age.len(), MAX_DISK_ENTRIES);
+        assert_eq!(index.bytes, 3);
+        assert_eq!(
+            std::fs::read_dir(root).unwrap().count(),
+            MAX_DISK_ENTRIES + 1
+        );
+    }
+
+    #[test]
+    fn concurrent_disk_writes_and_replacement_update_the_index() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = ArtworkCache::default();
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let path = cache_path(directory.path(), &index.to_string());
+                let cache = &cache;
+                scope.spawn(move || cache.write_image(&path, &[1, 2, 3]).unwrap());
+            }
+        });
+
+        let replaced = cache_path(directory.path(), "0");
+        cache.write_image(&replaced, &[4, 5]).unwrap();
+        let disk = cache.disk.lock().unwrap();
+        let index = disk.as_ref().unwrap();
+        assert_eq!(index.by_age.len(), 4);
+        assert_eq!(index.bytes, 11);
+        assert_eq!(index.writes_since_scan, 4);
+        assert_eq!(std::fs::read(&replaced).unwrap(), [4, 5]);
     }
 
     #[test]
@@ -237,9 +333,10 @@ mod tests {
                     })
                 })
                 .collect();
-            for load in loads {
-                assert_eq!(load.join().unwrap(), [0xff, 0xd8, 0xff, 42]);
-            }
+            let mut loads = loads.into_iter();
+            let bytes = loads.next().unwrap().join().unwrap();
+            assert_eq!(*bytes, [0xff, 0xd8, 0xff, 42]);
+            assert!(loads.all(|load| Arc::ptr_eq(&bytes, &load.join().unwrap())));
         });
         assert_eq!(fetches.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);

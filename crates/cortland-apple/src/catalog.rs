@@ -5,7 +5,8 @@ use crate::{
 use cortland_core::{
     AccountProfile, AlbumDiscovery, Artist, ArtistConcert, ArtistPage, ArtistPresentation,
     CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError, CoreResult,
-    LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, SearchResultId, TokenProvider, Track,
+    LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, PlaylistPreview, SearchResultId,
+    TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -759,7 +760,7 @@ impl CatalogProvider for AppleCatalog {
         &self,
         id: &str,
         personal: bool,
-        preview: &mut dyn FnMut(Collection),
+        preview: &mut dyn FnMut(PlaylistPreview),
     ) -> CoreResult<Collection> {
         let (mut playlist, token, options) = if personal {
             let token = self.tokens.media_user_token()?.ok_or_else(|| {
@@ -802,16 +803,19 @@ impl CatalogProvider for AppleCatalog {
             }
         };
         let mut tracks: Vec<_> = page.data.iter().filter_map(playable).collect();
-        if page.next.is_some() || (personal && tracks.iter().any(needs_catalog_links)) {
-            preview(playlist.collection(tracks.clone()));
+        let mut needs_enrichment = personal && tracks.iter().any(needs_catalog_links);
+        if page.next.is_some() || needs_enrichment {
+            preview(PlaylistPreview::Initial(Box::new(
+                playlist.collection(tracks.clone()),
+            )));
         }
         self.visit_continuation(page.next, token.as_deref(), options, |page, has_more| {
             let previous_len = tracks.len();
             tracks.extend(page.iter().filter_map(playable));
-            if tracks.len() > previous_len
-                && (has_more || (personal && tracks.iter().any(needs_catalog_links)))
-            {
-                preview(playlist.collection(tracks.clone()));
+            let added = &tracks[previous_len..];
+            needs_enrichment |= personal && added.iter().any(needs_catalog_links);
+            if !added.is_empty() && (has_more || needs_enrichment) {
+                preview(PlaylistPreview::Append(added.to_vec()));
             }
         })?;
         if personal {
@@ -832,8 +836,9 @@ impl CatalogProvider for AppleCatalog {
         self.fetch_artist_presentation(id)
     }
 
-    fn artwork_video(&self, url: &str) -> CoreResult<Vec<u8>> {
-        self.download_artwork_video(url)
+    fn artwork_video(&self, url: &str) -> CoreResult<Arc<Vec<u8>>> {
+        self.artwork
+            .load(url, false, 0, [], || self.download_artwork_video(url))
     }
 
     fn fetch_artist_progressively(
@@ -1074,6 +1079,7 @@ impl CatalogProvider for AppleCatalog {
                     (result, _) => result,
                 }
             })
+            .map(Arc::unwrap_or_clone)
     }
 
     fn artwork_rendition(&self, url: &str, side: u32) -> String {

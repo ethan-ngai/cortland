@@ -16,7 +16,7 @@ use crate::{
 };
 use cortland_core::{
     AlbumDiscovery, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
-    CatalogResults, CoreError, CoreResult, PlaylistPage,
+    CatalogResults, CoreError, CoreResult, PlaylistPage, PlaylistPreview,
 };
 use std::collections::VecDeque;
 
@@ -417,7 +417,7 @@ impl CortlandApp {
         &self,
         cx: &mut Context<Self>,
         request: impl FnOnce(&dyn CatalogProvider, &mut dyn FnMut(T)) -> CoreResult<U> + Send + 'static,
-        preview: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+        mut preview: impl FnMut(&mut Self, T, &mut Context<Self>) + 'static,
         complete: impl FnOnce(&mut Self, CoreResult<U>, &mut Context<Self>) + 'static,
     ) {
         let provider = self.live.as_ref().unwrap().provider.clone();
@@ -634,18 +634,34 @@ impl CortlandApp {
             .insert(id.clone(), LoadState::Loading);
         let requested = id.clone();
         if personal || kind == CollectionKind::Playlist {
+            let mut preview_id = None;
+            let mut pending_preview: Option<Collection> = None;
             self.catalog_request_progressively(
                 cx,
                 move |provider, preview| {
                     provider.fetch_playlist_progressively(&requested, personal, preview)
                 },
-                |app, preview, cx| {
-                    if app
-                        .library
-                        .collection(&preview.id)
-                        .is_none_or(|previous| previous.tracks.len() <= preview.tracks.len())
-                    {
-                        app.apply_collection_page(preview, false, cx);
+                move |app, preview, cx| {
+                    match preview {
+                        PlaylistPreview::Initial(collection) => {
+                            preview_id = Some(collection.id.clone());
+                            pending_preview = Some(*collection);
+                        }
+                        PlaylistPreview::Append(tracks) => {
+                            if let Some(pending) = &mut pending_preview {
+                                pending.tracks.extend(tracks);
+                            } else if let Some(id) = &preview_id {
+                                app.append_collection_tracks(id, tracks, cx);
+                            }
+                        }
+                    }
+                    // Keep older tracks visible until the refreshed prefix catches up.
+                    if let Some(collection) = pending_preview.take_if(|pending| {
+                        app.library
+                            .collection(&pending.id)
+                            .is_none_or(|previous| previous.tracks.len() <= pending.tracks.len())
+                    }) {
+                        app.apply_collection_page(collection, false, cx);
                     }
                 },
                 move |app, result, cx| app.finish_collection(id, result, cx),
@@ -696,6 +712,25 @@ impl CortlandApp {
         self.live.as_ref()?.album_discovery.get(id)?.as_ref()
     }
 
+    fn append_collection_tracks(&mut self, id: &str, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        let Some(collection) = self
+            .library
+            .collections
+            .iter_mut()
+            .find(|item| item.id == id)
+        else {
+            return;
+        };
+        let cache = &mut self.live.as_mut().unwrap().tracks;
+        for track in &tracks {
+            remember_track(cache, track);
+        }
+        collection.tracks.extend(tracks);
+        let artwork = collection.artwork_url.clone();
+        self.cache_collection_artwork(id, artwork.as_deref(), CoverUse::Thumbnail);
+        self.apply_collection_update(id, false, true, cx);
+    }
+
     fn apply_collection_page(
         &mut self,
         collection: Collection,
@@ -707,15 +742,26 @@ impl CortlandApp {
         let was_ready = active && self.stage_ready();
         let id = collection.id.clone();
         self.cache_collection(collection, true, CoverUse::Thumbnail);
-        self.extend_playlist_queue(&id, complete, cx);
+        self.apply_collection_update(&id, complete, was_ready, cx);
+    }
+
+    fn apply_collection_update(
+        &mut self,
+        id: &str,
+        complete: bool,
+        was_ready: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.stage_view == StageView::Collection && self.active_collection_id == id;
+        self.extend_playlist_queue(id, complete, cx);
         if !complete
             && self
                 .library
-                .collection(&id)
+                .collection(id)
                 .is_some_and(|collection| self.can_play_collection_tracks(collection))
-            && self.take_collection_play_intent(&id)
+            && self.take_collection_play_intent(id)
         {
-            self.play_collection_by_id(&id, cx);
+            self.play_collection_by_id(id, cx);
         }
         self.load_playing_artwork(cx);
         if active {
@@ -1567,15 +1613,7 @@ impl CortlandApp {
     }
 
     fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
-        let active =
-            self.stage_view == StageView::Collection && self.active_collection_id == collection.id;
-        let usage = if active { CoverUse::Hero } else { usage };
-        self.enqueue_collection_artwork(
-            &collection.id,
-            collection.artwork_url.as_deref(),
-            usage,
-            active,
-        );
+        self.cache_collection_artwork(&collection.id, collection.artwork_url.as_deref(), usage);
         for track in &collection.tracks {
             remember_track(&mut self.live.as_mut().unwrap().tracks, track);
         }
@@ -1585,6 +1623,12 @@ impl CortlandApp {
             |item| &item.id,
             full,
         );
+    }
+
+    fn cache_collection_artwork(&mut self, id: &str, url: Option<&str>, usage: CoverUse) {
+        let active = self.stage_view == StageView::Collection && self.active_collection_id == id;
+        let usage = if active { CoverUse::Hero } else { usage };
+        self.enqueue_collection_artwork(id, url, usage, active);
     }
 
     fn enqueue_collection_artwork(
