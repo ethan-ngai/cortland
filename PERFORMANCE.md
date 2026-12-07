@@ -24,10 +24,14 @@ Measure paired runs from release builds on the same device, display, output, cat
 - The playback clock sleeps while a live player has no track or demo playback is paused. Release demo playback held position across pause and resumed. Fully occluded artist heroes release their decoder.
 - Release mono and stereo resampler benchmarks improved 5–9%. Converted sample bits and tail matched the baseline across mono, stereo, and six channels.
 - Direct BGRA conversion keeps the same cover and card pixels and drops the encoded PNG copy. A 480 × 480 cover went from 244 to 57 µs for conversion to GPUI pixels, excluding image resize and I/O. An atlas probe verified that an outgoing fade retains the upload and final owner release evicts it.
+- A cold discovery card cache targets 32 MiB of decoded pixels while protecting the active page. Forty-four synthetic 640 × 360 cards retained all their art while active and 36 after navigation, with evicted cards eligible for the existing demand path.
+- Warm artwork hits reuse their recency keys and skip a second lock and pruning pass. The 27-candidate rendition generation microbenchmark improved from 7.09 to 3.26 µs with identical URL order. Startup shares the initial cover and backdrop source, confirmed with matching pixels and color fields for bundled and fallback art.
+- Playing Next preparation for 1,000 rows fell from 122.5 to 45.0 ms over 500 synthetic preparations. Playlist row metadata projection for 10,000 rows fell from 113.5 to 30.3 ms in narrow layouts and 113.4 to 42.9 ms in wide layouts over 100 preparations.
+- Two signed-in Lossless tracks had 68–80 ms warm first-segment downloads and 70–88 ms warm midpoint downloads. The existing client fetches initialization and the first segment concurrently. These were read-only CDN measurements without device output or playback.
 
 ## Next measurements and changes
 
-1. Profile word-synced lyric animation and isolate its invalidation from the root view. Virtualize the longest playlist first, including duplicate rows, reveal motion, playback jumps, history offsets, and offscreen keyboard traversal.
+1. Profile word-synced lyric animation and isolate its invalidation from the root view. Virtualize the longest playlist with explicit support for offscreen focus and jump geometry. A native 500-row probe showed that spacer culling wrapped Tab focus from row 5 to row 0 and lost the bounds of row 250, even with identical scroll extent.
 2. Measure time spent in Metal glass blur, backing store and compositor passes, then in video decode, conversion and texture upload. Compare the same pixel regions at scroll edges, glass lenses, and animated artwork. Repeat GPU checks on Windows and Linux.
 3. Track decoded artwork and GPU atlas residency across repeated navigation. Set budgets from measured resident bytes and revisit rates.
 4. Trace stale search requests, repeated catalog and library loads, thumbnail rendition disk probes, and cold start contention. Use measured request lifetime and hit rates to choose cancellation, batching, cache bounds, and connection limits.
@@ -36,5 +40,5 @@ Measure paired runs from release builds on the same device, display, output, cat
 
 ## Related issues found
 
-- Baked artwork maps lack eviction and need a residency check across a long signed-in navigation session.
+- Remaining baked artwork maps need a residency check across a long signed-in navigation session. Some covers depend on one-time loading paths and need reload support before eviction.
 - The vendored Metal unit-test target references fixtures and fonts from the upstream GPUI checkout. GPU pixel comparisons ran in a separate headless harness against the renderer.
