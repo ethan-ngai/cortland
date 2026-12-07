@@ -10,7 +10,7 @@ use crate::metal_renderer::{
     GlobalInputIndex, InstanceBindings, MetalRenderer, QuadInputIndex, build_pipeline_state,
 };
 use anyhow::{Context as _, Result};
-use gpui::{DevicePixels, Quad, ScaledPixels, Scene, Size};
+use gpui::{Bounds, DevicePixels, Quad, ScaledPixels, Scene, Size};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
@@ -46,25 +46,44 @@ fn is_tinted_glass_quad(quad: &Quad) -> bool {
     glass_angle(quad).is_some_and(|angle| angle < -7338.5)
 }
 
-fn glass_blur_scissors(
+fn glass_sample_bounds(
     quads: &[Quad],
+    viewport: Size<DevicePixels>,
+    sharp: bool,
+) -> Option<Bounds<ScaledPixels>> {
+    let uv_inset = viewport.width.0.max(viewport.height.0) as f32 * 0.001;
+    quads
+        .iter()
+        .filter_map(|quad| {
+            let angle = glass_angle(quad)?;
+            if angle < -7338.5 {
+                return None;
+            }
+            let clipped = quad.bounds.intersect(&quad.content_mask.bounds);
+            if clipped.is_empty() {
+                return None;
+            }
+            if !(-7338.5 < angle && angle < -7334.5) {
+                // Refraction moves a ray by at most 102 px, frost adds 24 px,
+                // and the shader clamps its UVs 0.001 inside the viewport.
+                let reach = if sharp { 102.0 } else { 126.0 };
+                Some(clipped.dilate(ScaledPixels(reach + uv_inset)))
+            } else if sharp {
+                // Scroll glass can sample a point two pixels beyond its original edge.
+                Some(quad.bounds.dilate(ScaledPixels(2.0)))
+            } else {
+                Some(clipped)
+            }
+        })
+        .reduce(|left, right| left.union(&right))
+}
+
+fn texture_scissor(
+    bounds: Bounds<ScaledPixels>,
     viewport: Size<DevicePixels>,
     width: usize,
     height: usize,
-) -> Option<(MTLScissorRect, MTLScissorRect)> {
-    let mut bounds = None;
-    for quad in quads {
-        let angle = glass_angle(quad)?;
-        let mut clipped = quad.bounds.intersect(&quad.content_mask.bounds);
-        if angle > -7334.5 {
-            // Refraction moves a ray by at most 102 px, frost adds 24 px,
-            // and the shader clamps its UVs 0.001 inside the viewport.
-            let uv_inset = viewport.width.0.max(viewport.height.0) as f32 * 0.001;
-            clipped = clipped.dilate(ScaledPixels(126.0 + uv_inset));
-        }
-        bounds = Some(bounds.map_or(clipped, |bounds: gpui::Bounds<_>| bounds.union(&clipped)));
-    }
-    let bounds = bounds?;
+) -> Option<MTLScissorRect> {
     let scale_x = width as f32 / viewport.width.0.max(1) as f32;
     let scale_y = height as f32 / viewport.height.0.max(1) as f32;
     let x = ((bounds.origin.x.0 * scale_x).floor() as usize)
@@ -83,21 +102,31 @@ fn glass_blur_scissors(
         return None;
     }
 
-    // The viewport and texture UVs stay unchanged. Allow bilinear taps and
-    // the vertical pass's 5.54-texel kernel beyond the final scissor.
-    let vertical = MTLScissorRect {
+    Some(MTLScissorRect {
         x,
         y,
         width: right - x,
         height: bottom - y,
-    };
-    let x = x.saturating_sub(1);
-    let y = y.saturating_sub(7);
+    })
+}
+
+fn glass_blur_scissors(
+    quads: &[Quad],
+    viewport: Size<DevicePixels>,
+    width: usize,
+    height: usize,
+) -> Option<(MTLScissorRect, MTLScissorRect)> {
+    let bounds = glass_sample_bounds(quads, viewport, false)?;
+    let vertical = texture_scissor(bounds, viewport, width, height)?;
+    // The viewport and texture UVs stay unchanged. Allow bilinear taps and
+    // the vertical pass's 5.54-texel kernel beyond the final scissor.
+    let x = vertical.x.saturating_sub(1);
+    let y = vertical.y.saturating_sub(7);
     let horizontal = MTLScissorRect {
         x,
         y,
-        width: (right + 1).min(width) - x,
-        height: (bottom + 7).min(height) - y,
+        width: (vertical.x + vertical.width + 1).min(width) - x,
+        height: (vertical.y + vertical.height + 7).min(height) - y,
     };
     Some((horizontal, vertical))
 }
@@ -378,8 +407,8 @@ pub(crate) fn draw_quads_or_glass(
                 .filter(|quad| is_tinted_glass_quad(quad))
                 .count();
             let needs_diffuse_blur = tinted != 0;
-            let needs_snapshot =
-                tinted != j - i || !texture.usage().contains(MTLTextureUsage::ShaderRead);
+            let read_target = texture.usage().contains(MTLTextureUsage::ShaderRead);
+            let needs_snapshot = tinted != j - i || !read_target;
             let glass = &mut renderer.liquid_glass;
             glass.ensure_textures(
                 &renderer.device,
@@ -408,16 +437,31 @@ pub(crate) fn draw_quads_or_glass(
                 .expect("blur_b texture initialized")
                 .clone();
 
-            // Tinted glass samples only the diffuse result. Blur its backdrop directly
-            // while the framebuffer is detached from the color pass.
+            // The blur can read the framebuffer while it is detached from the color pass.
+            // The snapshot supplies only the sharp samples needed during glass composition.
             if let Some(snap) = &snap {
                 let blit = command_buffer
                     .blitCommandEncoder()
                     .context("creating Liquid Glass blit encoder")?;
-                let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+                let (width, height) = (texture.width(), texture.height());
+                let region = read_target
+                    .then(|| glass_sample_bounds(&scene.quads[i..j], viewport_size, true))
+                    .flatten()
+                    .and_then(|bounds| texture_scissor(bounds, viewport_size, width, height))
+                    .unwrap_or(MTLScissorRect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    });
+                let origin = MTLOrigin {
+                    x: region.x,
+                    y: region.y,
+                    z: 0,
+                };
                 let copy_size = MTLSize {
-                    width: texture.width(),
-                    height: texture.height(),
+                    width: region.width,
+                    height: region.height,
                     depth: 1,
                 };
                 // SAFETY: Both textures share dimensions and pixel format.
@@ -443,7 +487,11 @@ pub(crate) fn draw_quads_or_glass(
             encode_blur_pass(
                 command_buffer,
                 &renderer.liquid_glass.blur_h_pipeline,
-                snap.as_deref().unwrap_or(texture),
+                if read_target {
+                    texture
+                } else {
+                    snap.as_deref().expect("render-only target uses a snapshot")
+                },
                 &blur_a,
                 scissors.map(|(horizontal, _)| horizontal),
             )?;
