@@ -69,6 +69,7 @@ pub(crate) struct Attributes {
     is_compilation: bool,
     is_single: bool,
     duration_in_millis: u64,
+    disc_number: Option<u32>,
     track_number: u32,
     track_count: u32,
     content_rating: String,
@@ -252,7 +253,7 @@ impl Resource {
     pub fn collection(&self, tracks: Vec<Track>) -> Collection {
         let a = &self.attributes;
         let playlist = matches!(self.kind.as_str(), "playlists" | "library-playlists");
-        Collection {
+        let mut collection = Collection {
             id: self.id.clone(),
             playlist_editable: a.can_edit,
             kind: if playlist {
@@ -280,7 +281,9 @@ impl Resource {
             palette: a.palette(),
             qualities: a.qualities(),
             tracks,
-        }
+        };
+        collection.sort_album_tracks();
+        collection
     }
 
     pub fn collection_with_tracks(&self, songs: &[Resource]) -> Collection {
@@ -378,6 +381,7 @@ impl Resource {
                 .filter(|code| !code.is_empty())
                 .map(str::to_ascii_uppercase),
             number: a.track_number,
+            disc_number: a.disc_number.filter(|&disc| disc > 0),
             title: a.name.clone(),
             artist: a.artist_name.clone(),
             artist_id: self
@@ -414,6 +418,18 @@ impl Resource {
             }
             _ => None,
         }
+    }
+
+    pub fn library_album_track(&self) -> Option<Track> {
+        let mut track = self.playable_track()?;
+        // A library song can resolve to a catalog track from a different edition.
+        if let Some(disc) = self.attributes.disc_number.filter(|&disc| disc > 0) {
+            track.disc_number = Some(disc);
+        }
+        if self.attributes.track_number != 0 {
+            track.number = self.attributes.track_number;
+        }
+        Some(track)
     }
 
     pub fn top_song(&self, track: &Track) -> ArtistTopSong {
@@ -656,13 +672,44 @@ mod tests {
     }
 
     #[test]
+    fn album_tracks_sort_by_disc_and_track_number() {
+        let album: Resource = serde_json::from_str(r#"{"id":"album","type":"albums"}"#).unwrap();
+        let playlist: Resource =
+            serde_json::from_str(r#"{"id":"list","type":"playlists"}"#).unwrap();
+        let songs: Vec<Resource> = serde_json::from_str(
+            r#"[
+                {"id":"2-1","type":"songs","attributes":{"discNumber":2,"trackNumber":1}},
+                {"id":"1-2","type":"songs","attributes":{"trackNumber":2}},
+                {"id":"1-1","type":"songs","attributes":{"discNumber":1,"trackNumber":1}}
+            ]"#,
+        )
+        .unwrap();
+        let ids = |collection: Collection| {
+            collection
+                .tracks
+                .into_iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(album.collection_with_tracks(&songs)),
+            ["1-1", "1-2", "2-1"]
+        );
+        assert_eq!(
+            ids(playlist.collection_with_tracks(&songs)),
+            ["2-1", "1-2", "1-1"]
+        );
+    }
+
+    #[test]
     fn catalog_recording_code_survives_library_and_album_mapping() {
         let library_song: Resource = serde_json::from_str(
             r#"{
-            "id":"i.1", "type":"library-songs", "attributes":{"name":"Song"},
+            "id":"i.1", "type":"library-songs",
+            "attributes":{"name":"Song","discNumber":2,"trackNumber":1},
             "relationships":{"catalog":{"data":[{
                 "id":"42", "type":"songs",
-                "attributes":{"name":"Song","isrc":" usabc2600001 "},
+                "attributes":{"name":"Song","isrc":" usabc2600001 ","discNumber":1,"trackNumber":5},
                 "relationships":{"albums":{"data":[{"id":"original","type":"albums"}]}}
             }]}}
         }"#,
@@ -672,6 +719,10 @@ mod tests {
         assert_eq!(track.id, "42");
         assert_eq!(track.isrc.as_deref(), Some("USABC2600001"));
         assert_eq!(track.album_id.as_deref(), Some("original"));
+        assert_eq!((track.disc(), track.number), (1, 5));
+        let library_track = library_song.library_album_track().unwrap();
+        assert_eq!(library_track.id, track.id);
+        assert_eq!((library_track.disc(), library_track.number), (2, 1));
 
         let compilation: Resource =
             serde_json::from_str(r#"{"id":"compilation","type":"albums"}"#).unwrap();

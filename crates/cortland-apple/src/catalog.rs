@@ -25,8 +25,8 @@ pub(crate) const API: &str = "https://api.music.apple.com";
 pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
 // JPEG decodes faster and stays smaller at icon sizes on Apple's CDN.
 const WEBP_MIN_SIDE: u32 = 144;
-const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,durationInMillis,isrc,name,trackNumber";
-const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,durationInMillis,isrc,name,trackNumber";
+const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber";
+const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber";
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";

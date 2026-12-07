@@ -94,7 +94,10 @@ impl AppleCatalog {
             Some(&token),
             ALBUM_TRACKS_OPTIONS,
         )?;
-        let mut tracks: Vec<_> = songs.iter().filter_map(Resource::playable_track).collect();
+        let mut tracks: Vec<_> = songs
+            .iter()
+            .filter_map(Resource::library_album_track)
+            .collect();
         self.enrich_library_tracks(&mut tracks);
         Ok(library_album_summary(&album, tracks))
     }

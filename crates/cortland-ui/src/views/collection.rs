@@ -13,7 +13,7 @@ use crate::{
         playback_glyph::{PlaybackGlyph, PlaybackIndicator},
         prose::Prose,
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
-        shelf::{Shelf, ShelfLayout},
+        shelf::{Shelf, ShelfLayout, section_heading},
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
@@ -380,12 +380,7 @@ pub fn render_collection_stage(
                         .when_some(below_snippet, |parent, snippet| parent.child(snippet)),
                 )
                 .when(!pending || !collection.tracks.is_empty(), |stage| {
-                    let rows = render_tracklist(collection, app, theme, album_column_width, app.can_play_collection_row(collection), window, cx);
-                    let reveal = reveal.read(cx);
-                    stage.children(rows
-                        .into_iter().enumerate().map(|(index, row)| {
-                            div().flex_none().opacity(reveal.opacity(index)).child(row)
-                        }))
+                    stage.children(render_tracklist(collection, app, theme, album_column_width, &reveal, window, cx))
                 })
                 .when_some(error, |stage, error| {
                     stage.child(app.catalog_error_status(error, cx))
@@ -635,7 +630,13 @@ fn animate_track_jump(
     let mut jump = app.track_jump.borrow_mut();
     let mut target = None;
     if let Some(request) = jump.as_ref().filter(|_| !loading) {
-        if let Some(index) = request.index_in(&collection.tracks) {
+        if let Some(index) = request
+            .index_in(&collection.tracks)
+            .and_then(|track_index| {
+                tracklist_entries(collection)
+                    .position(|entry| entry == TracklistEntry::Track(track_index))
+            })
+        {
             // Navigation can reach the collection before its scroll children have been laid out.
             if let Some(row) = scroll.bounds_for_item(index + 1) {
                 target = Some(
@@ -667,12 +668,76 @@ fn animate_track_jump(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum TracklistEntry {
+    Disc { number: u32, first_track: usize },
+    Track(usize),
+}
+
+fn tracklist_entries(collection: &Collection) -> impl Iterator<Item = TracklistEntry> + '_ {
+    let tracks = &collection.tracks;
+    let show_discs =
+        collection.kind == CollectionKind::Album && tracks.iter().any(|track| track.disc() > 1);
+    tracks.iter().enumerate().flat_map(move |(index, track)| {
+        let number = track.disc();
+        let starts_disc = show_discs && (index == 0 || tracks[index - 1].disc() != number);
+        [
+            starts_disc.then_some(TracklistEntry::Disc {
+                number,
+                first_track: index,
+            }),
+            Some(TracklistEntry::Track(index)),
+        ]
+        .into_iter()
+        .flatten()
+    })
+}
+
+#[cfg(test)]
+mod tracklist_tests {
+    use super::{
+        TracklistEntry::{Disc, Track},
+        tracklist_entries,
+    };
+    use cortland_core::CollectionKind;
+
+    #[test]
+    fn disc_headers_keep_track_indices_and_only_appear_on_albums() {
+        let mut collection = cortland_core::sample::sample_library()
+            .collections
+            .remove(0);
+        collection.tracks.truncate(3);
+        assert!(tracklist_entries(&collection).eq([Track(0), Track(1), Track(2)]));
+
+        collection.tracks[2].disc_number = Some(2);
+        assert_eq!(
+            tracklist_entries(&collection).collect::<Vec<_>>(),
+            [
+                Disc {
+                    number: 1,
+                    first_track: 0
+                },
+                Track(0),
+                Track(1),
+                Disc {
+                    number: 2,
+                    first_track: 2
+                },
+                Track(2),
+            ]
+        );
+
+        collection.kind = CollectionKind::Playlist;
+        assert!(tracklist_entries(&collection).eq([Track(0), Track(1), Track(2)]));
+    }
+}
+
 fn render_tracklist(
     collection: &Collection,
     app: &CortlandApp,
     theme: CortlandTheme,
     album_column_width: f32,
-    can_play: bool,
+    reveal: &Entity<StaggeredReveal>,
     window: &Window,
     cx: &mut Context<CortlandApp>,
 ) -> Vec<AnyElement> {
@@ -683,6 +748,7 @@ fn render_tracklist(
     if tracks.is_empty() {
         return vec![
             div()
+                .flex_none()
                 .py_12()
                 .text_color(theme.text_secondary)
                 .child("No tracks")
@@ -693,10 +759,24 @@ fn render_tracklist(
     let waveform_gradient = (!playlist).then(|| app.active_backdrop().0.waveform_gradient);
     let placeholder = app.placeholder_cover();
     let appearance = &app.app_settings().appearance;
-    let mut rows: Vec<AnyElement> = tracks
-        .iter()
-        .enumerate()
-        .map(|(idx, track)| {
+    let can_play = app.can_play_collection_row(collection);
+    let mut rows: Vec<AnyElement> = tracklist_entries(collection)
+        .map(|entry| {
+            let idx = match entry {
+                TracklistEntry::Disc {
+                    number,
+                    first_track,
+                } => {
+                    return section_heading(format!("Disc {number}"), &theme)
+                        .flex_none()
+                        .pb_2()
+                        .when(first_track != 0, |heading| heading.pt_4())
+                        .opacity(reveal.read(cx).opacity(first_track))
+                        .into_any_element();
+                }
+                TracklistEntry::Track(index) => index,
+            };
+            let track = &tracks[idx];
             let is_current = app.is_current_track(&track.id);
             let is_playing = is_current && playback.is_playing;
             let is_fav = app.is_track_favorited(&track.id);
@@ -750,7 +830,9 @@ fn render_tracklist(
                 is_current,
                 is_playing,
                 is_fav,
-                show_divider: idx + 1 < tracks.len(),
+                show_divider: tracks
+                    .get(idx + 1)
+                    .is_some_and(|next| playlist || next.disc() == track.disc()),
                 show_popularity_dot: appearance.show_popularity_dots && track.is_popular,
                 compact: appearance.compact_tracklist,
                 theme,
@@ -765,6 +847,8 @@ fn render_tracklist(
                 })),
             };
             div()
+                .flex_none()
+                .opacity(reveal.read(cx).opacity(idx))
                 .relative()
                 .children(
                     playlist
@@ -787,6 +871,7 @@ fn render_tracklist(
     if !playlist {
         rows.push(
             div()
+                .flex_none()
                 .pt_4()
                 .text_size(px(12.5))
                 .text_color(theme.text_muted)

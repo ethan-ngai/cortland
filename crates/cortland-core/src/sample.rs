@@ -564,6 +564,7 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
                 artwork_url: None,
                 id: format!("{}-{number}", collection.id),
                 number,
+                disc_number: None,
                 title: seed.title.into(),
                 artist: artist.into(),
                 album: album.into(),

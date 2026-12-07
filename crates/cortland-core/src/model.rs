@@ -59,6 +59,8 @@ pub struct Track {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
     pub number: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<u32>,
     pub title: String,
     pub artist: String,
     #[serde(default)]
@@ -77,6 +79,10 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn disc(&self) -> u32 {
+        self.disc_number.unwrap_or(1).max(1)
+    }
+
     pub fn same_recording(&self, other: &Self) -> bool {
         self.id == other.id
             || self
@@ -157,6 +163,17 @@ pub struct Collection {
     pub palette: ArtworkPalette,
     pub qualities: Vec<AudioQuality>,
     pub tracks: Vec<Track>,
+}
+
+impl Collection {
+    pub fn sort_album_tracks(&mut self) {
+        if self.kind == CollectionKind::Album {
+            self.tracks.sort_by_key(|track| {
+                let number = (track.number != 0).then_some(track.number);
+                (track.disc(), number.is_none(), number)
+            });
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +361,7 @@ mod tests {
             id: "1".into(),
             isrc: None,
             number: 1,
+            disc_number: None,
             title: "The light in the painting".into(),
             artist: "Lizzy McAlpine".into(),
             artist_id: None,

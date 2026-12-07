@@ -1462,6 +1462,7 @@ impl CortlandApp {
             id: song.id.clone(),
             isrc: None,
             number: 1,
+            disc_number: None,
             title: song.title.clone(),
             artist: artist_name,
             artist_id: Some(artist_id.to_owned()),
