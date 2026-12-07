@@ -15,7 +15,7 @@
 use crate::liquid_glass_optics::{GlassLensParams, cached_glass_lens};
 use crate::{
     artwork::BackdropAsset,
-    theme::{AppearanceMode, CortlandTheme, RADIUS_FULL},
+    theme::{AppearanceMode, CortlandTheme, DOCK_CORNER_RADIUS, RADIUS_FULL},
 };
 use gpui_kit::{
     base::{Spring, spring},
@@ -96,7 +96,7 @@ pub struct LiquidGlass {
 impl LiquidGlass {
     pub fn new(id: impl Into<SharedString>, kind: GlassKind, theme: CortlandTheme) -> Self {
         let (width, height, radius) = match kind {
-            GlassKind::Dock => (700.0, 68.0, px(20.)),
+            GlassKind::Dock => (700.0, 68.0, DOCK_CORNER_RADIUS),
             GlassKind::PrimaryPill => (124.0, 38.0, RADIUS_FULL),
             GlassKind::Pill => (36.0, 36.0, RADIUS_FULL),
         };
