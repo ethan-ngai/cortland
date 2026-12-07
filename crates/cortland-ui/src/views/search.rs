@@ -837,24 +837,15 @@ fn search_result_item(
         cx,
     );
     let link = link.w_full();
-    match group {
-        SearchSection::TopResults => link.child(search_song_swipe(
-            app,
-            hit,
-            id.clone(),
-            hit_row(app, hit, px(45.), false, hovered, id).py_3(),
-            window,
-            cx,
-        )),
-        SearchSection::Songs => link.child(search_song_swipe(
-            app,
-            hit,
-            id.clone(),
-            hit_row(app, hit, px(38.), show_divider, hovered, id),
-            window,
-            cx,
-        )),
-        _ => link.child(artwork_card(app, hit, id, width, false)),
+    let row = match group {
+        SearchSection::TopResults => hit_row(app, hit, px(45.), false, hovered, id.clone()).py_3(),
+        SearchSection::Songs => hit_row(app, hit, px(38.), show_divider, hovered, id.clone()),
+        _ => return link.child(artwork_card(app, hit, id, width, false)),
+    };
+    if matches!(app.stage_view(), StageView::SearchSection(_)) {
+        link.child(search_song_swipe(app, hit, id, row, window, cx))
+    } else {
+        link.child(row)
     }
 }
 

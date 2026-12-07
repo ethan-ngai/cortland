@@ -788,12 +788,16 @@ fn render_top_song_row(
 
     let artist_id = &app.active_artist().unwrap().id;
     SpringTopSongRow {
-        swipe: SongQueueSwipe::for_song(
-            app,
-            song.playback_id(),
-            Some((artist_id.clone(), song.clone())),
-            cx,
-        ),
+        swipe: (app.stage_view() == StageView::TopSongs)
+            .then(|| {
+                SongQueueSwipe::for_song(
+                    app,
+                    song.playback_id(),
+                    Some((artist_id.clone(), song.clone())),
+                    cx,
+                )
+            })
+            .flatten(),
         on_menu: menu_trigger(cx.weak_entity(), MenuTarget::artist_song(artist_id, &song)),
         song,
         cover,
