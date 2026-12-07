@@ -1445,7 +1445,8 @@ fragment float4 lg_glass_fragment(
     constant Quad *quads [[buffer(QuadInputIndex_Quads)]],
     constant Size_DevicePixels *viewport_size [[buffer(1)]],
     texture2d<float> backdrop_sharp [[texture(0)]],
-    texture2d<float> backdrop_blur [[texture(1)]]) {
+    texture2d<float> backdrop_blur [[texture(1)]],
+    texture2d<float> backdrop_diffuse [[texture(2)]]) {
   constexpr sampler linear_clamp(coord::normalized, address::clamp_to_edge, filter::linear);
 
   Quad quad = quads[input.quad_id];
@@ -1509,7 +1510,6 @@ fragment float4 lg_glass_fragment(
 
   bool tinted = sentinel < -7338.5;
   bool frosted = !tinted && sentinel < -7332.5;
-  bool soft_edges = frosted || tinted;
   bool dark = tinted ? sentinel > -7339.5
                      : sentinel > -7331.5 || (frosted && sentinel > -7333.5);
   float tint_strength = clamp(quad.background.colors[0].percentage, 0.0, 0.96);
@@ -1560,18 +1560,32 @@ fragment float4 lg_glass_fragment(
   );
 
   if (tinted) {
-    // Diffuse text and track dividers while preserving broad fields of backdrop color.
-    float2 spread = clamp(radius * 0.32, 8.0, 32.0) * inv_vp;
-    float2 dx = float2(spread.x, 0.0);
-    blur_col = float3(0.0);
-    for (int row = -1; row <= 1; ++row) {
-      float2 uv = uv_g + float2(0.0, float(row) * spread.y);
-      float3 scan = backdrop_blur.sample(linear_clamp, uv - dx).rgb
-        + 2.0 * backdrop_blur.sample(linear_clamp, uv).rgb
-        + backdrop_blur.sample(linear_clamp, uv + dx).rgb;
-      blur_col += scan * (row == 0 ? 0.125 : 0.0625);
+    // The diffuse texture removes fine detail before refraction or tint.
+    float3 base = backdrop_diffuse.sample(linear_clamp, base_uv - n * disp_g * 0.35 * inv_vp).rgb;
+    float base_luma = dot(base, float3(0.2126, 0.7152, 0.0722));
+    float3 vibrant = clamp(mix(float3(base_luma), base, 1.18), 0.0, 1.0);
+    float3 lift = tint_rgba.rgb * tint_strength * 0.80;
+    float3 color = tint_strength >= 0.94 ? mix(base, tint_rgba.rgb, tint_strength)
+                                          : vibrant + (1.0 - vibrant) * lift;
+    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    if (dark && luma > 0.29) {
+      float excess = luma - 0.29;
+      float target = 0.29 + excess / (1.0 + excess * 4.0) * 0.75;
+      color *= target / luma;
+    } else if (!dark && luma < 0.62) {
+      float deficit = 0.62 - luma;
+      float target = 0.62 - deficit / (1.0 + deficit * 4.0) * 0.75;
+      color = clamp(color + target - luma, 0.0, 1.0);
     }
-  } else if (frosted) {
+
+    float top = pow(max(-n.y, 0.0), 2.0);
+    float hairline = smoothstep(0.1, 0.9, depth) * (1.0 - smoothstep(1.2, 2.7, depth));
+    float glow = (1.0 - smoothstep(0.0, 14.0, depth)) * top * 0.035;
+    float rim = hairline * (0.035 + 0.20 * top) + glow;
+    return float4(color + (1.0 - color) * rim, aa_alpha * tint_rgba.a);
+  }
+
+  if (frosted) {
     float2 scatter = clamp(radius * 0.55, 8.0, 24.0) * inv_vp;
     float2 dx = float2(scatter.x, 0.0);
     float2 dy = float2(0.0, scatter.y);
@@ -1581,7 +1595,7 @@ fragment float4 lg_glass_fragment(
       + backdrop_blur.sample(linear_clamp, uv_g + dy).rgb
       + backdrop_blur.sample(linear_clamp, uv_g - dy).rgb) / 6.0;
   }
-  float rim_crispness = pow(1.0 - t, 1.45) * (soft_edges ? 0.18 : 0.82);
+  float rim_crispness = pow(1.0 - t, 1.45) * (frosted ? 0.18 : 0.82);
   float3 color = mix(blur_col, sharp_col, rim_crispness);
 
   // 2. Optical glass vibrancy: refracted colors retain richness instead of washing out
@@ -1608,7 +1622,7 @@ fragment float4 lg_glass_fragment(
   if (frosted) {
     color = float3(luma);
   }
-  if (soft_edges) {
+  if (frosted) {
     adaptive_tint = tint_rgba.rgb;
   } else if (active) {
     float lift = dark ? 0.10 : 0.0;
@@ -1623,7 +1637,7 @@ fragment float4 lg_glass_fragment(
     float bright = 0.95 + luma * 0.04;
     adaptive_tint = float3(bright);
   }
-  color = mix(color, adaptive_tint, soft_edges ? tint_strength : beer_tint);
+  color = mix(color, adaptive_tint, frosted ? tint_strength : beer_tint);
 
   // 4b. Luminance-adaptive readability shoulder (matching native Apple Liquid Glass):
   //     Leaves dark backdrops crystal clear (zero dark smoked tint!) while smoothly
@@ -1650,9 +1664,6 @@ fragment float4 lg_glass_fragment(
   //    along the inner shoulder of the bevel (zero extra texture taps)
   float caustic_band = smoothstep(0.02, 0.28, t) * smoothstep(0.88, 0.22, t) * axis_fade;
   float caustic_gain = caustic_band * (dark ? 0.065 : 0.09) * (0.45 + 0.85 * luma);
-  if (tinted) {
-    caustic_gain *= 0.25;
-  }
   color = clamp(color + color * caustic_gain + float3(caustic_gain * 0.35), 0.0, 1.0);
 
   // 6. Crisp two-sided Apple Liquid Glass specular rim + Schlick Fresnel
@@ -1664,17 +1675,15 @@ fragment float4 lg_glass_fragment(
   float key_lobe = pow(max(ndotl, 0.0), 5.0);
   float counter_lobe = pow(max(-ndotl, 0.0), 7.0) * 0.42;
   float edge_px = 1.0 - smoothstep(0.0, 2.2, depth);
-  if (!soft_edges && dark && cur_luma > 0.48) {
+  if (!frosted && dark && cur_luma > 0.48) {
     float outer_hair = (1.0 - smoothstep(0.0, 1.3, depth)) * smoothstep(0.48, 0.85, cur_luma) * 0.22;
     color *= (1.0 - outer_hair);
   }
-  float dir_edge = tinted ? edge_px * (0.15 + 0.20 * max(ndotl, 0.0))
-                           : (frosted ? 0.0 : edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0)));
+  float dir_edge = frosted ? 0.0 : edge_px * (0.18 + 0.64 * max(ndotl, 0.0) + 0.34 * max(-ndotl, 0.0));
   float fresnel = fresnel_raw * bevel_band;
 
-  float spec_gain = (dark ? 0.60 : 0.78) * (tinted ? 0.5 : 1.0);
-  float bevel_light = (key_lobe + counter_lobe) * bevel_band * 0.36 + fresnel * 0.30;
-  float specular = (bevel_light * (tinted ? 0.25 : 1.0) + dir_edge * 0.78) * spec_gain;
+  float spec_gain = dark ? 0.60 : 0.78;
+  float specular = ((key_lobe + counter_lobe) * bevel_band * 0.36 + dir_edge * 0.78 + fresnel * 0.30) * spec_gain;
   color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.90)), 0.0, 1.0);
 
   return float4(color, aa_alpha * tint_rgba.a);

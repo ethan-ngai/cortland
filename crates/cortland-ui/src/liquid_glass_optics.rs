@@ -135,7 +135,8 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     let frosted = params.clarity == GlassClarity::Frosted;
     let tinted = params.clarity == GlassClarity::Tinted;
     let soft_edges = frosted || tinted;
-    let tint_scatter = (params.radius * 0.32).clamp(4.0, 16.0) * scale;
+    // The fallback samples a smooth artwork field without live text or dividers.
+    let tint_scatter = 9.0 * scale;
     let default_ground = if params.dark {
         [0.09, 0.09, 0.11]
     } else {
@@ -192,6 +193,8 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 (3.0 * e * scale).max(0.75)
             };
             let soft = if tinted {
+                let px = px - nx * disp * 0.35;
+                let py = py - ny * disp * 0.35;
                 let row = |y| {
                     mix3(
                         mix3(
@@ -217,12 +220,19 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                     sample_bg(px, py - blur_r),
                 )
             };
-            let rim_crispness = (1.0 - e).powi(2) * if soft_edges { 0.22 } else { 1.0 };
+            let crispness = if frosted {
+                0.22
+            } else if tinted {
+                0.0
+            } else {
+                1.0
+            };
+            let rim_crispness = (1.0 - e).powi(2) * crispness;
             let mut color = mix3(soft, sharp, rim_crispness);
 
             // 3 — Mirrored edge band (broad soft reflection of surrounding content)
             let mirror_mask = (1.0 - (depth / mirror_w).clamp(0.0, 1.0)).powi(2) * axis_fade;
-            if mirror_mask > 0.005 {
+            if !tinted && mirror_mask > 0.005 {
                 let mirrored = sample_bg(
                     px - nx * mirror_mask * depth_px * 1.8,
                     py - ny * mirror_mask * depth_px * 1.8,
@@ -274,7 +284,14 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 let bright = 0.94 + luma * 0.05;
                 [bright, bright, bright]
             };
-            color = mix3(color, adaptive_tint, base_tint_strength);
+            if tinted && !params.reduce_transparency {
+                for (channel, tint) in color.iter_mut().zip(tint_rgb) {
+                    let vibrant = lerp(luma, *channel, 1.18).clamp(0., 1.);
+                    *channel = vibrant + (1.0 - vibrant) * tint * base_tint_strength * 0.80;
+                }
+            } else {
+                color = mix3(color, adaptive_tint, base_tint_strength);
+            }
 
             // 5 — Crisp Retina 2D lighting over the narrow lit bevel
             let bevel_t = (depth / bevel).clamp(0.0, 1.0);
@@ -287,9 +304,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             // Crisp 1.25-logical-px outer specular hairline + omnidirectional floor
             let edge_px = (1.0 - smoothstep(0.0, 1.35 * scale, depth)).clamp(0.0, 1.0);
-            let dir_edge = if tinted {
-                edge_px * (0.15 + 0.20 * ndotl.max(0.0))
-            } else if frosted {
+            let dir_edge = if soft_edges {
                 0.0
             } else {
                 edge_px * (0.10 + 0.56 * ndotl.max(0.0) + 0.24 * (-ndotl).max(0.0))
@@ -297,12 +312,17 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
 
             // Schlick Fresnel F0 + (1 - F0) * (1 - cosθ)^5
             let fresnel = (F0 + (1.0 - F0) * (1.0 - cos_theta).powi(5)) * bevel_band;
-
             let spec_gain = if params.dark { 0.46 } else { 0.68 };
-            let spec_gain = spec_gain * if tinted { 0.5 } else { 1.0 };
-            let bevel_light = (key_lobe + counter_lobe) * bevel_band * 0.42 + fresnel * 0.32;
-            let specular =
-                (bevel_light * if tinted { 0.25 } else { 1.0 } + dir_edge * 0.68) * spec_gain;
+            let specular = if tinted {
+                let top = (-ny).max(0.).powi(2);
+                let hairline = smoothstep(0.05, 0.45 * scale, depth)
+                    * (1.0 - smoothstep(0.6 * scale, 1.35 * scale, depth));
+                let glow = (1.0 - smoothstep(0., 7.0 * scale, depth)) * top * 0.035;
+                hairline * (0.035 + 0.20 * top) + glow
+            } else {
+                ((key_lobe + counter_lobe) * bevel_band * 0.42 + dir_edge * 0.68 + fresnel * 0.32)
+                    * spec_gain
+            };
 
             // Screen-like luminous highlight blend so glass rims feel like light, not grey paint
             for c in &mut color {

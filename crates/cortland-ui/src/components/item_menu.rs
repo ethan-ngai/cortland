@@ -298,7 +298,7 @@ pub(crate) fn render_item_menu(
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         })
         .child(
-            LiquidGlass::new("item-menu-glass", GlassKind::Dock, theme)
+            LiquidGlass::new("item-menu-glass", GlassKind::Menu, theme)
                 .clarity(GlassClarity::Tinted)
                 .glass_size(width.into(), height.into())
                 .animate_height(OPEN_SPRING, window.viewport_size().height - 2. * inset)

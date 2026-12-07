@@ -24,7 +24,7 @@ use std::{mem, ops::Range, ptr};
 pub(crate) const LIQUID_GLASS_SENTINEL_MAX: f32 = -7330.0;
 
 #[inline]
-pub(crate) fn is_liquid_glass_quad(quad: &Quad) -> bool {
+fn glass_angle(quad: &Quad) -> Option<f32> {
     // BackgroundTag::LinearGradient == 1u in GPUI's Background layout; we check via
     // raw repr bytes so we don't depend on private Background fields.
     // SAFETY: Quad.background is repr(C) with tag: u32 at offset 0 and
@@ -35,7 +35,15 @@ pub(crate) fn is_liquid_glass_quad(quad: &Quad) -> bool {
         let angle = base.add(24).cast::<f32>().read();
         (tag, angle)
     };
-    tag == 1 && angle <= LIQUID_GLASS_SENTINEL_MAX
+    (tag == 1 && angle <= LIQUID_GLASS_SENTINEL_MAX).then_some(angle)
+}
+
+pub(crate) fn is_liquid_glass_quad(quad: &Quad) -> bool {
+    glass_angle(quad).is_some()
+}
+
+fn is_tinted_glass_quad(quad: &Quad) -> bool {
+    glass_angle(quad).is_some_and(|angle| angle < -7338.5)
 }
 
 pub(crate) struct LiquidGlassState {
@@ -45,6 +53,7 @@ pub(crate) struct LiquidGlassState {
     snapshot_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     blur_a_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     blur_b_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    diffuse_tex: Option<[Retained<ProtocolObject<dyn MTLTexture>>; 4]>,
 }
 
 impl LiquidGlassState {
@@ -85,6 +94,7 @@ impl LiquidGlassState {
             snapshot_tex: None,
             blur_a_tex: None,
             blur_b_tex: None,
+            diffuse_tex: None,
         })
     }
 
@@ -94,6 +104,7 @@ impl LiquidGlassState {
         w: usize,
         h: usize,
         format: MTLPixelFormat,
+        needs_diffuse_blur: bool,
     ) -> Result<()> {
         let half_w = (w / 2).max(1);
         let half_h = (h / 2).max(1);
@@ -106,6 +117,20 @@ impl LiquidGlassState {
             self.snapshot_tex = Some(create_private_texture(device, w, h, format)?);
             self.blur_a_tex = Some(create_private_texture(device, half_w, half_h, format)?);
             self.blur_b_tex = Some(create_private_texture(device, half_w, half_h, format)?);
+            self.diffuse_tex = None;
+        }
+        if needs_diffuse_blur && self.diffuse_tex.is_none() {
+            let quarter_w = (w / 4).max(1);
+            let quarter_h = (h / 4).max(1);
+            let eighth_w = (w / 8).max(1);
+            let eighth_h = (h / 8).max(1);
+            // Reduce one axis per pass so both axes use the same Gaussian radius.
+            self.diffuse_tex = Some([
+                create_private_texture(device, quarter_w, half_h, format)?,
+                create_private_texture(device, quarter_w, quarter_h, format)?,
+                create_private_texture(device, eighth_w, quarter_h, format)?,
+                create_private_texture(device, eighth_w, eighth_h, format)?,
+            ]);
         }
         Ok(())
     }
@@ -282,9 +307,9 @@ pub(crate) fn draw_quads_or_glass(
             let w = texture.width();
             let h = texture.height();
             let fmt = texture.pixelFormat();
-            renderer
-                .liquid_glass
-                .ensure_textures(&renderer.device, w, h, fmt)?;
+            let needs_diffuse_blur = scene.quads[i..j].iter().any(is_tinted_glass_quad);
+            let glass = &mut renderer.liquid_glass;
+            glass.ensure_textures(&renderer.device, w, h, fmt, needs_diffuse_blur)?;
 
             let snap = renderer
                 .liquid_glass
@@ -337,6 +362,19 @@ pub(crate) fn draw_quads_or_glass(
                 &blur_b,
             )?;
 
+            let glass = &renderer.liquid_glass;
+            let diffuse = if needs_diffuse_blur && let Some(passes) = &glass.diffuse_tex {
+                let axes = [&glass.blur_h_pipeline, &glass.blur_v_pipeline];
+                let mut source = &blur_b;
+                for (axis, target) in axes.into_iter().cycle().zip(passes) {
+                    encode_blur_pass(command_buffer, axis, source, target)?;
+                    source = target;
+                }
+                source
+            } else {
+                &blur_b
+            };
+
             // 5. Reopen main render encoder preserving color & depth, then draw glass quads.
             *encoder = reopen_main_encoder(
                 command_buffer,
@@ -366,6 +404,7 @@ pub(crate) fn draw_quads_or_glass(
                 );
                 encoder.setFragmentTexture_atIndex(Some(&snap), 0);
                 encoder.setFragmentTexture_atIndex(Some(&blur_b), 1);
+                encoder.setFragmentTexture_atIndex(Some(diffuse), 2);
                 encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
                     MTLPrimitiveType::TriangleStrip,
                     0,

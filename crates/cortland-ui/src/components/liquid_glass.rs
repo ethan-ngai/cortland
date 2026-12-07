@@ -35,6 +35,7 @@ const TOUCH_OUT_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_da
 pub enum GlassKind {
     Pill,
     Dock,
+    Menu,
     PrimaryPill,
 }
 
@@ -91,6 +92,7 @@ impl LiquidGlass {
     pub fn new(id: impl Into<SharedString>, kind: GlassKind, theme: CortlandTheme) -> Self {
         let (width, height, radius) = match kind {
             GlassKind::Dock => (700.0, 68.0, RADIUS_FULL),
+            GlassKind::Menu => (272.0, 160.0, RADIUS_FULL),
             GlassKind::PrimaryPill => (124.0, 38.0, RADIUS_FULL),
             GlassKind::Pill => (36.0, 36.0, RADIUS_FULL),
         };
@@ -194,11 +196,13 @@ impl RenderOnce for LiquidGlass {
             )
             .clamp(1.0, f32::from(maximum).max(1.0));
         }
-        let active_press = snap.pressed && !cx.has_active_drag();
+        let menu = self.kind == GlassKind::Menu;
+        let active_press = !menu && snap.pressed && !cx.has_active_drag();
 
         // Channel 1: Press scale (1.00 -> 1.04 on pills, 1.014 on large squircle dock)
         let max_scale_delta = match self.kind {
             GlassKind::Dock => 0.014,
+            GlassKind::Menu => 0.0,
             GlassKind::PrimaryPill => 0.04,
             GlassKind::Pill => 0.045,
         };
@@ -251,6 +255,7 @@ impl RenderOnce for LiquidGlass {
         // Subtle volume-conserving gel stretch + gentle magnetic follow shift inside slot
         let (max_stretch, max_shift) = match self.kind {
             GlassKind::Dock => (0.022_f32, 3.5_f32),
+            GlassKind::Menu => (0., 0.),
             GlassKind::PrimaryPill => (0.045_f32, 2.5_f32),
             GlassKind::Pill => (0.05_f32, 2.5_f32),
         };
@@ -262,7 +267,7 @@ impl RenderOnce for LiquidGlass {
         // Channel 3: Internal Gaussian touch illumination (+0.06 peak luminance)
         let target_touch = if active_press {
             if reduce_motion { 0.5 } else { 1.0 }
-        } else if snap.hovered {
+        } else if !menu && snap.hovered {
             0.38
         } else {
             0.0
@@ -386,25 +391,33 @@ impl RenderOnce for LiquidGlass {
         let grow_y = self.height * (sy - 1.0) * 0.5;
 
         let white = hsla(0., 0., 1., 1.);
+        // A menu shadow painted here would be captured by its own backdrop.
         let drop_shadow = match self.kind {
-            GlassKind::Dock => BoxShadow::new(
-                px(-shift_x * 0.35),
-                px(18.0 + shift_y * 0.35 + (scale - 1.0) * 60.0),
-                self.theme.dock_shadow_color.alpha(0.42),
-            )
-            .blur_radius(px(40.0 + (scale - 1.0) * 90.0)),
-            GlassKind::PrimaryPill => BoxShadow::new(
-                px(-shift_x * 0.25),
-                px(8.0 + (scale - 1.0) * 35.0),
-                self.theme.dock_shadow_color.alpha(0.28),
-            )
-            .blur_radius(px(20.0)),
-            GlassKind::Pill => BoxShadow::new(
-                px(-shift_x * 0.25),
-                px(4.0 + (scale - 1.0) * 26.0),
-                self.theme.dock_shadow_color.alpha(0.22),
-            )
-            .blur_radius(px(14.0)),
+            GlassKind::Menu => None,
+            GlassKind::Dock => Some(
+                BoxShadow::new(
+                    px(-shift_x * 0.35),
+                    px(18.0 + shift_y * 0.35 + (scale - 1.0) * 60.0),
+                    self.theme.dock_shadow_color.alpha(0.42),
+                )
+                .blur_radius(px(40.0 + (scale - 1.0) * 90.0)),
+            ),
+            GlassKind::PrimaryPill => Some(
+                BoxShadow::new(
+                    px(-shift_x * 0.25),
+                    px(8.0 + (scale - 1.0) * 35.0),
+                    self.theme.dock_shadow_color.alpha(0.28),
+                )
+                .blur_radius(px(20.0)),
+            ),
+            GlassKind::Pill => Some(
+                BoxShadow::new(
+                    px(-shift_x * 0.25),
+                    px(4.0 + (scale - 1.0) * 26.0),
+                    self.theme.dock_shadow_color.alpha(0.22),
+                )
+                .blur_radius(px(14.0)),
+            ),
         };
 
         let tracker = state.clone();
@@ -534,7 +547,7 @@ impl RenderOnce for LiquidGlass {
             .top(px(shift_y - grow_y))
             .bottom(px(-shift_y - grow_y))
             .rounded(self.radius)
-            .shadow(vec![drop_shadow.clone()])
+            .when_some(drop_shadow, |surface, shadow| surface.shadow(vec![shadow]))
             .when_some(gpu_glass_bg, |el, bg| el.bg(bg))
             .child(
                 div()
