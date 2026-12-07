@@ -64,9 +64,9 @@ pub(super) fn render(
 
         let shelves = [
             AlbumShelf::OtherVersions(discovery.map_or(&[], |data| &data.other_versions)),
+            AlbumShelf::MusicVideos(discovery.map_or(&[], |data| &data.music_videos)),
             AlbumShelf::RelatedAlbums(discovery.map_or(&[], |data| &data.related_albums)),
             AlbumShelf::AppearsOn(discovery.map_or(&[], |data| &data.playlists)),
-            AlbumShelf::MusicVideos(discovery.map_or(&[], |data| &data.music_videos)),
         ];
         for section in shelves {
             let (key, title, count) = section.metadata();
