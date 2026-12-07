@@ -212,26 +212,49 @@ pub(crate) struct CoverArt {
 }
 
 pub(crate) fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> CoverArt {
-    let decoded = bundled_cover_bytes(collection_id)
-        .and_then(|bytes| image::load_from_memory(bytes).ok())
-        .unwrap_or_else(|| {
-            let fallback = generate_fallback_backdrop(palette, true);
-            image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(
-                fallback.width as u32,
-                fallback.height as u32,
-                |x, y| {
-                    let dither = ign_dither(x as usize, y as usize);
-                    let rgb = fallback.rgb[y as usize * fallback.width + x as usize];
-                    image::Rgb(rgb.map(|value| (value * 255. + dither).round() as u8))
-                },
-            ))
-        });
-    let size = if collection_id.is_empty() {
+    let size = bundled_cover_size(collection_id);
+    if let Some(decoded) = decode_bundled_cover(collection_id) {
+        bake_squircle_cover(&decoded, size)
+    } else {
+        bake_fallback_cover(&generate_fallback_backdrop(palette, true), size)
+    }
+}
+
+pub(crate) fn load_cover_with_backdrop(
+    collection_id: &str,
+    palette: ArtworkPalette,
+) -> (CoverArt, BackdropAsset) {
+    let size = bundled_cover_size(collection_id);
+    if let Some(decoded) = decode_bundled_cover(collection_id) {
+        (
+            bake_squircle_cover(&decoded, size),
+            artwork_backdrop(&decoded, true),
+        )
+    } else {
+        let backdrop = generate_fallback_backdrop(palette, true);
+        (bake_fallback_cover(&backdrop, size), backdrop)
+    }
+}
+
+fn decode_bundled_cover(collection_id: &str) -> Option<image::DynamicImage> {
+    image::load_from_memory(bundled_cover_bytes(collection_id)?).ok()
+}
+
+fn bundled_cover_size(collection_id: &str) -> u32 {
+    if collection_id.is_empty() {
         96
     } else {
         COVER_SIZE
-    };
-    bake_squircle_cover(&decoded, size)
+    }
+}
+
+fn bake_fallback_cover(backdrop: &BackdropAsset, size: u32) -> CoverArt {
+    let image = image::RgbImage::from_fn(backdrop.width as u32, backdrop.height as u32, |x, y| {
+        let dither = ign_dither(x as usize, y as usize);
+        let rgb = backdrop.rgb[y as usize * backdrop.width + x as usize];
+        image::Rgb(rgb.map(|value| (value * 255. + dither).round() as u8))
+    });
+    bake_squircle_cover(&image.into(), size)
 }
 
 pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
@@ -430,10 +453,7 @@ pub fn generate_ambient_backdrop(
     palette: ArtworkPalette,
     dark: bool,
 ) -> BackdropAsset {
-    let Some(bytes) = bundled_cover_bytes(collection_id) else {
-        return generate_fallback_backdrop(palette, dark);
-    };
-    let Ok(decoded) = image::load_from_memory(bytes) else {
+    let Some(decoded) = decode_bundled_cover(collection_id) else {
         return generate_fallback_backdrop(palette, dark);
     };
     artwork_backdrop(&decoded, dark)
@@ -869,6 +889,26 @@ mod tests {
             pixel.swap(0, 2);
         }
         image::RgbaImage::from_raw(width, height, rgba).unwrap()
+    }
+
+    #[test]
+    fn startup_artwork_matches_individually_loaded_assets() {
+        let palette = ArtworkPalette {
+            dominant_rgb: [120, 44, 65],
+            secondary_rgb: [31, 90, 171],
+            accent_rgb: [202, 117, 143],
+        };
+        for id in ["", "angel"] {
+            let cover = load_cover_image(id, palette);
+            let backdrop = generate_ambient_backdrop(id, palette, true);
+            let (shared_cover, shared_backdrop) = load_cover_with_backdrop(id, palette);
+            assert_eq!(
+                shared_cover.image.0.image.as_bytes(0),
+                cover.image.0.image.as_bytes(0)
+            );
+            assert_eq!(shared_cover.waveform_gradient, cover.waveform_gradient);
+            assert_eq!(shared_backdrop.id, backdrop.id);
+        }
     }
 
     #[test]

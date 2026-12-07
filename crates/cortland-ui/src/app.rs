@@ -25,7 +25,7 @@ mod settings;
 use crate::{
     artwork::{
         BackdropAsset, CoverArt, CoverImage, generate_ambient_backdrop, load_artist_portrait_hero,
-        load_cover_image,
+        load_cover_image, load_cover_with_backdrop,
     },
     components::{
         item_menu::{ItemMenu, render_item_menu},
@@ -447,8 +447,16 @@ impl CortlandApp {
             (initial_position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
         };
 
+        let (initial_cover, initial_backdrop) =
+            load_cover_with_backdrop(&default_collection_id, default_palette);
         let mut cover_cache = HashMap::with_capacity(library.collections().len() + 8);
-        for collection in library.collections() {
+        let fallback_cover = if default_collection.is_some() {
+            cover_cache.insert(default_collection_id.clone(), initial_cover);
+            load_cover_image("", SEARCH_PALETTE)
+        } else {
+            initial_cover
+        };
+        for collection in library.collections().iter().skip(1) {
             cover_cache.insert(
                 collection.id.clone(),
                 load_cover_image(&collection.id, collection.palette),
@@ -481,10 +489,7 @@ impl CortlandApp {
 
         let backdrop_cache = HashMap::from([(
             (default_collection_id.clone(), AppearanceMode::Dark),
-            (
-                default_palette,
-                generate_ambient_backdrop(&default_collection_id, default_palette, true),
-            ),
+            (default_palette, initial_backdrop),
         )]);
         let (saved_collections, favorite_tracks) = if demo {
             (
@@ -579,7 +584,7 @@ impl CortlandApp {
             playback_error: None,
             music_video_host: None,
             music_video_playback: None,
-            fallback_cover: load_cover_image("", SEARCH_PALETTE),
+            fallback_cover,
             cover_cache,
             artist_portrait_cache,
             backdrop_cache,
