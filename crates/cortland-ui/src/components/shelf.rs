@@ -170,15 +170,11 @@ impl Shelf {
             collection_targets,
         } = self;
         let viewport = layout.width - layout.left_inset - layout.right_inset;
-        let column_widths: Vec<_> = (0..columns.len())
-            .map(|index| layout.width_for_column(index))
-            .collect();
         let mut next_start = 0.;
-        let column_starts: Vec<_> = column_widths
-            .iter()
-            .map(|width| {
+        let column_starts: Vec<_> = (0..columns.len())
+            .map(|index| {
                 let start = next_start;
-                next_start += width + layout.gap;
+                next_start += layout.width_for_column(index) + layout.gap;
                 start
             })
             .collect();
@@ -391,11 +387,13 @@ impl Shelf {
                             .flex()
                             .items_start()
                             .gap(px(layout.gap))
-                            .children(columns.into_iter().zip(column_widths).map(
-                                |(column, width)| {
-                                    div().w(px(width)).min_w_0().flex_none().child(column)
-                                },
-                            )),
+                            .children(columns.into_iter().enumerate().map(|(index, column)| {
+                                div()
+                                    .w(px(layout.width_for_column(index)))
+                                    .min_w_0()
+                                    .flex_none()
+                                    .child(column)
+                            })),
                     )
                     .child(scroll_edge_blur(
                         &edge_scroll,

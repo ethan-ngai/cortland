@@ -662,12 +662,15 @@ impl RenderOnce for VolumeIconButton {
     }
 }
 
-/// Alcove-style 6-bar center-aligned symmetric audio waveform masked over the
-/// real 2D blurred album-cover color field (exact 2pt bar / 2pt gap geometry,
-/// 3pt dot minimum to 15pt center peak, top-to-bottom vertical gradient per bar).
+/// Six independently animated, centered bars tinted by the album artwork.
 #[derive(IntoElement)]
 pub struct AnimatedWaveform {
     id: SharedString,
+    appearance: WaveformAppearance,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct WaveformAppearance {
     playing: bool,
     reduce_motion: bool,
     bar_gradients: [(Hsla, Hsla); 6],
@@ -683,108 +686,135 @@ impl AnimatedWaveform {
     ) -> Self {
         Self {
             id: id.into(),
-            playing,
-            reduce_motion,
-            bar_gradients,
-            on_artwork: false,
+            appearance: WaveformAppearance {
+                playing,
+                reduce_motion,
+                bar_gradients,
+                on_artwork: false,
+            },
         }
     }
 
     pub(crate) fn on_artwork(mut self, on_artwork: bool) -> Self {
-        self.on_artwork = on_artwork;
+        self.appearance.on_artwork = on_artwork;
         self
     }
 }
 
 impl RenderOnce for AnimatedWaveform {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let epoch = window.use_keyed_state(
-            ElementId::from(SharedString::from(format!("wave-epoch-{}", self.id))),
-            cx,
-            |_, _| Instant::now(),
-        );
-        let t = epoch.read(cx).elapsed().as_secs_f32();
-        let active_t = spring(
-            ("wave-active", self.id),
-            if self.playing { 1.0_f32 } else { 0.0 },
-            Spring::new(Duration::from_millis(240)).with_damping(0.76),
+        let state =
+            window.use_keyed_state((ElementId::from(self.id), "waveform-view"), cx, |_, cx| {
+                // Observing the view as keyed state would forward its frame notifications to the root.
+                let appearance = Rc::new(Cell::new(self.appearance));
+                let view = cx.new(|_| WaveformView {
+                    epoch: Instant::now(),
+                    appearance: appearance.clone(),
+                });
+                (appearance, view)
+            });
+        let (appearance, view) = state.read(cx).clone();
+        if appearance.replace(self.appearance) != self.appearance {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        view
+    }
+}
+
+struct WaveformView {
+    epoch: Instant,
+    appearance: Rc<Cell<WaveformAppearance>>,
+}
+
+impl Render for WaveformView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let appearance = self.appearance.get();
+        let elapsed = self.epoch.elapsed().as_secs_f32();
+        let active = spring(
+            "wave-active",
+            f32::from(appearance.playing),
+            Spring::new(Duration::from_millis(240))
+                .with_damping(0.76)
+                .with_travel(!appearance.reduce_motion),
             window,
             cx,
         )
-        .clamp(0.0, 1.0);
-
-        // Alcove-proportioned 6-bar waveform scaled cleanly for the 22px track-number slot:
-        // 1.75pt bars with 1.6pt gaps (18.5pt total width), 2.5pt dot floor up to 16.5pt peaks.
-        // Every bar swings independently (no rigid pyramid cap) so outer and inner bars alike
-        // jump tall and drop to dots like Alcove's live spectrum.
-        const BAR_W: f32 = 1.75;
-        const DOT_H: f32 = 2.5;
-        const SPECS: [(f32, f32, f32, f32, f32); 6] = [
-            // (phase, f1, f2, peak_extra_h, static_h)
-            (0.4, 5.1, 8.7, 10.5, 8.5),
-            (2.1, 6.4, 10.9, 13.5, 12.0),
-            (4.3, 5.7, 9.4, 14.0, 9.5),
-            (1.1, 7.1, 11.8, 13.0, 6.5),
-            (3.7, 5.9, 10.1, 14.0, 14.5),
-            (5.4, 4.7, 8.3, 10.0, 7.0),
-        ];
-
-        let mut container = div()
-            .relative()
-            .w(px(19.))
-            .h(px(17.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(1.6));
-
-        for (i, &(phase, f1, f2, peak_extra, static_h)) in SPECS.iter().enumerate() {
-            let h = if self.reduce_motion || !self.playing {
-                DOT_H + (static_h - DOT_H) * active_t
-            } else {
-                let wave =
-                    0.5 + 0.34 * (t * f1 + phase).sin() + 0.16 * (t * f2 + phase * 1.73).cos();
-                let shaped = wave.clamp(0.0, 1.0);
-                let live_h = DOT_H + shaped * peak_extra;
-                DOT_H + (live_h - DOT_H) * active_t
-            };
-
-            let (top_col, bot_col) = self.bar_gradients[i];
-            container = container.child(
-                div()
-                    .w(px(BAR_W))
-                    .h(px(h))
-                    .rounded(RADIUS_FULL)
-                    .when(self.on_artwork, |bar| {
-                        bar.shadow(vec![
-                            BoxShadow::new(Pixels::ZERO, px(0.35), SONG_ARTWORK_WAVEFORM_SHADOW)
+        .clamp(0., 1.);
+        let animate = appearance.playing && !appearance.reduce_motion && !cx.reduce_motion();
+        // The bars change in paint so GPUI can reuse the surrounding view's layout.
+        canvas(
+            move |bounds, window, _| {
+                if animate && !bounds.intersect(&window.content_mask().bounds).is_empty() {
+                    window.request_animation_frame();
+                }
+            },
+            move |bounds, (), window, _| {
+                const BAR_WIDTH: Pixels = px(1.75);
+                const GAP: Pixels = px(1.6);
+                const DOT_HEIGHT: f32 = 2.5;
+                const SPECS: [(f32, f32, f32, f32, f32); 6] = [
+                    // (phase, f1, f2, peak_extra_h, static_h)
+                    (0.4, 5.1, 8.7, 10.5, 8.5),
+                    (2.1, 6.4, 10.9, 13.5, 12.0),
+                    (4.3, 5.7, 9.4, 14.0, 9.5),
+                    (1.1, 7.1, 11.8, 13.0, 6.5),
+                    (3.7, 5.9, 10.1, 14.0, 14.5),
+                    (5.4, 4.7, 8.3, 10.0, 7.0),
+                ];
+                // Match GPUI's device-pixel snapping of the authored flex dimensions.
+                let bar_width = window.pixel_snap(BAR_WIDTH);
+                let gap = window.pixel_snap(GAP);
+                let left = bounds.center().x - (bar_width * 6. + gap * 5.) / 2.;
+                for (index, ((phase, f1, f2, peak, static_height), (top, bottom))) in
+                    SPECS.into_iter().zip(appearance.bar_gradients).enumerate()
+                {
+                    let amplitude = if animate {
+                        let wave = 0.5
+                            + 0.34 * (elapsed * f1 + phase).sin()
+                            + 0.16 * (elapsed * f2 + phase * 1.73).cos();
+                        wave.clamp(0., 1.) * peak
+                    } else {
+                        static_height - DOT_HEIGHT
+                    };
+                    let height = window.pixel_snap(px(DOT_HEIGHT + amplitude * active));
+                    let bar = window.pixel_snap_bounds(Bounds::new(
+                        point(
+                            left + (bar_width + gap) * index as f32,
+                            bounds.center().y - height / 2.,
+                        ),
+                        size(bar_width, height),
+                    ));
+                    let corners = Corners::all(RADIUS_FULL).clamp_radii_for_quad_size(bar.size);
+                    if appearance.on_artwork {
+                        window.paint_drop_shadows(
+                            bar,
+                            corners,
+                            &[
+                                BoxShadow::new(
+                                    Pixels::ZERO,
+                                    px(0.35),
+                                    SONG_ARTWORK_WAVEFORM_SHADOW,
+                                )
                                 .blur_radius(px(1.6)),
-                        ])
-                    })
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(top_col, 0.),
-                        linear_color_stop(bot_col, 1.),
-                    )),
-            );
-        }
-
-        container.when(self.playing && !self.reduce_motion, |container| {
-            container.child(
-                canvas(
-                    |bounds, window, _| {
-                        // Rows remain rendered beyond the clipped scroll viewport.
-                        let visible = bounds.intersect(&window.content_mask().bounds);
-                        if visible.size.width > Pixels::ZERO && visible.size.height > Pixels::ZERO {
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-        })
+                            ],
+                        );
+                    }
+                    window.paint_quad(
+                        fill(
+                            bar,
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(top, 0.),
+                                linear_color_stop(bottom, 1.),
+                            ),
+                        )
+                        .corner_radii(corners),
+                    );
+                }
+            },
+        )
+        .w(px(19.))
+        .h(px(17.))
     }
 }
 
