@@ -1,7 +1,6 @@
 //! Faithful Apple Liquid Glass interactive surface for GPUI.
 //!
-//! Combines the mathematically-derived SDF (rounded pill or continuous Apple
-//! squircle) + Snell refraction + two-sided bevel lens (`liquid_glass_optics`)
+//! Combines the continuous-corner surface distance field + Snell refraction + two-sided bevel lens (`liquid_glass_optics`)
 //! with Apple's SwiftUI `.glassEffect(.regular.interactive())` motion model:
 //! - Fixed outer layout slot so neighboring controls never jitter
 //! - Press down scales subtly (`1.00 -> 1.04` on pills, `1.015` on dock) with
@@ -82,7 +81,6 @@ pub struct LiquidGlass {
     kind: GlassKind,
     clarity: GlassClarity,
     active: bool,
-    squircle: bool,
     radius: Pixels,
     width: f32,
     height: f32,
@@ -97,10 +95,10 @@ pub struct LiquidGlass {
 
 impl LiquidGlass {
     pub fn new(id: impl Into<SharedString>, kind: GlassKind, theme: CortlandTheme) -> Self {
-        let (width, height, radius, squircle) = match kind {
-            GlassKind::Dock => (700.0, 68.0, px(20.), true),
-            GlassKind::PrimaryPill => (124.0, 38.0, RADIUS_FULL, false),
-            GlassKind::Pill => (36.0, 36.0, RADIUS_FULL, false),
+        let (width, height, radius) = match kind {
+            GlassKind::Dock => (700.0, 68.0, px(20.)),
+            GlassKind::PrimaryPill => (124.0, 38.0, RADIUS_FULL),
+            GlassKind::Pill => (36.0, 36.0, RADIUS_FULL),
         };
         Self {
             id: id.into(),
@@ -108,7 +106,6 @@ impl LiquidGlass {
             kind,
             clarity: GlassClarity::default(),
             active: false,
-            squircle,
             radius,
             width,
             height,
@@ -129,12 +126,6 @@ impl LiquidGlass {
 
     pub fn clarity(mut self, clarity: GlassClarity) -> Self {
         self.clarity = clarity;
-        self
-    }
-
-    pub fn squircle(mut self, radius: Pixels) -> Self {
-        self.squircle = true;
-        self.radius = radius;
         self
     }
 
@@ -378,7 +369,6 @@ impl RenderOnce for LiquidGlass {
                         width: self.width.round() as u32,
                         height: lens_height.round() as u32,
                         radius: lens_radius,
-                        squircle: self.squircle,
                         dark,
                         active: self.active,
                         frosted,

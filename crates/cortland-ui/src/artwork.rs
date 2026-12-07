@@ -1,4 +1,4 @@
-use crate::theme::{ARTWORK_CORNER_FRACTION, SQUIRCLE_EXPONENT};
+use crate::{shape::ContinuousRect, theme::ARTWORK_CORNER_FRACTION};
 use cortland_core::ArtworkPalette;
 use gpui_kit::{Hsla, Image, ImageFormat, Rgba};
 use image::{
@@ -235,10 +235,7 @@ fn cover_mask(size: u32) -> Arc<SquircleMask> {
         .entry(size)
         .or_insert_with(|| {
             let half = size as f32 * 0.5;
-            let radius = size as f32 * ARTWORK_CORNER_FRACTION;
-            let inner = half - radius;
-            const P: f32 = SQUIRCLE_EXPONENT;
-            let inverse_p = 1.0 / P;
+            let shape = ContinuousRect::new(half, half, size as f32 * ARTWORK_CORNER_FRACTION);
             let side = size as usize;
             let mut alpha = Vec::with_capacity(side * side);
             let mut shade = vec![0; side * side * 4];
@@ -246,23 +243,7 @@ fn cover_mask(size: u32) -> Arc<SquircleMask> {
             for (index, pixel) in shade.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let x = (index % side) as f32;
                 let y = (index / side) as f32;
-                let px = (x + 0.5 - half).abs();
-                let py = (y + 0.5 - half).abs();
-                let dx = (px - inner).max(0.0);
-                let dy = (py - inner).max(0.0);
-
-                // Approximate Euclidean distance using the superellipse gradient.
-                let distance = if dx > 0.0 && dy > 0.0 {
-                    let nx = dx / radius;
-                    let ny = dy / radius;
-                    let norm = (nx.powf(P) + ny.powf(P)).powf(inverse_p);
-                    let gx = nx.powf(P - 1.0);
-                    let gy = ny.powf(P - 1.0);
-                    let gradient = (gx * gx + gy * gy).sqrt() / norm.powf(P - 1.0).max(1e-6);
-                    ((norm - 1.0) * radius) / gradient.max(1e-4)
-                } else {
-                    px.max(py) - half
-                };
+                let (distance, _, _) = shape.distance_and_normal(x + 0.5 - half, y + 0.5 - half);
 
                 let coverage = (0.5 - distance / 1.2).clamp(0.0, 1.0);
                 pixel[3] = (coverage * 255.0).round() as u8;

@@ -396,7 +396,7 @@ pub fn render_now_playing_dock(
                     });
                 })
                 .glass_size(dock_w, 68.0)
-                .squircle(px(20.))
+                .radius(px(20.))
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
                 .px(rems(if compact { 0.5 } else { 0.625 }))

@@ -1,7 +1,7 @@
 //! Physically-derived Apple Liquid Glass optical renderer.
 //!
 //! Implements the calibrated Liquid Glass optical model:
-//! 0. Exact rounded-rect SDF with wide-epsilon gradient & medial-axis confidence fade
+//! 0. Squircle edge distance, analytical normal, and medial-axis fade
 //! 1. Superellipse (`p = 4`) bevel height field + exact Snell's law tangent-difference
 //!    refraction (`n = 1.5`) with C1 inner fade and outward backdrop sampling
 //! 2. Calibrated subtle chromatic dispersion (`uDispersion = 0.018`)
@@ -11,7 +11,10 @@
 //!    key lobe `pow(6.0)`, counter-lobe `pow(9.6) * 0.35`, outermost 2px rim with 0.07
 //!    omnidirectional floor, Schlick Fresnel (`F0 = 0.04`), and subtle inner thickness line.
 
-use crate::artwork::{BackdropAsset, encode_rgba_png};
+use crate::{
+    artwork::{BackdropAsset, encode_rgba_png},
+    shape::ContinuousRect,
+};
 use gpui_kit::{Hsla, Image, ImageFormat, Rgba};
 use std::{
     collections::HashMap,
@@ -30,7 +33,6 @@ pub struct GlassLensKey {
     pub width: u32,
     pub height: u32,
     pub radius_x2: u32,
-    pub squircle: bool,
     pub dark: bool,
     pub active: bool,
     pub frosted: bool,
@@ -46,9 +48,6 @@ pub struct GlassLensParams {
     pub width: u32,
     pub height: u32,
     pub radius: f32,
-    /// When true, uses continuous Apple squircle corners (`p = 4.6` superellipse)
-    /// instead of circular corner arcs (`p = 2`).
-    pub squircle: bool,
     pub dark: bool,
     pub active: bool,
     pub frosted: bool,
@@ -67,7 +66,6 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         width: params.width.max(4),
         height: params.height.max(4),
         radius_x2: (params.radius * 2.0).round() as u32,
-        squircle: params.squircle,
         dark: params.dark,
         active: params.active,
         frosted: params.frosted,
@@ -101,8 +99,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
 }
 
 /// Evaluates the full Liquid Glass optical model onto a 2x Retina RGBA PNG texture.
-/// Uses exact Euclidean rounded-rect SDF and analytical normals so corners match GPUI's
-/// `.rounded(radius)` clip and drop shadow with uniform bezel width and zero seam pinching.
+/// Shares its corner profile with the renderer so refraction follows the surface edge.
 pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>) -> Arc<Image> {
     let scale = if params.width > 240 { 1.5_f32 } else { 2.0_f32 };
     let logical_w = (params.width as f32).max(8.0);
@@ -112,7 +109,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     let half_w = w as f32 * 0.5;
     let half_h = h as f32 * 0.5;
     let min_dim = (w as f32).min(h as f32);
-    let radius = (params.radius * scale).min(min_dim * 0.5);
+    let shape = ContinuousRect::new(half_w, half_h, params.radius * scale);
 
     // Optical geometry parameters scaled proportionally to Retina pixel dimensions
     let band = (min_dim * 0.36).clamp(10.0, 38.0);
@@ -157,10 +154,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let px = x as f32 + 0.5;
             let lx = px - half_w;
 
-            // 0 — Exact Euclidean rounded-rect SDF + analytical unit normal
-            // Guarantees |∇d| == 1 everywhere (uniform bezel/rim width around all corners)
-            // and exact geometric lock with GPUI's `.rounded(radius)` container clip.
-            let (d, nx, ny) = sd_round_rect_with_normal(lx, ly, half_w, half_h, radius);
+            let (d, nx, ny) = shape.distance_and_normal(lx, ly);
             if d > 0.75 {
                 continue;
             }
@@ -307,33 +301,6 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     ))
 }
 
-/// Exact Euclidean signed distance and outward unit normal `(d, nx, ny)` for a
-/// rounded rectangle centered at the origin. Guaranteed `|∇d| == 1` everywhere,
-/// with C¹-continuous unit normals across every straight-to-corner tangent.
-fn sd_round_rect_with_normal(
-    px: f32,
-    py: f32,
-    half_w: f32,
-    half_h: f32,
-    radius: f32,
-) -> (f32, f32, f32) {
-    let bx = (half_w - radius).max(0.0);
-    let by = (half_h - radius).max(0.0);
-    let sx = if px < 0.0 { -1.0 } else { 1.0 };
-    let sy = if py < 0.0 { -1.0 } else { 1.0 };
-    let qx = px.abs() - bx;
-    let qy = py.abs() - by;
-
-    if qx > 0.0 && qy > 0.0 {
-        let len = qx.hypot(qy).max(1e-6);
-        (len - radius, sx * (qx / len), sy * (qy / len))
-    } else if qx > qy {
-        (qx - radius, sx, 0.0)
-    } else {
-        (qy - radius, 0.0, sy)
-    }
-}
-
 /// Evaluates the superellipse (`p = 4`) squircle bevel slope and exact Snell deviation
 /// using the transcendental-free tangent-difference identity.
 /// Returns `(normalized_bend, cos_theta)`.
@@ -410,7 +377,6 @@ mod tests {
             width: 120,
             height: 40,
             radius: 16.0,
-            squircle: true,
             dark: true,
             active: false,
             frosted: false,

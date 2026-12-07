@@ -11,7 +11,6 @@ pub(crate) mod shelf;
 pub mod sidebar;
 pub(crate) mod song_artwork;
 pub(crate) mod song_row_text;
-pub(crate) mod squircle;
 pub(crate) mod staggered_reveal;
 
 pub mod toolbar;

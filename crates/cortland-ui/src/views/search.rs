@@ -11,7 +11,6 @@ use crate::{
         sidebar::SIDEBAR_CONTENT_TOP,
         song_artwork::SongArtwork,
         song_row_text::{SongRowText, song_row_subtitle},
-        squircle::squircle_surface,
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
@@ -332,7 +331,7 @@ pub(crate) fn render_search_box(
 
     LiquidGlass::new("sidebar-search", GlassKind::Pill, theme)
         .glass_size(f32::from(width), f32::from(SEARCH_HEIGHT.to_pixels(rem)))
-        .squircle(rems(0.6875).to_pixels(rem))
+        .radius(rems(0.6875).to_pixels(rem))
         .backdrop(backdrop, backdrop_id)
         .rounded(rems(0.6875))
         .border_1()
@@ -595,7 +594,7 @@ pub(crate) fn render_search_preview(
                 .clarity(GlassClarity::Frosted)
                 .glass_size(f32::from(rems(19.).to_pixels(rem)), f32::from(panel_height))
                 .animate_height(PREVIEW_RESIZE_SPRING, available_height)
-                .squircle(rems(1.125).to_pixels(rem))
+                .radius(rems(1.125).to_pixels(rem))
                 .backdrop(backdrop, backdrop_id)
                 .child(
                     div().size_full().p_2().child(
@@ -943,11 +942,15 @@ fn result_link(
             activate(app, window, cx);
         }))
         .when(card, |link| {
-            link.child(squircle_surface(
-                TOP_RESULT_RADIUS,
-                theme.row_hover.blend(theme.row_hover.opacity(strength)),
-                theme.row_divider,
-            ))
+            link.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(TOP_RESULT_RADIUS)
+                    .bg(theme.row_hover.blend(theme.row_hover.opacity(strength)))
+                    .border_1()
+                    .border_color(theme.row_divider),
+            )
         })
         .when(!card, |link| {
             link.child(
