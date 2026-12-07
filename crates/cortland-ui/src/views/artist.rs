@@ -661,6 +661,8 @@ pub fn render_artist_bio_sheet(
         return div().into_any_element();
     };
     let portrait = app.cover_for(&artist.portrait_id);
+    let has_bio = app.artist_bio(artist).is_some();
+    let bio_opacity = sheet_progress("artist-bio-prose", has_bio, theme, window, cx);
     let bio = editorial_prose(Editorial::Artist(artist), open, app, window, cx);
     let bio_height = (window.viewport_size().height - rems(8.5).to_pixels(window.rem_size()))
         .max(rems(5.).to_pixels(window.rem_size()));
@@ -776,11 +778,12 @@ pub fn render_artist_bio_sheet(
                                         .child(format!("{album_count} {album_label}")),
                                 ),
                         )
-                        .when(artist.bio.is_some(), |el| {
+                        .when(has_bio, |el| {
                             el.child(
                                 vertical_scroll_viewport(
                                     div()
                                         .id("artist-bio-scroll")
+                                        .opacity(bio_opacity)
                                         .min_w_0()
                                         .max_h(bio_height)
                                         .overflow_y_scroll()

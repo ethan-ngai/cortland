@@ -42,7 +42,7 @@ pub(super) fn editorial_prose(
         ),
         Editorial::Artist(artist) => (
             "artist-editorial",
-            artist.bio.as_deref(),
+            app.artist_bio(artist),
             Some(artist),
             None,
         ),

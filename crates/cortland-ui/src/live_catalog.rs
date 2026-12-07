@@ -12,8 +12,8 @@ use crate::{
     },
 };
 use cortland_core::{
-    AlbumVersion, ArtistConcerts, ArtistCredit, ArtistPage, CatalogProvider, CatalogResults,
-    CoreError, CoreResult, PlaylistPage,
+    AlbumVersion, ArtistConcerts, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
+    CatalogResults, CoreError, CoreResult, PlaylistPage,
 };
 use std::collections::VecDeque;
 
@@ -31,8 +31,7 @@ pub(super) struct LiveCatalog {
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
     artist_heroes: HashMap<String, ArtistHeroLoad>,
-    artist_logo_urls: HashMap<String, String>,
-    artist_concerts: HashMap<String, ArtistConcerts>,
+    artist_presentations: HashMap<String, ArtistPresentation>,
     artist_songs_incomplete: HashSet<String>,
     editorial_artist_credits: HashMap<String, Option<ArtistCredit>>,
     pending_editorial_artist_credits: HashSet<String>,
@@ -162,8 +161,7 @@ impl LiveCatalog {
             restored_collection: None,
             artists: HashMap::new(),
             artist_heroes: HashMap::new(),
-            artist_logo_urls: HashMap::new(),
-            artist_concerts: HashMap::new(),
+            artist_presentations: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
             editorial_artist_credits: HashMap::new(),
             pending_editorial_artist_credits: HashSet::new(),
@@ -858,7 +856,7 @@ impl CortlandApp {
             cx,
             move |provider, preview| {
                 let artwork = provider.artist_presentation(&request)?;
-                preview((request, artwork.logo_url, artwork.concerts));
+                preview((request, artwork.clone()));
                 let mut stills = [artwork.motion_poster, artwork.wide_image]
                     .into_iter()
                     .flatten()
@@ -878,18 +876,15 @@ impl CortlandApp {
                     motion_url: artwork.motion_url,
                 }))
             },
-            |app, (id, logo_url, concerts), cx| {
-                if let Some(url) = &logo_url {
+            |app, (id, presentation), cx| {
+                if let Some(url) = &presentation.logo_url {
                     app.enqueue_artwork(url, Some(url), ArtworkKind::Wordmark);
                 }
-                let live = app.live.as_mut().unwrap();
-                let logos = &mut live.artist_logo_urls;
-                if let Some(url) = logo_url {
-                    logos.insert(id.clone(), url);
-                } else {
-                    logos.remove(&id);
-                }
-                live.artist_concerts.insert(id, concerts);
+                app.live
+                    .as_mut()
+                    .unwrap()
+                    .artist_presentations
+                    .insert(id, presentation);
                 app.start_artwork(cx);
             },
             move |app, result, cx| {
@@ -908,12 +903,19 @@ impl CortlandApp {
         );
     }
 
+    fn artist_presentation(&self, id: &str) -> Option<&ArtistPresentation> {
+        self.live.as_ref()?.artist_presentations.get(id)
+    }
+
+    pub(crate) fn artist_bio<'a>(&'a self, artist: &'a Artist) -> Option<&'a str> {
+        self.artist_presentation(&artist.id)
+            .and_then(|page| page.bio.as_deref())
+            .or_else(|| artist.bio.as_deref().filter(|bio| !bio.trim().is_empty()))
+    }
+
     pub(crate) fn artist_concerts(&self) -> Option<&ArtistConcerts> {
-        self.live
-            .as_ref()?
-            .artist_concerts
-            .get(&self.active_artist_id)
-            .filter(|concerts| !concerts.events.is_empty())
+        let concerts = &self.artist_presentation(&self.active_artist_id)?.concerts;
+        (!concerts.events.is_empty()).then_some(concerts)
     }
 
     pub(crate) fn artist_hero(&self) -> Option<&ArtistHero> {
@@ -941,7 +943,10 @@ impl CortlandApp {
         let Some(live) = &self.live else {
             return (None, false);
         };
-        let Some(url) = live.artist_logo_urls.get(&self.active_artist_id) else {
+        let Some(url) = self
+            .artist_presentation(&self.active_artist_id)
+            .and_then(|page| page.logo_url.as_deref())
+        else {
             return (None, false);
         };
         let (request, _) = live.artwork_request(url, ArtworkKind::Wordmark);
@@ -1627,8 +1632,9 @@ impl CortlandApp {
             .and_then(|id| live.artwork_sources.get(id))
             .cloned();
         let stage_logo_source = (self.stage_view == StageView::Artist)
-            .then(|| live.artist_logo_urls.get(&self.active_artist_id))
+            .then(|| self.artist_presentation(&self.active_artist_id))
             .flatten()
+            .and_then(|page| page.logo_url.as_deref())
             .and_then(|url| live.artwork_sources.get(url))
             .cloned();
         let playback_source = self

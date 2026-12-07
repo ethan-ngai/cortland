@@ -412,6 +412,7 @@ pub struct ArtistPresentation {
     pub motion_poster: Option<String>,
     pub motion_url: Option<String>,
     pub concerts: ArtistConcerts,
+    pub bio: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -21,7 +21,7 @@ impl AppleCatalog {
             return Ok(ArtistPresentation::default());
         }
 
-        // The public artist page carries both the wide artwork and concert shelf.
+        // The public artist page carries the wide artwork, concerts, and biography.
         let mut url = Url::parse("https://music.apple.com").unwrap();
         let storefront = self.storefront()?;
         url.path_segments_mut()
@@ -213,15 +213,20 @@ fn artist_from_page(html: &str, storefront: &str, id: &str) -> Option<ArtistPres
         .split_once("</script>")?
         .0;
     let pages: ArtistData<Vec<ArtistData<Sections>>> = serde_json::from_str(json).ok()?;
-    let (header, sections) = pages.data.into_iter().find_map(|page| {
+    let (header, bio, sections) = pages.data.into_iter().find_map(|page| {
         let sections = page.data.sections;
         let header = sections
             .iter()
             .filter(|section| section.item_kind == "artistDetailHeader")
             .flat_map(|section| &section.items)
             .find(|item| item["id"].as_str() == Some(id))?;
+        let bio = header["bio"]
+            .as_str()
+            .map(str::trim)
+            .filter(|bio| !bio.is_empty())
+            .map(str::to_owned);
         let header = Header::deserialize(header).unwrap_or_default();
-        Some((header, sections))
+        Some((header, bio, sections))
     })?;
     let wide_image = header
         .wide_artwork
@@ -234,6 +239,7 @@ fn artist_from_page(html: &str, storefront: &str, id: &str) -> Option<ArtistPres
         logo_url,
         wide_image,
         concerts: artist_concerts(sections, storefront, id),
+        bio,
         ..Default::default()
     };
     if let Some(artwork) = header.wide_video_artwork
@@ -381,6 +387,19 @@ mod tests {
             artist_from_page(&page, "us", "456").unwrap().concerts,
             ArtistConcerts::default()
         );
+    }
+
+    #[test]
+    fn biography_survives_unavailable_artwork_and_keeps_editorial_markup() {
+        let hero = hero_for(json!({
+            "bio": "  The album <i>First Light</i> came next.  ",
+            "wideArtwork": {},
+        }));
+        assert_eq!(
+            hero.bio.as_deref(),
+            Some("The album <i>First Light</i> came next.")
+        );
+        assert!(hero_for(json!({ "bio": " " })).bio.is_none());
     }
 
     #[test]
