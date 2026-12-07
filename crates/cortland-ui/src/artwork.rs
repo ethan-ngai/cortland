@@ -184,7 +184,7 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
     ))
 }
 
-/// Baked cover pixels and the lifetime of their uploaded atlas entries.
+/// Baked artwork pixels and the lifetime of their uploaded atlas entries.
 #[derive(Clone)]
 pub struct CoverImage(Arc<CoverPixels>);
 
@@ -199,6 +199,10 @@ impl CoverImage {
             image: render_artwork(rgba),
             atlas_owner: OnceLock::new(),
         }))
+    }
+
+    pub(crate) fn pixel_bytes(&self) -> usize {
+        self.0.image.as_bytes(0).map_or(0, <[u8]>::len)
     }
 }
 
@@ -306,10 +310,10 @@ pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<Arc<Image>> {
     Some(bake_feathered_portrait(&decode_remote_artwork(bytes)?))
 }
 
-pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(Arc<RenderImage>, [BackdropAsset; 2])> {
+pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(CoverImage, [BackdropAsset; 2])> {
     let decoded = decode_remote_artwork(bytes)?;
     let backdrops = artwork_backdrops(&decoded);
-    Some((render_artwork(decoded.into_rgba8()), backdrops))
+    Some((CoverImage::from_rgba(decoded.into_rgba8()), backdrops))
 }
 
 #[derive(Clone)]

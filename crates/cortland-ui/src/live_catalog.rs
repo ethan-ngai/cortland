@@ -36,6 +36,7 @@ const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
 const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
+const ARTIST_HERO_BUDGET: usize = 32 * 1024 * 1024;
 
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
@@ -45,7 +46,8 @@ pub(super) struct LiveCatalog {
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
-    artist_heroes: HashMap<String, ArtistHeroLoad>,
+    artist_hero_loads: HashMap<String, ArtistHeroLoad>,
+    artist_wide_heroes: ResidentArtwork<ArtistHero, ARTIST_HERO_BUDGET>,
     artist_presentations: HashMap<String, ArtistPresentation>,
     artist_concert_schedules: HashMap<String, Option<Vec<ArtistConcert>>>,
     artist_songs_incomplete: HashSet<String>,
@@ -74,7 +76,7 @@ pub(super) struct LiveCatalog {
     artwork_cards: CardArtworkCache,
     artwork_wordmarks: HashMap<Arc<str>, ArtworkWithBleed>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
-    artwork_backdrops: BackdropArtworkCache,
+    artwork_backdrops: ResidentArtwork<[BackdropAsset; 2], BACKDROP_ARTWORK_BUDGET>,
     artwork_scale: f32,
     artwork_in_flight: usize,
     artwork_intent: Option<(String, Option<Task<()>>)>,
@@ -83,7 +85,7 @@ pub(super) struct LiveCatalog {
 }
 
 pub(crate) struct ArtistHero {
-    pub still: Arc<RenderImage>,
+    pub still: CoverImage,
     motion_url: Option<String>,
     backdrops: [BackdropAsset; 2],
 }
@@ -91,13 +93,16 @@ pub(crate) struct ArtistHero {
 enum ArtistHeroLoad {
     Loading,
     Portrait,
-    Wide(Box<ArtistHero>),
     Failed,
 }
 
 impl ArtistHero {
     pub(super) fn backdrop(&self, mode: AppearanceMode) -> &BackdropAsset {
         &self.backdrops[usize::from(mode == AppearanceMode::Light)]
+    }
+
+    fn pixel_bytes(&self) -> usize {
+        self.still.pixel_bytes() + backdrop_pixel_bytes(&self.backdrops)
     }
 }
 
@@ -187,50 +192,63 @@ struct CachedCardArtwork {
     last_used: Cell<(u64, u64)>,
 }
 
-#[derive(Default)]
-struct BackdropArtworkCache {
-    entries: HashMap<Arc<str>, CachedBackdropArtwork>,
+struct ResidentArtwork<T, const BUDGET: usize> {
+    entries: HashMap<Arc<str>, ResidentEntry<T>>,
     bytes: usize,
     access: Cell<u64>,
 }
 
-struct CachedBackdropArtwork {
-    assets: [BackdropAsset; 2],
+struct ResidentEntry<T> {
+    artwork: T,
     bytes: usize,
     last_used: Cell<u64>,
 }
 
-impl BackdropArtworkCache {
+impl<T, const BUDGET: usize> Default for ResidentArtwork<T, BUDGET> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            access: Cell::new(0),
+        }
+    }
+}
+
+fn backdrop_pixel_bytes(backdrops: &[BackdropAsset; 2]) -> usize {
+    backdrops
+        .iter()
+        .map(|asset| size_of_val(asset.rgb.as_slice()))
+        .sum()
+}
+
+impl<T, const BUDGET: usize> ResidentArtwork<T, BUDGET> {
     fn stamp(&self) -> u64 {
         let access = self.access.get() + 1;
         self.access.set(access);
         access
     }
 
-    fn get(&self, source: &str) -> Option<&[BackdropAsset; 2]> {
+    fn get(&self, source: &str) -> Option<&T> {
         let entry = self.entries.get(source)?;
         entry.last_used.set(self.stamp());
-        Some(&entry.assets)
+        Some(&entry.artwork)
     }
 
     fn insert(
         &mut self,
         source: Arc<str>,
-        assets: [BackdropAsset; 2],
+        artwork: T,
+        bytes: usize,
         requested_at: u64,
         active: Option<&str>,
     ) {
-        let bytes = assets
-            .iter()
-            .map(|asset| size_of_val(asset.rgb.as_slice()))
-            .sum();
         let last_used = self.entries.get(&source).map_or(requested_at, |entry| {
             requested_at.max(entry.last_used.get())
         });
         if let Some(previous) = self.entries.insert(
             source,
-            CachedBackdropArtwork {
-                assets,
+            ResidentEntry {
+                artwork,
                 bytes,
                 last_used: Cell::new(last_used),
             },
@@ -238,9 +256,12 @@ impl BackdropArtworkCache {
             self.bytes -= previous.bytes;
         }
         self.bytes += bytes;
+        self.trim(active);
+    }
 
-        while self.bytes > BACKDROP_ARTWORK_BUDGET {
-            // Delayed completions compete at dispatch recency and cannot displace the active field.
+    fn trim(&mut self, active: Option<&str>) {
+        while self.bytes > BUDGET {
+            // Delayed completions compete at dispatch recency and cannot displace active artwork.
             let coldest = self
                 .entries
                 .iter()
@@ -411,7 +432,8 @@ impl LiveCatalog {
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
-            artist_heroes: HashMap::new(),
+            artist_hero_loads: HashMap::new(),
+            artist_wide_heroes: ResidentArtwork::default(),
             artist_presentations: HashMap::new(),
             artist_concert_schedules: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
@@ -440,7 +462,7 @@ impl LiveCatalog {
             artwork_cards: CardArtworkCache::default(),
             artwork_wordmarks: HashMap::new(),
             artwork_portraits: HashMap::new(),
-            artwork_backdrops: BackdropArtworkCache::default(),
+            artwork_backdrops: ResidentArtwork::default(),
             artwork_scale: 2.,
             artwork_in_flight: 0,
             artwork_intent: None,
@@ -819,6 +841,9 @@ impl CortlandApp {
     pub(super) fn load_current_stage(&mut self, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.artwork_cards.trim(self.navigation_epoch);
+            let active =
+                (self.stage_view == StageView::Artist).then_some(self.active_artist_id.as_str());
+            live.artist_wide_heroes.trim(active);
         }
         match self.stage_view {
             StageView::Discovery(page) => self.load_discovery(page, cx),
@@ -1245,39 +1270,37 @@ impl CortlandApp {
 
     fn load_artist_hero(&mut self, cx: &mut Context<Self>) {
         let id = self.active_artist_id.clone();
-        let heroes = &mut self.live.as_mut().unwrap().artist_heroes;
-        if heroes
-            .get(&id)
-            .is_some_and(|state| !matches!(state, ArtistHeroLoad::Failed))
+        let live = self.live.as_mut().unwrap();
+        let state = live.artist_hero_loads.get(&id);
+        if matches!(
+            state,
+            Some(ArtistHeroLoad::Loading | ArtistHeroLoad::Portrait)
+        ) || live.artist_wide_heroes.get(&id).is_some()
         {
             return;
         }
-        heroes.insert(id.clone(), ArtistHeroLoad::Loading);
+        let cached_presentation = state
+            .is_none()
+            .then(|| live.artist_presentations.get(&id))
+            .flatten()
+            .cloned();
+        live.artist_hero_loads
+            .insert(id.clone(), ArtistHeroLoad::Loading);
+        let requested_at = live.artist_wide_heroes.stamp();
         let request = id.clone();
         self.catalog_request_progressively(
             cx,
             None,
             move |provider, preview| {
+                if let Some(presentation) = cached_presentation
+                    && let Ok(hero) = load_artist_still(provider, &presentation)
+                {
+                    return Ok(hero);
+                }
+                // A cached URL may have expired while the still was out of the decoded cache.
                 let artwork = provider.artist_presentation(&request)?;
                 preview((request, artwork.clone()));
-                let mut stills = [artwork.motion_poster, artwork.wide_image]
-                    .into_iter()
-                    .flatten()
-                    .peekable();
-                if stills.peek().is_none() {
-                    return Ok(None);
-                }
-                let (still, backdrops) = stills
-                    .find_map(|url| {
-                        let bytes = provider.artwork_shared(&url).ok()?;
-                        crate::artwork::bake_remote_hero(&bytes)
-                    })
-                    .ok_or(CoreError::Unavailable("Artist artwork"))?;
-                Ok(Some(ArtistHero {
-                    still,
-                    backdrops,
-                    motion_url: artwork.motion_url,
-                }))
+                load_artist_still(provider, &artwork)
             },
             |app, (id, presentation), cx| {
                 if let Some(url) = &presentation.logo_url {
@@ -1291,14 +1314,31 @@ impl CortlandApp {
                 app.start_artwork(cx);
             },
             move |app, result, cx| {
-                let state = match result {
-                    Ok(Some(hero)) => ArtistHeroLoad::Wide(Box::new(hero)),
-                    Ok(None) => ArtistHeroLoad::Portrait,
-                    Err(_) => ArtistHeroLoad::Failed,
-                };
-                let active = app.active_artist_id == id;
-                app.live.as_mut().unwrap().artist_heroes.insert(id, state);
-                if active {
+                let active =
+                    (app.stage_view == StageView::Artist).then_some(app.active_artist_id.as_str());
+                let live = app.live.as_mut().unwrap();
+                match result {
+                    Ok(Some(hero)) => {
+                        let bytes = hero.pixel_bytes();
+                        live.artist_hero_loads.remove(&id);
+                        live.artist_wide_heroes.insert(
+                            id.as_str().into(),
+                            hero,
+                            bytes,
+                            requested_at,
+                            active,
+                        );
+                    }
+                    Ok(None) => {
+                        live.artist_hero_loads
+                            .insert(id.clone(), ArtistHeroLoad::Portrait);
+                    }
+                    Err(_) => {
+                        live.artist_hero_loads
+                            .insert(id.clone(), ArtistHeroLoad::Failed);
+                    }
+                }
+                if active == Some(id.as_str()) {
                     app.enqueue_fallback_artist_portrait();
                     app.start_artwork(cx);
                 }
@@ -1366,21 +1406,16 @@ impl CortlandApp {
     }
 
     pub(crate) fn artist_hero(&self) -> Option<&ArtistHero> {
-        match self
-            .live
+        self.live
             .as_ref()?
-            .artist_heroes
-            .get(&self.active_artist_id)?
-        {
-            ArtistHeroLoad::Wide(hero) => Some(hero),
-            _ => None,
-        }
+            .artist_wide_heroes
+            .get(&self.active_artist_id)
     }
 
     pub(crate) fn artist_uses_portrait(&self) -> bool {
         self.live.as_ref().is_none_or(|live| {
             matches!(
-                live.artist_heroes.get(&self.active_artist_id),
+                live.artist_hero_loads.get(&self.active_artist_id),
                 Some(ArtistHeroLoad::Portrait | ArtistHeroLoad::Failed)
             )
         })
@@ -2281,6 +2316,7 @@ impl CortlandApp {
                             live.artwork_portraits.insert(item.source, portrait);
                         }
                         (_, Ok(BakedArtwork::Backdrops(backdrops))) => {
+                            let bytes = backdrop_pixel_bytes(&backdrops);
                             let active = (app.stage_view == StageView::Collection)
                                 .then(|| live.artwork_sources.get(&app.active_collection_id))
                                 .flatten()
@@ -2288,6 +2324,7 @@ impl CortlandApp {
                             live.artwork_backdrops.insert(
                                 item.source,
                                 *backdrops,
+                                bytes,
                                 backdrop_requested_at.unwrap(),
                                 active,
                             );
@@ -2299,6 +2336,30 @@ impl CortlandApp {
             );
         }
     }
+}
+
+fn load_artist_still(
+    provider: &dyn CatalogProvider,
+    presentation: &ArtistPresentation,
+) -> CoreResult<Option<ArtistHero>> {
+    let mut stills = [&presentation.motion_poster, &presentation.wide_image]
+        .into_iter()
+        .flatten()
+        .peekable();
+    if stills.peek().is_none() {
+        return Ok(None);
+    }
+    let (still, backdrops) = stills
+        .find_map(|url| {
+            let bytes = provider.artwork_shared(url).ok()?;
+            crate::artwork::bake_remote_hero(&bytes)
+        })
+        .ok_or(CoreError::Unavailable("Artist artwork"))?;
+    Ok(Some(ArtistHero {
+        still,
+        backdrops,
+        motion_url: presentation.motion_url.clone(),
+    }))
 }
 
 fn remember_track(tracks: &mut HashMap<String, Track>, track: &Track) {
@@ -2334,13 +2395,39 @@ fn combine_search_results(
 
 #[cfg(test)]
 mod artwork_tests {
-    use super::{ArtworkKind, BACKDROP_ARTWORK_BUDGET, CARD_ARTWORK_BUDGET, CoverUse, LiveCatalog};
+    use super::{
+        ArtistHero, ArtworkKind, BACKDROP_ARTWORK_BUDGET, CARD_ARTWORK_BUDGET, CoverUse,
+        LiveCatalog, ResidentArtwork,
+    };
     use crate::{
-        artwork::{bake_remote_backdrops, load_cover_image},
+        artwork::{bake_remote_backdrops, bake_remote_hero, load_cover_image},
         theme::SEARCH_PALETTE,
     };
     use cortland_core::SampleCatalogProvider;
     use std::sync::Arc;
+
+    #[test]
+    fn wide_hero_residency_accounts_for_the_poster_and_releases_oversized_art_after_navigation() {
+        const ONE_MIB: usize = 1024 * 1024;
+        let (still, backdrops) =
+            bake_remote_hero(include_bytes!("../assets/artwork/angel.jpg")).unwrap();
+        let hero = ArtistHero {
+            still,
+            backdrops,
+            motion_url: None,
+        };
+        let bytes = hero.pixel_bytes();
+        assert_eq!(bytes, 600 * 600 * 4 + 2 * 96 * 60 * 3 * 4);
+
+        let mut cache = ResidentArtwork::<_, ONE_MIB>::default();
+        let stamp = cache.stamp();
+        cache.insert("artist".into(), hero, bytes, stamp, Some("artist"));
+        assert_eq!(cache.bytes, bytes);
+        assert!(cache.get("artist").is_some());
+        cache.trim(None);
+        assert_eq!(cache.bytes, 0);
+        assert!(cache.get("artist").is_none());
+    }
 
     #[test]
     fn collection_backdrop_budget_keeps_active_fields_and_reloads_cold_revisits() {
@@ -2361,6 +2448,7 @@ mod artwork_tests {
         live.artwork_backdrops.insert(
             active.source.clone(),
             sample.clone(),
+            pair_bytes,
             active_stamp,
             active_source,
         );
@@ -2378,14 +2466,20 @@ mod artwork_tests {
             let url = format!("https://example.test/{index}.jpg");
             let (request, _) = live.artwork_request(&url, kind);
             let stamp = live.artwork_backdrops.stamp();
-            live.artwork_backdrops
-                .insert(request.source, independent_pair(), stamp, active_source);
+            live.artwork_backdrops.insert(
+                request.source,
+                independent_pair(),
+                pair_bytes,
+                stamp,
+                active_source,
+            );
         }
         let late = "https://example.test/late.jpg";
         let (late_request, _) = live.artwork_request(late, kind);
         live.artwork_backdrops.insert(
             late_request.source.clone(),
             independent_pair(),
+            pair_bytes,
             late_stamp,
             active_source,
         );
@@ -2406,6 +2500,7 @@ mod artwork_tests {
         live.artwork_backdrops.insert(
             revisit.source.clone(),
             baked,
+            pair_bytes,
             revisit_stamp,
             Some(revisit.source.as_ref()),
         );
