@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.22"
 cortland-core.workspace = true
 m3u8-rs = "6"
 roxmltree = "0.21.2"

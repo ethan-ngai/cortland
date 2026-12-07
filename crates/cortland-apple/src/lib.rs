@@ -2,10 +2,12 @@ mod artwork_cache;
 mod catalog;
 mod discovery;
 mod lyrics;
+mod music_video;
 mod wire;
 
 pub use catalog::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, TokenProvider};
+pub use music_video::AppleMusicVideo;
 
 pub struct StaticTokenProvider {
     developer_token: String,

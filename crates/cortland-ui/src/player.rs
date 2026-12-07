@@ -206,13 +206,16 @@ impl CortlandApp {
                 return;
             }
             live.restore_queue_tracks(session.tracks);
-            self.send_player(PlayerCommand::Restore {
-                id: session.track_id,
-                position: session.position,
-                playing: session.playing,
-                volume: session.volume.min(100),
-                collection,
-            });
+            self.send_player(
+                PlayerCommand::Restore {
+                    id: session.track_id,
+                    position: session.position,
+                    playing: session.playing,
+                    volume: session.volume.min(100),
+                    collection,
+                },
+                cx,
+            );
         } else {
             let Some(track) = self
                 .library_track(&session.track_id)
@@ -352,7 +355,15 @@ impl CortlandApp {
         sent
     }
 
-    pub(super) fn send_player(&mut self, command: PlayerCommand) {
+    pub(super) fn send_player(&mut self, command: PlayerCommand, cx: &mut Context<Self>) {
+        if matches!(
+            command,
+            PlayerCommand::Play { .. }
+                | PlayerCommand::Resume
+                | PlayerCommand::Restore { playing: true, .. }
+        ) {
+            self.close_music_video(cx);
+        }
         let Some(player) = &mut self.live_player else {
             self.playback_error =
                 Some("Apple Music playback is unavailable on this device.".into());
@@ -605,7 +616,7 @@ impl CortlandApp {
             } else {
                 PlayerCommand::Resume
             };
-            self.send_player(command);
+            self.send_player(command, cx);
         } else {
             if self.playback.finished {
                 self.restart_track_position();

@@ -7,7 +7,7 @@ mod shape;
 pub mod theme;
 pub mod views;
 
-pub use app::{CortlandApp, SavedPage};
+pub use app::{CortlandApp, MusicVideoHost, SavedPage};
 pub use assets::{CortlandAssets, register_fonts};
 pub use components::loading_indicator::loading_indicator;
 pub use theme::{AppearanceMode, CortlandTheme};

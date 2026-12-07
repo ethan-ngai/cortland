@@ -8,6 +8,9 @@ mod item_actions;
 mod library_pages;
 #[path = "live_catalog.rs"]
 mod live_catalog;
+#[path = "music_video.rs"]
+mod music_video;
+pub use music_video::MusicVideoHost;
 #[path = "player.rs"]
 mod player;
 #[path = "playlist_footer.rs"]
@@ -215,6 +218,7 @@ pub struct CortlandApp {
     playlist_footers: HashMap<String, playlist_footer::PlaylistFooter>,
     playlist_writes: HashSet<String>,
     live_player: Option<LivePlayer>,
+    music_video_host: Option<Box<dyn MusicVideoHost>>,
     playback_error: Option<String>,
     preferences: SettingsState,
     fallback_cover: CoverArt,
@@ -566,6 +570,7 @@ impl CortlandApp {
             live_player,
             preferences: SettingsState::new(settings, demo, save, cx),
             playback_error: None,
+            music_video_host: None,
             fallback_cover: load_cover_image("", SEARCH_PALETTE),
             cover_cache,
             artist_portrait_cache,
@@ -1679,7 +1684,7 @@ impl CortlandApp {
         self.queue_cursor = None;
         let index =
             reorder_playback(&mut self.playback_order, self.playback.shuffle, current).unwrap_or(0);
-        self.start_queued_track(index);
+        self.start_queued_track(index, cx);
         cx.notify();
     }
 
@@ -1837,7 +1842,7 @@ impl CortlandApp {
             })
     }
 
-    fn start_queued_track(&mut self, index: usize) {
+    fn start_queued_track(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(track) = self.playback_order.get(index) else {
             return;
         };
@@ -1853,11 +1858,14 @@ impl CortlandApp {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
         if self.live.is_some() {
-            self.send_player(PlayerCommand::Play {
-                id,
-                source_index,
-                collection: source,
-            });
+            self.send_player(
+                PlayerCommand::Play {
+                    id,
+                    source_index,
+                    collection: source,
+                },
+                cx,
+            );
             return;
         }
         self.queue_cursor = Some(index);
@@ -1881,12 +1889,12 @@ impl CortlandApp {
             .iter()
             .position(|entry| entry.source_index == source_index && entry.id == track_id)
         {
-            self.start_queued_track(index);
+            self.start_queued_track(index, cx);
             cx.notify();
         }
     }
 
-    fn step_queue(&mut self, forward: bool, wrap: bool) -> bool {
+    fn step_queue(&mut self, forward: bool, wrap: bool, cx: &mut Context<Self>) -> bool {
         let length = self.playback_order.len();
         let index = match self.queue_index() {
             Some(index) if forward && index + 1 < length => index + 1,
@@ -1898,7 +1906,7 @@ impl CortlandApp {
             _ => 0,
         };
         if index < length {
-            self.start_queued_track(index);
+            self.start_queued_track(index, cx);
             true
         } else {
             false
@@ -1906,7 +1914,7 @@ impl CortlandApp {
     }
 
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
-        self.step_queue(true, true);
+        self.step_queue(true, true, cx);
         cx.notify();
     }
 
@@ -1919,7 +1927,7 @@ impl CortlandApp {
         {
             self.seek_to(Duration::ZERO, cx);
         } else {
-            self.step_queue(false, true);
+            self.step_queue(false, true, cx);
         }
         cx.notify();
     }
@@ -1956,7 +1964,7 @@ impl CortlandApp {
         }
         let position = position.min(self.playback.duration);
         if self.live.is_some() {
-            self.send_player(PlayerCommand::Seek(position));
+            self.send_player(PlayerCommand::Seek(position), cx);
             if self.live_player.is_some() {
                 self.playback.position = position;
             }

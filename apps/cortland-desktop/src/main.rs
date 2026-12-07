@@ -1,6 +1,8 @@
 mod connect;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod media_session;
+#[cfg(target_os = "macos")]
+mod music_video;
 mod preferences;
 mod session;
 
@@ -214,7 +216,16 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
         Arc::new(AppleCatalog::new(tokens, services.storefront).with_artwork_cache(cache));
     match (services.streaming, services.engine) {
         (true, Some(engine)) => {
-            CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx)
+            #[cfg(target_os = "macos")]
+            let videos = music_video::NativeMusicVideos::new(catalog.clone(), cx);
+            let app = CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx);
+            #[cfg(target_os = "macos")]
+            let app = {
+                let mut app = app;
+                app.set_music_video_host(videos);
+                app
+            };
+            app
         }
         (_, engine) => CortlandApp::with_catalog(catalog, engine, services.settings, save, cx),
     }

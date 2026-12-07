@@ -134,7 +134,7 @@ impl CortlandApp {
                 }),
         );
         if self.playback.finished {
-            self.step_queue(true, false);
+            self.step_queue(true, false, cx);
         }
         cx.notify();
     }
@@ -221,9 +221,9 @@ impl CortlandApp {
     pub(super) fn advance_after_track(&mut self, cx: &mut Context<Self>) {
         if self.playback.repeat == RepeatMode::One {
             if let Some(index) = self.queue_index() {
-                self.start_queued_track(index);
+                self.start_queued_track(index, cx);
             }
-        } else if !self.step_queue(true, self.playback.repeat == RepeatMode::All) {
+        } else if !self.step_queue(true, self.playback.repeat == RepeatMode::All, cx) {
             if self.playlist_queue_progress.is_some() {
                 self.playlist_queue_progress = Some(PlaylistQueueProgress::Waiting);
             } else if self.playback.repeat == RepeatMode::Off {

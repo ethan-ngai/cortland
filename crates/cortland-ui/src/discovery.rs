@@ -281,6 +281,8 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let is_video = matches!(layout, BrowseCardLayout::MusicVideo)
+            || matches!(item, DiscoveryItem::External(link) if link.url.split('/').any(|part| part == "music-video"));
         let (id, title, subtitle, glyph, action): (
             &str,
             &str,
@@ -322,14 +324,20 @@ impl CortlandApp {
                 &link.id,
                 &link.title,
                 link.subtitle.as_deref().unwrap_or_default(),
-                match layout {
-                    BrowseCardLayout::Discovery(_) => CortlandIcon::Radio,
-                    BrowseCardLayout::MusicVideo => CortlandIcon::Play,
+                if is_video {
+                    CortlandIcon::Play
+                } else {
+                    CortlandIcon::Radio
                 },
-                Rc::new({
+                if is_video {
+                    let video = link.clone();
+                    Rc::new(
+                        cx.listener(move |app, _, _, cx| app.play_music_video(video.clone(), cx)),
+                    )
+                } else {
                     let url = link.url.clone();
-                    move |_, _, cx| cx.open_url(&url)
-                }),
+                    Rc::new(move |_, _, cx| cx.open_url(&url))
+                },
             ),
         };
         let key = format!("{card_key}:{id}");
@@ -488,7 +496,9 @@ impl CortlandApp {
             },
             |content| content.flex_col().gap_2(),
         );
-        let accessible_label = if matches!(item, DiscoveryItem::External(_)) {
+        let accessible_label = if is_video && self.can_play_music_video() {
+            format!("Play {title}")
+        } else if matches!(item, DiscoveryItem::External(_)) {
             format!("Open {title} in Apple Music")
         } else {
             title.to_owned()
