@@ -105,17 +105,19 @@ pub fn load_artist_portrait_hero(portrait_id: &str) -> Option<Arc<Image>> {
     Some(bake_feathered_portrait(&decoded))
 }
 
-fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
-    const OUT_W: u32 = 800;
-    const OUT_H: u32 = 640;
+const PORTRAIT_WIDTH: u32 = 800;
+const PORTRAIT_HEIGHT: u32 = 640;
+pub(crate) const PORTRAIT_ASPECT_RATIO: f32 = PORTRAIT_WIDTH as f32 / PORTRAIT_HEIGHT as f32;
 
+fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
+    let (out_w, out_h) = (PORTRAIT_WIDTH, PORTRAIT_HEIGHT);
     let (iw, ih) = (decoded.width(), decoded.height());
     // Frame the top ~84% of a square studio portrait so the artist's head, hair,
     // and shoulders sit with editorial breathing room.
     let crop_h = ((ih as f32) * 0.84).round().clamp(1.0, ih as f32) as u32;
     let cropped = decoded.crop_imm(0, 0, iw, crop_h);
     let rgb = cropped
-        .resize_exact(OUT_W, OUT_H, FilterType::Lanczos3)
+        .resize_exact(out_w, out_h, FilterType::Lanczos3)
         .to_rgb8();
 
     // C2 quintic smootherstep (zero 1st and 2nd derivative at endpoints so there
@@ -125,15 +127,15 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
         t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
     };
 
-    let mut rgba = vec![0u8; (OUT_W * OUT_H * 4) as usize];
-    for y in 0..OUT_H {
-        let ny = y as f32 / (OUT_H - 1) as f32;
+    let mut rgba = vec![0u8; (out_w * out_h * 4) as usize];
+    for y in 0..out_h {
+        let ny = y as f32 / (out_h - 1) as f32;
         // Smooth C2 dissolve only along the bottom ~28% so her face, hair, and
         // jacket stay 100% crisp and visible while melting cleanly above the shelves.
         let bot_fade = 1.0 - smootherstep(0.70, 1.0, ny);
 
-        for x in 0..OUT_W {
-            let nx = x as f32 / (OUT_W - 1) as f32;
+        for x in 0..out_w {
+            let nx = x as f32 / (out_w - 1) as f32;
             // Smooth C2 dissolve only along the leftmost ~28% and rightmost ~16%,
             // reaching strict 0.0 alpha at both edges with zero hard vertical seams
             // while preserving the full un-dimmed studio portrait across the interior.
@@ -141,7 +143,7 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
             let right_fade = 1.0 - smootherstep(0.84, 1.0, nx);
 
             let alpha = (left_fade * bot_fade * right_fade).clamp(0.0, 1.0);
-            let idx = ((y * OUT_W + x) * 4) as usize;
+            let idx = ((y * out_w + x) * 4) as usize;
             if alpha <= 0.002 {
                 continue;
             }
@@ -157,7 +159,7 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
 
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
-        encode_rgba_png(OUT_W, OUT_H, &rgba),
+        encode_rgba_png(out_w, out_h, &rgba),
     ))
 }
 

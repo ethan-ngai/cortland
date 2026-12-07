@@ -1,5 +1,6 @@
 use crate::{
     app::{CortlandApp, StageView},
+    artwork::PORTRAIT_ASPECT_RATIO,
     assets::CortlandIcon,
     components::{
         explicit_badge::explicit_badge,
@@ -121,7 +122,9 @@ pub fn render_artist_stage(
     } else {
         500.0_f32
     };
-    let portrait_h = (portrait_w * (640.0 / 800.0)).min(hero_h);
+    // Fit the whole portrait so clipping never cuts through its baked feather.
+    let portrait_w = portrait_w.min(stage_w).min(hero_h * PORTRAIT_ASPECT_RATIO);
+    let portrait_h = portrait_w / PORTRAIT_ASPECT_RATIO;
     let edge_length = ARTIST_HERO_EDGE_LENGTH.to_pixels(window.rem_size());
     let edge_space = f32::from(edge_length) * 0.65 * wide_opacity;
     let hero_h = hero_h + ((stage_w * 0.45).min(500.) - hero_h).max(0.) * wide_opacity + edge_space;
@@ -324,7 +327,7 @@ pub fn render_artist_stage(
                                     .child(
                                         img(portrait_img)
                                             .size_full()
-                                            .object_fit(ObjectFit::Cover),
+                                            .object_fit(ObjectFit::Contain),
                                     ),
                             )
                         })
