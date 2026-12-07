@@ -788,7 +788,6 @@ fn render_tracklist(
         rows.push(
             div()
                 .pt_4()
-                .pl(px(40.))
                 .text_size(px(12.5))
                 .text_color(theme.text_muted)
                 .child(collection_summary(tracks))
