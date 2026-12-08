@@ -155,6 +155,12 @@ impl Output {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(super) fn is_windows_spatial(&self) -> bool {
+        let Self::Pcm(output) = self;
+        matches!(output._stream, PcmStream::Windows { .. })
+    }
+
     #[cfg(test)]
     pub(super) fn render_pcm(&self, samples: &mut [f32]) {
         let output = match self {

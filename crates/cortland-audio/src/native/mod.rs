@@ -635,7 +635,6 @@ impl Worker {
             unreachable!("stream start requires a streaming source");
         };
         let same_track = self.state.current_track_id.as_deref() == Some(id.as_str());
-        let same_stream = same_track && self.active_selection == Some(selection);
         let previous = same_track
             .then(|| {
                 self.opening
@@ -652,6 +651,20 @@ impl Worker {
             previous,
             self.wake.clone(),
         )?;
+        self.install_opening(id, position, selection, playing, opening);
+        Ok(())
+    }
+
+    fn install_opening(
+        &mut self,
+        id: String,
+        position: Duration,
+        selection: streaming::Selection,
+        playing: bool,
+        opening: StreamReader,
+    ) {
+        let same_track = self.state.current_track_id.as_deref() == Some(id.as_str());
+        let same_stream = same_track && self.active_selection == Some(selection);
         let duration = if same_track {
             self.state.duration
         } else {
@@ -684,7 +697,6 @@ impl Worker {
             volume: self.state.volume,
             ..PlaybackState::default()
         };
-        Ok(())
     }
 
     fn install(&mut self, id: String, mut session: Session, playing: bool) -> CoreResult<()> {
@@ -696,6 +708,16 @@ impl Worker {
             previous.output.pause()?;
         }
         if playing && let Err(error) = session.resume() {
+            #[cfg(target_os = "windows")]
+            if session.output.is_windows_spatial()
+                && let Some(selection) = self.active_selection
+            {
+                let position = self
+                    .session
+                    .as_ref()
+                    .map_or(session.start, Session::position);
+                return self.retry_binaural(position, selection, session.reader());
+            }
             if self.state.is_playing
                 && let Some(previous) = &mut self.session
             {
@@ -748,8 +770,10 @@ impl Worker {
                 .current_track_id
                 .clone()
                 .expect("stream has a track");
-            let session = Session::open_stream(reader, ready, self.state.volume, &self.wake)?;
-            self.install(id, session, self.play_when_ready)?;
+            let selection = self.active_selection.expect("stream has a selection");
+            if let Some(session) = self.open_stream_session(reader, ready, selection)? {
+                self.install(id, session, self.play_when_ready)?;
+            }
         }
         self.pump_session()?;
         self.pump_switch()
@@ -803,13 +827,17 @@ impl Worker {
                     let Replacement::Opening(reader) = switching.replacement else {
                         unreachable!()
                     };
-                    let mut replacement =
-                        Session::open_stream(reader, ready, self.state.volume, &self.wake)?;
+                    let Some(mut replacement) =
+                        self.open_stream_session(reader, ready, switching.selection)?
+                    else {
+                        return Ok(None);
+                    };
                     replacement.fill()?;
                     switching.replacement = Replacement::Primed(Box::new(replacement));
                 }
             }
         }
+        let current = self.session.as_ref().expect("stream switch has a session");
         if current.drains_handoff() && current.output.queued_frames() != 0 {
             return Ok(Some(switching));
         }
@@ -829,11 +857,84 @@ impl Worker {
         Ok(Some(switching))
     }
 
+    fn open_stream_session(
+        &mut self,
+        reader: StreamReader,
+        ready: streaming::Ready,
+        _selection: streaming::Selection,
+    ) -> CoreResult<Option<Session>> {
+        #[cfg(target_os = "windows")]
+        let windows_spatial = ready.output.is_windows_spatial();
+        let output =
+            output::Output::open_stream(ready.format, ready.output, self.state.volume, &self.wake);
+        let output = match output {
+            Ok(output) => output,
+            #[cfg(target_os = "windows")]
+            Err(_) if windows_spatial => {
+                let position = self.session.as_ref().map_or(ready.start, Session::position);
+                self.retry_binaural(position, _selection, Some(&reader))?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        Session::from_stream(
+            reader,
+            ready.format,
+            ready.start,
+            ready.sound_check_gain,
+            output,
+        )
+        .map(Some)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn retry_binaural(
+        &mut self,
+        position: Duration,
+        selection: streaming::Selection,
+        previous: Option<&StreamReader>,
+    ) -> CoreResult<()> {
+        let Source::Streaming(config) = &self.source else {
+            unreachable!("Windows spatial audio requires a streaming source");
+        };
+        let id = self
+            .state
+            .current_track_id
+            .clone()
+            .expect("stream has a track");
+        let selection = selection.binaural_fallback();
+        let opening = streaming::open(
+            config,
+            &id,
+            selection,
+            StreamStartMode::Immediate(position),
+            previous,
+            self.wake.clone(),
+        )?;
+        self.install_opening(id, position, selection, self.play_when_ready, opening);
+        Ok(())
+    }
+
     fn pump_session(&mut self) -> CoreResult<()> {
         let Some(session) = &mut self.session else {
             return Ok(());
         };
-        session.output.check_error()?;
+        let status = session.output.check_error();
+        #[cfg(target_os = "windows")]
+        if status.is_err()
+            && session.output.is_windows_spatial()
+            && let (Some(id), Some(selection)) =
+                (self.state.current_track_id.clone(), self.active_selection)
+        {
+            // The selected endpoint can disappear after the spatial stream starts.
+            let next = self
+                .switching
+                .as_ref()
+                .map_or(selection, |switch| switch.selection);
+            let position = session.position();
+            return self.begin_stream(id, position, next.binaural_fallback(), self.play_when_ready);
+        }
+        status?;
         if !self.state.is_playing {
             return Ok(());
         }
@@ -1056,24 +1157,24 @@ impl Session {
         )
     }
 
-    fn open_stream(
+    fn from_stream(
         reader: StreamReader,
-        ready: streaming::Ready,
-        volume: u8,
-        wake: &WorkerWake,
+        format: StreamFormat,
+        start: Duration,
+        sound_check_gain: f32,
+        output: output::Output,
     ) -> CoreResult<Self> {
-        let output = output::Output::open_stream(ready.format, ready.output, volume, wake)?;
         let converter = resample::RateConverter::new(
-            ready.format.sample_rate,
+            format.sample_rate,
             output.sample_rate(),
-            ready.format.channels,
+            format.channels,
         )?;
         Ok(Self {
             decoder: SessionDecoder::Streaming(reader),
-            format: ready.format,
-            sound_check_gain: ready.sound_check_gain,
+            format,
+            sound_check_gain,
             output,
-            start: ready.start,
+            start,
             submitted_frames: 0,
             eof: false,
             waiting_for_audio: true,

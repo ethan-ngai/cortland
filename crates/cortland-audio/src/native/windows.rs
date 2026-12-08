@@ -44,6 +44,8 @@ use windows::{
 
 use super::{atmos::SPATIAL_BED_CHANNELS, output::PcmQueue};
 
+const SPATIAL_RATE: u32 = 48_000;
+
 // Order matches OpenJOC's named 7.1.4 layout, rather than the bit-mask order.
 const OBJECTS: [AudioObjectType; SPATIAL_BED_CHANNELS.len()] = [
     AudioObjectType_FrontLeft,
@@ -67,7 +69,7 @@ pub(super) struct SpatialStream {
 
 impl SpatialStream {
     pub(super) fn open(rate: u32, queue: Arc<PcmQueue>) -> CoreResult<Self> {
-        if rate != 48_000 {
+        if rate != SPATIAL_RATE {
             return Err(error("Windows Spatial Sound requires 48 kHz"));
         }
         let (ready, start) = mpsc::channel();
@@ -76,7 +78,7 @@ impl SpatialStream {
         let worker = thread::Builder::new()
             .name("cortland-windows-spatial".into())
             .spawn(move || {
-                let (renderer, apartment) = match initialize(rate) {
+                let (renderer, apartment) = match initialize() {
                     Ok(initialized) => initialized,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -149,7 +151,7 @@ pub(super) fn spatial_route() -> bool {
     }
 }
 
-fn spatial_client() -> CoreResult<(ISpatialAudioClient, i32)> {
+fn spatial_client() -> CoreResult<(ISpatialAudioClient, i32, WAVEFORMATEX)> {
     // SAFETY: Callers initialize COM and keep the client on this thread.
     unsafe {
         let endpoints: IMMDeviceEnumerator =
@@ -168,11 +170,23 @@ fn spatial_client() -> CoreResult<(ISpatialAudioClient, i32)> {
         if native.0 & mask != mask {
             return Err(unavailable());
         }
-        Ok((client, mask))
+        let format = WAVEFORMATEX {
+            wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
+            nChannels: 1,  // Each Windows spatial object receives a separate mono buffer.
+            nSamplesPerSec: SPATIAL_RATE,
+            nAvgBytesPerSec: SPATIAL_RATE * 4,
+            nBlockAlign: 4,
+            wBitsPerSample: 32,
+            cbSize: 0,
+        };
+        client
+            .IsAudioObjectFormatSupported(&format)
+            .map_err(|_| unavailable())?;
+        Ok((client, mask, format))
     }
 }
 
-fn initialize(rate: u32) -> CoreResult<(Renderer, Apartment)> {
+fn initialize() -> CoreResult<(Renderer, Apartment)> {
     // SAFETY: This is a dedicated, previously uninitialized worker. All COM
     // handles are created and used here. Activation copies the borrowed
     // PROPVARIANT payload before returning.
@@ -181,19 +195,7 @@ fn initialize(rate: u32) -> CoreResult<(Renderer, Apartment)> {
             .ok()
             .map_err(|_| error("could not initialize the audio COM apartment"))?;
         let apartment = Apartment;
-        let (client, mask) = spatial_client()?;
-        let format = WAVEFORMATEX {
-            wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
-            nChannels: 1,  // Each Windows spatial object receives a separate mono buffer.
-            nSamplesPerSec: rate,
-            nAvgBytesPerSec: rate * 4,
-            nBlockAlign: 4,
-            wBitsPerSample: 32,
-            cbSize: 0,
-        };
-        client
-            .IsAudioObjectFormatSupported(&format)
-            .map_err(|_| unavailable())?;
+        let (client, mask, format) = spatial_client()?;
         let frame_capacity = client
             .GetMaxFrameCount(&format)
             .map_err(|_| error("could not determine the render period"))?

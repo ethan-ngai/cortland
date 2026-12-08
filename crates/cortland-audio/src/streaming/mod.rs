@@ -230,6 +230,14 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    #[cfg(any(test, target_os = "windows"))]
+    pub(crate) fn binaural_fallback(self) -> Self {
+        Self {
+            system_spatial: false,
+            ..self
+        }
+    }
+
     pub(crate) fn keeps_stream(self, next: Self, quality: Option<AudioQuality>) -> bool {
         match quality {
             // A stereo fallback change cannot replace an Atmos rendition already playing.
@@ -294,6 +302,13 @@ pub(crate) enum StreamOutput {
     Apple(Vec<u8>),
     #[cfg(target_os = "windows")]
     Windows,
+}
+
+impl StreamOutput {
+    #[cfg(target_os = "windows")]
+    pub(crate) fn is_windows_spatial(&self) -> bool {
+        matches!(self, Self::Windows)
+    }
 }
 
 pub(crate) enum Packet {
@@ -1125,6 +1140,27 @@ fn stopped() -> CoreError {
 #[cfg(test)]
 mod seek_tests {
     use super::*;
+
+    #[test]
+    fn native_output_failure_keeps_the_requested_rendition() {
+        for rendition in [
+            RenditionChoice::Exact(PlaybackPreference::DolbyAtmos),
+            RenditionChoice::Preferred {
+                atmos: true,
+                quality: cortland_core::StereoQuality::Lossless,
+            },
+        ] {
+            let native = Selection {
+                rendition,
+                system_spatial: true,
+                custom_selected: false,
+            };
+            let fallback = native.binaural_fallback();
+            assert!(fallback.rendition == rendition);
+            assert!(!fallback.system_spatial);
+            assert!(!fallback.prewarms_binaural(AudioQuality::DolbyAtmos));
+        }
+    }
 
     #[test]
     fn warms_binaural_only_for_selected_custom_atmos() {
