@@ -1745,11 +1745,17 @@ mod tests {
             ("featured-music-videos", "music-videos"),
         ] {
             assert!(ARTIST_VIEWS.split(',').any(|name| name == view));
+            let url = if kind == "artists" {
+                "https://music.apple.com/us/artist/fixture/42"
+            } else {
+                "https://music.apple.com/us/music-video/example/1"
+            };
+            let id = if kind == "artists" { "42" } else { view };
             let items = serde_json::from_value(serde_json::json!([
-                {"id": view, "type": kind, "attributes": {
+                {"id": id, "type": kind, "attributes": {
                     "name": view, "artistName": "Credit",
                     "artwork": {"url": "https://is1-ssl.mzstatic.com/image/{w}x{h}bb.{f}"},
-                    "url": "https://music.apple.com/us/music-video/example/1"
+                    "url": url
                 }},
                 {"id": "missing-attributes", "type": kind}
             ]))
@@ -1761,7 +1767,11 @@ mod tests {
         assert_eq!(related.live_albums[0].id, "live-albums");
         assert_eq!(related.compilation_albums[0].id, "compilation-albums");
         assert_eq!(related.appears_on_albums[0].id, "appears-on-albums");
-        assert_eq!(related.similar_artists[0].id, "similar-artists");
+        assert_eq!(related.similar_artists[0].id, "42");
+        assert_eq!(
+            related.similar_artists[0].web_url.as_deref(),
+            Some("https://music.apple.com/us/artist/fixture/42")
+        );
         assert_eq!(related.featured_playlists, ["featured-playlists"]);
         assert_eq!(related.top_music_videos[0].id, "top-music-videos");
         assert_eq!(related.featured_music_videos[0].id, "featured-music-videos");

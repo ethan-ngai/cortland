@@ -265,6 +265,8 @@ pub struct ArtistRelatedArtist {
     pub id: String,
     pub name: String,
     pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub web_url: Option<String>,
 }
 
 impl Artist {

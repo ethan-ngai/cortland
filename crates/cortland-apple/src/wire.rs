@@ -359,6 +359,7 @@ impl Resource {
             id: self.id.clone(),
             name: self.attributes.name.clone(),
             artwork_url: self.attributes.artwork_url(640),
+            web_url: self.apple_music_url(),
         }
     }
 

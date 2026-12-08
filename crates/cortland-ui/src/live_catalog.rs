@@ -54,6 +54,7 @@ pub(super) struct LiveCatalog {
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
+    related_artist_urls: HashMap<String, String>,
     artist_hero_loads: HashMap<String, ArtistHeroLoad>,
     artist_prefetch: Option<Arc<str>>,
     prefetched_presentation: Option<PrefetchedArtistPresentation>,
@@ -542,6 +543,7 @@ impl LiveCatalog {
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
+            related_artist_urls: HashMap::new(),
             artist_hero_loads: HashMap::new(),
             artist_prefetch: None,
             prefetched_presentation: None,
@@ -1495,11 +1497,22 @@ impl CortlandApp {
         );
     }
 
+    fn artist_web_url(&self, id: &str) -> Option<&str> {
+        self.library
+            .artist(id)
+            .and_then(|artist| artist.web_url.as_deref())
+            .or_else(|| {
+                self.live
+                    .as_ref()?
+                    .related_artist_urls
+                    .get(id)
+                    .map(String::as_str)
+            })
+    }
+
     fn load_artist_hero(&mut self, cx: &mut Context<Self>) {
         let id = self.active_artist_id.clone();
-        let web_url = self
-            .active_artist()
-            .and_then(|artist| artist.web_url.clone());
+        let web_url = self.artist_web_url(&id).map(str::to_owned);
         let live = self.live.as_mut().unwrap();
         let prefetched = live
             .prefetched_presentation
@@ -1870,6 +1883,12 @@ impl CortlandApp {
             page.artist.artwork_url.as_deref(),
             CoverUse::Card,
         );
+        let hints = &mut self.live.as_mut().unwrap().related_artist_urls;
+        for related in &page.artist.related.similar_artists {
+            if let Some(url) = &related.web_url {
+                hints.insert(related.id.clone(), url.clone());
+            }
+        }
         self.cache_artist(page.artist, true);
         if active {
             self.enqueue_fallback_artist_portrait();
@@ -2576,10 +2595,7 @@ impl CortlandApp {
             }
             ArtworkDestination::Artist => {
                 (self.stage_view != StageView::Artist || self.active_artist_id != id)
-                    && self
-                        .library
-                        .artist(id)
-                        .is_some_and(|item| item.web_url.is_some())
+                    && self.artist_web_url(id).is_some()
             }
         };
         if same || !eligible {
@@ -2604,7 +2620,7 @@ impl CortlandApp {
                 app.start_artwork(cx);
             });
         });
-        live.artwork_intent = Some(ArtworkIntent {
+        self.live.as_mut().unwrap().artwork_intent = Some(ArtworkIntent {
             destination,
             id,
             dwell: Some(dwell),
@@ -2688,11 +2704,8 @@ impl CortlandApp {
     }
 
     fn enqueue_artist_prefetch(&mut self, id: Arc<str>, cx: &mut Context<Self>) -> bool {
+        let web_url = self.artist_web_url(&id).map(str::to_owned);
         let live = self.live.as_mut().unwrap();
-        let Some(artist) = self.library.artist(&id) else {
-            live.artwork_intent = None;
-            return false;
-        };
         if matches!(
             live.artist_hero_loads.get(id.as_ref()),
             Some(ArtistHeroLoad::Loading)
@@ -2716,7 +2729,7 @@ impl CortlandApp {
         let wordmark = presentation.and_then(|page| page.logo_url.as_deref());
         let request = match (presentation, still) {
             (None, _) => {
-                let Some(web_url) = artist.web_url.clone() else {
+                let Some(web_url) = web_url else {
                     live.artwork_intent = None;
                     return false;
                 };
@@ -2733,10 +2746,12 @@ impl CortlandApp {
                         if still.is_some() {
                             return None;
                         }
-                        artist
-                            .artwork_url
-                            .as_deref()
-                            .map(|url| (artist.portrait_id.as_str(), url, ArtworkKind::Portrait))
+                        let artist = self.library.artist(&id)?;
+                        Some((
+                            artist.portrait_id.as_str(),
+                            artist.artwork_url.as_deref()?,
+                            ArtworkKind::Portrait,
+                        ))
                     });
                 let Some((asset, url, kind)) = artwork else {
                     return false;
