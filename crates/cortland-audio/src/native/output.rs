@@ -463,7 +463,10 @@ impl PcmQueue {
         }
         let frames = self.distance(read, write).min(requested);
         let (audible, underrun) = output.split_at_mut(frames * channels);
-        if channels == self.channels {
+        if gain == 0.0 {
+            // A muted output still consumes frames and advances the playhead.
+            audible.fill(silence);
+        } else if channels == self.channels {
             let source = self.samples_at(read, audible.len());
             for (destination, source) in audible.iter_mut().zip(source) {
                 *destination = device_sample(f32::from_bits(source.load(Ordering::Relaxed)) * gain);
@@ -578,6 +581,29 @@ mod tests {
         let mut output = [I24::new_unchecked(0); 6];
         queue.render(&mut output, 2);
         assert_eq!(output.map(I24::inner), input);
+    }
+
+    #[test]
+    fn muted_output_advances_playhead_and_unmutes_at_the_next_frame() {
+        let format = StreamFormat {
+            channels: 2,
+            sample_rate: 48_000,
+            duration: Duration::ZERO,
+            quality: None,
+        };
+        let queue = PcmQueue::new(format, 0, WorkerWake::default()).unwrap();
+        queue.paused.store(false, Ordering::Release);
+        queue.push(&[-0.5, 0.5, -0.25, 0.25]).unwrap();
+
+        let mut output = [1.; 2];
+        queue.render(&mut output, 2);
+        assert_eq!(output, [0.; 2]);
+        assert_eq!(queue.played.load(Ordering::Acquire), 1);
+
+        queue.gain.store(1.0_f32.to_bits(), Ordering::Relaxed);
+        queue.render(&mut output, 2);
+        assert_eq!(output, [-0.25, 0.25]);
+        assert_eq!(queue.played.load(Ordering::Acquire), 2);
     }
 
     #[test]
