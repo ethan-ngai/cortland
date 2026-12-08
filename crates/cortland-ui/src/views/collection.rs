@@ -398,9 +398,16 @@ pub fn render_collection_stage(
             cx,
         )
     });
-    let track_viewport = rows
-        .as_ref()
-        .map(|_| TrackViewport::prepare(collection, app, album_column_width > 1., window, cx));
+    let track_viewport = rows.as_ref().map(|_| {
+        TrackViewport::prepare(
+            collection,
+            app,
+            album_column_width > 1.,
+            cx.weak_entity(),
+            window,
+            cx,
+        )
+    });
     let lazy_rows = rows
         .as_ref()
         .zip(track_viewport.as_ref())
@@ -913,9 +920,6 @@ impl TracklistRows {
             can_play,
         } = *self;
         let pin = track_viewport.map(|rows| rows.pin(idx));
-        let link_focus = track_viewport
-            .map(|rows| rows.link_focus(idx, cx))
-            .unwrap_or_default();
         let tracks = &collection.tracks;
         let playlist = collection.kind == CollectionKind::Playlist;
         let show_album = album_column_width > 1.;
@@ -950,6 +954,17 @@ impl TracklistRows {
             })
             .flatten();
 
+        let link_focus = track_viewport
+            .map(|rows| {
+                rows.link_focus(
+                    idx,
+                    &track.id,
+                    artist_link.is_some(),
+                    album_link.is_some(),
+                    cx,
+                )
+            })
+            .unwrap_or_default();
         let mut menu_target = MenuTarget::song(&track.id);
         if playlist {
             menu_target.playlist_row = Some((collection.id.clone(), idx));

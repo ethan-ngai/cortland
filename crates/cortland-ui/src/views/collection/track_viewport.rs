@@ -1,6 +1,6 @@
 use super::{COLLECTION_BOTTOM_INSET, COLLECTION_TOP_INSET, TRACK_JUMP_SPRING};
 use crate::{app::CortlandApp, components::viewport_visual::viewport_elements};
-use cortland_core::{Collection, CollectionKind};
+use cortland_core::{Collection, CollectionKind, Track};
 use gpui_kit::{base::spring, *};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -18,15 +18,13 @@ impl TrackLinkFocus {
 
 struct TrackOccurrenceFocus {
     id: String,
-    artist_enabled: bool,
-    album_enabled: bool,
+    handles: TrackLinkFocus,
 }
 
 #[derive(Default)]
 struct TrackViewportFocus {
-    rows: Vec<TrackOccurrenceFocus>,
     // Only visible rows and clipped-run boundaries need native focus handles.
-    links: HashMap<usize, TrackLinkFocus>,
+    links: HashMap<usize, TrackOccurrenceFocus>,
     previous: Option<FocusHandle>,
     focused_row: Option<usize>,
     pressed_heart: Option<usize>,
@@ -131,64 +129,60 @@ pub(super) type DeferredTrackRenderer = dyn Fn(usize, &mut Window, &mut App) -> 
 pub(super) struct TrackViewport {
     focus: Rc<RefCell<TrackViewportFocus>>,
     gap: Rc<RefCell<OffscreenGap>>,
+    tracks: Rc<ViewportTracks>,
+}
+
+struct ViewportTracks {
+    app: WeakEntity<CortlandApp>,
+    collection_id: String,
+    show_album: bool,
+    len: usize,
 }
 
 #[derive(Default)]
 struct OffscreenGap {
     first: Option<usize>,
-    last: Option<usize>,
+    end: usize,
 }
 
 impl OffscreenGap {
-    fn visit(&mut self, index: usize, artist_enabled: bool, album_enabled: bool) -> Option<usize> {
-        let artist = artist_enabled.then_some(index * 2);
-        let album = album_enabled.then_some(index * 2 + 1);
-        self.last = album.or(artist).or(self.last);
-        let first = artist.or(album);
-        if self.first.is_some() {
-            None
-        } else {
-            self.first = first;
-            first
-        }
+    fn visit(&mut self, index: usize) {
+        self.first.get_or_insert(index);
+        self.end = index + 1;
     }
 
-    fn close(&mut self) -> Option<usize> {
+    fn close(&mut self) -> Option<std::ops::Range<usize>> {
         let gap = std::mem::take(self);
-        gap.last.filter(|last| Some(*last) != gap.first)
+        Some(gap.first?..gap.end)
     }
 }
 
-impl TrackViewportFocus {
-    fn link(&mut self, index: usize, album: bool, cx: &mut App) -> Option<&FocusHandle> {
-        let row = &self.rows[index];
-        let enabled = if album {
-            row.album_enabled
-        } else {
-            row.artist_enabled
-        };
-        if !enabled {
-            return None;
-        }
-        let links = self.links.entry(index).or_default();
-        let slot = if album {
-            &mut links.album
-        } else {
-            &mut links.artist
-        };
-        Some(slot.get_or_insert_with(|| cx.focus_handle().tab_stop(true)))
-    }
+fn track_links(app: &CortlandApp, track: &Track, playlist: bool, show_album: bool) -> (bool, bool) {
+    (
+        playlist && !track.artist.trim().is_empty() && app.can_open_track_artist(track),
+        show_album && app.track_album_id(track).is_some(),
+    )
+}
 
-    fn focus_proxy(&mut self, index: usize, cx: &mut App) -> Option<AnyElement> {
-        let handle = self.link(index / 2, !index.is_multiple_of(2), cx)?;
-        Some(
-            div()
-                .id(("offscreen-track-link", index))
-                .size_0()
-                .track_focus(handle)
-                .into_any_element(),
-        )
+impl TrackViewportFocus {
+    fn row(&mut self, index: usize, id: &str) -> &mut TrackLinkFocus {
+        &mut self
+            .links
+            .entry(index)
+            .or_insert_with(|| TrackOccurrenceFocus {
+                id: id.to_owned(),
+                handles: TrackLinkFocus::default(),
+            })
+            .handles
     }
+}
+
+fn focus_proxy(index: usize, handle: &FocusHandle) -> AnyElement {
+    div()
+        .id(("offscreen-track-link", index))
+        .size_0()
+        .track_focus(handle)
+        .into_any_element()
 }
 
 impl TrackViewport {
@@ -196,6 +190,7 @@ impl TrackViewport {
         collection: &Collection,
         app: &CortlandApp,
         show_album: bool,
+        entity: WeakEntity<CortlandApp>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -213,41 +208,23 @@ impl TrackViewport {
             let playlist = collection.kind == CollectionKind::Playlist;
             let mut focus_state = focus.borrow_mut();
             let state = &mut *focus_state;
-            if state.rows.len() > collection.tracks.len() {
-                state
-                    .links
-                    .retain(|&index, _| index < collection.tracks.len());
-                state.rows.truncate(collection.tracks.len());
-            }
-            for (index, track) in collection.tracks.iter().enumerate() {
-                if index == state.rows.len() {
-                    state.rows.push(TrackOccurrenceFocus {
-                        id: track.id.clone(),
-                        artist_enabled: false,
-                        album_enabled: false,
-                    });
+            state.links.retain(|&index, row| {
+                let Some(track) = collection
+                    .tracks
+                    .get(index)
+                    .filter(|track| track.id == row.id)
+                else {
+                    return false;
+                };
+                let (artist, album) = track_links(app, track, playlist, show_album);
+                if !artist {
+                    row.handles.artist = None;
                 }
-                let row = &mut state.rows[index];
-                if row.id != track.id {
-                    row.id.clone_from(&track.id);
-                    state.links.remove(&index);
+                if !album {
+                    row.handles.album = None;
                 }
-                let artist_enabled =
-                    playlist && !track.artist.trim().is_empty() && app.can_open_track_artist(track);
-                let album_enabled = show_album && app.track_album_id(track).is_some();
-                if (row.artist_enabled && !artist_enabled || row.album_enabled && !album_enabled)
-                    && let Some(links) = state.links.get_mut(&index)
-                {
-                    if !artist_enabled {
-                        links.artist = None;
-                    }
-                    if !album_enabled {
-                        links.album = None;
-                    }
-                }
-                row.artist_enabled = artist_enabled;
-                row.album_enabled = album_enabled;
-            }
+                row.handles.artist.is_some() || row.handles.album.is_some()
+            });
 
             let current = window.focused(cx);
             if current != state.previous {
@@ -255,7 +232,7 @@ impl TrackViewport {
                     state
                         .links
                         .iter()
-                        .find_map(|(&index, links)| links.contains(handle).then_some(index))
+                        .find_map(|(&index, links)| links.handles.contains(handle).then_some(index))
                 });
                 state.previous = current;
                 state.reveal = state
@@ -274,15 +251,96 @@ impl TrackViewport {
         Self {
             focus,
             gap: Rc::new(RefCell::new(OffscreenGap::default())),
+            tracks: Rc::new(ViewportTracks {
+                app: entity,
+                collection_id: collection.id.clone(),
+                show_album,
+                len: collection.tracks.len(),
+            }),
         }
     }
 
-    pub(super) fn link_focus(&self, index: usize, cx: &mut App) -> TrackLinkFocus {
-        let mut state = self.focus.borrow_mut();
-        TrackLinkFocus {
-            artist: state.link(index, false, cx).cloned(),
-            album: state.link(index, true, cx).cloned(),
+    pub(super) fn link_focus(
+        &self,
+        index: usize,
+        id: &str,
+        artist: bool,
+        album: bool,
+        cx: &mut App,
+    ) -> TrackLinkFocus {
+        if !artist && !album {
+            return TrackLinkFocus::default();
         }
+        let mut state = self.focus.borrow_mut();
+        let handles = state.row(index, id);
+        TrackLinkFocus {
+            artist: artist.then(|| {
+                handles
+                    .artist
+                    .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+                    .clone()
+            }),
+            album: album.then(|| {
+                handles
+                    .album
+                    .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+                    .clone()
+            }),
+        }
+    }
+
+    fn gap_endpoints(
+        &self,
+        range: std::ops::Range<usize>,
+        cx: &App,
+    ) -> [Option<(usize, String)>; 2] {
+        self.tracks
+            .app
+            .read_with(cx, |app, _| {
+                let Some(collection) = app
+                    .active_collection()
+                    .filter(|collection| collection.id == self.tracks.collection_id)
+                else {
+                    return [None, None];
+                };
+                let playlist = collection.kind == CollectionKind::Playlist;
+                let end = range.end.min(collection.tracks.len());
+                let Some(rows) = collection.tracks.get(range.start..end) else {
+                    return [None, None];
+                };
+                let mut links = rows.iter().enumerate().filter_map(|(offset, track)| {
+                    let (artist, album) = track_links(app, track, playlist, self.tracks.show_album);
+                    (artist || album).then_some((range.start + offset, track, artist, album))
+                });
+                let Some(first) = links.next() else {
+                    return [None, None];
+                };
+                let last = links.next_back().unwrap_or(first);
+                let first_link = first.0 * 2 + usize::from(!first.2);
+                let last_link = last.0 * 2 + usize::from(last.3);
+                [
+                    Some((first_link, first.1.id.clone())),
+                    (first_link != last_link).then(|| (last_link, last.1.id.clone())),
+                ]
+            })
+            .unwrap_or_default()
+    }
+
+    fn proxy(&self, endpoint: (usize, String), cx: &mut App) -> AnyElement {
+        let (link, id) = endpoint;
+        let album = !link.is_multiple_of(2);
+        let handles = self.link_focus(link / 2, &id, !album, album, cx);
+        focus_proxy(link, &handles.artist.or(handles.album).unwrap())
+    }
+
+    fn close_gap(&self, cx: &mut App) -> [Option<AnyElement>; 2] {
+        let Some(gap) = self.gap.borrow_mut().close() else {
+            return [None, None];
+        };
+        // A clipped run has no other tab stops. Register its two entrances
+        // together before the next materialized row, preserving native order.
+        self.gap_endpoints(gap, cx)
+            .map(|endpoint| endpoint.map(|endpoint| self.proxy(endpoint, cx)))
     }
 
     pub(super) fn pin(&self, index: usize) -> TrackInteractionPin {
@@ -298,8 +356,7 @@ impl TrackViewport {
         height: f32,
         build: Rc<DeferredTrackRenderer>,
     ) -> AnyElement {
-        let focus = self.focus.clone();
-        let gap = self.gap.clone();
+        let viewport = self.clone();
         viewport_elements(
             size(relative(1.).into(), rems(height).into()),
             move |bounds, window, cx| {
@@ -308,32 +365,21 @@ impl TrackViewport {
                     .height
                     .max(rems(4.).to_pixels(window.rem_size()));
                 let clip = window.content_mask().bounds.dilate(overscan);
-                let state = focus.borrow();
+                let state = viewport.focus.borrow();
                 let pinned = [state.focused_row, state.pressed_heart, state.queue_swipe]
                     .contains(&Some(index));
-                if pinned || clip.intersects(&bounds) {
-                    drop(state);
-                    let prior = gap
-                        .borrow_mut()
-                        .close()
-                        .and_then(|stop| focus.borrow_mut().focus_proxy(stop, cx));
-                    return [prior, build(index, window, cx)];
-                }
-                // A dirty focus change is redrawn before GPUI dispatches the next key.
-                // Keep both entrances to each clipped run in native tab order.
-                let row = &state.rows[index];
-                let mut gap = gap.borrow_mut();
-                let first = gap.visit(index, row.artist_enabled, row.album_enabled);
-                let last = if index + 1 == state.rows.len() {
-                    gap.close()
-                } else {
-                    None
-                };
                 drop(state);
-                [
-                    first.and_then(|stop| focus.borrow_mut().focus_proxy(stop, cx)),
-                    last.and_then(|stop| focus.borrow_mut().focus_proxy(stop, cx)),
-                ]
+                if pinned || clip.intersects(&bounds) {
+                    let [first, last] = viewport.close_gap(cx);
+                    return [first, last, build(index, window, cx)];
+                }
+                viewport.gap.borrow_mut().visit(index);
+                let [first, last] = if index + 1 == viewport.tracks.len {
+                    viewport.close_gap(cx)
+                } else {
+                    [None, None]
+                };
+                [first, last, None]
             },
         )
         .into_any_element()
@@ -345,23 +391,14 @@ mod tests {
     use super::OffscreenGap;
 
     #[test]
-    fn gap_skips_empty_rows_and_does_not_repeat_a_single_link() {
+    fn gap_spans_only_the_clipped_rows() {
         let mut gap = OffscreenGap::default();
-        assert_eq!(gap.visit(0, false, false), None);
-        assert_eq!(gap.visit(1, false, true), Some(3));
-        assert_eq!(gap.visit(2, false, false), None);
         assert_eq!(gap.close(), None);
-    }
-
-    #[test]
-    fn materialized_rows_end_each_gap_at_its_last_eligible_link() {
-        let mut gap = OffscreenGap::default();
-        assert_eq!(gap.visit(0, true, true), Some(0));
-        assert_eq!(gap.visit(1, true, false), None);
-        assert_eq!(gap.close(), Some(2));
-
-        assert_eq!(gap.visit(3, true, true), Some(6));
-        assert_eq!(gap.visit(4, false, false), None);
-        assert_eq!(gap.close(), Some(7));
+        for index in 3..8 {
+            gap.visit(index);
+        }
+        assert_eq!(gap.close(), Some(3..8));
+        gap.visit(9);
+        assert_eq!(gap.close(), Some(9..10));
     }
 }
