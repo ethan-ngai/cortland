@@ -76,6 +76,10 @@ pub enum DiscoveryItem {
     Artist(Artist),
     Song(Track),
     MusicVideo(DiscoveryLink),
+    Station {
+        link: DiscoveryLink,
+        feature: Option<DiscoveryFeature>,
+    },
     External {
         link: DiscoveryLink,
         feature: Option<DiscoveryFeature>,

@@ -106,14 +106,12 @@ impl CortlandApp {
         let mut rows = Vec::new();
         if let Some(video) = &target.music_video {
             let playing = self.music_video_playback(&video.id, cx) == MusicVideoPlayback::Playing;
-            let label = if !self.can_play_music_video() {
-                "Open in Apple Music"
-            } else if playing {
-                "Pause Video"
-            } else {
-                "Play Video"
-            };
-            rows.push(MenuRow::new(label, ToggleVideo { playing }));
+            let label = if playing { "Pause Video" } else { "Play Video" };
+            rows.push(MenuRow::action(
+                label,
+                ToggleVideo { playing },
+                self.can_play_music_video(),
+            ));
         }
         if target.collection_id().is_some() {
             rows.push(MenuRow::action("Shuffle Play", Shuffle, tracks_ready));

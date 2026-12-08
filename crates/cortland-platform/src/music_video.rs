@@ -57,7 +57,7 @@ impl CortlandVideoKeyDelegate {
             return;
         }
         let uri = uri_for_request(request);
-        if !uri.starts_with("skd://itunes.apple.com/") {
+        if !uri.starts_with("skd://") {
             fail_key(request);
             return;
         }
@@ -146,7 +146,12 @@ pub struct MusicVideoPlayer {
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
     asset: Retained<AVURLAsset>,
-    keys: Retained<AVContentKeySession>,
+    keys: Option<ContentKeys>,
+    has_video: bool,
+}
+
+struct ContentKeys {
+    session: Retained<AVContentKeySession>,
     delegate: Retained<CortlandVideoKeyDelegate>,
     _queue: DispatchRetained<DispatchQueue>,
 }
@@ -154,38 +159,46 @@ pub struct MusicVideoPlayer {
 impl MusicVideoPlayer {
     pub fn new(
         stream: &str,
-        certificate: &[u8],
+        certificate: Option<&[u8]>,
+        has_video: bool,
         volume: u8,
         request_license: impl Fn(&str, &[u8], bool) -> CoreResult<Vec<u8>> + Send + Sync + 'static,
     ) -> CoreResult<Self> {
         let main = MainThreadMarker::new().ok_or(CoreError::Unavailable("Main video window"))?;
         let url = NSURL::URLWithString(&NSString::from_str(stream))
             .ok_or(CoreError::Unavailable("Apple Music video stream"))?;
-        let state = Arc::new(KeyHandler {
-            certificate: certificate.to_vec(),
-            request_license: Arc::new(request_license),
-            closed: AtomicBool::new(false),
-        });
-        let queue = DispatchQueue::new("cortland.video.keys", None);
         // SAFETY: The AppKit view is created on the main thread and kept detached until it is hosted.
         // AVFoundation keeps playback within its protected surface.
         unsafe {
-            let delegate = CortlandVideoKeyDelegate::alloc().set_ivars(state);
-            let delegate: Retained<CortlandVideoKeyDelegate> = msg_send![super(delegate), init];
-            let keys = AVContentKeySession::contentKeySessionWithKeySystem(
-                AVContentKeySystemFairPlayStreaming,
-            );
-            keys.setDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), Some(&queue));
             let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
-            keys.addContentKeyRecipient(ProtocolObject::<dyn AVContentKeyRecipient>::from_ref(
-                &*asset,
-            ));
+            let keys = certificate.map(|certificate| {
+                let state = Arc::new(KeyHandler {
+                    certificate: certificate.to_vec(),
+                    request_license: Arc::new(request_license),
+                    closed: AtomicBool::new(false),
+                });
+                let queue = DispatchQueue::new("cortland.video.keys", None);
+                let delegate = CortlandVideoKeyDelegate::alloc().set_ivars(state);
+                let delegate: Retained<CortlandVideoKeyDelegate> = msg_send![super(delegate), init];
+                let session = AVContentKeySession::contentKeySessionWithKeySystem(
+                    AVContentKeySystemFairPlayStreaming,
+                );
+                session.setDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), Some(&queue));
+                session.addContentKeyRecipient(
+                    ProtocolObject::<dyn AVContentKeyRecipient>::from_ref(&*asset),
+                );
+                ContentKeys {
+                    session,
+                    delegate,
+                    _queue: queue,
+                }
+            });
             let item = AVPlayerItem::playerItemWithAsset(&asset, main);
             let player = AVPlayer::playerWithPlayerItem(Some(&item), main);
             player.setVolume(f32::from(volume.min(100)) / 100.);
             let view = AVPlayerView::initWithFrame(AVPlayerView::alloc(main), NSRect::ZERO);
             view.setControlsStyle(AVPlayerViewControlsStyle::Inline);
-            view.setShowsFullScreenToggleButton(true);
+            view.setShowsFullScreenToggleButton(has_video);
             view.setPlayer(Some(&player));
             Ok(Self {
                 view,
@@ -193,8 +206,7 @@ impl MusicVideoPlayer {
                 item,
                 asset,
                 keys,
-                delegate,
-                _queue: queue,
+                has_video,
             })
         }
     }
@@ -239,8 +251,10 @@ impl MusicVideoPlayer {
         unsafe {
             if self.item.status() == AVPlayerItemStatus::Failed {
                 Err(CoreError::Playback(
-                    "Apple Music could not play this video.".into(),
+                    "Apple Music could not play this stream.".into(),
                 ))
+            } else if !self.has_video {
+                Ok(self.is_playing())
             } else {
                 Ok(self.view.isReadyForDisplay())
             }
@@ -250,15 +264,17 @@ impl MusicVideoPlayer {
 
 impl Drop for MusicVideoPlayer {
     fn drop(&mut self) {
-        self.delegate.ivars().closed.store(true, Ordering::Release);
         // SAFETY: The player is main-thread bound by its AppKit view. Shut down before releasing it.
         unsafe {
             self.player.pause();
             self.view.setPlayer(None);
-            self.keys.removeContentKeyRecipient(
-                ProtocolObject::<dyn AVContentKeyRecipient>::from_ref(&*self.asset),
-            );
-            self.keys.expire();
+            if let Some(keys) = &self.keys {
+                keys.delegate.ivars().closed.store(true, Ordering::Release);
+                keys.session.removeContentKeyRecipient(
+                    ProtocolObject::<dyn AVContentKeyRecipient>::from_ref(&*self.asset),
+                );
+                keys.session.expire();
+            }
         }
     }
 }

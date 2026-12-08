@@ -2,9 +2,10 @@ use cortland_apple::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, DiscoveryLink};
 use cortland_platform::music_video::MusicVideoPlayer;
 use cortland_ui::{
-    CortlandTheme, MusicVideoHost, MusicVideoPlayback, loading_indicator, theme::ui_font,
+    CortlandTheme, MusicVideoHost, MusicVideoPlayback, MusicVideoSource, loading_indicator,
+    theme::ui_font,
 };
-use gpui_kit::{base::Link, prelude::FluentBuilder as _, *};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use std::{
     cell::Cell,
     sync::Arc,
@@ -38,6 +39,7 @@ impl MusicVideoHost for NativeMusicVideos {
     fn open(
         &self,
         video: DiscoveryLink,
+        source: MusicVideoSource,
         theme: CortlandTheme,
         volume: u8,
         playback: Entity<MusicVideoPlayback>,
@@ -56,7 +58,17 @@ impl MusicVideoHost for NativeMusicVideos {
         let catalog = self.catalog.clone();
         let handle = cx
             .open_window(options, move |window, cx| {
-                cx.new(|cx| VideoWindow::new(video, theme, volume, catalog, playback, window, cx))
+                cx.new(|cx| {
+                    VideoWindow::new(
+                        (&video.id, source),
+                        theme,
+                        volume,
+                        catalog,
+                        playback,
+                        window,
+                        cx,
+                    )
+                })
             })
             .map_err(|_| CoreError::Unavailable("Music video window"))?;
         self.window.set(Some(handle));
@@ -90,7 +102,6 @@ impl MusicVideoHost for NativeMusicVideos {
 }
 
 struct VideoWindow {
-    video: DiscoveryLink,
     theme: CortlandTheme,
     focus: FocusHandle,
     native_view: Option<NativeView>,
@@ -102,7 +113,7 @@ struct VideoWindow {
 
 impl VideoWindow {
     fn new(
-        video: DiscoveryLink,
+        (id, source): (&str, MusicVideoSource),
         theme: CortlandTheme,
         volume: u8,
         catalog: Arc<AppleCatalog>,
@@ -110,14 +121,17 @@ impl VideoWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let id = video.id.clone();
+        let id = id.to_owned();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.on_release(|view, cx| view.set_playback(MusicVideoPlayback::Closed, cx))
             .detach();
-        let load = cx
-            .background_executor()
-            .spawn(async move { catalog.open_music_video(&id) });
+        let load = cx.background_executor().spawn(async move {
+            match source {
+                MusicVideoSource::Video => catalog.open_music_video(&id),
+                MusicVideoSource::Station => catalog.open_station(&id),
+            }
+        });
         let playback_task = cx.spawn_in(window, async move |this, cx| {
             let asset = load.await;
             let started = this
@@ -128,6 +142,7 @@ impl VideoWindow {
                         let player = MusicVideoPlayer::new(
                             asset.stream_url(),
                             asset.certificate(),
+                            asset.has_video(),
                             volume,
                             move |uri, challenge, renewal| license.license(uri, challenge, renewal),
                         )?;
@@ -174,9 +189,7 @@ impl VideoWindow {
                                 if !displayed && start.elapsed() > Duration::from_secs(20) =>
                             {
                                 view.fail(
-                                    CoreError::Playback(
-                                        "The music video did not start in time.".into(),
-                                    ),
+                                    CoreError::Playback("Playback did not start in time.".into()),
                                     cx,
                                 );
                                 return false;
@@ -197,7 +210,6 @@ impl VideoWindow {
             }
         });
         Self {
-            video,
             theme,
             focus,
             native_view: None,
@@ -271,7 +283,6 @@ impl Render for VideoWindow {
             return root.child(view.clone()).into_any_element();
         }
         let theme = self.theme;
-        let url = self.video.url.clone();
         root.bg(theme.background)
             .text_color(theme.text_primary)
             .font(ui_font())
@@ -281,20 +292,13 @@ impl Render for VideoWindow {
             .items_center()
             .gap_3()
             .p_6()
-            .when_some(self.error.as_ref(), |el, error| {
-                el.child(error.to_string()).child(
-                    Link::new("open-video-in-apple-music")
-                        .text_color(theme.accent_text)
-                        .on_activate(move |_, _, cx| cx.open_url(&url))
-                        .child("Open in Apple Music"),
-                )
-            })
+            .when_some(self.error.as_ref(), |el, error| el.child(error.to_string()))
             .when(self.error.is_none(), |el| {
                 el.child(
                     div()
                         .id("video-loading")
                         .role(Role::Status)
-                        .aria_label("Loading video")
+                        .aria_label("Loading stream")
                         .child(loading_indicator(&theme, theme.text_secondary)),
                 )
             })

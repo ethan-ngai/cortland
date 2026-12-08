@@ -280,6 +280,12 @@ fn external_web_item(
         .and_then(|descriptor| descriptor.url.as_deref())
         .and_then(absolute_apple_web_url)
         .or_else(|| segue_url(item.segue.as_ref()?))?;
+    let station = descriptor.as_ref().is_some_and(|descriptor| {
+        matches!(
+            descriptor.kind.as_str(),
+            "radioStation" | "radioShow" | "radioEpisode"
+        )
+    });
     let id = descriptor.map_or(item.id, |descriptor| descriptor.identifiers.catalog_id);
     let subtitle = headline_and_subtitle(
         item.headline,
@@ -299,15 +305,17 @@ fn external_web_item(
     } else {
         (None, artwork.and_then(|art| art.url(COVER_RENDITION)))
     };
-    Some(DiscoveryItem::External {
-        link: DiscoveryLink {
-            id,
-            title,
-            subtitle,
-            artwork_url,
-            url,
-        },
-        feature,
+    let link = DiscoveryLink {
+        id,
+        title,
+        subtitle,
+        artwork_url,
+        url,
+    };
+    Some(if station {
+        DiscoveryItem::Station { link, feature }
+    } else {
+        DiscoveryItem::External { link, feature }
     })
 }
 
@@ -437,7 +445,7 @@ mod tests {
         });
         let html = format!(r#"<script id="serialized-server-data">{page}</script>"#);
         let sections = editorial_sections(&html).unwrap();
-        let DiscoveryItem::External {
+        let DiscoveryItem::Station {
             link,
             feature: Some(feature),
         } = &sections[0].items[0]
@@ -455,7 +463,7 @@ mod tests {
             Some("https://images.example/576x324sr.jpg")
         );
 
-        let DiscoveryItem::External {
+        let DiscoveryItem::Station {
             link,
             feature: None,
         } = &sections[1].items[0]
@@ -472,7 +480,7 @@ mod tests {
             Some("https://images.example/480x480sr.jpg")
         );
 
-        let DiscoveryItem::External { link, .. } = &sections[2].items[0] else {
+        let DiscoveryItem::Station { link, .. } = &sections[2].items[0] else {
             panic!("expected a station episode");
         };
         assert_eq!(

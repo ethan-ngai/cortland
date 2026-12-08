@@ -10,10 +10,17 @@ pub enum MusicVideoPlayback {
     Playing,
 }
 
+#[derive(Clone, Copy)]
+pub enum MusicVideoSource {
+    Video,
+    Station,
+}
+
 pub trait MusicVideoHost {
     fn open(
         &self,
         video: DiscoveryLink,
+        source: MusicVideoSource,
         theme: CortlandTheme,
         volume: u8,
         playback: Entity<MusicVideoPlayback>,
@@ -33,8 +40,25 @@ impl CortlandApp {
     }
 
     pub(super) fn play_music_video(&mut self, video: DiscoveryLink, cx: &mut Context<Self>) {
+        self.play_native_media(video, MusicVideoSource::Video, cx);
+    }
+
+    pub(super) fn play_native_media(
+        &mut self,
+        video: DiscoveryLink,
+        source: MusicVideoSource,
+        cx: &mut Context<Self>,
+    ) {
         let Some(host) = &self.music_video_host else {
-            cx.open_url(&video.url);
+            self.playback_error = Some(match source {
+                MusicVideoSource::Video => {
+                    "Music video playback is unavailable on this platform.".into()
+                }
+                MusicVideoSource::Station => {
+                    "Station playback is unavailable on this platform.".into()
+                }
+            });
+            cx.notify();
             return;
         };
         if self.music_video_playback(&video.id, cx) != MusicVideoPlayback::Closed && host.toggle(cx)
@@ -45,6 +69,7 @@ impl CortlandApp {
         let playback = cx.new(|_| MusicVideoPlayback::Paused);
         match host.open(
             video,
+            source,
             self.theme(),
             self.playback.volume,
             playback.clone(),

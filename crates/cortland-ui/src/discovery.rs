@@ -157,7 +157,9 @@ impl CortlandApp {
                     }
                     DiscoveryItem::Artist(artist) => results.artists.push(artist.clone()),
                     DiscoveryItem::Song(track) => results.tracks.push(track.clone()),
-                    DiscoveryItem::MusicVideo(_) | DiscoveryItem::External { .. } => {}
+                    DiscoveryItem::MusicVideo(_)
+                    | DiscoveryItem::Station { .. }
+                    | DiscoveryItem::External { .. } => {}
                 }
             }
         }
@@ -477,6 +479,7 @@ impl CortlandApp {
     ) -> AnyElement {
         let theme = self.theme;
         let is_video = matches!(item, DiscoveryItem::MusicVideo(_));
+        let is_station = matches!(item, DiscoveryItem::Station { .. });
         let (id, title, subtitle, glyph, action): (
             &str,
             &str,
@@ -514,14 +517,23 @@ impl CortlandApp {
                     move |app, _, _, cx| app.play_or_toggle_track(&id, cx)
                 })),
             ),
-            DiscoveryItem::MusicVideo(link) => (
+            DiscoveryItem::MusicVideo(link) | DiscoveryItem::Station { link, .. } => (
                 &link.id,
                 &link.title,
                 link.subtitle.as_deref().unwrap_or_default(),
-                CortlandIcon::Play,
+                if is_station {
+                    CortlandIcon::Radio
+                } else {
+                    CortlandIcon::Play
+                },
                 Rc::new(cx.listener({
-                    let video = link.clone();
-                    move |app, _, _, cx| app.play_music_video(video.clone(), cx)
+                    let link = link.clone();
+                    let source = if is_station {
+                        MusicVideoSource::Station
+                    } else {
+                        MusicVideoSource::Video
+                    };
+                    move |app, _, _, cx| app.play_native_media(link.clone(), source, cx)
                 })),
             ),
             DiscoveryItem::External { link, .. } => (
@@ -564,7 +576,9 @@ impl CortlandApp {
         };
         let cover_key = if matches!(
             item,
-            DiscoveryItem::MusicVideo(_) | DiscoveryItem::External { .. }
+            DiscoveryItem::MusicVideo(_)
+                | DiscoveryItem::Station { .. }
+                | DiscoveryItem::External { .. }
         ) {
             artwork_key.as_str()
         } else {
@@ -577,9 +591,9 @@ impl CortlandApp {
                 Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait)
             );
         let feature = match item {
-            DiscoveryItem::Collection { feature, .. } | DiscoveryItem::External { feature, .. } => {
-                feature.as_ref()
-            }
+            DiscoveryItem::Collection { feature, .. }
+            | DiscoveryItem::Station { feature, .. }
+            | DiscoveryItem::External { feature, .. } => feature.as_ref(),
             _ => None,
         };
         let editorial_art = match (mix, discovery_layout) {
@@ -732,8 +746,8 @@ impl CortlandApp {
             DiscoveryItem::Song(track) => {
                 Some((self.is_current_track(&track.id), self.playback.is_playing))
             }
-            DiscoveryItem::MusicVideo(video) if self.can_play_music_video() => {
-                let state = self.music_video_playback(&video.id, cx);
+            DiscoveryItem::MusicVideo(link) | DiscoveryItem::Station { link, .. } => {
+                let state = self.music_video_playback(&link.id, cx);
                 Some((
                     state != MusicVideoPlayback::Closed,
                     state == MusicVideoPlayback::Playing,
@@ -744,7 +758,7 @@ impl CortlandApp {
         let accessible_label = if let Some((current, playing)) = playback {
             let action = if current && playing { "Pause" } else { "Play" };
             format!("{action} {title}")
-        } else if is_video || matches!(item, DiscoveryItem::External { .. }) {
+        } else if matches!(item, DiscoveryItem::External { .. }) {
             format!("Open {title} in Apple Music")
         } else {
             title.to_owned()
@@ -764,7 +778,7 @@ impl CortlandApp {
             DiscoveryItem::Artist(artist) => Some(MenuTarget::artist(&artist.id)),
             DiscoveryItem::Song(track) => Some(MenuTarget::song(&track.id)),
             DiscoveryItem::MusicVideo(video) => Some(MenuTarget::music_video(video)),
-            DiscoveryItem::External { .. } => None,
+            DiscoveryItem::Station { .. } | DiscoveryItem::External { .. } => None,
         };
         let app = cx.weak_entity();
         destination_link_with_hover(
@@ -862,9 +876,9 @@ fn discovery_item_artwork(item: &DiscoveryItem) -> Option<&str> {
         DiscoveryItem::Collection { collection, .. } => collection.artwork_url.as_deref(),
         DiscoveryItem::Artist(artist) => artist.artwork_url.as_deref(),
         DiscoveryItem::Song(track) => track.artwork_url.as_deref(),
-        DiscoveryItem::MusicVideo(link) | DiscoveryItem::External { link, .. } => {
-            link.artwork_url.as_deref()
-        }
+        DiscoveryItem::MusicVideo(link)
+        | DiscoveryItem::Station { link, .. }
+        | DiscoveryItem::External { link, .. } => link.artwork_url.as_deref(),
     }
 }
 

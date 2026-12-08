@@ -10,7 +10,7 @@ mod library_pages;
 mod live_catalog;
 #[path = "music_video.rs"]
 mod music_video;
-pub use music_video::{MusicVideoHost, MusicVideoPlayback};
+pub use music_video::{MusicVideoHost, MusicVideoPlayback, MusicVideoSource};
 #[path = "player.rs"]
 mod player;
 #[path = "playlist_footer.rs"]
