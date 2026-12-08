@@ -1,4 +1,5 @@
 mod auth;
+mod broadcast;
 mod decoder;
 mod fragment;
 mod lookahead;
@@ -25,6 +26,7 @@ use openjoc_api::OpenJocSession;
 
 use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
+pub(crate) use broadcast::open_broadcast;
 use decoder::PacketDecoder;
 use fragment::{Codec, FragmentSamples, Init, Sample};
 use lookahead::SegmentLookahead;

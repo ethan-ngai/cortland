@@ -219,7 +219,16 @@ impl CortlandApp {
     }
 
     pub(super) fn advance_after_track(&mut self, cx: &mut Context<Self>) {
-        if self.playback.repeat == RepeatMode::One {
+        if self.stations.broadcast_track().is_some() {
+            return;
+        }
+        if self.stations.has_queue() {
+            if !self.step_queue(true, false, cx)
+                && let Some(index) = self.queue_index()
+            {
+                self.refill_station_queue(index, true, cx);
+            }
+        } else if self.playback.repeat == RepeatMode::One {
             if let Some(index) = self.queue_index() {
                 self.start_queued_track(index, cx);
             }

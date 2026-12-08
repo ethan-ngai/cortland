@@ -109,6 +109,12 @@ pub struct DiscoveryLink {
     pub url: String,
 }
 
+pub enum StationStart {
+    Tracks(Vec<crate::Track>),
+    Broadcast(String),
+    ProtectedStream,
+}
+
 #[derive(Debug, Default)]
 pub struct DiscoveryFeed {
     pub sections: Vec<DiscoverySection>,

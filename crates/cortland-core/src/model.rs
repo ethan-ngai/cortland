@@ -323,6 +323,8 @@ pub struct PlaybackSession {
     pub loading_playlist_queue: bool,
     #[serde(default)]
     pub queue_collection: Option<PlaybackCollection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station_id: Option<String>,
     pub tracks: Vec<Track>,
 }
 

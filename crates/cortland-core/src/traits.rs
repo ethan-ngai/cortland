@@ -66,6 +66,14 @@ pub enum LibraryUpdate {
 pub type ArtworkVideoPreview<'a> = &'a mut dyn FnMut(&[u8]);
 
 pub trait CatalogProvider: Send + Sync {
+    fn start_station(&self, _id: &str) -> CoreResult<crate::StationStart> {
+        Ok(crate::StationStart::ProtectedStream)
+    }
+
+    fn station_tracks(&self, _id: &str) -> CoreResult<Vec<crate::Track>> {
+        Err(CoreError::Unavailable("Station tracks"))
+    }
+
     fn account_profile(&self) -> CoreResult<Option<crate::AccountProfile>> {
         Ok(None)
     }
@@ -305,6 +313,11 @@ pub enum PlaybackPreference {
 
 pub trait PlaybackEngine: Send + Sync {
     fn play_track(&mut self, track_id: &str) -> CoreResult<()>;
+    /// Speculatively warms metadata and initial media for an upcoming track.
+    fn prefetch_track(&mut self, _track_id: &str) {}
+    fn play_broadcast(&mut self, _id: &str, _url: &str) -> CoreResult<()> {
+        Err(CoreError::Unavailable("Broadcast playback"))
+    }
     fn pause(&mut self) -> CoreResult<()>;
     fn resume(&mut self) -> CoreResult<()>;
     fn seek(&mut self, position: Duration) -> CoreResult<()>;

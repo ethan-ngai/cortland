@@ -21,6 +21,8 @@ mod playlist_pages;
 mod queue;
 #[path = "settings.rs"]
 mod settings;
+#[path = "station.rs"]
+mod station;
 
 use crate::{
     artwork::{
@@ -222,6 +224,7 @@ pub struct CortlandApp {
     playlist_footers: HashMap<String, playlist_footer::PlaylistFooter>,
     playlist_writes: HashSet<String>,
     live_player: Option<LivePlayer>,
+    stations: station::StationPlayback,
     music_video_host: Option<Box<dyn MusicVideoHost>>,
     music_video_playback: Option<(String, Entity<MusicVideoPlayback>)>,
     playback_error: Option<String>,
@@ -644,6 +647,7 @@ impl CortlandApp {
             added_items: HashSet::new(),
             suggested_less: HashSet::new(),
             queued_track_details: HashMap::new(),
+            stations: station::StationPlayback::default(),
             item_menu: ItemMenu::default(),
             ad_hoc_playing_track: None,
             playback_sampled_at: std::time::Instant::now(),
@@ -1777,6 +1781,7 @@ impl CortlandApp {
         if queue.is_empty() {
             return;
         }
+        self.stations.reset();
         self.queue_generation = self.queue_generation.wrapping_add(1);
         self.playback_order = queue;
         self.queue_collection = source;
@@ -1884,6 +1889,7 @@ impl CortlandApp {
             .track(id)
             .or_else(|| self.live.as_ref()?.track(id))
             .or_else(|| self.queued_track_details.get(id))
+            .or_else(|| self.stations.track(id))
     }
 
     fn extend_playlist_queue(&mut self, id: &str, complete: bool, cx: &mut Context<Self>) {
@@ -1960,11 +1966,13 @@ impl CortlandApp {
             self.send_player(
                 PlayerCommand::Play {
                     id,
+                    broadcast: None,
                     source_index,
                     collection: source,
                 },
                 cx,
             );
+            self.refill_station_queue(index, false, cx);
             return;
         }
         self.queue_cursor = Some(index);
@@ -1999,7 +2007,12 @@ impl CortlandApp {
             Some(index) if forward && index + 1 < length => index + 1,
             Some(index) if !forward && index > 0 => index - 1,
             Some(_) if wrap && !forward => length - 1,
-            Some(_) if !wrap || (forward && self.playlist_queue_progress.is_some()) => {
+            Some(_)
+                if !wrap
+                    || (forward
+                        && (self.playlist_queue_progress.is_some()
+                            || self.stations.has_queue())) =>
+            {
                 return false;
             }
             _ => 0,
@@ -2015,6 +2028,8 @@ impl CortlandApp {
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
         if self.step_queue(true, true, cx) {
             self.record_transport_slide(Ordering::Greater);
+        } else if let Some(index) = self.queue_index() {
+            self.refill_station_queue(index, true, cx);
         }
         cx.notify();
     }

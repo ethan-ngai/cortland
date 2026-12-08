@@ -22,7 +22,7 @@ use super::StreamFormat;
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 pub(crate) const MAX_PACKET_SAMPLES: usize = 1 << 20;
 
-pub(super) struct Decoder {
+pub(crate) struct Decoder {
     reader: Box<dyn FormatReader>,
     codec: Box<dyn CodecDecoder>,
     track_id: u32,
@@ -41,9 +41,13 @@ impl Decoder {
         if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
             hint.with_extension(extension);
         }
+        Self::from_source(source, &hint)
+    }
+
+    pub(crate) fn from_source(source: MediaSourceStream, hint: &Hint) -> CoreResult<Self> {
         let reader = symphonia::default::get_probe()
             .format(
-                &hint,
+                hint,
                 source,
                 &FormatOptions::default(),
                 &MetadataOptions::default(),
@@ -105,11 +109,11 @@ impl Decoder {
         })
     }
 
-    pub(super) fn format(&self) -> StreamFormat {
+    pub(crate) fn format(&self) -> StreamFormat {
         self.format
     }
 
-    pub(super) fn read(&mut self) -> CoreResult<Option<&[f32]>> {
+    pub(crate) fn read(&mut self) -> CoreResult<Option<&[f32]>> {
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(packet) => packet,

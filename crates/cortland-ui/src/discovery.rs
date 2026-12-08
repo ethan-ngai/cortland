@@ -528,12 +528,13 @@ impl CortlandApp {
                 },
                 Rc::new(cx.listener({
                     let link = link.clone();
-                    let source = if is_station {
-                        MusicVideoSource::Station
-                    } else {
-                        MusicVideoSource::Video
-                    };
-                    move |app, _, _, cx| app.play_native_media(link.clone(), source, cx)
+                    move |app, _, _, cx| {
+                        if is_station {
+                            app.play_station(link.clone(), cx);
+                        } else {
+                            app.play_music_video(link.clone(), cx);
+                        }
+                    }
                 })),
             ),
             DiscoveryItem::External { link, .. } => (
@@ -747,7 +748,11 @@ impl CortlandApp {
                 Some((self.is_current_track(&track.id), self.playback.is_playing))
             }
             DiscoveryItem::MusicVideo(link) | DiscoveryItem::Station { link, .. } => {
-                let state = self.music_video_playback(&link.id, cx);
+                let state = if is_station {
+                    self.station_playback(&link.id, cx)
+                } else {
+                    self.music_video_playback(&link.id, cx)
+                };
                 Some((
                     state != MusicVideoPlayback::Closed,
                     state == MusicVideoPlayback::Playing,

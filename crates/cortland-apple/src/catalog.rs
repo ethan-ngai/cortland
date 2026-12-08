@@ -631,6 +631,14 @@ impl AppleCatalog {
 }
 
 impl CatalogProvider for AppleCatalog {
+    fn start_station(&self, id: &str) -> CoreResult<cortland_core::StationStart> {
+        self.resolve_station(id)
+    }
+
+    fn station_tracks(&self, id: &str) -> CoreResult<Vec<Track>> {
+        self.next_station_tracks(id)
+    }
+
     fn account_profile(&self) -> CoreResult<Option<AccountProfile>> {
         let Some(token) = self.tokens.media_user_token()? else {
             return Ok(None);

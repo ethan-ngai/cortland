@@ -83,6 +83,7 @@ mod tests {
             collection: None,
             loading_playlist_queue: false,
             queue_collection: None,
+            station_id: None,
             tracks: Vec::new(),
         };
         let mut json = serde_json::to_value(&playback).unwrap();

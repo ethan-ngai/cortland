@@ -12,7 +12,7 @@ pub use catalog::{
 };
 pub use discovery::{
     DiscoveryFeature, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink, DiscoveryMix,
-    DiscoveryPage, DiscoverySection, RecommendationKind, RecommendationSubject,
+    DiscoveryPage, DiscoverySection, RecommendationKind, RecommendationSubject, StationStart,
 };
 pub use model::{
     AlbumDetails, Artist, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation,

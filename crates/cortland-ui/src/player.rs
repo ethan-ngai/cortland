@@ -9,6 +9,7 @@ use std::sync::{
 pub(super) enum PlayerCommand {
     Play {
         id: String,
+        broadcast: Option<String>,
         source_index: usize,
         collection: Option<PlaybackCollection>,
     },
@@ -75,7 +76,10 @@ impl LivePlayer {
         std::thread::spawn(move || {
             while let Ok(command) = work.recv() {
                 let result = match &command {
-                    PlayerCommand::Play { id, .. } => engine.play_track(id),
+                    PlayerCommand::Play { id, broadcast, .. } => match broadcast {
+                        Some(url) => engine.play_broadcast(id, url),
+                        None => engine.play_track(id),
+                    },
                     PlayerCommand::Restore {
                         id,
                         position,
@@ -183,6 +187,13 @@ impl LivePlayer {
 impl CortlandApp {
     pub fn playback_session(&self) -> Option<PlaybackSession> {
         let track_id = self.playback.current_track_id.clone()?;
+        if self
+            .stations
+            .broadcast_track()
+            .is_some_and(|station| station.id == track_id)
+        {
+            return None;
+        }
         let mut seen = HashSet::new();
         let tracks = self
             .current_track()
@@ -216,6 +227,7 @@ impl CortlandApp {
                 .map(|(source, _)| source.clone()),
             loading_playlist_queue: self.playlist_queue_progress.is_some(),
             queue_collection: self.queue_collection.clone(),
+            station_id: self.stations.queue_id().map(str::to_owned),
             tracks,
         })
     }
@@ -278,6 +290,12 @@ impl CortlandApp {
         self.queue_collection = session.queue_collection.or(session.collection);
         self.playlist_queue_progress = None;
         self.queue_cursor = session.cursor;
+        if let Some(id) = session.station_id {
+            self.stations.restore_queue(id, &self.playback_order);
+            if let Some(cursor) = self.queue_cursor {
+                self.refill_station_queue(cursor, false, cx);
+            }
+        }
         self.playback.volume = session.volume.min(100);
         self.last_nonzero_volume = session.last_nonzero_volume.clamp(1, 100);
         self.playback.shuffle = session.shuffle;
@@ -519,6 +537,7 @@ impl CortlandApp {
                         id,
                         source_index,
                         collection,
+                        ..
                     } if state.current_track_id.as_ref() == Some(id) => {
                         self.playing_collection =
                             collection.clone().map(|source| (source, *source_index));
@@ -666,6 +685,14 @@ impl CortlandApp {
     }
 
     pub(super) fn toggle_transport(&mut self, cx: &mut Context<Self>) {
+        if self.stations.cancel_waiting() {
+            cx.notify();
+            return;
+        }
+        if self.playback.finished && self.stations.has_queue() {
+            self.next_track(cx);
+            return;
+        }
         if self.waiting_on_playlist() {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
             cx.notify();

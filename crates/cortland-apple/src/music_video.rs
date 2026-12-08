@@ -1,9 +1,10 @@
 use crate::{
     AppleCatalog,
     catalog::{API, map_http_error},
+    wire::{Page, Resource},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use cortland_core::{CoreError, CoreResult};
+use cortland_core::{CoreError, CoreResult, StationStart, Track};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, sync::Arc};
 use url::Url;
@@ -135,59 +136,16 @@ impl AppleCatalog {
     }
 
     pub fn open_station(self: &Arc<Self>, id: &str) -> CoreResult<AppleMusicVideo> {
-        if id.starts_with("ra.u") {
-            return Err(CoreError::Unavailable("Generated radio playback"));
+        let subscriber = self.station_subscriber()?;
+        let attributes = self.station_attributes(id, &subscriber)?;
+        if attributes.uses_tracks() {
+            return Err(CoreError::Unavailable("Continuous station stream"));
         }
-        let subscriber = self.tokens.media_user_token()?.ok_or_else(|| {
-            CoreError::AuthRequired("Connect Apple Music to play this station.".into())
-        })?;
-        let catalog = self.catalog_url(&["stations", id])?;
-        let station: StationResponse = self.request(&catalog, Some(&subscriber))?;
-        let station = station
-            .data
-            .into_iter()
-            .find(|station| station.id == id)
-            .ok_or(CoreError::Unavailable("Apple Music station"))?;
-        if station
-            .attributes
-            .play_params
-            .get("format")
-            .and_then(serde_json::Value::as_str)
-            == Some("tracks")
-        {
-            return Err(CoreError::Unavailable("Generated radio playback"));
-        }
-        let has_video = station.attributes.media_kind.as_deref() == Some("video");
-        let mut endpoint = Url::parse(&format!("{API}/v1/play/assets")).unwrap();
-        {
-            let mut query = endpoint.query_pairs_mut();
-            for (name, value) in &station.attributes.play_params {
-                match value {
-                    serde_json::Value::String(value) => query.append_pair(name, value),
-                    serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-                        query.append_pair(name, &value.to_string())
-                    }
-                    _ => continue,
-                };
-            }
-            query.append_pair("keyFormat", "web");
-        }
-        let response: StationPlayback = playback_json(
-            self.playback_request(self.agent.get(endpoint.as_str()), &subscriber)?
-                .call(),
-        )?;
-        let asset = response
-            .results
-            .assets
-            .into_iter()
-            .next()
-            .ok_or(CoreError::Unavailable(
-                "Stream for this Apple Music station",
-            ))?;
+        let has_video = attributes.media_kind.as_deref() == Some("video");
+        let asset = self.station_asset(&attributes, &subscriber)?;
         // Apple supplies partner broadcast URLs as well as its own HLS URLs.
         let mut stream = video_url(Some(asset.url), |host| host.contains('.'))?;
-        if !has_video && station.attributes.is_live && apple_radio_host(stream.host_str().unwrap())
-        {
+        if !has_video && attributes.is_live && apple_radio_host(stream.host_str().unwrap()) {
             let playlist = self
                 .agent
                 .get(stream.as_str())
@@ -221,6 +179,154 @@ impl AppleCatalog {
             keys,
             catalog: self.clone(),
         })
+    }
+
+    fn station_asset(
+        &self,
+        attributes: &StationAttributes,
+        subscriber: &str,
+    ) -> CoreResult<StationAsset> {
+        let mut endpoint = Url::parse(&format!("{API}/v1/play/assets")).unwrap();
+        {
+            let mut query = endpoint.query_pairs_mut();
+            for (name, value) in &attributes.play_params {
+                match value {
+                    serde_json::Value::String(value) => query.append_pair(name, value),
+                    serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                        query.append_pair(name, &value.to_string())
+                    }
+                    _ => continue,
+                };
+            }
+            query.append_pair("keyFormat", "web");
+        }
+        let response: StationPlayback = playback_json(
+            self.playback_request(self.agent.get(endpoint.as_str()), subscriber)?
+                .call(),
+        )?;
+        response
+            .results
+            .assets
+            .into_iter()
+            .next()
+            .ok_or(CoreError::Unavailable(
+                "Stream for this Apple Music station",
+            ))
+    }
+
+    pub(crate) fn resolve_station(&self, id: &str) -> CoreResult<StationStart> {
+        // TuneIn distributes the six public Apple Music broadcasts.
+        let public_id = match id {
+            "ra.978194965" => Some("s345732"),
+            "ra.1498155548" => Some("s345724"),
+            "ra.1498157166" => Some("s345725"),
+            "ra.1740613859" => Some("s345726"),
+            "ra.1740613864" => Some("s345727"),
+            "ra.1740614260" => Some("s345733"),
+            _ => None,
+        };
+        if let Some(public_id) = public_id {
+            return self.public_station(public_id).map(StationStart::Broadcast);
+        }
+        let subscriber = self.station_subscriber()?;
+        let attributes = self.station_attributes(id, &subscriber)?;
+        if attributes.uses_tracks() {
+            return self
+                .load_station_tracks(id, &subscriber)
+                .map(StationStart::Tracks);
+        }
+        if attributes.media_kind.as_deref() == Some("audio") {
+            let asset = self.station_asset(&attributes, &subscriber)?;
+            if asset.key_server_url.is_none() && asset.fair_play_key_certificate_url.is_none() {
+                let stream = video_url(Some(asset.url), |host| host.contains('.'))?;
+                return Ok(StationStart::Broadcast(stream.into()));
+            }
+        }
+        Ok(StationStart::ProtectedStream)
+    }
+
+    fn public_station(&self, id: &str) -> CoreResult<String> {
+        #[derive(Deserialize)]
+        struct Directory {
+            body: Vec<Entry>,
+        }
+
+        #[derive(Deserialize)]
+        struct Entry {
+            url: Option<String>,
+        }
+
+        let mut url = Url::parse("https://opml.radiotime.com/Tune.ashx").unwrap();
+        url.query_pairs_mut().extend_pairs([
+            ("id", id),
+            ("render", "json"),
+            ("formats", "mp3,aac,hls"),
+        ]);
+        let response: Directory = playback_json(self.agent.get(url.as_str()).call())?;
+        response
+            .body
+            .into_iter()
+            .find_map(|entry| video_url(entry.url, apple_radio_host).ok())
+            .map(Into::into)
+            .ok_or(CoreError::Unavailable("Public Apple Music broadcast"))
+    }
+
+    pub(crate) fn next_station_tracks(&self, id: &str) -> CoreResult<Vec<Track>> {
+        self.load_station_tracks(id, &self.station_subscriber()?)
+    }
+
+    fn station_subscriber(&self) -> CoreResult<String> {
+        self.tokens.media_user_token()?.ok_or_else(|| {
+            CoreError::AuthRequired("Connect Apple Music to play this station.".into())
+        })
+    }
+
+    fn station_attributes(&self, id: &str, subscriber: &str) -> CoreResult<StationAttributes> {
+        let mut catalog = self.catalog_url(&["stations", id])?;
+        let station: StationResponse = match self.request(&catalog, Some(subscriber)) {
+            Err(CoreError::NotFound(_)) => {
+                // Apple publishes partner stations in its web catalog.
+                catalog
+                    .set_host(Some(crate::catalog::WEB_API_HOST))
+                    .unwrap();
+                playback_json(
+                    self.playback_request(self.agent.get(catalog.as_str()), subscriber)?
+                        .header("Music-User-Token", subscriber)
+                        .call(),
+                )?
+            }
+            result => result?,
+        };
+        station
+            .data
+            .into_iter()
+            .find(|station| station.id == id)
+            .map(|station| station.attributes)
+            .ok_or(CoreError::Unavailable("Apple Music station"))
+    }
+
+    fn load_station_tracks(&self, id: &str, subscriber: &str) -> CoreResult<Vec<Track>> {
+        let mut endpoint = Url::parse(API).unwrap();
+        endpoint
+            .path_segments_mut()
+            .unwrap()
+            .extend(["v1", "me", "stations", "next-tracks", id]);
+        endpoint.query_pairs_mut().append_pair("limit", "6");
+        let response: Page = playback_json(
+            self.playback_request(self.agent.post(endpoint.as_str()), subscriber)?
+                .header("Music-User-Token", subscriber)
+                .send_empty(),
+        )?;
+        let tracks: Vec<_> = response
+            .resolve_resources()
+            .data
+            .iter()
+            .filter_map(Resource::playable_track)
+            .collect();
+        if tracks.is_empty() {
+            return Err(CoreError::Unavailable("Playable station tracks"));
+        }
+        Ok(tracks)
     }
 
     fn playback_keys(
@@ -270,6 +376,15 @@ impl AppleCatalog {
             self.playback_request(self.agent.post(url), &subscriber)?
                 .send_json(body),
         )
+    }
+}
+
+impl StationAttributes {
+    fn uses_tracks(&self) -> bool {
+        self.play_params
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            == Some("tracks")
     }
 }
 

@@ -177,6 +177,13 @@ impl PlaybackEngine for NativePlaybackEngine {
         self.play_at(track_id, Duration::ZERO)
     }
 
+    fn play_broadcast(&mut self, id: &str, url: &str) -> CoreResult<()> {
+        self.request(Command::Broadcast {
+            id: id.to_owned(),
+            url: url.to_owned(),
+        })
+    }
+
     fn play_track_at(
         &mut self,
         track_id: &str,
@@ -230,6 +237,10 @@ impl PlaybackEngine for NativePlaybackEngine {
 }
 
 enum Command {
+    Broadcast {
+        id: String,
+        url: String,
+    },
     Play {
         id: String,
         position: Duration,
@@ -423,6 +434,11 @@ impl Worker {
 
     fn handle(&mut self, command: Command) -> CoreResult<()> {
         match command {
+            Command::Broadcast { id, url } => {
+                let opening = streaming::open_broadcast(&url, self.wake.clone())?;
+                self.local_path = None;
+                self.install_opening(id, Duration::ZERO, None, true, opening);
+            }
             Command::Play {
                 id,
                 position,
@@ -658,7 +674,7 @@ impl Worker {
             previous,
             self.wake.clone(),
         )?;
-        self.install_opening(id, position, selection, playing, opening);
+        self.install_opening(id, position, Some(selection), playing, opening);
         Ok(())
     }
 
@@ -666,12 +682,12 @@ impl Worker {
         &mut self,
         id: String,
         position: Duration,
-        selection: streaming::Selection,
+        selection: Option<streaming::Selection>,
         playing: bool,
         opening: StreamReader,
     ) {
         let same_track = self.state.current_track_id.as_deref() == Some(id.as_str());
-        let same_stream = same_track && self.active_selection == Some(selection);
+        let same_stream = same_track && self.active_selection == selection;
         let duration = if same_track {
             self.state.duration
         } else {
@@ -693,7 +709,7 @@ impl Worker {
         self.opening = Some(opening);
         self.opening.as_mut().expect("stream is opening").activate();
         self.play_when_ready = playing;
-        self.active_selection = Some(selection);
+        self.active_selection = selection;
         self.fault = None;
         self.state = PlaybackState {
             current_track_id: Some(id),
@@ -777,8 +793,7 @@ impl Worker {
                 .current_track_id
                 .clone()
                 .expect("stream has a track");
-            let selection = self.active_selection.expect("stream has a selection");
-            if let Some(session) = self.open_stream_session(reader, ready, selection)? {
+            if let Some(session) = self.open_stream_session(reader, ready, self.active_selection)? {
                 self.install(id, session, self.play_when_ready)?;
             }
         }
@@ -835,7 +850,7 @@ impl Worker {
                         unreachable!()
                     };
                     let Some(mut replacement) =
-                        self.open_stream_session(reader, ready, switching.selection)?
+                        self.open_stream_session(reader, ready, Some(switching.selection))?
                     else {
                         return Ok(None);
                     };
@@ -868,7 +883,7 @@ impl Worker {
         &mut self,
         reader: StreamReader,
         ready: streaming::Ready,
-        _selection: streaming::Selection,
+        _selection: Option<streaming::Selection>,
     ) -> CoreResult<Option<Session>> {
         #[cfg(target_os = "windows")]
         let windows_spatial = ready.output.is_windows_spatial();
@@ -879,7 +894,8 @@ impl Worker {
             #[cfg(target_os = "windows")]
             Err(_) if windows_spatial => {
                 let position = self.session.as_ref().map_or(ready.start, Session::position);
-                self.retry_binaural(position, _selection, Some(&reader))?;
+                let selection = _selection.expect("spatial streams have a rendition selection");
+                self.retry_binaural(position, selection, Some(&reader))?;
                 return Ok(None);
             }
             Err(error) => return Err(error),
@@ -918,7 +934,7 @@ impl Worker {
             previous,
             self.wake.clone(),
         )?;
-        self.install_opening(id, position, selection, self.play_when_ready, opening);
+        self.install_opening(id, position, Some(selection), self.play_when_ready, opening);
         Ok(())
     }
 
