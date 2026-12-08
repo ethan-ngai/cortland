@@ -46,6 +46,19 @@ opt-level = 3
 [profile.dev.package.openh264]
 opt-level = 3
 
+# Keep scrolling and artwork responsive with debug assertions enabled.
+[profile.dev.package.cortland-ui]
+opt-level = 1
+
+[profile.dev.package.gpui-fast]
+opt-level = 1
+
+[profile.dev.package.taffy]
+opt-level = 1
+
+[profile.dev.package.image]
+opt-level = 2
+
 [patch.crates-io]
 # Keep the continuous corner profile consistent across GPUI Fast renderers.
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
