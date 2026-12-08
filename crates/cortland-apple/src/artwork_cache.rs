@@ -5,7 +5,10 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -22,6 +25,7 @@ pub(super) struct ArtworkCache {
     pub directory: Option<PathBuf>,
     recent: Mutex<RecentDownloads>,
     disk: Mutex<Option<DiskIndex>>,
+    disk_directory_seen: AtomicBool,
 }
 
 #[derive(Default)]
@@ -45,6 +49,20 @@ impl ArtworkCache {
         }
         let result = download.get_or_init(|| {
             let directory = self.directory.as_deref().filter(|_| public);
+            let read_directory = directory.filter(|directory| {
+                if self.disk_directory_seen.load(Ordering::Relaxed) {
+                    return true;
+                }
+                match directory.try_exists() {
+                    Ok(true) => {
+                        self.disk_directory_seen.store(true, Ordering::Relaxed);
+                        true
+                    }
+                    // A later request can see a directory another instance creates.
+                    Ok(false) => false,
+                    Err(_) => true,
+                }
+            });
             for candidate in cached_alternatives {
                 let ready = self
                     .recent
@@ -55,21 +73,22 @@ impl ArtworkCache {
                     .and_then(|entry| entry.get()?.as_ref().ok())
                     .cloned();
                 if let Some(bytes) = ready.or_else(|| {
-                    let directory = directory?;
+                    let directory = read_directory?;
                     read_image(&cache_path(directory, &candidate), limit).map(Arc::new)
                 }) {
                     return Ok(bytes);
                 }
             }
-            let file = directory.map(|directory| cache_path(directory, url));
+            let file = read_directory.map(|directory| cache_path(directory, url));
             if let Some(bytes) = file.as_deref().and_then(|path| read_image(path, limit)) {
                 return Ok(Arc::new(bytes));
             }
             let bytes = fetch()?;
-            if let Some(path) = file.as_deref()
+            if let Some(directory) = directory
                 && looks_like_image(&bytes)
             {
-                let _ = self.write_image(path, &bytes);
+                let file = file.unwrap_or_else(|| cache_path(directory, url));
+                let _ = self.write_image(&file, &bytes);
             }
             Ok(Arc::new(bytes))
         });
@@ -287,6 +306,39 @@ mod tests {
             .unwrap();
         assert_eq!(*result, jpeg);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn sees_external_renditions_after_a_missing_cache_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("artwork");
+        let new_cache = || ArtworkCache {
+            directory: Some(directory.clone()),
+            ..Default::default()
+        };
+        let cache = new_cache();
+        let alternatives = || ["largest".into(), "large".into()];
+        assert!(
+            cache
+                .load("small", true, 1024, alternatives(), || {
+                    Err(CoreError::Network("offline".into()))
+                })
+                .is_err()
+        );
+        assert!(!directory.exists());
+
+        let other = new_cache();
+        for (url, payload) in [("largest", 1), ("large", 2), ("small", 3)] {
+            other
+                .load(url, true, 1024, [], || Ok(vec![0xff, 0xd8, 0xff, payload]))
+                .unwrap();
+        }
+        let bytes = cache
+            .load("small", true, 1024, alternatives(), || {
+                panic!("the largest rendition is on disk")
+            })
+            .unwrap();
+        assert_eq!(*bytes, [0xff, 0xd8, 0xff, 1]);
     }
 
     #[test]
