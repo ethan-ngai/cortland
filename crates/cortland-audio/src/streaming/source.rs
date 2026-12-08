@@ -780,8 +780,13 @@ fn parse_media_playlist(
                 }
             }
         } else if let Some(value) = line.strip_prefix("#EXT-X-BYTERANGE:") {
-            byte_range = Some(value);
+            if byte_range.replace(value).is_some() {
+                return Err(playback("Repeated HLS media byte range"));
+            }
         } else if let Some(value) = line.strip_prefix("#EXTINF:") {
+            if duration.is_some() {
+                return Err(playback("Repeated HLS media duration"));
+            }
             let seconds = value
                 .split(',')
                 .next()
@@ -827,6 +832,9 @@ fn parse_media_playlist(
             }
         }
     }
+    if duration.is_some() || byte_range.is_some() {
+        return Err(playback("Incomplete final HLS media segment"));
+    }
     let init = init
         .filter(|_| !segments.is_empty())
         .ok_or_else(|| playback("Empty HLS media playlist"))?;
@@ -868,6 +876,23 @@ mod tests {
 
     fn base() -> Url {
         Url::parse("https://audio-ssl.itunes.apple.com/playlists/master.m3u8").unwrap()
+    }
+
+    #[test]
+    fn rejects_segment_metadata_without_a_unique_media_resource() {
+        let header = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1,\nfirst.m4a\n";
+        for invalid in [
+            "#EXTINF:1,\n",
+            "#EXT-X-BYTERANGE:1@0\n",
+            "#EXTINF:1,\n#EXTINF:2,\nsecond.m4a\n",
+            "#EXTINF:1,\n#EXT-X-BYTERANGE:1@0\n#EXT-X-BYTERANGE:1@1\nsecond.m4a\n",
+        ] {
+            assert!(
+                parse_media_playlist(&base(), &format!("{header}{invalid}"), AudioQuality::Aac256)
+                    .is_err(),
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]

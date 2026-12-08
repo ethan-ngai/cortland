@@ -805,7 +805,9 @@ impl Producer {
             let mut bytes = match first_bytes.take() {
                 Some(bytes) => bytes,
                 None => {
-                    let ready = pending.take().and_then(|reply| reply.recv().ok());
+                    let ready = pending
+                        .take()
+                        .and_then(|reply| lookahead::await_segment(reply, &self.cancelled));
                     self.check_cancelled()?;
                     match ready {
                         Some(ready) => {

@@ -2,9 +2,10 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
+    time::Duration,
 };
 
 use cortland_core::CoreResult;
@@ -39,6 +40,21 @@ struct Request {
 pub(super) struct SegmentResponse {
     pub(super) bytes: Vec<u8>,
     _lease: Lease,
+}
+
+pub(super) fn await_segment(
+    reply: Receiver<SegmentResponse>,
+    cancelled: &AtomicBool,
+) -> Option<SegmentResponse> {
+    // A blocked CDN read still owns the slot after a seek, but the old producer can exit.
+    while !cancelled.load(Ordering::Relaxed) {
+        match reply.recv_timeout(Duration::from_millis(50)) {
+            Ok(response) => return Some(response),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    None
 }
 
 impl SegmentLookahead {
@@ -191,5 +207,23 @@ mod tests {
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
         assert!(!lookahead.occupied.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn cancelled_producer_can_leave_an_in_flight_lookahead() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let producer_cancelled = cancelled.clone();
+        let (finished, finished_rx) = mpsc::channel();
+        let producer = thread::spawn(move || {
+            finished
+                .send(await_segment(receiver, &producer_cancelled).is_none())
+                .unwrap();
+        });
+        cancelled.store(true, Ordering::Relaxed);
+        let result = finished_rx.recv_timeout(Duration::from_secs(1));
+        drop(sender);
+        producer.join().unwrap();
+        assert_eq!(result, Ok(true));
     }
 }
