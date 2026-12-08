@@ -3,7 +3,7 @@ Cross-platform native Apple Music client.
 
 ## Apple Music development
 
-Run `cargo run --release` to open your saved Apple Music profile, or `cargo run --release -- --demo` for offline demo data. Use a release build to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
+On macOS, run `./scripts/run-macos.sh` to open your saved Apple Music profile. On Windows and Linux, run `cargo run --release`. For offline demo data, add `--demo` to the macOS launcher or `-- --demo` to Cargo. Use a release build to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
 
 | Variable | Purpose |
 | --- | --- |
@@ -48,7 +48,7 @@ The quality tooltip shows the source and output rates when PCM is resampled. The
 
 Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. It runs the independently installed [Native Core v0.2.0 native helper and Apple runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
 
-Use the launch variables below with a new profile path to open Cortland’s sign-in window. Choose a directory under a private, existing parent. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can use `cargo run --release` by itself.
+Use the launch variables below with a new profile path to open Cortland’s sign-in window. Choose a directory under a private, existing parent. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can omit the launch variables.
 
 To create a profile from a terminal instead:
 
@@ -64,16 +64,16 @@ Start the desktop player:
 CORTLAND_APPLE_RUNTIME_HELPER=/path/to/native-helper \
 CORTLAND_APPLE_RUNTIME_DIR=/path/to/runtime \
 CORTLAND_APPLE_PROFILE_DIR=/path/to/authenticated/session \
-cargo run --release -p cortland-desktop
+./scripts/run-macos.sh
 ```
 
-On Windows, select the corresponding `.exe`. Leave `CORTLAND_NATIVE_MEDIA_LIBRARY` unset when streaming. For a standalone player, run `cargo run -p cortland-audio -- stream <native-helper> <runtime-dir> <session-dir>` with the same JSON commands and numeric catalog song IDs. The backend accepts `automatic`, `lossless`, `hires`, `stereo`, and `atmos`.
+On Windows and Linux, use `cargo run --release -p cortland-desktop` as the launch command. On Windows, select the corresponding runtime `.exe`. Leave `CORTLAND_NATIVE_MEDIA_LIBRARY` unset when streaming. For a standalone player, run `cargo run -p cortland-audio -- stream <native-helper> <runtime-dir> <session-dir>` with the same JSON commands and numeric catalog song IDs. The backend accepts `automatic`, `lossless`, `hires`, `stereo`, and `atmos`.
 
 Open **Playback Settings** from the gear in the toolbar. Preferences are saved per subscriber profile. Dolby Atmos defaults to **Automatic** and is preferred on compatible outputs. **Always On** prefers Atmos on any output, and **Off** uses stereo. Audio Quality sets the highest stereo tier to use when Atmos is off or unavailable. The default is **Lossless**. Sound Check uses track loudness metadata when present and applies immediately. If a change requires a different stream or renderer, Cortland prepares it in the background and switches at the current position, preserving play or pause state. Renderer changes reuse the active Atmos data. Format changes reuse the song’s rendition list.
 
 **Custom** renders binaural stereo. Cortland prewarms the binaural renderer once a track resolves to Atmos and keeps one spare while playing. **Native** uses system spatial audio where available and initializes the binaural fallback on demand elsewhere:
 
-- **macOS 12 or later.** AVFoundation receives E-AC-3/JOC packets. Fixed and Head Tracked were confirmed in Control Center → Sound → AirPods on a compatible Mac.
+- **macOS 12 or later.** AVFoundation receives E-AC-3/JOC packets. Launch `Cortland.app` with the macOS launcher so Control Center can associate Off, Fixed, and Head Tracked with Cortland. macOS chooses the audio format label and reads the app icon from the bundle. The launcher picks up an icon at `apps/cortland-desktop/macos/Cortland.icns` when present.
 - **Windows 10 version 1703 or later.** Cortland renders Atmos to a 7.1.4 layout and sends it to Windows Spatial Sound. Enable a renderer such as Windows Sonic for Headphones or Dolby Atmos for Headphones in the output device’s Spatial sound settings. The device and renderer must expose all 12 speaker positions.
 - **Linux.** Cortland uses its binaural renderer. Linux audio servers can run configured spatial filters, but Cortland has no system head-tracking integration there.
 
