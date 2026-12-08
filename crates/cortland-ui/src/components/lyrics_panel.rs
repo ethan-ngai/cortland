@@ -1327,32 +1327,6 @@ fn stabilize_lyrics_playhead(previous: Option<Duration>, raw: Duration) -> Durat
     }
 }
 
-impl WordGroup {
-    fn glyph_lift_em(
-        &self,
-        shaped: &LineLayout,
-        playhead: Duration,
-        glyph_index: usize,
-        glyph_center_x: f32,
-        font_size: f32,
-    ) -> f32 {
-        // Untimed punctuation rides with the closest preceding syllable, or the first.
-        let span_index = self
-            .spans
-            .partition_point(|span| span.range.start <= glyph_index);
-        let span = &self.spans[span_index.saturating_sub(1)];
-        let left = f32::from(shaped.x_for_index(span.range.start));
-        let width = f32::from(shaped.x_for_index(span.range.end)) - left;
-        vocal_lift::lift_em(
-            playhead,
-            span.start,
-            span.end,
-            width.abs() / font_size,
-            (glyph_center_x - left) / if width == 0.0 { 1.0 } else { width },
-        )
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_swept_segment(
     full_text: &str,
@@ -1401,13 +1375,18 @@ fn render_swept_segment(
                 TextAlign::Right => box_x + (box_w - line_w).max(0.0),
             };
             let padding_top = (px(line_h) - shaped.ascent - shaped.descent) * 0.5;
-            let baseline_y = bounds.origin.y + padding_top + shaped.ascent;
             let scale = window.scale_factor().max(1.0);
             let snap = |v: f32| (v * scale).round() / scale;
+            let baseline_y = px(snap(f32::from(
+                bounds.origin.y + padding_top + shaped.ascent,
+            )));
+            let resting_baseline = vocal_lift::WordBaseline::new(baseline_y, 0.0, scale);
+            let font_px = px(font_size);
             let clip_top = bounds.origin.y - px(8.0);
             let clip_h = bounds.size.height + px(16.0);
 
             struct WordSweepState {
+                baseline: vocal_lift::WordBaseline,
                 feather: f32,
                 grad_l: f32,
                 grad_r: f32,
@@ -1438,7 +1417,21 @@ fn render_swept_segment(
                         let sweep_x = (wx0 - half_f) + (word_w + feather) * u;
                         (text_left + sweep_x - half_f, text_left + sweep_x + half_f)
                     };
+                    // Use one baseline for the whole shaped word, including every timed syllable.
+                    let lift = if unsung || reduce_motion || lift_t <= 0.0 {
+                        0.0
+                    } else {
+                        vocal_lift::lift_em(
+                            playhead,
+                            word.start,
+                            word.end,
+                            (wx1 - wx0).abs() / font_size,
+                        ) * font_size
+                            * lift_scale
+                            * lift_t
+                    };
                     WordSweepState {
+                        baseline: vocal_lift::WordBaseline::new(baseline_y, lift, scale),
                         feather,
                         grad_l,
                         grad_r,
@@ -1462,55 +1455,47 @@ fn render_swept_segment(
                     .get(g_idx + 1)
                     .map_or(line_w, |&(_, next)| f32::from(next.position.x))
                     .max(gx0 + 1.0);
-                let gx_center = (gx0 + gx1) * 0.5;
                 let gx_screen_l = text_left + gx0;
                 let gx_screen_r = text_left + gx1;
 
+                let word_index = words.partition_point(|word| word.visual_range.end <= glyph.index);
                 let word_idx = words
-                    .iter()
-                    .position(|w| w.visual_range.contains(&glyph.index));
+                    .get(word_index)
+                    .filter(|word| word.visual_range.contains(&glyph.index))
+                    .map(|_| word_index);
 
-                let (alpha_mode, lift) = if let Some(wi) = word_idx {
-                    let word = &words[wi];
+                let (alpha_mode, baseline) = if let Some(wi) = word_idx {
                     let st = &word_states[wi];
-                    let lift = if reduce_motion {
-                        0.0
-                    } else {
-                        word.glyph_lift_em(&shaped, playhead, glyph.index, gx_center, font_size)
-                            * font_size
-                            * lift_scale
-                            * lift_t
-                    };
-                    if st.unsung {
-                        (None, 0.0)
+                    let alpha_mode = if st.unsung {
+                        None
                     } else if st.fully_sung || gx_screen_r <= st.grad_l {
-                        (Some(bright_alpha), lift)
+                        Some(bright_alpha)
                     } else if gx_screen_l >= st.grad_r {
-                        (Some(dim_alpha), lift)
+                        Some(dim_alpha)
                     } else {
-                        (Some(-1.0), lift) // mid-letter feathered sweep
-                    }
+                        Some(-1.0) // mid-letter feathered sweep
+                    };
+                    (alpha_mode, st.baseline)
                 } else {
                     let lead_bright = words.first().is_some_and(|first| {
                         glyph.index < first.visual_range.start && playhead >= first.start
                     });
                     (
                         Some(if lead_bright { bright_alpha } else { dim_alpha }),
-                        0.0,
+                        resting_baseline,
                     )
                 };
 
-                let origin = point(
-                    px(text_left) + glyph.position.x,
-                    baseline_y + glyph.position.y - px(lift),
-                );
+                let origin_x = px(text_left) + glyph.position.x;
                 let paint_one = |alpha: f32, window: &mut Window| {
-                    let color = base_color.alpha(alpha);
-                    if glyph.is_emoji {
-                        let _ = window.paint_emoji(origin, font_id, glyph.id, px(font_size));
-                    } else {
-                        let _ = window.paint_glyph(origin, font_id, glyph.id, px(font_size), color);
-                    }
+                    baseline.paint_glyph(
+                        window,
+                        origin_x,
+                        glyph,
+                        font_id,
+                        font_px,
+                        base_color.alpha(alpha),
+                    );
                 };
 
                 match alpha_mode {
