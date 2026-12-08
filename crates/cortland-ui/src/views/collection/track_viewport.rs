@@ -1,5 +1,8 @@
 use super::{COLLECTION_BOTTOM_INSET, COLLECTION_TOP_INSET, TRACK_JUMP_SPRING};
-use crate::{app::CortlandApp, components::viewport_visual::viewport_elements};
+use crate::{
+    app::CortlandApp,
+    components::viewport_visual::{OffscreenGap, viewport_elements},
+};
 use cortland_core::{Collection, CollectionKind, Track};
 use gpui_kit::{base::spring, *};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -137,24 +140,6 @@ struct ViewportTracks {
     collection_id: String,
     show_album: bool,
     len: usize,
-}
-
-#[derive(Default)]
-struct OffscreenGap {
-    first: Option<usize>,
-    end: usize,
-}
-
-impl OffscreenGap {
-    fn visit(&mut self, index: usize) {
-        self.first.get_or_insert(index);
-        self.end = index + 1;
-    }
-
-    fn close(&mut self) -> Option<std::ops::Range<usize>> {
-        let gap = std::mem::take(self);
-        Some(gap.first?..gap.end)
-    }
 }
 
 fn track_links(app: &CortlandApp, track: &Track, playlist: bool, show_album: bool) -> (bool, bool) {

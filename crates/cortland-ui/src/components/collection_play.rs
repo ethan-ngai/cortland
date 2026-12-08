@@ -41,6 +41,13 @@ impl CollectionPlay {
         }
     }
 
+    pub(crate) fn focus_handle(key: ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+        window
+            .use_keyed_state((key, "collection-play"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone()
+    }
+
     pub(crate) fn with_bottom(mut self, bottom: Rems) -> Self {
         self.bottom = bottom;
         self
@@ -49,11 +56,8 @@ impl CollectionPlay {
 
 impl RenderOnce for CollectionPlay {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = Self::focus_handle(self.key.clone(), window, cx);
         let key = (self.key, "collection-play");
-        let focus = window
-            .use_keyed_state(key.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
         let revealed = self.hovered || focus.is_focused(window);
         let rem = window.rem_size();
         let side = rems(2.25).to_pixels(rem);

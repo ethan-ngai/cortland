@@ -107,3 +107,21 @@ where
         }
     }
 }
+
+#[derive(Default)]
+pub(crate) struct OffscreenGap {
+    first: Option<usize>,
+    end: usize,
+}
+
+impl OffscreenGap {
+    pub(crate) fn visit(&mut self, index: usize) {
+        self.first.get_or_insert(index);
+        self.end = index + 1;
+    }
+
+    pub(crate) fn close(&mut self) -> Option<std::ops::Range<usize>> {
+        let gap = std::mem::take(self);
+        Some(gap.first?..gap.end)
+    }
+}

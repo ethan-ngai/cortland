@@ -34,11 +34,16 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
+
+mod grid_viewport;
+use grid_viewport::ArtworkGridViewport;
 
 const CATALOG_TITLE_SIZE: Rems = rems(0.875);
 const CATALOG_SUBTITLE_SIZE: Rems = rems(0.75);
 const CATALOG_CAPTION_GAP: Rems = rems(0.125);
+const ARTWORK_TILE_PADDING: Rems = rems(0.5);
+const ARTWORK_TILE_GAP: Rems = rems(0.5);
 const SONG_RESULT_ROW_PADDING: Rems = rems(0.375);
 const SEARCH_HEIGHT: Rems = rems(2.);
 const SEARCH_INSET: Rems = rems(0.625);
@@ -1044,11 +1049,11 @@ fn artwork_card(
         (artwork, caption.into_any_element())
     };
     div()
-        .p_2()
+        .p(ARTWORK_TILE_PADDING)
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(ARTWORK_TILE_GAP)
         .child(div().relative().child(artwork).children(play))
         .child(caption)
 }
@@ -1126,9 +1131,7 @@ pub(crate) fn artwork_grid<'a>(
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let hits: Vec<_> = hits.into_iter().collect();
-    let defer = app.is_live()
-        && matches!(app.stage_view(), StageView::Library(_))
-        && !window.is_a11y_active();
+    let live_library = app.is_live() && matches!(app.stage_view(), StageView::Library(_));
     let rem = window.rem_size();
     // Fixed caption slots must reserve the same inherited line heights as
     // the eager caption so wrapped rows keep their scroll positions.
@@ -1139,10 +1142,26 @@ pub(crate) fn artwork_grid<'a>(
     let two_lines =
         title_height + style.line_height_in_pixels(rem) + CATALOG_CAPTION_GAP.to_pixels(rem);
     let viewport = window.viewport_size();
-    artwork_tile_grid(
+    let (width, gap) = artwork_grid_geometry(app, window);
+    let side = (width - px(16.)).max(px(1.));
+    let min_columns = (f32::from(viewport.width) / f32::from(width))
+        .floor()
+        .max(1.);
+    let min_rows = (hits.len() as f32 / min_columns).ceil();
+    let defer = live_library
+        && min_rows * f32::from(side) > f32::from(viewport.height + side * 2.)
+        && width > rems(1.).to_pixels(rem)
+        && !window.is_a11y_active();
+    let grid = if live_library {
+        ArtworkGridViewport::prepare(id, show_kind, &hits, defer, window, cx).map(Rc::new)
+    } else {
+        None
+    };
+    render_artwork_tile_grid(
         app,
         id,
         hits.len(),
+        (width, gap),
         window,
         cx,
         |index, width, window, cx| {
@@ -1152,15 +1171,8 @@ pub(crate) fn artwork_grid<'a>(
                 ArtworkCaption::Creator
             };
             let hit = hits[index];
-            let side = (width - px(16.)).max(px(1.));
-            let min_columns = (f32::from(viewport.width) / f32::from(width))
-                .floor()
-                .max(1.);
-            let min_rows = (hits.len() as f32 / min_columns).ceil();
             let clipped_caption_height = (defer
                 && hit.playback_id().is_none()
-                && min_rows * f32::from(side) > f32::from(viewport.height + side * 2.)
-                && width > rems(1.).to_pixels(rem)
                 && is_single_line(hit.title())
                 && hit.creator().is_none_or(is_single_line))
             .then(|| {
@@ -1170,11 +1182,21 @@ pub(crate) fn artwork_grid<'a>(
                     title_height
                 }
             });
+            if let Some(grid) = &grid
+                && let Some(height) = clipped_caption_height
+                && grid.has_item(index)
+            {
+                return grid.clone().reserve(index, width, side, height, rem);
+            }
             let layout = ArtworkTileLayout {
                 width,
                 clipped_caption_height,
             };
-            artwork_tile_with_layout(app, id, hit, layout, caption, window, cx).into_any_element()
+            let tile = artwork_tile_with_layout(app, id, hit, layout, caption, window, cx);
+            match &grid {
+                Some(grid) => grid.clone().retain(index, tile.into_any_element()),
+                None => tile.into_any_element(),
+            }
         },
     )
 }
@@ -1185,8 +1207,13 @@ pub(crate) fn artwork_tile_grid(
     count: usize,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
-    mut tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
+    tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
 ) -> Div {
+    let geometry = artwork_grid_geometry(app, window);
+    render_artwork_tile_grid(app, id, count, geometry, window, cx, tile)
+}
+
+fn artwork_grid_geometry(app: &CortlandApp, window: &Window) -> (Pixels, Pixels) {
     let width = app.viewport_metrics(window).stage_w;
     let inset = browse_page_inset(width).to_pixels(window.rem_size());
     let gap = f32::from(rems(1.).to_pixels(window.rem_size()));
@@ -1195,6 +1222,18 @@ pub(crate) fn artwork_tile_grid(
         .floor()
         .max(1.);
     let width = px(((available + gap) / columns - gap).floor().clamp(1., 260.));
+    (width, px(gap))
+}
+
+fn render_artwork_tile_grid(
+    app: &CortlandApp,
+    id: &'static str,
+    count: usize,
+    (width, gap): (Pixels, Pixels),
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+    mut tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
+) -> Div {
     let reveal = StaggeredReveal::sample(id.into(), count, app.theme().reduce_motion, window, cx);
     let tiles: Vec<_> = (0..count)
         .map(|index| {
@@ -1205,7 +1244,7 @@ pub(crate) fn artwork_tile_grid(
                 .child(tile(index, width, window, cx))
         })
         .collect();
-    div().flex().flex_wrap().gap(px(gap)).children(tiles)
+    div().flex().flex_wrap().gap(gap).children(tiles)
 }
 
 pub(crate) fn library_song_rows(
@@ -1291,6 +1330,10 @@ enum SearchAction {
     ArtistSong(String, ArtistTopSong),
 }
 
+fn hit_key(group: &str, kind: &str, id: &str) -> SharedString {
+    format!("search-{group}-{kind}-{id}").into()
+}
+
 fn hit_link(
     group: &'static str,
     hit: SearchHit<'_>,
@@ -1300,7 +1343,7 @@ fn hit_link(
     cx: &mut Context<CortlandApp>,
 ) -> (Link, bool, SharedString) {
     let id = hit.id().to_owned();
-    let key: SharedString = format!("search-{group}-{}-{id}", hit.kind()).into();
+    let key = hit_key(group, hit.kind(), &id);
     let prefetch = match hit {
         SearchHit::Collection(_) => Some(ArtworkIntentTarget::new(cx.weak_entity(), &id)),
         SearchHit::Artist(_) => Some(ArtworkIntentTarget::artist(cx.weak_entity(), &id)),
@@ -1344,6 +1387,10 @@ fn hit_link(
     )
 }
 
+fn result_hover(id: &SharedString, window: &mut Window, cx: &mut App) -> Entity<bool> {
+    window.use_keyed_state((ElementId::from(id.clone()), "hover"), cx, |_, _| false)
+}
+
 pub(crate) fn result_link(
     id: SharedString,
     theme: CortlandTheme,
@@ -1353,7 +1400,7 @@ pub(crate) fn result_link(
     activate: impl Fn(&mut CortlandApp, &mut Window, &mut Context<CortlandApp>) + 'static,
     cx: &mut Context<CortlandApp>,
 ) -> (Link, bool) {
-    let hover = window.use_keyed_state((ElementId::from(id.clone()), "hover"), cx, |_, _| false);
+    let hover = result_hover(&id, window, cx);
     let hovered = *hover.read(cx);
     let strength = spring(
         (id.clone(), "result-hover"),
