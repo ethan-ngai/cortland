@@ -76,7 +76,10 @@ pub enum DiscoveryItem {
     Artist(Artist),
     Song(Track),
     MusicVideo(DiscoveryLink),
-    External(DiscoveryLink),
+    External {
+        link: DiscoveryLink,
+        feature: Option<DiscoveryFeature>,
+    },
 }
 
 #[derive(Debug, Clone)]

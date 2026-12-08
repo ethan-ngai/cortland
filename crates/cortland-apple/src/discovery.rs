@@ -611,9 +611,10 @@ fn discovery_item(resource: &Resource) -> Option<DiscoveryItem> {
         "music-videos" | "library-music-videos" => {
             DiscoveryItem::MusicVideo(resource.music_video_link()?)
         }
-        "stations" | "curators" | "radio-shows" => {
-            DiscoveryItem::External(resource.apple_music_link()?)
-        }
+        "stations" | "curators" | "radio-shows" => DiscoveryItem::External {
+            link: resource.apple_music_link()?,
+            feature: None,
+        },
         _ => return None,
     })
 }

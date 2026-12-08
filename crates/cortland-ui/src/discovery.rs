@@ -157,7 +157,7 @@ impl CortlandApp {
                     }
                     DiscoveryItem::Artist(artist) => results.artists.push(artist.clone()),
                     DiscoveryItem::Song(track) => results.tracks.push(track.clone()),
-                    DiscoveryItem::MusicVideo(_) | DiscoveryItem::External(_) => {}
+                    DiscoveryItem::MusicVideo(_) | DiscoveryItem::External { .. } => {}
                 }
             }
         }
@@ -524,7 +524,7 @@ impl CortlandApp {
                     move |app, _, _, cx| app.play_music_video(video.clone(), cx)
                 })),
             ),
-            DiscoveryItem::External(link) => (
+            DiscoveryItem::External { link, .. } => (
                 &link.id,
                 &link.title,
                 link.subtitle.as_deref().unwrap_or_default(),
@@ -564,7 +564,7 @@ impl CortlandApp {
         };
         let cover_key = if matches!(
             item,
-            DiscoveryItem::MusicVideo(_) | DiscoveryItem::External(_)
+            DiscoveryItem::MusicVideo(_) | DiscoveryItem::External { .. }
         ) {
             artwork_key.as_str()
         } else {
@@ -577,7 +577,9 @@ impl CortlandApp {
                 Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait)
             );
         let feature = match item {
-            DiscoveryItem::Collection { feature, .. } => feature.as_ref(),
+            DiscoveryItem::Collection { feature, .. } | DiscoveryItem::External { feature, .. } => {
+                feature.as_ref()
+            }
             _ => None,
         };
         let editorial_art = match (mix, discovery_layout) {
@@ -742,7 +744,7 @@ impl CortlandApp {
         let accessible_label = if let Some((current, playing)) = playback {
             let action = if current && playing { "Pause" } else { "Play" };
             format!("{action} {title}")
-        } else if is_video || matches!(item, DiscoveryItem::External(_)) {
+        } else if is_video || matches!(item, DiscoveryItem::External { .. }) {
             format!("Open {title} in Apple Music")
         } else {
             title.to_owned()
@@ -762,7 +764,7 @@ impl CortlandApp {
             DiscoveryItem::Artist(artist) => Some(MenuTarget::artist(&artist.id)),
             DiscoveryItem::Song(track) => Some(MenuTarget::song(&track.id)),
             DiscoveryItem::MusicVideo(video) => Some(MenuTarget::music_video(video)),
-            DiscoveryItem::External(_) => None,
+            DiscoveryItem::External { .. } => None,
         };
         let app = cx.weak_entity();
         destination_link_with_hover(
@@ -860,7 +862,7 @@ fn discovery_item_artwork(item: &DiscoveryItem) -> Option<&str> {
         DiscoveryItem::Collection { collection, .. } => collection.artwork_url.as_deref(),
         DiscoveryItem::Artist(artist) => artist.artwork_url.as_deref(),
         DiscoveryItem::Song(track) => track.artwork_url.as_deref(),
-        DiscoveryItem::MusicVideo(link) | DiscoveryItem::External(link) => {
+        DiscoveryItem::MusicVideo(link) | DiscoveryItem::External { link, .. } => {
             link.artwork_url.as_deref()
         }
     }

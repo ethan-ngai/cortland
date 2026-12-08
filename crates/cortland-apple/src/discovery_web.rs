@@ -1,7 +1,7 @@
 use super::{AppleCatalog, Sections, discovery_item};
 use crate::wire::Resource;
 use cortland_core::{
-    CoreError, DiscoveryFeature, DiscoveryItem, DiscoveryLayout, DiscoverySection,
+    CoreError, DiscoveryFeature, DiscoveryItem, DiscoveryLayout, DiscoveryLink, DiscoverySection,
 };
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
@@ -10,6 +10,8 @@ use url::Url;
 
 const PAGE_BODY_LIMIT: u64 = 6 * 1024 * 1024;
 const WEB_ORIGIN: &str = "https://music.apple.com";
+const FEATURE_RENDITION: (u32, u32) = (576, 324);
+const COVER_RENDITION: (u32, u32) = (480, 480);
 
 #[derive(Deserialize)]
 struct PageEnvelope<'a> {
@@ -99,6 +101,10 @@ struct WebArtwork {
 }
 
 impl WebArtwork {
+    fn url(self, size: (u32, u32)) -> Option<String> {
+        Some(self.materialize(size).get("url")?.as_str()?.to_owned())
+    }
+
     fn materialize(mut self, (w, h): (u32, u32)) -> serde_json::Value {
         if let Some(template) = self
             .dictionary
@@ -171,7 +177,10 @@ fn web_section(shelf: WebShelf<'_>) -> Option<DiscoverySection> {
     };
     let header = shelf.header.and_then(|header| header.item.title_link);
     let (title, url) = match header {
-        Some(header) => (header.title, header.url.filter(|url| apple_web_url(url))),
+        Some(header) => (
+            header.title,
+            header.url.as_deref().and_then(absolute_apple_web_url),
+        ),
         None if layout == DiscoveryLayout::Feature => ("".into(), None),
         None => return None,
     };
@@ -206,61 +215,27 @@ fn web_section(shelf: WebShelf<'_>) -> Option<DiscoverySection> {
     })
 }
 
-fn web_item(item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
+fn web_item(mut item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
     let title = item
         .title
-        .or_else(|| first_link(item.title_links))
-        .or(item.accessibility_label)?;
-    let Some(descriptor) = item.content_descriptor else {
-        // Explore links carry their public destination in the action metadata.
-        let segue = item.segue?;
-        let url = segue
-            .pointer("/destination/intent/contentDescriptor/url")
-            .and_then(serde_json::Value::as_str)
-            .and_then(absolute_apple_web_url)
-            .or_else(|| {
-                let actions = segue.pointer("/actionMetrics/data")?.as_array()?;
-                actions.iter().find_map(|action| {
-                    absolute_apple_web_url(action.pointer("/fields/actionUrl")?.as_str()?)
-                })
-            })?;
-        return Some(DiscoveryItem::External(cortland_core::DiscoveryLink {
-            id: item.id,
-            title,
-            subtitle: None,
-            artwork_url: None,
-            url,
-        }));
+        .take()
+        .or_else(|| first_link(item.title_links.take()))
+        .or_else(|| item.accessibility_label.take())?;
+    let Some(descriptor) = item.content_descriptor.take() else {
+        return external_web_item(item, title, None, layout);
     };
     let kind = match descriptor.kind.as_str() {
         "album" => "albums",
         "artist" => "artists",
         "playlist" => "playlists",
         "song" => "songs",
-        "radioStation" | "radioShow" | "radioEpisode" => "stations",
         "musicVideo" | "artistUploadedVideo" => "music-videos",
-        "curator" => "curators",
-        _ => {
-            let url = descriptor.url.filter(|url| apple_web_url(url))?;
-            return Some(DiscoveryItem::External(cortland_core::DiscoveryLink {
-                id: descriptor.identifiers.catalog_id,
-                title,
-                subtitle: item.subtitle.or_else(|| first_link(item.subtitle_links)),
-                artwork_url: item
-                    .artwork
-                    .map(|art| art.materialize((480, 480)))
-                    .and_then(|art| art.get("url")?.as_str().map(str::to_owned)),
-                url,
-            }));
-        }
+        _ => return external_web_item(item, title, Some(descriptor), layout),
     };
     let subtitle = item.subtitle.or_else(|| first_link(item.subtitle_links));
     let is_video = kind == "music-videos";
     let (feature_art, cover_art) = if layout == DiscoveryLayout::Feature && !is_video {
-        let feature_art = item
-            .artwork
-            .map(|art| art.materialize((576, 324)))
-            .and_then(|art| art.get("url")?.as_str().map(str::to_owned));
+        let feature_art = item.artwork.and_then(|art| art.url(FEATURE_RENDITION));
         (feature_art, item.cover_artwork)
     } else {
         (None, item.artwork.or(item.cover_artwork))
@@ -272,7 +247,7 @@ fn web_item(item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
             "name": title,
             "artistName": item.artist_name.or_else(|| subtitle.clone()).unwrap_or_default(),
             "curatorName": subtitle.clone().unwrap_or_default(),
-            "artwork": cover_art.map(|art| art.materialize(if is_video { (576, 324) } else { (480, 480) })),
+            "artwork": cover_art.map(|art| art.materialize(if is_video { FEATURE_RENDITION } else { COVER_RENDITION })),
             "url": descriptor.url.unwrap_or_default(),
             "durationInMillis": (item.duration.unwrap_or_default() * 1000.0) as u64,
             "contentRating": if item.show_explicit_badge.unwrap_or_default() { "explicit" } else { "" },
@@ -288,15 +263,77 @@ fn web_item(item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
             artwork_url: feature_art,
         });
     }
-    if let DiscoveryItem::External(link) | DiscoveryItem::MusicVideo(link) = &mut discovery
-        && let Some(headline) = item.headline
-    {
-        link.subtitle = Some(match link.subtitle.take() {
-            Some(subtitle) => format!("{headline} · {subtitle}"),
-            None => headline,
-        });
+    if let DiscoveryItem::MusicVideo(link) = &mut discovery {
+        link.subtitle = headline_and_subtitle(item.headline, link.subtitle.take());
     }
     Some(discovery)
+}
+
+fn external_web_item(
+    item: WebItem,
+    title: String,
+    descriptor: Option<Descriptor>,
+    layout: DiscoveryLayout,
+) -> Option<DiscoveryItem> {
+    let url = descriptor
+        .as_ref()
+        .and_then(|descriptor| descriptor.url.as_deref())
+        .and_then(absolute_apple_web_url)
+        .or_else(|| segue_url(item.segue.as_ref()?))?;
+    let id = descriptor.map_or(item.id, |descriptor| descriptor.identifiers.catalog_id);
+    let subtitle = headline_and_subtitle(
+        item.headline,
+        item.subtitle.or_else(|| first_link(item.subtitle_links)),
+    );
+    let artwork = item.artwork.or(item.cover_artwork);
+    let (feature, artwork_url) = if layout == DiscoveryLayout::Feature {
+        // Station promos can carry only a wide poster and no separate cover.
+        (
+            Some(DiscoveryFeature {
+                heading: item.heading,
+                description: item.description,
+                artwork_url: artwork.and_then(|art| art.url(FEATURE_RENDITION)),
+            }),
+            None,
+        )
+    } else {
+        (None, artwork.and_then(|art| art.url(COVER_RENDITION)))
+    };
+    Some(DiscoveryItem::External {
+        link: DiscoveryLink {
+            id,
+            title,
+            subtitle,
+            artwork_url,
+            url,
+        },
+        feature,
+    })
+}
+
+fn segue_url(segue: &serde_json::Value) -> Option<String> {
+    [
+        "/destination/contentDescriptor/url",
+        "/destination/intent/contentDescriptor/url",
+    ]
+    .into_iter()
+    .find_map(|path| absolute_apple_web_url(segue.pointer(path)?.as_str()?))
+    .or_else(|| {
+        segue
+            .pointer("/actionMetrics/data")?
+            .as_array()?
+            .iter()
+            .find_map(|action| {
+                absolute_apple_web_url(action.pointer("/fields/actionUrl")?.as_str()?)
+            })
+    })
+}
+
+fn headline_and_subtitle(headline: Option<String>, subtitle: Option<String>) -> Option<String> {
+    match (headline, subtitle) {
+        (Some(headline), Some(subtitle)) => Some(format!("{headline} · {subtitle}")),
+        (headline, subtitle) => headline.or(subtitle),
+    }
 }
 
 fn first_link(links: Option<Vec<TextLink>>) -> Option<String> {
@@ -306,11 +343,6 @@ fn first_link(links: Option<Vec<TextLink>>) -> Option<String> {
 fn absolute_apple_web_url(url: &str) -> Option<String> {
     let url = Url::parse(WEB_ORIGIN).ok()?.join(url).ok()?;
     (url.scheme() == "https" && url.host_str() == Some("music.apple.com")).then(|| url.to_string())
-}
-
-fn apple_web_url(url: &str) -> bool {
-    Url::parse(url)
-        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("music.apple.com"))
 }
 
 #[cfg(test)]
@@ -369,9 +401,88 @@ mod tests {
             Some("https://images.example/576x324mv.jpg")
         );
         assert_eq!(sections[1].items.len(), 1);
-        let DiscoveryItem::External(link) = &sections[1].items[0] else {
+        let DiscoveryItem::External { link, .. } = &sections[1].items[0] else {
             panic!("expected a public chart link");
         };
         assert_eq!(link.url, "https://music.apple.com/us/new/top-charts");
+    }
+
+    #[test]
+    fn radio_cards_keep_artwork_metadata_and_station_destinations() {
+        let page = json!({
+            "data": [{ "data": { "sections": [
+                { "id": "hero", "itemKind": "flowcaseLockup", "items": [
+                    { "id": "promo", "title": "Kings of Leon at Apple Music Hall",
+                      "heading": "EXCLUSIVE PERFORMANCE", "coverArtwork": null,
+                      "artwork": { "dictionary": { "url": "https://images.example/{w}x{h}{c}.{f}" }, "cropStyle": "sr" },
+                      "contentDescriptor": { "kind": "radioStation", "identifiers": { "storeAdamID": "ra.6834602124" },
+                        "url": "https://music.apple.com/us/station/kings-of-leon-apple-music-live/ra.6834602124" } }
+                ] },
+                { "id": "live", "itemKind": "liveRadioGridLockup",
+                  "header": { "item": { "titleLink": { "title": "Live Radio" } } },
+                  "items": [
+                    { "id": "live-station", "accessibilityLabel": "Apple Music 1",
+                      "artwork": { "dictionary": { "url": "https://images.example/{w}x{h}{c}.{f}" }, "cropStyle": "sr" },
+                      "contentDescriptor": { "kind": "radioStation", "identifiers": { "storeAdamID": "ra.978194965" },
+                        "url": "/us/station/apple-music-1/ra.978194965" } }
+                ] },
+                { "id": "episodes", "itemKind": "horizontalLockup",
+                  "header": { "item": { "titleLink": { "title": "Episodes", "url": "/us/room/123" } } },
+                  "items": [
+                    { "id": "episode", "title": "New episode", "headline": "THE SHOW", "subtitle": "A conversation",
+                      "contentDescriptor": { "kind": "radioStation", "identifiers": { "storeAdamID": "ra.123" } },
+                      "segue": { "destination": { "contentDescriptor": { "url": "/us/station/episode/ra.123" } } } }
+                ] }
+            ] } }]
+        });
+        let html = format!(r#"<script id="serialized-server-data">{page}</script>"#);
+        let sections = editorial_sections(&html).unwrap();
+        let DiscoveryItem::External {
+            link,
+            feature: Some(feature),
+        } = &sections[0].items[0]
+        else {
+            panic!("expected a featured station");
+        };
+        assert_eq!(link.id, "ra.6834602124");
+        assert_eq!(
+            link.url,
+            "https://music.apple.com/us/station/kings-of-leon-apple-music-live/ra.6834602124"
+        );
+        assert_eq!(feature.heading.as_deref(), Some("EXCLUSIVE PERFORMANCE"));
+        assert_eq!(
+            feature.artwork_url.as_deref(),
+            Some("https://images.example/576x324sr.jpg")
+        );
+
+        let DiscoveryItem::External {
+            link,
+            feature: None,
+        } = &sections[1].items[0]
+        else {
+            panic!("expected a square station card");
+        };
+        assert_eq!(link.title, "Apple Music 1");
+        assert_eq!(
+            link.url,
+            "https://music.apple.com/us/station/apple-music-1/ra.978194965"
+        );
+        assert_eq!(
+            link.artwork_url.as_deref(),
+            Some("https://images.example/480x480sr.jpg")
+        );
+
+        let DiscoveryItem::External { link, .. } = &sections[2].items[0] else {
+            panic!("expected a station episode");
+        };
+        assert_eq!(
+            sections[2].url.as_deref(),
+            Some("https://music.apple.com/us/room/123")
+        );
+        assert_eq!(
+            link.url,
+            "https://music.apple.com/us/station/episode/ra.123"
+        );
+        assert_eq!(link.subtitle.as_deref(), Some("THE SHOW · A conversation"));
     }
 }
