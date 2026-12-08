@@ -344,7 +344,7 @@ impl CortlandTheme {
                 white
             },
             lyrics_active: text_primary.alpha(0.96),
-            lyrics_active_unsung: text_primary.alpha(pick(0.42, 0.44)),
+            lyrics_active_unsung: text_primary.alpha(pick(0.46, 0.48)),
             lyrics_past: text_primary.alpha(pick(0.22, 0.28)),
             lyrics_upcoming: text_primary.alpha(pick(0.32, 0.36)),
             lyrics_hover: text_primary.alpha(0.68),

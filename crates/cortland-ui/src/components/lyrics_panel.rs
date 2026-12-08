@@ -1,3 +1,4 @@
+mod follow_stagger;
 mod vocal_lift;
 
 use crate::{
@@ -34,6 +35,10 @@ use std::{
 };
 
 const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
+const LYRIC_FOCUS_OUT_SPRING: Spring = Spring::new(Duration::from_millis(110));
+const LYRIC_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(515))
+    .with_damping(0.94)
+    .with_epsilon(0.25);
 const LYRIC_BREAK_SPRING: Spring = Spring::new(Duration::from_millis(380)).with_epsilon(0.001);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
 const TAB_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.92);
@@ -66,6 +71,7 @@ struct LyricsTrackTransition {
     started_at: Option<Instant>,
     content_ready: bool,
     applied_scroll: Option<f32>,
+    follow_stagger: follow_stagger::FollowStagger,
     smooth_playhead: Option<Duration>,
     user_detached: bool,
     last_user_scroll_at: Option<Instant>,
@@ -361,7 +367,12 @@ fn render_lyrics_body(
         .or_else(|| follow_index.map(LyricsFollowTarget::Line));
     let gap = if compact { 16.0 } else { 20.0 };
     let top_padding = 56.0;
-    let bottom_padding = 120.0;
+    let viewport = f32::from(lyrics_scroll.bounds().size.height);
+    let follow_anchor = (viewport * 0.16).max(54.0);
+    let bottom_padding = (viewport - follow_anchor - active_line_h).max(120.0);
+    let active_row = follow_index.unwrap_or_default();
+    let stagger = (!reduce_motion && !transition_state.read(cx).user_detached)
+        .then(|| transition_state.read(cx).follow_stagger.clone());
     let mut line_top = top_padding;
     let mut follow_top = top_padding;
     let mut follow_h = active_line_h;
@@ -415,17 +426,27 @@ fn render_lyrics_body(
             });
 
         let started = line.start <= playhead;
+        let vocal_end = line.end;
+        let before_vocal_end = vocal_end.is_none_or(|end| playhead < end);
         let is_active = started
-            && line
-                .end
-                .map_or(follow_index == Some(idx), |end| playhead < end);
+            && ((follow_target == Some(LyricsFollowTarget::Line(idx))
+                && (idx + 1 < lyrics.len() || before_vocal_end))
+                || (active_break.is_none() && vocal_end.is_some() && before_vocal_end));
+        let stagger_y = stagger
+            .as_ref()
+            .map_or(0.0, |motion| motion.row_offset(idx, active_row));
         let is_past = started && !is_active;
         let seek_to = line.start;
 
         let focus_t = spring(
             SharedString::from(format!("lyric-focus-{idx}")),
             if is_active { 1.0_f32 } else { 0.0 },
-            LYRIC_SPRING.with_travel(!reduce_motion),
+            if is_active {
+                LYRIC_SPRING
+            } else {
+                LYRIC_FOCUS_OUT_SPRING
+            }
+            .with_travel(!reduce_motion),
             window,
             cx,
         )
@@ -486,7 +507,11 @@ fn render_lyrics_body(
         let scale_factor = window.scale_factor();
         let device_height = |logical| f32::from(window.pixel_snap(px(logical))) * scale_factor;
         let lift_t = if started && word_by_word && !reduce_motion {
-            vocal_lift::line_envelope(line, playhead)
+            if is_active {
+                1.0
+            } else {
+                vocal_lift::line_envelope(line, playhead)
+            }
         } else {
             0.0
         };
@@ -782,6 +807,7 @@ fn render_lyrics_body(
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
                 .relative()
+                .top(px(stagger_y))
                 .when(eager_rows, |row| row.h(px(slot_h)))
                 .when(!eager_rows, |row| row.w_full().h_full())
                 .opacity(enter_alpha)
@@ -847,7 +873,6 @@ fn render_lyrics_body(
         });
     }
 
-    let viewport = f32::from(lyrics_scroll.bounds().size.height);
     let max_scroll = f32::from(lyrics_scroll.max_offset().y).max(0.0);
     let actual_scroll = (-f32::from(lyrics_scroll.offset().y)).clamp(0.0, max_scroll);
     if viewport > 0.0 || follow_target.is_some() {
@@ -910,17 +935,18 @@ fn render_lyrics_body(
             );
             transition_state.update(cx, |st, _| {
                 st.applied_scroll = Some(actual_scroll);
+                st.follow_stagger = Default::default();
             });
         } else {
             if viewport <= 0.0 {
                 window.request_animation_frame();
             }
             // Keep following the animated row geometry as instrumental space collapses.
-            let target = follow_target.map_or(0.0, |_| (follow_top - viewport * 0.35).max(0.0));
+            let target = follow_target.map_or(0.0, |_| (follow_top - follow_anchor).max(0.0));
             let scroll = spring(
                 "lyrics-follow",
                 target.min(max_scroll),
-                LYRIC_SPRING.with_travel(!reduce_motion),
+                LYRIC_SCROLL_SPRING.with_travel(!reduce_motion),
                 window,
                 cx,
             )
@@ -928,6 +954,16 @@ fn render_lyrics_body(
             if transition_state.read(cx).applied_scroll != Some(scroll) || actual_scroll != scroll {
                 transition_state.update(cx, |st, _| st.applied_scroll = Some(scroll));
                 lyrics_scroll.set_offset(point(px(0.), -px(scroll)));
+            }
+            if !reduce_motion {
+                let moving = transition_state.update(cx, |st, _| {
+                    let was_moving = st.follow_stagger.is_moving();
+                    st.follow_stagger.record(now, scroll);
+                    was_moving || st.follow_stagger.is_moving()
+                });
+                if moving {
+                    window.request_animation_frame();
+                }
             }
         }
     }
@@ -1380,13 +1416,16 @@ fn render_swept_segment(
             let baseline_y = px(snap(f32::from(
                 bounds.origin.y + padding_top + shaped.ascent,
             )));
-            let resting_baseline = vocal_lift::WordBaseline::new(baseline_y, 0.0, scale);
-            let font_px = px(font_size);
-            let clip_top = bounds.origin.y - px(8.0);
-            let clip_h = bounds.size.height + px(16.0);
+            let resting_baseline = vocal_lift::WordBaseline::new(baseline_y, scale);
+            let clip_pad = px(font_size * 0.40);
+            let clip_top = bounds.origin.y - clip_pad;
+            let clip_h = bounds.size.height + clip_pad * 2.0;
 
             struct WordSweepState {
                 baseline: vocal_lift::WordBaseline,
+                glyph_style: vocal_lift::WordGlyphStyle,
+                center_x: f32,
+                held: f32,
                 feather: f32,
                 grad_l: f32,
                 grad_r: f32,
@@ -1400,10 +1439,21 @@ fn render_swept_segment(
                     let wx0 = f32::from(shaped.x_for_index(word.visual_range.start));
                     let wx1 = f32::from(shaped.x_for_index(word.visual_range.end));
                     let word_w = (wx1 - wx0).max(1.0);
-                    let feather = (font_size * 0.80)
+                    let motion = if playhead < word.start || reduce_motion || lift_t <= 0.0 {
+                        vocal_lift::WordMotion::default()
+                    } else {
+                        vocal_lift::WordMotion::sample(
+                            playhead,
+                            word.start,
+                            word.end,
+                            (wx1 - wx0).abs() / font_size,
+                        )
+                    };
+                    let narrow_feather = (font_size * 0.80)
                         .clamp(12.0, 26.0)
                         .min(word_w * 0.95)
                         .max(4.0);
+                    let feather = narrow_feather + (word_w * 1.05 - narrow_feather) * motion.held;
                     let half_f = feather * 0.5;
                     let unsung = playhead < word.start;
                     let fully_sung = playhead >= word.end || (!unsung && reduce_motion);
@@ -1417,21 +1467,36 @@ fn render_swept_segment(
                         let sweep_x = (wx0 - half_f) + (word_w + feather) * u;
                         (text_left + sweep_x - half_f, text_left + sweep_x + half_f)
                     };
-                    // Use one baseline for the whole shaped word, including every timed syllable.
-                    let lift = if unsung || reduce_motion || lift_t <= 0.0 {
-                        0.0
-                    } else {
-                        vocal_lift::lift_em(
-                            playhead,
-                            word.start,
-                            word.end,
-                            (wx1 - wx0).abs() / font_size,
-                        ) * font_size
-                            * lift_scale
-                            * lift_t
-                    };
+                    let emphasis = motion.emphasis * lift_t * lift_scale;
+                    let magnification = 1.0 + (motion.scale() - 1.0) * lift_t * lift_scale;
+                    let center_x = text_left + (wx0 + wx1) * 0.5;
+                    let lifted_y =
+                        baseline_y - px(motion.lift_em * font_size * lift_t * lift_scale);
+                    if emphasis > 0.005 {
+                        let height = px(font_size * 0.52 * magnification);
+                        let width = px(word_w * magnification);
+                        let glow_bounds = Bounds::new(
+                            point(px(center_x) - width * 0.5, lifted_y - height),
+                            size(width, height),
+                        );
+                        window.paint_drop_shadows(
+                            glow_bounds,
+                            Corners::all(height * 0.5),
+                            &[BoxShadow::new(
+                                Pixels::ZERO,
+                                Pixels::ZERO,
+                                base_color.alpha(0.22 * emphasis),
+                            )
+                            .blur_radius(px(font_size * 0.27))],
+                        );
+                    }
+                    // Scale around the center of the ink, keeping the word's advance fixed.
+                    let lifted_y = lifted_y + px(font_size * 0.34 * (magnification - 1.0));
                     WordSweepState {
-                        baseline: vocal_lift::WordBaseline::new(baseline_y, lift, scale),
+                        baseline: vocal_lift::WordBaseline::new(lifted_y, scale),
+                        glyph_style: vocal_lift::WordGlyphStyle::new(font_size, magnification),
+                        center_x,
+                        held: motion.held,
                         feather,
                         grad_l,
                         grad_r,
@@ -1464,9 +1529,25 @@ fn render_swept_segment(
                     .filter(|word| word.visual_range.contains(&glyph.index))
                     .map(|_| word_index);
 
-                let (alpha_mode, baseline) = if let Some(wi) = word_idx {
-                    let st = &word_states[wi];
-                    let alpha_mode = if st.unsung {
+                let word_state = word_idx.map(|wi| &word_states[wi]);
+                let (origin_x, glyph_style, baseline) = word_state.map_or_else(
+                    || {
+                        (
+                            px(gx_screen_l),
+                            vocal_lift::WordGlyphStyle::new(font_size, 1.0),
+                            resting_baseline,
+                        )
+                    },
+                    |st| {
+                        (
+                            px(st.center_x + (gx_screen_l - st.center_x) * st.glyph_style.scale),
+                            st.glyph_style,
+                            st.baseline,
+                        )
+                    },
+                );
+                let alpha_mode = if let Some(st) = word_state {
+                    if st.unsung {
                         None
                     } else if st.fully_sung || gx_screen_r <= st.grad_l {
                         Some(bright_alpha)
@@ -1474,26 +1555,21 @@ fn render_swept_segment(
                         Some(dim_alpha)
                     } else {
                         Some(-1.0) // mid-letter feathered sweep
-                    };
-                    (alpha_mode, st.baseline)
+                    }
                 } else {
                     let lead_bright = words.first().is_some_and(|first| {
                         glyph.index < first.visual_range.start && playhead >= first.start
                     });
-                    (
-                        Some(if lead_bright { bright_alpha } else { dim_alpha }),
-                        resting_baseline,
-                    )
+                    Some(if lead_bright { bright_alpha } else { dim_alpha })
                 };
 
-                let origin_x = px(text_left) + glyph.position.x;
                 let paint_one = |alpha: f32, window: &mut Window| {
                     baseline.paint_glyph(
                         window,
                         origin_x,
                         glyph,
                         font_id,
-                        font_px,
+                        glyph_style,
                         base_color.alpha(alpha),
                     );
                 };
@@ -1504,8 +1580,9 @@ fn render_swept_segment(
                     Some(_) => {
                         // Mid-letter feathered sweep across this glyph.
                         let st = &word_states[word_idx.unwrap()];
-                        let clip_l = snap(gx_screen_l - 3.0);
-                        let clip_r = snap(gx_screen_r + 3.0);
+                        let padding = 3.0 + (st.glyph_style.scale - 1.0) * font_size;
+                        let clip_l = snap(gx_screen_l - padding);
+                        let clip_r = snap(gx_screen_r + padding);
                         let f_left = snap(st.grad_l.clamp(clip_l, clip_r));
                         let f_right = snap(st.grad_r.clamp(clip_l, clip_r));
                         let paint_clipped = |l: f32, r: f32, alpha: f32, window: &mut Window| {
@@ -1541,7 +1618,8 @@ fn render_swept_segment(
                                 if edge > prev_edge {
                                     let mid = (prev_edge + edge) * 0.5;
                                     let t = ((mid - st.grad_l) / st.feather).clamp(0.0, 1.0);
-                                    let s = 1.0 - t * t * (3.0 - 2.0 * t);
+                                    let eased = t * t * (3.0 - 2.0 * t);
+                                    let s = 1.0 - (eased + (t - eased) * st.held);
                                     let alpha = dim_alpha + (bright_alpha - dim_alpha) * s;
                                     paint_clipped(prev_edge, edge, alpha, window);
                                     prev_edge = edge;

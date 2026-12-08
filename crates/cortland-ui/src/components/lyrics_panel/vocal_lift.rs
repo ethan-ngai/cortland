@@ -1,9 +1,9 @@
 use cortland_core::LyricLine;
-use gpui_kit::{FontId, Hsla, Pixels, ShapedGlyph, SpringConfig, SpringState, Window, point, px};
+use gpui_kit::{FontId, Hsla, Pixels, ShapedGlyph, Window, point, px};
 use std::time::Duration;
 
 const SETTLE_TAIL: f32 = 0.65;
-const REST_LIFT_EM: f32 = 0.075;
+const REST_LIFT_EM: f32 = 0.085;
 
 pub(super) fn line_envelope(line: &LyricLine, playhead: Duration) -> f32 {
     let Some(last_end) = line
@@ -21,39 +21,72 @@ pub(super) fn line_envelope(line: &LyricLine, playhead: Duration) -> f32 {
     1.0 - smoothstep((tail - 0.28) / (SETTLE_TAIL - 0.28))
 }
 
-pub(super) fn lift_em(playhead: Duration, start: Duration, end: Duration, width_em: f32) -> f32 {
-    let sung_for = end.saturating_sub(start).as_secs_f32();
-    let elapsed = playhead.saturating_sub(start).as_secs_f32();
-    if elapsed <= 0.0 {
-        return 0.0;
+#[derive(Clone, Copy, Default)]
+pub(super) struct WordMotion {
+    pub lift_em: f32,
+    pub emphasis: f32,
+    pub held: f32,
+}
+
+impl WordMotion {
+    pub(super) fn scale(self) -> f32 {
+        1.0 + 0.075 * self.emphasis
     }
-    if elapsed >= sung_for + SETTLE_TAIL {
-        return REST_LIFT_EM;
+
+    pub(super) fn sample(
+        playhead: Duration,
+        start: Duration,
+        end: Duration,
+        width_em: f32,
+    ) -> Self {
+        let elapsed = playhead.saturating_sub(start).as_secs_f32();
+        if elapsed <= 0.0 {
+            return Self::default();
+        }
+        let duration = end.saturating_sub(start).as_secs_f32();
+        let held =
+            smoothstep((duration - 0.92) / 0.38) * (1.0 - 0.4 * smoothstep((width_em - 2.0) / 3.0));
+        // A 4 px rise at 48 px type, ~90% complete 900 ms after the onset.
+        let t = (elapsed * 6.2).min(30.0);
+        let rise = 1.0 - (-t).exp() * (1.0 + t + 0.5 * t * t);
+        let sustain = if elapsed < duration {
+            let progress = elapsed / duration;
+            progress * progress * (2.0 - progress)
+        } else {
+            1.0 - smoothstep((elapsed - duration) / SETTLE_TAIL)
+        };
+        Self {
+            lift_em: REST_LIFT_EM * (rise + held * (1.0 - rise) * sustain) + 0.080 * held * sustain,
+            emphasis: held * sustain,
+            held,
+        }
     }
-
-    let pace = width_em.max(0.3) / sung_for.max(0.025);
-    let held = 8.0 / (8.0 + pace);
-
-    let frequency = 18.0 - 6.0 * held;
-    let drive = SpringConfig::new(frequency * frequency, 1.5 * frequency, 1.0);
-    let pushed = drive.step(
-        SpringState::default(),
-        1.25 + 0.95 * held,
-        elapsed.min(sung_for),
-    );
-
-    // Release toward the reading baseline with the velocity from the sung phase.
-    let after_release = (elapsed - sung_for).max(0.0);
-    let release = SpringConfig::new(324.0, 21.6, 1.0);
-    let position = release.step(pushed, 1.0, after_release).position;
-    // Resolve the last imperceptible subpixel so a paused or seeked frame is exact.
-    let fade = smoothstep((elapsed - sung_for - 0.5) / (SETTLE_TAIL - 0.5));
-    REST_LIFT_EM * (position + (1.0 - position) * fade)
 }
 
 fn smoothstep(progress: f32) -> f32 {
     let t = progress.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WordGlyphStyle {
+    pub scale: f32,
+    pub font_size: Pixels,
+}
+
+impl WordGlyphStyle {
+    pub(super) fn new(font_size: f32, scale: f32) -> Self {
+        // Bound the number of font sizes cached by GPUI while a word grows.
+        let scaled = if scale == 1.0 {
+            font_size
+        } else {
+            (font_size * scale * 16.0).round() / 16.0
+        };
+        Self {
+            scale,
+            font_size: px(scaled),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -64,8 +97,7 @@ pub(super) struct WordBaseline {
 }
 
 impl WordBaseline {
-    pub(super) fn new(baseline_y: Pixels, lift: f32, scale: f32) -> Self {
-        let y = baseline_y - px(lift);
+    pub(super) fn new(y: Pixels, scale: f32) -> Self {
         let device_y = f32::from(y) * scale;
         let row = device_y.floor();
         Self {
@@ -81,10 +113,12 @@ impl WordBaseline {
         x: Pixels,
         glyph: &ShapedGlyph,
         font_id: FontId,
-        font_size: Pixels,
+        style: WordGlyphStyle,
         color: Hsla,
     ) {
-        let origin = point(x, self.y + glyph.position.y);
+        let y = glyph.position.y * style.scale;
+        let font_size = style.font_size;
+        let origin = point(x, self.y + y);
         if glyph.is_emoji {
             let _ = window.paint_emoji(origin, font_id, glyph.id, font_size);
         } else if self.fraction <= 0.002 || self.fraction >= 0.998 {
@@ -96,7 +130,7 @@ impl WordBaseline {
             for (row, alpha) in self.rows.into_iter().zip(alphas) {
                 if alpha > 0.002 {
                     let _ = window.paint_glyph(
-                        point(x, row + glyph.position.y),
+                        point(x, row + y),
                         font_id,
                         glyph.id,
                         font_size,
@@ -121,8 +155,8 @@ fn blend_alphas(alpha: f32, fraction: f32) -> [f32; 2] {
 mod tests {
     use super::*;
 
-    fn lift(ms: u64, duration_ms: u64, width_em: f32) -> f32 {
-        lift_em(
+    fn motion(ms: u64, duration_ms: u64, width_em: f32) -> WordMotion {
+        WordMotion::sample(
             Duration::from_millis(ms),
             Duration::ZERO,
             Duration::from_millis(duration_ms),
@@ -131,27 +165,35 @@ mod tests {
     }
 
     #[test]
-    fn quick_syllable_keeps_rising_after_release_then_settles() {
-        let at_release = lift(65, 65, 0.8);
-        let peak = (66..400).map(|ms| lift(ms, 65, 0.8)).fold(0.0, f32::max);
-        assert!(lift(8, 65, 0.8) < 0.002);
-        assert!(lift(66, 65, 0.8) > at_release);
-        assert!(peak > REST_LIFT_EM * 1.04);
-        assert_eq!(lift(800, 65, 0.8), REST_LIFT_EM);
+    fn ordinary_word_matches_measured_rise_and_keeps_rising_after_release() {
+        for (ms, pixels) in [
+            (150, 0.35),
+            (350, 1.45),
+            (550, 2.6),
+            (900, 3.7),
+            (1500, 4.05),
+        ] {
+            let lift = motion(ms, 180, 1.4).lift_em * 48.0;
+            assert!(
+                (lift - pixels).abs() < 0.30,
+                "{ms} ms measured {pixels}, got {lift}"
+            );
+        }
+        assert_eq!(motion(500, 180, 1.4).emphasis, 0.0);
     }
 
     #[test]
-    fn sustained_short_word_climbs_higher() {
-        let held = lift(350, 750, 0.8);
-        assert!(held > lift(350, 750, 5.0));
-        assert!(held > REST_LIFT_EM * 1.7);
-        assert_eq!(lift(1400, 750, 5.0), REST_LIFT_EM);
+    fn held_note_grows_and_releases_as_one_word() {
+        let held = motion(1_300, 1_300, 1.2);
+        assert!((held.lift_em * 48.0 - 7.9).abs() < 0.15);
+        assert!((held.scale() - 1.075).abs() < 0.001);
+        assert_eq!(motion(1_950, 1_300, 1.2).emphasis, 0.0);
     }
 
     #[test]
     fn baseline_resolves_fractional_motion_on_either_side_of_a_pixel() {
         for lift in [0.49, 0.5, 0.51] {
-            let baseline = WordBaseline::new(px(12.0), lift, 2.0);
+            let baseline = WordBaseline::new(px(12.0 - lift), 2.0);
             let [first, second] = baseline.rows.map(f32::from);
             let interpolated = first + (second - first) * baseline.fraction;
             assert!((interpolated - (12.0 - lift)).abs() < 1e-5);
