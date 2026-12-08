@@ -62,6 +62,9 @@ pub enum LibraryUpdate {
     },
 }
 
+/// Receives the initialization and first media fragment from a still-loading MP4.
+pub type ArtworkVideoPreview<'a> = &'a mut dyn FnMut(&[u8]);
+
 pub trait CatalogProvider: Send + Sync {
     fn account_profile(&self) -> CoreResult<Option<crate::AccountProfile>> {
         Ok(None)
@@ -167,6 +170,15 @@ pub trait CatalogProvider: Send + Sync {
     /// Returns the silent motion artwork as a fragmented MP4.
     fn artwork_video(&self, _url: &str) -> CoreResult<Arc<Vec<u8>>> {
         Err(CoreError::Unavailable("Motion artwork"))
+    }
+
+    /// May publish a complete first fragment while the same file is still downloading.
+    fn artwork_video_with_preview(
+        &self,
+        url: &str,
+        _preview: Option<ArtworkVideoPreview<'_>>,
+    ) -> CoreResult<Arc<Vec<u8>>> {
+        self.artwork_video(url)
     }
 
     /// Publishes the artist and top songs while the rest of the discography loads.

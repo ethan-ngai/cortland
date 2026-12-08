@@ -1,15 +1,22 @@
 use crate::AppleCatalog;
+use cortland_core::traits::ArtworkVideoPreview;
 use cortland_core::{CoreError, CoreResult};
 use m3u8_rs::{MediaPlaylist, parse_master_playlist_res, parse_media_playlist_res};
 use serde::Deserialize;
+use std::io::Read;
 use url::Url;
 
 const UNAVAILABLE: CoreError = CoreError::Unavailable("Motion artwork");
 const MANIFEST_LIMIT: u64 = 128 * 1024;
 const VIDEO_LIMIT: u64 = 12 * 1024 * 1024;
+const PREVIEW_LIMIT: u64 = 1024 * 1024;
 
 impl AppleCatalog {
-    pub(crate) fn download_artwork_video(&self, url: &str) -> CoreResult<Vec<u8>> {
+    pub(crate) fn download_artwork_video(
+        &self,
+        url: &str,
+        preview: Option<ArtworkVideoPreview<'_>>,
+    ) -> CoreResult<Vec<u8>> {
         let master_url = Url::parse(url).map_err(|_| UNAVAILABLE)?;
         let master = self.motion_bytes(&master_url, MANIFEST_LIMIT)?;
         let manifest = parse_master_playlist_res(&master).map_err(|_| UNAVAILABLE)?;
@@ -33,7 +40,25 @@ impl AppleCatalog {
         let media = self.motion_bytes(&media_url, MANIFEST_LIMIT)?;
         let playlist = parse_media_playlist_res(&media).map_err(|_| UNAVAILABLE)?;
         let file = byte_range_asset(&playlist).ok_or(UNAVAILABLE)?;
-        self.motion_bytes(&media_url.join(file).map_err(|_| UNAVAILABLE)?, VIDEO_LIMIT)
+        let asset = media_url.join(file).map_err(|_| UNAVAILABLE)?;
+        let Some((preview_end, publish)) = preview_end(&playlist).zip(preview) else {
+            return self.motion_bytes(&asset, VIDEO_LIMIT);
+        };
+        if !motion_host(&asset) {
+            return Err(UNAVAILABLE);
+        }
+        let response = self
+            .agent
+            .get(asset.as_str())
+            .call()
+            .map_err(crate::catalog::map_http_error)?;
+        let body = response
+            .into_body()
+            .into_with_config()
+            .limit(VIDEO_LIMIT)
+            .reader();
+        read_motion_asset(body, preview_end, publish)
+            .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
     }
 
     fn motion_bytes(&self, url: &Url, limit: u64) -> CoreResult<Vec<u8>> {
@@ -63,6 +88,38 @@ fn byte_range_asset(playlist: &MediaPlaylist) -> Option<&str> {
                 && !segment.discontinuity
         }))
     .then_some(init.uri.as_str())
+}
+
+fn preview_end(playlist: &MediaPlaylist) -> Option<u64> {
+    let first = playlist.segments.first()?;
+    let init_range = first.map.as_ref()?.byte_range.as_ref()?;
+    let media_range = first.byte_range.as_ref()?;
+    if init_range.offset == Some(0)
+        && init_range.length > 0
+        && media_range.offset == Some(init_range.length)
+        && media_range.length > 0
+    {
+        init_range
+            .length
+            .checked_add(media_range.length)
+            .filter(|&end| end <= PREVIEW_LIMIT)
+    } else {
+        None
+    }
+}
+
+fn read_motion_asset(
+    mut body: impl Read,
+    preview_end: u64,
+    publish: &mut dyn FnMut(&[u8]),
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    body.by_ref().take(preview_end).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 == preview_end {
+        publish(&bytes);
+    }
+    body.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]
@@ -119,5 +176,103 @@ impl Motion {
             .ok()
             .filter(motion_host)
             .map(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PREVIEW_LIMIT, byte_range_asset, preview_end, read_motion_asset};
+    use crate::artwork_cache::ArtworkCache;
+    use m3u8_rs::{ByteRange, Map, MediaPlaylist, MediaSegment};
+    use std::{
+        io::{self, Read},
+        sync::{Arc, mpsc},
+    };
+
+    #[test]
+    fn preview_requires_bounded_contiguous_ranges_on_the_same_asset() {
+        let mut playlist = MediaPlaylist {
+            end_list: true,
+            segments: vec![MediaSegment {
+                uri: "motion.mp4".into(),
+                map: Some(Map {
+                    uri: "motion.mp4".into(),
+                    byte_range: Some(ByteRange {
+                        length: 100,
+                        offset: Some(0),
+                    }),
+                    ..Map::default()
+                }),
+                byte_range: Some(ByteRange {
+                    length: 250,
+                    offset: Some(100),
+                }),
+                ..MediaSegment::default()
+            }],
+            ..MediaPlaylist::default()
+        };
+        assert_eq!(byte_range_asset(&playlist), Some("motion.mp4"));
+        assert_eq!(preview_end(&playlist), Some(350));
+
+        let range = playlist.segments[0].byte_range.as_mut().unwrap();
+        range.offset = None;
+        assert_eq!(preview_end(&playlist), None);
+        let range = playlist.segments[0].byte_range.as_mut().unwrap();
+        range.offset = Some(100);
+        range.length = PREVIEW_LIMIT;
+        assert_eq!(preview_end(&playlist), None);
+        playlist.segments[0].uri = "another.mp4".into();
+        assert_eq!(byte_range_asset(&playlist), None);
+    }
+
+    #[test]
+    fn only_the_cache_leader_publishes_the_prefix() {
+        let cache = ArtworkCache::default();
+        let (prefix_ready, prefix_received) = mpsc::channel();
+        let (tail_ready, tail_wait) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let shared = &cache;
+            let leader = scope.spawn(move || {
+                shared.load("motion", false, 0, [], || {
+                    let mut publish = |bytes: &[u8]| {
+                        prefix_ready.send(bytes.to_owned()).unwrap();
+                        tail_wait.recv().unwrap();
+                    };
+                    Ok(read_motion_asset(&[1_u8, 2, 3, 4][..], 2, &mut publish).unwrap())
+                })
+            });
+            assert_eq!(prefix_received.recv().unwrap(), [1, 2]);
+            let follower =
+                scope.spawn(|| cache.load("motion", false, 0, [], || panic!("duplicate request")));
+            tail_ready.send(()).unwrap();
+            let complete = leader.join().unwrap().unwrap();
+            assert_eq!(*complete, [1, 2, 3, 4]);
+            assert!(Arc::ptr_eq(&complete, &follower.join().unwrap().unwrap()));
+            let warm = cache
+                .load("motion", false, 0, [], || panic!("warm request"))
+                .unwrap();
+            assert!(Arc::ptr_eq(&complete, &warm));
+        });
+    }
+
+    #[test]
+    fn short_transfers_publish_no_prefix_and_body_errors_pass_through() {
+        let mut publish = |_: &[u8]| panic!("short preview");
+        assert_eq!(
+            read_motion_asset(&[1_u8, 2][..], 3, &mut publish).unwrap(),
+            [1, 2]
+        );
+        struct BrokenBody;
+        impl Read for BrokenBody {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("failed response"))
+            }
+        }
+        assert_eq!(
+            read_motion_asset(BrokenBody, 3, &mut publish)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Other
+        );
     }
 }

@@ -2,6 +2,7 @@ use crate::{
     artwork_cache::ArtworkCache,
     wire::{Page, Resource, Response},
 };
+use cortland_core::traits::ArtworkVideoPreview;
 use cortland_core::{
     AccountProfile, AlbumDiscovery, Artist, ArtistConcert, ArtistPage, ArtistPresentation,
     CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError, CoreResult,
@@ -905,8 +906,17 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn artwork_video(&self, url: &str) -> CoreResult<Arc<Vec<u8>>> {
-        self.artwork
-            .load(url, false, 0, [], || self.download_artwork_video(url))
+        self.artwork_video_with_preview(url, None)
+    }
+
+    fn artwork_video_with_preview(
+        &self,
+        url: &str,
+        preview: Option<ArtworkVideoPreview<'_>>,
+    ) -> CoreResult<Arc<Vec<u8>>> {
+        self.artwork.load(url, false, 0, [], || {
+            self.download_artwork_video(url, preview)
+        })
     }
 
     fn fetch_artist_progressively(

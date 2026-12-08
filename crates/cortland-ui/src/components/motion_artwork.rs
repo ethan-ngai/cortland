@@ -58,12 +58,29 @@ impl MotionArtwork {
                 return_slot.try_send(()).unwrap();
             }
             let frames = Frames { frames, slots };
+            let (downloaded, downloads) = async_channel::bounded(2);
             let _download = cx.background_executor().spawn(async move {
-                let Ok(bytes) = provider.artwork_video(&url) else {
+                let mut notified = false;
+                let preview = &mut |bytes: &[u8]| {
+                    if !notified && !downloaded.is_closed() {
+                        notified = true;
+                        let _ = downloaded.try_send(MotionBytes::Preview(bytes.to_vec()));
+                    }
+                };
+                if let Ok(bytes) = provider.artwork_video_with_preview(&url, Some(preview)) {
+                    let _ = downloaded.send(MotionBytes::Complete(bytes)).await;
+                }
+            });
+            let _decode = cx.background_executor().spawn(async move {
+                let Ok(bytes) = downloads.recv().await else {
                     return;
                 };
+                let mut video = MotionVideo { bytes, downloads };
                 let mut images = FrameImages::default();
-                while decode_loop(&bytes, &frames, &mut images).await.is_some() {}
+                while decode_loop(&mut video, &frames, &mut images)
+                    .await
+                    .is_some()
+                {}
             });
             let mut next_frame = Instant::now();
             loop {
@@ -202,6 +219,53 @@ struct Frames {
     slots: async_channel::Receiver<()>,
 }
 
+enum MotionBytes {
+    Preview(Vec<u8>),
+    Complete(Arc<Vec<u8>>),
+}
+
+struct MotionVideo {
+    bytes: MotionBytes,
+    downloads: async_channel::Receiver<MotionBytes>,
+}
+
+impl MotionVideo {
+    fn bytes(&self) -> &[u8] {
+        match &self.bytes {
+            MotionBytes::Preview(bytes) => bytes,
+            MotionBytes::Complete(bytes) => bytes,
+        }
+    }
+
+    async fn complete(&mut self) -> Option<()> {
+        if matches!(self.bytes, MotionBytes::Preview(_)) {
+            let complete = self.downloads.recv().await.ok()?;
+            if !matches!(complete, MotionBytes::Complete(_)) {
+                return None;
+            }
+            self.bytes = complete;
+        }
+        Some(())
+    }
+
+    async fn input(&mut self, position: u64, size: Option<usize>) -> Option<&[u8]> {
+        let start = usize::try_from(position).ok()?;
+        if let MotionBytes::Preview(bytes) = &self.bytes
+            && size.is_none_or(|size| start.saturating_add(size) > bytes.len())
+        {
+            // A prefix ending at a fragment boundary is not the end of the file.
+            self.complete().await?;
+        }
+        let rest = self.bytes().get(start..)?;
+        Some(&rest[..size.unwrap_or(rest.len()).min(rest.len())])
+    }
+
+    async fn sample(&mut self, position: u64, size: usize) -> Option<&[u8]> {
+        let data = self.input(position, Some(size)).await?;
+        (data.len() == size).then_some(data)
+    }
+}
+
 #[derive(Default)]
 struct FrameImages {
     pixels: Vec<u8>,
@@ -224,7 +288,11 @@ impl FrameImages {
     }
 }
 
-async fn decode_loop(bytes: &[u8], frames: &Frames, images: &mut FrameImages) -> Option<()> {
+async fn decode_loop(
+    video: &mut MotionVideo,
+    frames: &Frames,
+    images: &mut FrameImages,
+) -> Option<()> {
     let mut demux = Fmp4FileDemuxer::new();
     let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
     let mut decoder = Decoder::with_api_config(OpenH264API::from_source(), config).ok()?;
@@ -238,8 +306,7 @@ async fn decode_loop(bytes: &[u8], frames: &Frames, images: &mut FrameImages) ->
             Ok(Some(sample)) => sample,
             Ok(None) => break,
             Err(DemuxError::InputRequired(input)) => {
-                let rest = bytes.get(usize::try_from(input.position).ok()?..)?;
-                let data = &rest[..input.size.unwrap_or(rest.len()).min(rest.len())];
+                let data = video.input(input.position, input.size).await?;
                 demux.handle_input(Input {
                     position: input.position,
                     data,
@@ -248,8 +315,7 @@ async fn decode_loop(bytes: &[u8], frames: &Frames, images: &mut FrameImages) ->
             }
             Err(_) => return None,
         };
-        let start = usize::try_from(sample.data_offset).ok()?;
-        let data = bytes.get(start..start.checked_add(sample.data_size)?)?;
+        let data = video.sample(sample.data_offset, sample.data_size).await?;
         packet.clear();
         if let Some(entry) = sample.sample_entry {
             let SampleEntry::Avc1(avc) = entry else {
@@ -322,7 +388,7 @@ async fn send_frame(
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameImages, wait_until_visible};
+    use super::{FrameImages, MotionBytes, MotionVideo, wait_until_visible};
     use std::{
         cell::Cell,
         pin::pin,
@@ -344,6 +410,67 @@ mod tests {
         let second = images.image(2, 2).unwrap();
         images.pixels.extend([0; 16]);
         assert!(!Arc::ptr_eq(&second, &images.image(2, 2).unwrap()));
+    }
+
+    #[test]
+    fn preview_waits_for_the_complete_download_at_its_boundary() {
+        let (downloaded, downloads) = async_channel::bounded(2);
+        let mut video = MotionVideo {
+            bytes: MotionBytes::Preview(vec![1, 2]),
+            downloads,
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        {
+            let mut input = pin!(video.input(0, Some(2)));
+            assert_eq!(
+                input.as_mut().poll(&mut context),
+                Poll::Ready(Some(&[1, 2][..]))
+            );
+        }
+        {
+            let mut input = pin!(video.input(2, Some(4)));
+            assert_eq!(input.as_mut().poll(&mut context), Poll::Pending);
+            assert!(
+                downloaded
+                    .try_send(MotionBytes::Complete(Arc::new(vec![1, 2, 3])))
+                    .is_ok()
+            );
+            assert_eq!(
+                input.as_mut().poll(&mut context),
+                Poll::Ready(Some(&[3][..]))
+            );
+        }
+        assert_eq!(video.bytes(), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn sample_bytes_and_replay_require_a_complete_download_past_the_prefix() {
+        let (downloaded, downloads) = async_channel::bounded(2);
+        let mut video = MotionVideo {
+            bytes: MotionBytes::Preview(vec![1, 2]),
+            downloads,
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        {
+            let mut sample = pin!(video.sample(1, 3));
+            assert_eq!(sample.as_mut().poll(&mut context), Poll::Pending);
+            assert!(
+                downloaded
+                    .try_send(MotionBytes::Complete(Arc::new(vec![1, 2, 3])))
+                    .is_ok()
+            );
+            assert_eq!(sample.as_mut().poll(&mut context), Poll::Ready(None));
+        }
+
+        let (downloaded, downloads) = async_channel::bounded(2);
+        let mut video = MotionVideo {
+            bytes: MotionBytes::Preview(vec![1, 2]),
+            downloads,
+        };
+        let mut complete = pin!(video.complete());
+        assert_eq!(complete.as_mut().poll(&mut context), Poll::Pending);
+        drop(downloaded);
+        assert_eq!(complete.as_mut().poll(&mut context), Poll::Ready(None));
     }
 
     #[test]
