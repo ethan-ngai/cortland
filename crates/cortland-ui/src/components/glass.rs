@@ -958,7 +958,8 @@ impl RenderOnce for ArtworkReveal {
         if previous.is_some() && progress == 1. {
             artwork.update(cx, |layers, _| layers.previous = None);
         }
-        let cover = |image| cover_image(image, self.size, self.radius, &self.theme, false);
+        // Both image layers already share the enclosing rounded clip.
+        let cover = |image| img(image).size(self.size).object_fit(ObjectFit::Cover);
         let content = if visible == self.image {
             self.content
         } else {
