@@ -148,7 +148,7 @@ The production stage uses the existing scroll `Div`, exact-height row slots driv
 
 ## Related issues found
 
-- System Now Playing artwork still crosses the Playwire URL boundary separately from the app's image cache. A byte-backed prototype passed macOS metadata readback and Windows and Linux cross-checks. A matching native and UI rendition shared one cold HTTPS GET and replayed from disk without another GET. The native path still needs exact-rendition lookup because the UI may reuse larger cached WebP for JPEG URLs, plus readback from Windows and Linux clients before rollout.
+- System Now Playing artwork still crosses the Playwire URL boundary separately from the app's image cache. A byte-backed prototype passed macOS metadata readback and Windows and Linux cross-checks. A matching exact native and UI rendition shared one cold HTTPS GET and replayed from disk without another GET. Exact native requests in the prototype can distinguish a larger cached WebP from the requested JPEG and join an exact transfer after an alias is evicted. Rollout still needs Windows and Linux client readback and a Linux runtime directory that cleans up private artwork after abnormal exits.
 - Memoizing warm viewport URL preparation saved about 0.4 µs per public cover and 1.8 µs per signed cover in a release microbenchmark. A 1,024-locator scan rose from 44.3 to 52.0 ms. The memo stayed experimental.
 - Rejecting fully clipped images before atlas lookup saved about 3.4 MB of uploads in a hidden Home sweep and 4.0 MB in New. In three New CPU draw pairs, p95 rose from 5.29–6.54 ms to 5.52–8.41 ms as some uploads moved to first visibility. Playlist uploads changed by one and timing varied. The renderer kept its established upload timing.
 
