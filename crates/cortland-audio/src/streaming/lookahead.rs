@@ -37,7 +37,7 @@ struct Request {
 }
 
 pub(super) struct SegmentResponse {
-    pub(super) bytes: CoreResult<Vec<u8>>,
+    pub(super) bytes: Vec<u8>,
     _lease: Lease,
 }
 
@@ -62,7 +62,10 @@ impl SegmentLookahead {
         let lease = Lease(self.occupied.clone());
         let worker = self
             .worker
-            .get_or_init(|| Self::spawn(source.clone()))
+            .get_or_init(|| {
+                let source = source.clone();
+                Self::spawn(move |resource| source.fetch(resource))
+            })
             .as_ref()?;
         let (reply, receiver) = mpsc::sync_channel(1);
         worker
@@ -76,7 +79,9 @@ impl SegmentLookahead {
         Some(receiver)
     }
 
-    fn spawn(source: Arc<StreamSource>) -> Option<SyncSender<Request>> {
+    fn spawn(
+        fetch: impl Fn(&MediaResource) -> CoreResult<Vec<u8>> + Send + 'static,
+    ) -> Option<SyncSender<Request>> {
         let (worker, queue) = mpsc::sync_channel::<Request>(1);
         thread::Builder::new()
             .name("cortland-media-lookahead".into())
@@ -88,14 +93,15 @@ impl SegmentLookahead {
                     lease,
                 }) = queue.recv()
                 {
-                    if !cancelled.load(Ordering::Relaxed) {
-                        let bytes = source.fetch(&resource);
-                        if !cancelled.load(Ordering::Relaxed) {
-                            let _ = reply.send(SegmentResponse {
-                                bytes,
-                                _lease: lease,
-                            });
-                        }
+                    // Failed speculation falls back to a fresh request when playback needs it.
+                    if !cancelled.load(Ordering::Relaxed)
+                        && let Ok(bytes) = fetch(&resource)
+                        && !cancelled.load(Ordering::Relaxed)
+                    {
+                        let _ = reply.send(SegmentResponse {
+                            bytes,
+                            _lease: lease,
+                        });
                     }
                 }
             })
@@ -151,7 +157,7 @@ mod tests {
         assert!(
             reply
                 .try_send(SegmentResponse {
-                    bytes: Ok(vec![0]),
+                    bytes: vec![0],
                     _lease: lease
                 })
                 .is_ok()
@@ -159,5 +165,31 @@ mod tests {
         assert!(lookahead.start(&source, &range, &next).is_none());
         drop(waiting);
         assert!(lookahead.start(&source, &range, &next).is_some());
+    }
+
+    #[test]
+    fn failed_speculation_leaves_the_segment_for_the_on_demand_fetch() {
+        let source = Arc::new(StreamSource::new(Arc::new(FixtureTokens), None));
+        let lookahead = SegmentLookahead::default();
+        let worker = SegmentLookahead::spawn(|_| {
+            Err(cortland_core::CoreError::Network("fixture failure".into()))
+        });
+        assert!(lookahead.worker.set(Some(worker.unwrap())).is_ok());
+        let resource = MediaResource {
+            url: url::Url::parse("https://fixture.invalid/segment").unwrap(),
+            byte_range: Some(ByteRange {
+                offset: 0,
+                length: 1,
+            }),
+        };
+
+        let reply = lookahead
+            .start(&source, &resource, &Arc::default())
+            .unwrap();
+        assert!(matches!(
+            reply.recv_timeout(std::time::Duration::from_secs(1)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        assert!(!lookahead.occupied.load(Ordering::Acquire));
     }
 }

@@ -807,7 +807,7 @@ impl Producer {
                     self.check_cancelled()?;
                     match ready {
                         Some(ready) => {
-                            let bytes = ready.bytes?;
+                            let bytes = ready.bytes;
                             media.remember_segment(current_index, &bytes, &self.cancelled)?;
                             bytes
                         }
