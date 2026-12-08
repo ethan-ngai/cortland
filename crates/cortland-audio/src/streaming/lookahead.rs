@@ -1,0 +1,163 @@
+use std::{
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+};
+
+use cortland_core::CoreResult;
+
+use super::{
+    MAX_CACHED_SEGMENT_BYTES,
+    source::{MediaResource, StreamSource},
+};
+
+/// One speculative request or completed response across a player's stream generations.
+#[derive(Default)]
+pub(super) struct SegmentLookahead {
+    occupied: Arc<AtomicBool>,
+    worker: OnceLock<Option<SyncSender<Request>>>,
+}
+
+struct Lease(Arc<AtomicBool>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct Request {
+    resource: MediaResource,
+    cancelled: Arc<AtomicBool>,
+    reply: SyncSender<SegmentResponse>,
+    lease: Lease,
+}
+
+pub(super) struct SegmentResponse {
+    pub(super) bytes: CoreResult<Vec<u8>>,
+    _lease: Lease,
+}
+
+impl SegmentLookahead {
+    pub(super) fn start(
+        &self,
+        source: &Arc<StreamSource>,
+        resource: &MediaResource,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Option<Receiver<SegmentResponse>> {
+        if cancelled.load(Ordering::Relaxed)
+            || !resource
+                .byte_range
+                .is_some_and(|range| (1..=MAX_CACHED_SEGMENT_BYTES as u64).contains(&range.length))
+            || self
+                .occupied
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+        {
+            return None;
+        }
+        let lease = Lease(self.occupied.clone());
+        let worker = self
+            .worker
+            .get_or_init(|| Self::spawn(source.clone()))
+            .as_ref()?;
+        let (reply, receiver) = mpsc::sync_channel(1);
+        worker
+            .try_send(Request {
+                resource: resource.clone(),
+                cancelled: cancelled.clone(),
+                reply,
+                lease,
+            })
+            .ok()?;
+        Some(receiver)
+    }
+
+    fn spawn(source: Arc<StreamSource>) -> Option<SyncSender<Request>> {
+        let (worker, queue) = mpsc::sync_channel::<Request>(1);
+        thread::Builder::new()
+            .name("cortland-media-lookahead".into())
+            .spawn(move || {
+                while let Ok(Request {
+                    resource,
+                    cancelled,
+                    reply,
+                    lease,
+                }) = queue.recv()
+                {
+                    if !cancelled.load(Ordering::Relaxed) {
+                        let bytes = source.fetch(&resource);
+                        if !cancelled.load(Ordering::Relaxed) {
+                            let _ = reply.send(SegmentResponse {
+                                bytes,
+                                _lease: lease,
+                            });
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(worker)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::streaming::source::ByteRange;
+    use cortland_core::TokenProvider;
+
+    struct FixtureTokens;
+
+    impl TokenProvider for FixtureTokens {
+        fn developer_or_web_token(&self) -> CoreResult<String> {
+            unreachable!("range requests carry no account token")
+        }
+
+        fn media_user_token(&self) -> CoreResult<Option<String>> {
+            unreachable!("range requests carry no account token")
+        }
+    }
+
+    #[test]
+    fn keeps_the_slot_until_the_request_or_saved_response_is_dropped() {
+        let source = Arc::new(StreamSource::new(Arc::new(FixtureTokens), None));
+        let lookahead = SegmentLookahead::default();
+        let (send, queued) = mpsc::sync_channel(1);
+        assert!(lookahead.worker.set(Some(send)).is_ok());
+        let mut range = MediaResource {
+            url: url::Url::parse("https://fixture.invalid/segment").unwrap(),
+            byte_range: None,
+        };
+        let old = Arc::new(AtomicBool::new(false));
+        let next = Arc::new(AtomicBool::new(false));
+        assert!(lookahead.start(&source, &range, &old).is_none());
+        range.byte_range = Some(ByteRange {
+            offset: 0,
+            length: 1,
+        });
+        let abandoned = lookahead.start(&source, &range, &old).unwrap();
+        let slow = queued.try_recv().unwrap();
+        old.store(true, Ordering::Relaxed);
+        drop(abandoned);
+        assert!(lookahead.start(&source, &range, &next).is_none());
+        drop(slow);
+
+        let waiting = lookahead.start(&source, &range, &next).unwrap();
+        let Request { reply, lease, .. } = queued.try_recv().unwrap();
+        assert!(
+            reply
+                .try_send(SegmentResponse {
+                    bytes: Ok(vec![0]),
+                    _lease: lease
+                })
+                .is_ok()
+        );
+        assert!(lookahead.start(&source, &range, &next).is_none());
+        drop(waiting);
+        assert!(lookahead.start(&source, &range, &next).is_some());
+    }
+}

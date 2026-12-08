@@ -1,6 +1,7 @@
 mod auth;
 mod decoder;
 mod fragment;
+mod lookahead;
 mod runtime;
 mod source;
 
@@ -26,6 +27,7 @@ use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
 use decoder::PacketDecoder;
 use fragment::{Codec, FragmentSamples, Init, Sample};
+use lookahead::SegmentLookahead;
 use runtime::{PlaybackRuntime, Runtime, StreamLicense};
 use source::{
     MasterPlaylist, ProfileTokens, Rendition, RenditionChoice, StreamPlaylist, StreamSource,
@@ -63,6 +65,7 @@ impl BinauralWarmup {
 #[derive(Clone)]
 pub struct StreamConfig {
     source: Arc<StreamSource>,
+    lookahead: Arc<SegmentLookahead>,
     runtime: Arc<Mutex<PlaybackRuntime>>,
     tokens: Arc<dyn TokenProvider>,
     system_spatial: bool,
@@ -110,6 +113,7 @@ impl StreamConfig {
         let tokens: Arc<dyn TokenProvider> = Arc::new(ProfileTokens::load(runtime.profile())?);
         Ok(Self {
             source: Arc::new(StreamSource::new(tokens.clone(), storefront)),
+            lookahead: Arc::default(),
             runtime: Arc::new(Mutex::new(PlaybackRuntime::new(runtime))),
             tokens,
             system_spatial,
@@ -479,16 +483,20 @@ impl PreparedStream {
         index: usize,
         cancelled: &AtomicBool,
     ) -> CoreResult<Vec<u8>> {
-        if let Ok(recent) = self.recent_segments.lock()
-            && let Some((_, bytes)) = recent.iter().find(|(cached, _)| *cached == index)
-        {
-            return Ok(bytes.clone());
+        if let Some(bytes) = self.cached_segment(index, |bytes| bytes.to_vec()) {
+            return Ok(bytes);
         }
         let bytes = config
             .source
             .fetch(&self.playlist.segments[index].resource)?;
         self.remember_segment(index, &bytes, cancelled)?;
         Ok(bytes)
+    }
+
+    fn cached_segment<T>(&self, index: usize, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        let recent = self.recent_segments.lock().ok()?;
+        let (_, bytes) = recent.iter().find(|(cached, _)| *cached == index)?;
+        Some(f(bytes))
     }
 
     fn remember_segment(
@@ -770,14 +778,36 @@ impl Producer {
         }
         let mut first_bytes = Some(bytes);
         let mut tables = FragmentSamples::default();
+        let mut pending: Option<Receiver<lookahead::SegmentResponse>> = None;
         for (relative_index, segment) in segments.iter().enumerate() {
             self.check_cancelled()?;
             let first = first_bytes.is_some();
+            let current_index = index + relative_index;
             let mut bytes = match first_bytes.take() {
                 Some(bytes) => bytes,
-                None => media.fetch_segment(config, index + relative_index, &self.cancelled)?,
+                None => {
+                    let ready = pending.take().and_then(|reply| reply.recv().ok());
+                    self.check_cancelled()?;
+                    match ready {
+                        Some(ready) => {
+                            let bytes = ready.bytes?;
+                            media.remember_segment(current_index, &bytes, &self.cancelled)?;
+                            bytes
+                        }
+                        None => media.fetch_segment(config, current_index, &self.cancelled)?,
+                    }
+                }
             };
             self.check_cancelled()?;
+            // Fill ahead only once output has started. The speculative slot survives seeks.
+            if self.notify.is_none()
+                && let Some(next) = playlist.segments.get(current_index + 1)
+                && media.cached_segment(current_index + 1, |_| ()).is_none()
+            {
+                pending = config
+                    .lookahead
+                    .start(&config.source, &next.resource, &self.cancelled);
+            }
             let offset = segment
                 .resource
                 .byte_range

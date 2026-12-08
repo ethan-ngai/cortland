@@ -183,7 +183,7 @@ impl ByteRange {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaResource {
     pub url: Url,
     pub byte_range: Option<ByteRange>,
