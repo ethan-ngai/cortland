@@ -2687,7 +2687,17 @@ impl Render for CortlandApp {
             .id("cortland-root")
             .font(ui_font())
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
+            // Focused buttons arm on key-down and click on key-up.
+            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "space" {
+                    app.handle_key_down(event, window, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key != "space" {
+                    app.handle_key_down(event, window, cx);
+                }
+            }))
             .on_scroll(cx.listener(|app, _, _, _| app.cancel_artwork_intent()))
             .relative()
             .size_full()
