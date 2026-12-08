@@ -1153,8 +1153,11 @@ fn hit_link(
 ) -> (Link, bool, SharedString) {
     let id = hit.id().to_owned();
     let key: SharedString = format!("search-{group}-{}-{id}", hit.kind()).into();
-    let prefetch = matches!(hit, SearchHit::Collection(_))
-        .then(|| ArtworkIntentTarget::new(cx.weak_entity(), &id));
+    let prefetch = match hit {
+        SearchHit::Collection(_) => Some(ArtworkIntentTarget::new(cx.weak_entity(), &id)),
+        SearchHit::Artist(_) => Some(ArtworkIntentTarget::artist(cx.weak_entity(), &id)),
+        _ => None,
+    };
     let action = match hit {
         SearchHit::Artist(_) => SearchAction::Artist(id),
         SearchHit::Collection(_) => SearchAction::Collection(id),

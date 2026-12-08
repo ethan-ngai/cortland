@@ -5,6 +5,7 @@ use crate::{
         bake_remote_cover, bake_remote_portrait, cover_usage_stamp,
     },
     components::{
+        artwork_intent::ArtworkDestination,
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
         motion_artwork::MotionArtwork,
         viewport_intent::{observe_viewport, viewport_intent},
@@ -54,6 +55,9 @@ pub(super) struct LiveCatalog {
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
     artist_hero_loads: HashMap<String, ArtistHeroLoad>,
+    artist_prefetch: Option<Arc<str>>,
+    prefetched_presentation: Option<PrefetchedArtistPresentation>,
+    rejected_artist_still: Option<(Arc<str>, String)>,
     artist_wide_heroes: ResidentArtwork<ArtistHero, ARTIST_HERO_BUDGET>,
     cold_artist_heroes: ResidentArtwork<Arc<ColdArtistHero>, COLD_ARTIST_HERO_BUDGET>,
     compacting_artist_heroes: HashMap<Arc<str>, ArtistHero>,
@@ -96,7 +100,7 @@ pub(super) struct LiveCatalog {
     artwork_scale: f32,
     artwork_in_flight: usize,
     artwork_prefetch_in_flight: bool,
-    artwork_intent: Option<CollectionArtworkIntent>,
+    artwork_intent: Option<ArtworkIntent>,
     artwork_search_focus: (String, HashSet<String>),
 }
 
@@ -154,6 +158,24 @@ impl ColdWordmark {
             bleed: self.bleed,
         })
     }
+}
+
+enum ArtistPrefetchRequest {
+    Presentation(String),
+    Wide(String, Option<String>),
+}
+
+enum PrefetchedArtistArtwork {
+    Presentation(ArtistPresentation),
+    Wide(Box<ArtistHero>),
+    FailedStill(String),
+    OverBudget,
+}
+
+struct PrefetchedArtistPresentation {
+    id: Arc<str>,
+    page: ArtistPresentation,
+    hero: Option<(Box<ArtistHero>, u64)>,
 }
 
 enum ArtistHeroLoad {
@@ -215,13 +237,14 @@ struct ArtworkLocation {
     cover_side: u32,
 }
 
-struct CollectionArtworkIntent {
+struct ArtworkIntent {
+    destination: ArtworkDestination,
     id: Arc<str>,
     dwell: Option<Task<()>>,
     spent: bool,
 }
 
-impl CollectionArtworkIntent {
+impl ArtworkIntent {
     fn ready(&self) -> bool {
         self.dwell.is_none() && !self.spent
     }
@@ -520,6 +543,9 @@ impl LiveCatalog {
             restored_collection: None,
             artists: HashMap::new(),
             artist_hero_loads: HashMap::new(),
+            artist_prefetch: None,
+            prefetched_presentation: None,
+            rejected_artist_still: None,
             artist_wide_heroes: ResidentArtwork::default(),
             cold_artist_heroes: ResidentArtwork::default(),
             compacting_artist_heroes: HashMap::new(),
@@ -642,7 +668,7 @@ impl LiveCatalog {
         (ArtworkRequest { source, kind }, location)
     }
 
-    fn artwork_prefetch_intent(&self) -> Option<&CollectionArtworkIntent> {
+    fn artwork_prefetch_intent(&self) -> Option<&ArtworkIntent> {
         // Queued demand goes first, and speculation uses only background capacity.
         if self.artwork_prefetch_in_flight
             || self.artwork_in_flight >= BACKGROUND_ARTWORK_CONCURRENCY
@@ -1475,6 +1501,24 @@ impl CortlandApp {
             .active_artist()
             .and_then(|artist| artist.web_url.clone());
         let live = self.live.as_mut().unwrap();
+        let prefetched = live
+            .prefetched_presentation
+            .as_ref()
+            .is_some_and(|entry| entry.id.as_ref() == id);
+        if prefetched {
+            let entry = live.prefetched_presentation.take().unwrap();
+            if let Some((hero, stamp)) = entry.hero {
+                let bytes = hero.pixel_bytes();
+                live.artist_hero_loads.remove(&id);
+                live.artist_wide_heroes.store(entry.id, *hero, bytes, stamp);
+                self.trim_artist_heroes(cx);
+            }
+            self.apply_artist_presentation(id.clone(), entry.page, cx);
+        }
+        let live = self.live.as_mut().unwrap();
+        if live.artist_prefetch.as_deref() == Some(id.as_str()) {
+            return;
+        }
         let state = live.artist_hero_loads.get(&id);
         if matches!(
             state,
@@ -1483,8 +1527,16 @@ impl CortlandApp {
         {
             return;
         }
-        let cached_presentation = state
-            .is_none()
+        let rejected = if live
+            .rejected_artist_still
+            .as_ref()
+            .is_some_and(|(source, _)| source.as_ref() == id)
+        {
+            live.rejected_artist_still.take().map(|(_, url)| url)
+        } else {
+            None
+        };
+        let cached_presentation = (prefetched || state.is_none())
             .then(|| live.artist_presentations.get(&id))
             .flatten()
             .cloned();
@@ -1502,26 +1554,17 @@ impl CortlandApp {
                     return Ok(Some(hero));
                 }
                 if let Some(presentation) = cached_presentation
-                    && let Ok(hero) = load_artist_still(provider, &presentation)
+                    && let Ok(hero) =
+                        load_artist_still(provider, &presentation, rejected.as_deref())
                 {
                     return Ok(hero);
                 }
                 // A cached URL may have expired while the still was out of the decoded cache.
                 let artwork = provider.artist_presentation_at(&request, web_url.as_deref())?;
                 preview((request, artwork.clone()));
-                load_artist_still(provider, &artwork)
+                load_artist_still(provider, &artwork, None)
             },
-            |app, (id, presentation), cx| {
-                if let Some(url) = &presentation.logo_url {
-                    app.enqueue_artwork(url, Some(url), ArtworkKind::Wordmark);
-                }
-                app.live
-                    .as_mut()
-                    .unwrap()
-                    .artist_presentations
-                    .insert(id, presentation);
-                app.start_artwork(cx);
-            },
+            |app, (id, presentation), cx| app.apply_artist_presentation(id, presentation, cx),
             move |app, result, cx| {
                 let active =
                     (app.stage_view == StageView::Artist).then_some(app.active_artist_id.as_str());
@@ -1556,10 +1599,33 @@ impl CortlandApp {
         );
     }
 
+    fn apply_artist_presentation(
+        &mut self,
+        id: String,
+        presentation: ArtistPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(url) = &presentation.logo_url {
+            self.enqueue_artwork(url, Some(url), ArtworkKind::Wordmark);
+        }
+        self.live
+            .as_mut()
+            .unwrap()
+            .artist_presentations
+            .insert(id, presentation);
+        self.start_artwork(cx);
+    }
+
     fn trim_artist_heroes(&mut self, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         let active =
             (self.stage_view == StageView::Artist).then_some(self.active_artist_id.as_str());
+        if let Some(entry) = &mut live.prefetched_presentation
+            && let Some((hero, _)) = &entry.hero
+            && live.artist_wide_heroes.bytes + hero.pixel_bytes() > ARTIST_HERO_BUDGET
+        {
+            entry.hero = None;
+        }
         let mut jobs = Vec::new();
         live.artist_wide_heroes.trim_where(
             |source, entry| (Some(source) != active).then(|| entry.last_used.get()),
@@ -2482,8 +2548,9 @@ impl CortlandApp {
         }
     }
 
-    pub(crate) fn collection_artwork_intent(
+    pub(crate) fn artwork_intent(
         &mut self,
+        destination: ArtworkDestination,
         id: &str,
         entered: bool,
         cx: &mut Context<Self>,
@@ -2492,20 +2559,30 @@ impl CortlandApp {
         let same = live
             .artwork_intent
             .as_ref()
-            .is_some_and(|intent| intent.id.as_ref() == id);
+            .is_some_and(|intent| intent.destination == destination && intent.id.as_ref() == id);
         if !entered {
             if same {
                 live.artwork_intent = None;
             }
             return;
         }
-        if same
-            || (self.stage_view == StageView::Collection && self.active_collection_id == id)
-            || self
-                .library
-                .collection(id)
-                .is_none_or(|item| item.artwork_url.is_none())
-        {
+        let eligible = match destination {
+            ArtworkDestination::Collection => {
+                (self.stage_view != StageView::Collection || self.active_collection_id != id)
+                    && self
+                        .library
+                        .collection(id)
+                        .is_some_and(|item| item.artwork_url.is_some())
+            }
+            ArtworkDestination::Artist => {
+                (self.stage_view != StageView::Artist || self.active_artist_id != id)
+                    && self
+                        .library
+                        .artist(id)
+                        .is_some_and(|item| item.web_url.is_some())
+            }
+        };
+        if same || !eligible {
             return;
         }
         let id: Arc<str> = id.into();
@@ -2527,7 +2604,8 @@ impl CortlandApp {
                 app.start_artwork(cx);
             });
         });
-        live.artwork_intent = Some(CollectionArtworkIntent {
+        live.artwork_intent = Some(ArtworkIntent {
+            destination,
             id,
             dwell: Some(dwell),
             spent: false,
@@ -2570,11 +2648,15 @@ impl CortlandApp {
         }
     }
 
-    fn enqueue_artwork_prefetch(&mut self) -> bool {
+    fn enqueue_artwork_prefetch(&mut self, cx: &mut Context<Self>) -> bool {
         let live = self.live.as_mut().unwrap();
         let Some(intent) = live.artwork_prefetch_intent() else {
             return false;
         };
+        if intent.destination == ArtworkDestination::Artist {
+            let id = intent.id.clone();
+            return self.enqueue_artist_prefetch(id, cx);
+        }
         let id = &intent.id;
         let Some(url) = self
             .library
@@ -2603,6 +2685,168 @@ impl CortlandApp {
         live.remember_artwork(&id, &request.source, location.into());
         live.queue_artwork(request, ArtworkDemand::Persistent)
             .is_some()
+    }
+
+    fn enqueue_artist_prefetch(&mut self, id: Arc<str>, cx: &mut Context<Self>) -> bool {
+        let live = self.live.as_mut().unwrap();
+        let Some(artist) = self.library.artist(&id) else {
+            live.artwork_intent = None;
+            return false;
+        };
+        if matches!(
+            live.artist_hero_loads.get(id.as_ref()),
+            Some(ArtistHeroLoad::Loading)
+        ) {
+            return false;
+        }
+        let preloaded = live
+            .prefetched_presentation
+            .as_ref()
+            .filter(|entry| entry.id == id);
+        let presentation = live
+            .artist_presentations
+            .get(id.as_ref())
+            .or_else(|| preloaded.map(|entry| &entry.page));
+        let has_wide = preloaded.is_some_and(|entry| entry.hero.is_some())
+            || live.artist_wide_heroes.entries.contains_key(&id)
+            || live.cold_artist_heroes.entries.contains_key(&id)
+            || live.compacting_artist_heroes.contains_key(&id);
+        let still =
+            presentation.and_then(|page| page.motion_poster.as_ref().or(page.wide_image.as_ref()));
+        let wordmark = presentation.and_then(|page| page.logo_url.as_deref());
+        let request = match (presentation, still) {
+            (None, _) => {
+                let Some(web_url) = artist.web_url.clone() else {
+                    live.artwork_intent = None;
+                    return false;
+                };
+                ArtistPrefetchRequest::Presentation(web_url)
+            }
+            (Some(page), Some(still)) if !has_wide => {
+                ArtistPrefetchRequest::Wide(still.clone(), page.motion_url.clone())
+            }
+            _ => {
+                live.artwork_intent.as_mut().unwrap().spent = true;
+                let artwork = wordmark
+                    .map(|url| (url, url, ArtworkKind::Wordmark))
+                    .or_else(|| {
+                        if still.is_some() {
+                            return None;
+                        }
+                        artist
+                            .artwork_url
+                            .as_deref()
+                            .map(|url| (artist.portrait_id.as_str(), url, ArtworkKind::Portrait))
+                    });
+                let Some((asset, url, kind)) = artwork else {
+                    return false;
+                };
+                let asset = asset.to_owned();
+                let (request, location) = live.artwork_request(url, kind);
+                if live.artwork_waiting(&request, &location) {
+                    return false;
+                }
+                live.remember_artwork(&asset, &request.source, location.into());
+                return live
+                    .queue_artwork(request, ArtworkDemand::Persistent)
+                    .is_some();
+            }
+        };
+        // Each step yields the same slot before another source can start.
+        live.artist_prefetch = Some(id.clone());
+        live.artwork_prefetch_in_flight = true;
+        live.artwork_in_flight += 1;
+        let stamp = live.artist_wide_heroes.stamp();
+        let reserved = live
+            .prefetched_presentation
+            .as_ref()
+            .and_then(|entry| entry.hero.as_ref())
+            .map_or(0, |(hero, _)| hero.pixel_bytes());
+        let remaining = ARTIST_HERO_BUDGET.saturating_sub(live.artist_wide_heroes.bytes + reserved);
+        let requested = id.clone();
+        self.catalog_request(
+            cx,
+            move |provider| match request {
+                ArtistPrefetchRequest::Presentation(url) => provider
+                    .artist_presentation_at(&requested, Some(&url))
+                    .map(PrefetchedArtistArtwork::Presentation),
+                ArtistPrefetchRequest::Wide(url, motion) => {
+                    let result = match provider.artwork_shared(&url) {
+                        Ok(bytes) if crate::artwork::hero_fits_budget(&bytes, remaining) => {
+                            bake_artist_hero_still(&bytes, motion)
+                                .map(|hero| PrefetchedArtistArtwork::Wide(Box::new(hero)))
+                                .unwrap_or(PrefetchedArtistArtwork::FailedStill(url))
+                        }
+                        Ok(_) => PrefetchedArtistArtwork::OverBudget,
+                        Err(_) => PrefetchedArtistArtwork::FailedStill(url),
+                    };
+                    Ok(result)
+                }
+            },
+            move |app, result, cx| {
+                let selected =
+                    app.stage_view == StageView::Artist && app.active_artist_id == id.as_ref();
+                let live = app.live.as_mut().unwrap();
+                live.artist_prefetch = None;
+                live.artwork_prefetch_in_flight = false;
+                live.artwork_in_flight -= 1;
+                let intent = live.artwork_intent.as_mut().filter(|intent| {
+                    intent.destination == ArtworkDestination::Artist && intent.id == id
+                });
+                if selected || intent.is_some() {
+                    match result {
+                        Ok(PrefetchedArtistArtwork::Presentation(page)) => {
+                            live.prefetched_presentation = Some(PrefetchedArtistPresentation {
+                                id: id.clone(),
+                                page,
+                                hero: None,
+                            });
+                        }
+                        Ok(PrefetchedArtistArtwork::Wide(hero)) => {
+                            if !selected
+                                && live.artist_wide_heroes.bytes + hero.pixel_bytes()
+                                    > ARTIST_HERO_BUDGET
+                            {
+                                if let Some(intent) = intent {
+                                    intent.spent = true;
+                                }
+                                app.start_artwork(cx);
+                                return;
+                            }
+                            if let Some(entry) = live
+                                .prefetched_presentation
+                                .as_mut()
+                                .filter(|entry| entry.id == id)
+                            {
+                                entry.hero = Some((hero, stamp));
+                            } else {
+                                let bytes = hero.pixel_bytes();
+                                live.artist_hero_loads.remove(id.as_ref());
+                                live.artist_wide_heroes
+                                    .store(id.clone(), *hero, bytes, stamp);
+                                app.trim_artist_heroes(cx);
+                            }
+                        }
+                        Ok(PrefetchedArtistArtwork::FailedStill(url)) => {
+                            live.rejected_artist_still = Some((id.clone(), url));
+                            if let Some(intent) = intent {
+                                intent.spent = true;
+                            }
+                        }
+                        Ok(PrefetchedArtistArtwork::OverBudget) | Err(_) => {
+                            if let Some(intent) = intent {
+                                intent.spent = true;
+                            }
+                        }
+                    }
+                }
+                if selected {
+                    app.load_artist_hero(cx);
+                }
+                app.start_artwork(cx);
+            },
+        );
+        false
     }
 
     pub(super) fn canonical_album_for_track(&self, track: &Track) -> Option<&Collection> {
@@ -2815,7 +3059,7 @@ impl CortlandApp {
             _ => HashSet::new(),
         };
         loop {
-            let speculative = self.enqueue_artwork_prefetch();
+            let speculative = self.enqueue_artwork_prefetch(cx);
             let live = self.live.as_mut().unwrap();
             if live.artwork_in_flight == ARTWORK_CONCURRENCY {
                 return;
@@ -2958,6 +3202,17 @@ impl CortlandApp {
                     if speculative {
                         live.artwork_prefetch_in_flight = false;
                     }
+                    // A hover failure does not consume the selected artist's normal attempt.
+                    if result.is_err()
+                        && speculative
+                        && matches!(item.kind, ArtworkKind::Portrait | ArtworkKind::Wordmark)
+                    {
+                        if [portrait_source, logo_source].contains(&Some(item.source.clone())) {
+                            live.queue_artwork(item, ArtworkDemand::Persistent);
+                        }
+                        app.start_artwork(cx);
+                        return;
+                    }
                     if result.is_err()
                         && live
                             .artwork_locations
@@ -3048,6 +3303,7 @@ impl CortlandApp {
 fn load_artist_still(
     provider: &dyn CatalogProvider,
     presentation: &ArtistPresentation,
+    rejected: Option<&str>,
 ) -> CoreResult<Option<ArtistHero>> {
     let mut stills = [&presentation.motion_poster, &presentation.wide_image]
         .into_iter()
@@ -3056,17 +3312,24 @@ fn load_artist_still(
     if stills.peek().is_none() {
         return Ok(None);
     }
-    let (still, backdrops) = stills
+    // A speculative failure leaves the alternate still and refreshed URLs eligible.
+    let hero = stills
+        .filter(|url| Some(url.as_str()) != rejected)
         .find_map(|url| {
             let bytes = provider.artwork_shared(url).ok()?;
-            crate::artwork::bake_remote_hero(&bytes)
+            bake_artist_hero_still(&bytes, presentation.motion_url.clone())
         })
         .ok_or(CoreError::Unavailable("Artist artwork"))?;
-    Ok(Some(ArtistHero {
+    Ok(Some(hero))
+}
+
+fn bake_artist_hero_still(bytes: &[u8], motion_url: Option<String>) -> Option<ArtistHero> {
+    let (still, backdrops) = crate::artwork::bake_remote_hero(bytes)?;
+    Some(ArtistHero {
         still,
         backdrops,
-        motion_url: presentation.motion_url.clone(),
-    }))
+        motion_url,
+    })
 }
 
 fn remember_track(tracks: &mut HashMap<String, Track>, track: &Track) {
@@ -3103,9 +3366,9 @@ fn combine_search_results(
 #[cfg(test)]
 mod artwork_tests {
     use super::{
-        ArtistHero, ArtworkDemand, ArtworkKind, BACKDROP_ARTWORK_BUDGET,
-        BACKGROUND_ARTWORK_CONCURRENCY, CARD_ARTWORK_BUDGET, CollectionArtworkIntent, CoverUse,
-        LiveCatalog, ResidentArtwork, WORDMARK_ARTWORK_BUDGET,
+        ArtistHero, ArtworkDemand, ArtworkIntent, ArtworkKind, BACKDROP_ARTWORK_BUDGET,
+        BACKGROUND_ARTWORK_CONCURRENCY, CARD_ARTWORK_BUDGET, CoverUse, LiveCatalog,
+        ResidentArtwork, WORDMARK_ARTWORK_BUDGET,
     };
     use crate::{
         artwork::{
@@ -3329,7 +3592,8 @@ mod artwork_tests {
     #[test]
     fn artwork_prefetch_uses_spare_background_capacity_after_demand_and_survives_retargeting() {
         let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
-        let ready_intent = |id: &str| CollectionArtworkIntent {
+        let ready_intent = |id: &str| ArtworkIntent {
+            destination: super::ArtworkDestination::Collection,
             id: id.into(),
             dwell: None,
             spent: false,

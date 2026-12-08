@@ -768,8 +768,15 @@ impl CortlandApp {
                     .child(label)
             },
             (action, accessible_label),
-            matches!(item, DiscoveryItem::Collection { .. })
-                .then(|| ArtworkIntentTarget::new(cx.weak_entity(), id)),
+            match item {
+                DiscoveryItem::Collection { .. } => {
+                    Some(ArtworkIntentTarget::new(cx.weak_entity(), id))
+                }
+                DiscoveryItem::Artist(artist) => {
+                    Some(ArtworkIntentTarget::artist(cx.weak_entity(), &artist.id))
+                }
+                _ => None,
+            },
             &theme,
             window,
             cx,

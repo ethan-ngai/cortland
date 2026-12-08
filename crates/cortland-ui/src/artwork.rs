@@ -454,6 +454,20 @@ pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<CoverImage> {
     Some(bake_feathered_portrait(&decode_remote_artwork(bytes)?))
 }
 
+pub(crate) fn hero_fits_budget(bytes: &[u8], budget: usize) -> bool {
+    let dimensions = || {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    };
+    dimensions().is_some_and(|(width, height)| {
+        let fields = 2 * BACKDROP_WIDTH * BACKDROP_HEIGHT * size_of::<[f32; 3]>();
+        u64::from(width) * u64::from(height) <= (budget.saturating_sub(fields) / 4) as u64
+    })
+}
+
 pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(CoverImage, [BackdropAsset; 2])> {
     let decoded = decode_remote_artwork(bytes)?;
     let backdrops = artwork_backdrops(&decoded);
