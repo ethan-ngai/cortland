@@ -216,16 +216,7 @@ impl PcmOutput {
                     && (format.quality != Some(AudioQuality::DolbyAtmos) || config.channels() >= 2)
             })
             .collect();
-        candidates.sort_by_key(|config| {
-            (
-                config.sample_rate() != rate,
-                channel_rank(format.channels, config.channels()),
-                config.sample_rate() != default_rate,
-                config.sample_rate().0.abs_diff(rate.0),
-                config.sample_format() != SampleFormat::F32,
-                config.sample_format().sample_size() < 3,
-            )
-        });
+        candidates.sort_by_key(|config| output_rank(format, default_rate, config));
         candidates.dedup();
         let mut error = CoreError::Playback(format!(
             "The default audio device has no compatible output for {} source channels",
@@ -335,6 +326,34 @@ impl PcmOutput {
             return Err(CoreError::Playback("The audio output stream failed".into()));
         }
         Ok(())
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct OutputRank {
+    downmixes: bool,
+    resamples: bool,
+    channels: Option<(u8, u16)>,
+    nondefault_rate: bool,
+    rate_delta: u32,
+    non_float32: bool,
+    narrow_samples: bool,
+}
+
+fn output_rank(
+    source: StreamFormat,
+    default_rate: SampleRate,
+    config: &SupportedStreamConfig,
+) -> OutputRank {
+    OutputRank {
+        // Resampling preserves the stereo image when only mono supports the source rate.
+        downmixes: config.channels() < source.channels,
+        resamples: config.sample_rate().0 != source.sample_rate,
+        channels: channel_rank(source.channels, config.channels()),
+        nondefault_rate: config.sample_rate() != default_rate,
+        rate_delta: config.sample_rate().0.abs_diff(source.sample_rate),
+        non_float32: config.sample_format() != SampleFormat::F32,
+        narrow_samples: config.sample_format().sample_size() < 3,
     }
 }
 
@@ -513,10 +532,15 @@ impl PcmQueue {
 
 fn device_sample<T: SizedSample + FromSample<f32>>(sample: f32) -> T {
     // Integer PCM has one fewer positive code than negative codes.
+    let max = if T::FORMAT.is_float() {
+        1.0
+    } else {
+        1.0 - f32::EPSILON / 2.0
+    };
     T::from_sample(if sample.is_nan() {
         0.0
     } else {
-        sample.clamp(-1.0, 1.0 - f32::EPSILON / 2.0)
+        sample.clamp(-1.0, max)
     })
 }
 
@@ -552,6 +576,35 @@ pub(super) fn output_with_played_frames(format: StreamFormat, played_frames: u64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_output_preserves_positive_full_scale() {
+        assert_eq!(device_sample::<f32>(1.0), 1.0);
+        assert_eq!(device_sample::<f64>(1.5), 1.0);
+        assert_eq!(device_sample::<i16>(1.0), i16::MAX);
+    }
+
+    #[test]
+    fn stereo_resampling_is_preferred_over_exact_rate_mono() {
+        let source = StreamFormat {
+            channels: 2,
+            sample_rate: 44_100,
+            duration: Duration::ZERO,
+            quality: None,
+        };
+        let default = SampleRate(48_000);
+        let config = |channels, rate| {
+            SupportedStreamConfig::new(
+                channels,
+                SampleRate(rate),
+                cpal::SupportedBufferSize::Unknown,
+                SampleFormat::F32,
+            )
+        };
+        let rank = |config| output_rank(source, default, &config);
+        assert!(rank(config(2, 44_100)) < rank(config(2, 48_000)));
+        assert!(rank(config(2, 48_000)) < rank(config(1, 44_100)));
+    }
 
     #[test]
     fn pcm_refill_wait_keeps_reserve_and_respects_callback_size() {
