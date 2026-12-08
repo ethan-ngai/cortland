@@ -939,8 +939,8 @@ impl CatalogProvider for AppleCatalog {
         url: &str,
         preview: Option<ArtworkVideoPreview<'_>>,
     ) -> CoreResult<Arc<Vec<u8>>> {
-        self.artwork.load(url, false, 0, [], || {
-            self.download_artwork_video(url, preview)
+        self.artwork.load_motion(url, preview, |publish| {
+            self.download_artwork_video(url, Some(publish))
         })
     }
 

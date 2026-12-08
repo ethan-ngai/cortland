@@ -1,4 +1,4 @@
-use cortland_core::{CoreError, CoreResult};
+use cortland_core::{CoreError, CoreResult, traits::ArtworkVideoPreview};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::SystemTime,
@@ -18,7 +18,39 @@ const MAX_DISK_ENTRIES: usize = 512;
 const MAX_DISK_BYTES: u64 = 64 * 1024 * 1024;
 const DISK_RESCAN_INTERVAL: usize = 64;
 
-type Download = Arc<OnceLock<CoreResult<Arc<Vec<u8>>>>>;
+type Download = Arc<DownloadState>;
+type DownloadResult = CoreResult<Arc<Vec<u8>>>;
+
+#[derive(Default)]
+struct DownloadState {
+    result: OnceLock<DownloadResult>,
+    motion: OnceLock<MotionProgress>,
+}
+
+#[derive(Default)]
+struct MotionProgress {
+    state: Mutex<MotionState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+enum MotionState {
+    #[default]
+    Idle,
+    Downloading,
+    Prefix(Arc<[u8]>),
+}
+
+struct MotionLeader<'a>(&'a MotionProgress);
+
+impl Drop for MotionLeader<'_> {
+    fn drop(&mut self) {
+        // Waiters may retry after an unwind or read the result after completion.
+        let mut state = self.0.state.lock().unwrap();
+        *state = MotionState::Idle;
+        self.0.changed.notify_all();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ArtworkCache {
@@ -51,10 +83,10 @@ impl ArtworkCache {
         fetch: impl FnOnce() -> CoreResult<Vec<u8>>,
     ) -> CoreResult<Arc<Vec<u8>>> {
         let download = self.recent.lock().unwrap().touch(url);
-        if let Some(Ok(bytes)) = download.get() {
+        if let Some(Ok(bytes)) = download.result.get() {
             return Ok(bytes.clone());
         }
-        let result = download.get_or_init(|| {
+        let result = download.result.get_or_init(|| {
             let directory = self.directory.as_deref().filter(|_| public);
             let read_directory = directory.filter(|directory| {
                 if self.disk_directory_seen.load(Ordering::Relaxed) {
@@ -77,7 +109,7 @@ impl ArtworkCache {
                     .unwrap()
                     .downloads
                     .get(&candidate)
-                    .and_then(|entry| entry.download.get()?.as_ref().ok())
+                    .and_then(|entry| entry.download.result.get()?.as_ref().ok())
                     .cloned();
                 if let Some(bytes) = ready.or_else(|| {
                     let directory = read_directory?;
@@ -99,9 +131,62 @@ impl ArtworkCache {
             }
             Ok(Arc::new(bytes))
         });
+        self.finish(url, &download, result)
+    }
+
+    pub(super) fn load_motion(
+        &self,
+        url: &str,
+        mut preview: Option<ArtworkVideoPreview<'_>>,
+        fetch: impl FnOnce(ArtworkVideoPreview<'_>) -> CoreResult<Vec<u8>>,
+    ) -> DownloadResult {
+        let download = self.recent.lock().unwrap().touch(url);
+        if let Some(Ok(bytes)) = download.result.get() {
+            return Ok(bytes.clone());
+        }
+
+        let motion = download.motion.get_or_init(MotionProgress::default);
+        let mut state = motion.state.lock().unwrap();
+        loop {
+            if let Some(result) = download.result.get() {
+                return self.finish(url, &download, result);
+            }
+            match &*state {
+                MotionState::Idle => {
+                    *state = MotionState::Downloading;
+                    drop(state);
+                    let _leader = MotionLeader(motion);
+                    let result = download.result.get_or_init(|| {
+                        fetch(&mut |prefix| {
+                            {
+                                let mut state = motion.state.lock().unwrap();
+                                // A follower can decode the first fragment while the body is open.
+                                *state = MotionState::Prefix(Arc::from(prefix));
+                                motion.changed.notify_all();
+                            }
+                            if let Some(callback) = preview.take() {
+                                callback(prefix);
+                            }
+                        })
+                        .map(Arc::new)
+                    });
+                    return self.finish(url, &download, result);
+                }
+                MotionState::Prefix(prefix) if preview.is_some() => {
+                    let prefix = prefix.clone();
+                    drop(state);
+                    preview.take().unwrap()(&prefix);
+                    state = motion.state.lock().unwrap();
+                }
+                _ => state = motion.changed.wait(state).unwrap(),
+            }
+        }
+    }
+
+    fn finish(&self, url: &str, download: &Download, result: &DownloadResult) -> DownloadResult {
         self.recent.lock().unwrap().complete(
             url,
-            &download,
+            download,
             result.as_ref().ok().map(|bytes| bytes.len()),
         );
         result.as_ref().cloned().map_err(|error| match error {

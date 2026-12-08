@@ -224,36 +224,45 @@ mod tests {
     }
 
     #[test]
-    fn only_the_cache_leader_publishes_the_prefix() {
+    fn same_url_followers_see_the_prefix_before_the_tail_finishes() {
         let cache = ArtworkCache::default();
         let (prefix_ready, prefix_received) = mpsc::channel();
+        let (follower_ready, follower_received) = mpsc::channel();
         let (tail_ready, tail_wait) = mpsc::channel();
+        let timeout = std::time::Duration::from_secs(2);
         std::thread::scope(|scope| {
             let shared = &cache;
             let leader = scope.spawn(move || {
-                shared.load("motion", false, 0, [], || {
-                    let mut publish = |bytes: &[u8]| {
+                shared.load_motion("motion", None, |publish| {
+                    let mut hold_tail = |bytes: &[u8]| {
+                        publish(bytes);
                         prefix_ready.send(bytes.to_owned()).unwrap();
-                        tail_wait.recv().unwrap();
+                        tail_wait.recv_timeout(timeout).unwrap();
                     };
                     Ok(read_motion_asset(
                         &[1_u8, 2, 3, 4][..],
                         Vec::with_capacity(4),
                         2,
-                        &mut publish,
+                        &mut hold_tail,
                     )
                     .unwrap())
                 })
             });
-            assert_eq!(prefix_received.recv().unwrap(), [1, 2]);
-            let follower =
-                scope.spawn(|| cache.load("motion", false, 0, [], || panic!("duplicate request")));
+            assert_eq!(prefix_received.recv_timeout(timeout).unwrap(), [1, 2]);
+            let follower = scope.spawn(move || {
+                let mut preview = |bytes: &[u8]| follower_ready.send(bytes.to_vec()).unwrap();
+                shared.load_motion("motion", Some(&mut preview), |_| {
+                    panic!("duplicate request")
+                })
+            });
+            let early_prefix = follower_received.recv_timeout(timeout);
             tail_ready.send(()).unwrap();
+            assert_eq!(early_prefix.unwrap(), [1, 2]);
             let complete = leader.join().unwrap().unwrap();
             assert_eq!(*complete, [1, 2, 3, 4]);
             assert!(Arc::ptr_eq(&complete, &follower.join().unwrap().unwrap()));
             let warm = cache
-                .load("motion", false, 0, [], || panic!("warm request"))
+                .load_motion("motion", None, |_| panic!("warm request"))
                 .unwrap();
             assert!(Arc::ptr_eq(&complete, &warm));
         });
