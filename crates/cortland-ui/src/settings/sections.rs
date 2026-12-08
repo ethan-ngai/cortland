@@ -309,7 +309,6 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                     general.startup_behavior,
                     vec![
                         ("Restore session", StartupBehavior::RestoreLastSession),
-                        ("Restore and resume", StartupBehavior::RestoreAndResume),
                         ("Open Home", StartupBehavior::OpenHome),
                     ],
                     false,

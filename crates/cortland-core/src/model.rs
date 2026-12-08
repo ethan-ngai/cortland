@@ -316,7 +316,6 @@ pub struct PlaybackCollection {
 pub struct PlaybackSession {
     pub track_id: String,
     pub position: Duration,
-    pub playing: bool,
     pub volume: u8,
     pub last_nonzero_volume: u8,
     pub shuffle: bool,

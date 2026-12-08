@@ -16,7 +16,6 @@ pub(super) enum PlayerCommand {
     Restore {
         id: String,
         position: Duration,
-        playing: bool,
         volume: u8,
         collection: Option<(PlaybackCollection, usize)>,
     },
@@ -44,7 +43,6 @@ pub(super) struct LivePlayer {
     refresh_pending: bool,
     transport_pending: usize,
     play_pending: usize,
-    play_when_ready: bool,
     seek_pending: bool,
     volume_pending: bool,
     supports_volume: bool,
@@ -83,7 +81,6 @@ impl LivePlayer {
                     PlayerCommand::Restore {
                         id,
                         position,
-                        playing,
                         volume,
                         ..
                     } => {
@@ -92,7 +89,7 @@ impl LivePlayer {
                         } else {
                             Ok(())
                         };
-                        volume.and_then(|()| engine.play_track_at(id, *position, *playing))
+                        volume.and_then(|()| engine.play_track_at(id, *position, false))
                     }
                     PlayerCommand::Pause => engine.pause(),
                     PlayerCommand::Resume => engine.resume(),
@@ -174,7 +171,6 @@ impl LivePlayer {
             refresh_pending: false,
             transport_pending: 0,
             play_pending: 0,
-            play_when_ready: false,
             seek_pending: false,
             volume_pending: false,
             supports_volume,
@@ -186,6 +182,14 @@ impl LivePlayer {
 
 impl CortlandApp {
     pub fn playback_session(&self) -> Option<PlaybackSession> {
+        // Queue changes lead the engine's track update during a transition.
+        if self
+            .live_player
+            .as_ref()
+            .is_some_and(|player| player.play_pending > 0)
+        {
+            return None;
+        }
         let track_id = self.playback.current_track_id.clone()?;
         if self
             .stations
@@ -209,12 +213,6 @@ impl CortlandApp {
         Some(PlaybackSession {
             track_id,
             position: self.playback.position,
-            playing: self.playback.is_playing
-                || self.playback.is_buffering
-                    && self
-                        .live_player
-                        .as_ref()
-                        .is_some_and(|player| player.play_when_ready),
             volume: self.playback.volume,
             last_nonzero_volume: self.last_nonzero_volume,
             shuffle: self.playback.shuffle,
@@ -253,7 +251,6 @@ impl CortlandApp {
                 PlayerCommand::Restore {
                     id: session.track_id,
                     position: session.position,
-                    playing: session.playing,
                     volume: session.volume.min(100),
                     collection,
                 },
@@ -282,7 +279,7 @@ impl CortlandApp {
             self.playing_collection = collection;
             self.ad_hoc_playing_track = Some(track);
             self.playback.position = session.position.min(self.playback.duration);
-            self.playback.is_playing = session.playing;
+            self.playback.is_playing = false;
         }
         self.queue_generation = self.queue_generation.wrapping_add(1);
         self.autoplay = Autoplay::Ready;
@@ -424,12 +421,7 @@ impl CortlandApp {
     }
 
     pub(super) fn send_player(&mut self, command: PlayerCommand, cx: &mut Context<Self>) {
-        if matches!(
-            command,
-            PlayerCommand::Play { .. }
-                | PlayerCommand::Resume
-                | PlayerCommand::Restore { playing: true, .. }
-        ) {
+        if matches!(command, PlayerCommand::Play { .. } | PlayerCommand::Resume) {
             self.close_music_video(cx);
         }
         let Some(player) = &mut self.live_player else {
@@ -491,14 +483,6 @@ impl CortlandApp {
         ) {
             player.play_pending -= 1;
             cx.notify();
-        }
-        if result.is_ok() {
-            match command {
-                PlayerCommand::Play { .. } | PlayerCommand::Resume => player.play_when_ready = true,
-                PlayerCommand::Restore { playing, .. } => player.play_when_ready = playing,
-                PlayerCommand::Pause | PlayerCommand::Stop => player.play_when_ready = false,
-                _ => {}
-            }
         }
         if matches!(command, PlayerCommand::Seek(_)) {
             player.seek_pending = false;

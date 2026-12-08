@@ -176,7 +176,7 @@ struct Destination {
     nav: SidebarNav,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPage {
     destination: Destination,
     search_query: Option<String>,
@@ -653,7 +653,7 @@ impl CortlandApp {
             playback_sampled_at: std::time::Instant::now(),
             playback: PlaybackState {
                 current_track_id: track_id,
-                is_playing: demo,
+                is_playing: false,
                 is_buffering: false,
                 finished: false,
                 position: initial_position,

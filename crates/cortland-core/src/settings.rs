@@ -394,8 +394,8 @@ impl Default for KeybindingSettings {
 #[serde(rename_all = "snake_case")]
 pub enum StartupBehavior {
     #[default]
+    #[serde(alias = "restore_and_resume")]
     RestoreLastSession,
-    RestoreAndResume,
     OpenHome,
 }
 
@@ -608,6 +608,15 @@ mod tests {
     }
 
     #[test]
+    fn legacy_launch_resume_setting_restores_the_session() {
+        let behavior = StartupBehavior::deserialize(
+            serde::de::value::StrDeserializer::<Error>::new("restore_and_resume"),
+        )
+        .unwrap();
+        assert_eq!(behavior, StartupBehavior::RestoreLastSession);
+    }
+
+    #[test]
     fn legacy_ambient_backdrop_modes_deserialize_as_booleans() {
         for (mode, expected) in [("off", false), ("dynamic", true), ("subtle", true)] {
             let fields = [("ambient_backdrop", mode)];
@@ -639,7 +648,7 @@ mod tests {
     #[test]
     fn reset_section_preserves_other_settings() {
         let mut settings = AppSettings::default();
-        settings.general.startup_behavior = StartupBehavior::RestoreAndResume;
+        settings.general.startup_behavior = StartupBehavior::OpenHome;
         settings.appearance.reduce_motion = true;
         settings.lyrics.show_translations = false;
         settings.keybindings.seek_step_secs = 15;
