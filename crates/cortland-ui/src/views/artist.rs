@@ -877,12 +877,31 @@ pub fn render_artist_section(
     let releases = release_section(artist, stage);
     let title = match stage {
         StageView::UpcomingConcerts => UPCOMING_CONCERTS,
-        StageView::SimilarArtists => ArtworkSection::SimilarArtists.title(),
         StageView::FeaturedPlaylists => ArtworkSection::FeaturedPlaylists.title(),
         StageView::TopMusicVideos | StageView::FeaturedMusicVideos => {
             music_videos::music_video_title(stage)
         }
         _ => releases.map_or("Top Songs", |(_, title, _)| title),
+    };
+    let header = if stage == StageView::SimilarArtists {
+        ArtworkSection::SimilarArtists
+            .heading(app, artist, window, cx)
+            .render(
+                &format!("artist-{}-expanded-recommendations", artist.id).into(),
+                theme,
+                None,
+            )
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().font(display_font()).text_2xl().child(title))
+            .child(
+                div()
+                    .text_color(theme.text_secondary)
+                    .child(artist.name.clone()),
+            )
     };
     let mut page = div()
         .id("artist-expanded-section")
@@ -895,12 +914,7 @@ pub fn render_artist_section(
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().font(display_font()).text_2xl().child(title))
-        .child(
-            div()
-                .text_color(theme.text_secondary)
-                .child(artist.name.clone()),
-        );
+        .child(header);
     let related_grid = match stage {
         StageView::SimilarArtists => {
             Some(ArtworkSection::SimilarArtists.render_grid(app, artist, window, cx))

@@ -9,10 +9,11 @@ use crate::{
     assets::CortlandIcon,
     theme::{
         ARTWORK_CORNER_FRACTION, CortlandTheme, SHELF_HEADING_ARTWORK_SIZE,
-        SHELF_HEADING_ARTWORK_TITLE_SIZE, SHELF_HEADING_EYEBROW_SIZE, SHELF_SCROLL_EDGE_LENGTHS,
-        display_font,
+        SHELF_HEADING_ARTWORK_TITLE_SIZE, SHELF_HEADING_EYEBROW_SIZE, SHELF_HEADING_PORTRAIT_SIZE,
+        SHELF_SCROLL_EDGE_LENGTHS, display_font,
     },
 };
+use cortland_core::{RecommendationKind, RecommendationSubject};
 use gpui_kit::{
     base::{Link, Spring, spring},
     prelude::FluentBuilder as _,
@@ -140,8 +141,16 @@ impl ShelfLayout {
 
 pub(crate) struct ShelfHeading {
     title: SharedString,
-    eyebrow: Option<&'static str>,
-    artwork: Option<(CoverImage, CoverImage)>,
+    eyebrow: Option<SharedString>,
+    artwork: Option<HeadingArtwork>,
+}
+
+struct HeadingArtwork {
+    cover: CoverImage,
+    placeholder: CoverImage,
+    size: Pixels,
+    radius: Pixels,
+    demand: Option<AnyElement>,
 }
 
 impl From<&str> for ShelfHeading {
@@ -155,43 +164,85 @@ impl From<&str> for ShelfHeading {
 }
 
 impl ShelfHeading {
-    pub(crate) fn with_artwork(
-        title: impl Into<SharedString>,
-        eyebrow: Option<&'static str>,
-        artwork_id: &str,
+    pub(crate) fn recommendation(
+        subject: &RecommendationSubject,
+        catalog_title: Option<&str>,
         app: &CortlandApp,
+        window: &Window,
+        cx: &Context<CortlandApp>,
     ) -> Self {
+        let name = subject.name.as_str();
+        let (title, eyebrow, size, corner_fraction) = match subject.kind {
+            RecommendationKind::Album => {
+                let label = catalog_title
+                    .and_then(|title| title.strip_suffix(name))
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty());
+                let (title, eyebrow) = match (catalog_title, label) {
+                    (None, _) => (name, Some("More Like")),
+                    (_, Some(label)) => (name, Some(label)),
+                    (Some(title), None) => (title, None),
+                };
+                (
+                    title.into(),
+                    eyebrow,
+                    SHELF_HEADING_ARTWORK_SIZE,
+                    ARTWORK_CORNER_FRACTION,
+                )
+            }
+            RecommendationKind::Artist => (
+                catalog_title
+                    .map_or_else(|| format!("{name} Fans Like").into(), SharedString::from),
+                None,
+                SHELF_HEADING_PORTRAIT_SIZE,
+                0.5,
+            ),
+        };
+        let size = size.to_pixels(window.rem_size());
         Self {
-            title: title.into(),
-            eyebrow,
-            artwork: Some((app.cover_for(artwork_id), app.placeholder_cover())),
+            title,
+            eyebrow: eyebrow.map(Into::into),
+            artwork: Some(HeadingArtwork {
+                cover: app.cover_for(&subject.artwork_id),
+                placeholder: app.placeholder_cover(),
+                size,
+                radius: size * corner_fraction,
+                demand: app.demand_cover(
+                    &subject.artwork_id,
+                    subject.artwork_url.as_deref(),
+                    size,
+                    cx,
+                ),
+            }),
         }
     }
 
     fn label(&self) -> SharedString {
-        self.eyebrow.map_or_else(
+        self.eyebrow.as_ref().map_or_else(
             || self.title.clone(),
             |eyebrow| format!("{eyebrow} {}", self.title).into(),
         )
     }
 
-    fn render(
+    pub(crate) fn render(
         self,
         id: &SharedString,
         theme: CortlandTheme,
         chevron: Option<Svg>,
-        window: &Window,
     ) -> Div {
-        let artwork = self.artwork.map(|(image, placeholder)| {
-            let size = SHELF_HEADING_ARTWORK_SIZE.to_pixels(window.rem_size());
-            ArtworkReveal::new(
-                format!("{id}-heading-cover"),
-                image,
-                placeholder,
-                size,
-                size * ARTWORK_CORNER_FRACTION,
-                theme,
-            )
+        let artwork = self.artwork.map(|artwork| {
+            div()
+                .relative()
+                .flex_none()
+                .children(artwork.demand)
+                .child(ArtworkReveal::new(
+                    format!("{id}-heading-cover"),
+                    artwork.cover,
+                    artwork.placeholder,
+                    artwork.size,
+                    artwork.radius,
+                    theme,
+                ))
         });
         let title = section_heading(self.title, &theme)
             .min_w_0()
@@ -361,11 +412,10 @@ impl Shelf {
                         px(16.),
                         theme.text_muted.blend(theme.text_primary.opacity(tint)),
                     )),
-                    window,
                 ))
                 .into_any_element()
         } else {
-            heading.render(&id, theme, None, window).into_any_element()
+            heading.render(&id, theme, None).into_any_element()
         };
 
         let step = (layout.column_width + layout.gap) * layout.columns_per_step;

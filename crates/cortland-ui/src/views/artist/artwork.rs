@@ -85,15 +85,7 @@ impl ArtworkSection {
                 .collect();
             Shelf {
                 id: id.into(),
-                heading: match self {
-                    Self::SimilarArtists => ShelfHeading::with_artwork(
-                        format!("{} Fans Like", artist.name),
-                        None,
-                        &artist.portrait_id,
-                        app,
-                    ),
-                    Self::FeaturedPlaylists => self.title().into(),
-                },
+                heading: self.heading(app, artist, window, cx),
                 layout,
                 columns,
             }
@@ -106,6 +98,21 @@ impl ArtworkSection {
             )
             .opacity(opacity)
         })
+    }
+
+    pub(super) fn heading(
+        self,
+        app: &CortlandApp,
+        artist: &Artist,
+        window: &Window,
+        cx: &Context<CortlandApp>,
+    ) -> ShelfHeading {
+        match self {
+            Self::SimilarArtists => {
+                ShelfHeading::recommendation(&artist.into(), None, app, window, cx)
+            }
+            Self::FeaturedPlaylists => self.title().into(),
+        }
     }
 
     pub(super) fn render_grid(

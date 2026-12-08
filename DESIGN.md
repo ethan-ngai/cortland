@@ -165,7 +165,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - Place Back and Forward beside the sidebar toggle. Both restore the destination, submitted query, and page scroll position. Dim each arrow when its direction is unavailable.
 - The sidebar springs between its expanded width and a 64px icon rail.
 - Artist and search shelves share horizontal scrolling and paging. Keep the full section reachable by scrolling and show paging arrows only on overflow. When content exceeds two shelf widths, make the heading a link to the full section with a chevron. Tint the chevron on hover and keep the heading background clear.
-- Recommendation shelves place borderless squircle artwork to the left of the heading. Show a muted “More Like” above the album title, or the artist portrait beside “[Artist] Fans Like.” Align any section chevron with the title.
+- Home and detail pages share recommendation headings. Place a borderless squircle cover to the left of the album title and its muted “More Like” label. Use a circular artist portrait sized to the title line beside “[Artist] Fans Like.” Align any section chevron with the title.
 - Horizontal swipes over a shelf stay with that shelf through momentum, including at its edges. Vertical swipes scroll the page.
 - Music videos use 16:9 squircle artwork across shelves. In mixed shelves, widen video cards to match the height of adjacent square covers. In compact rows, keep the artwork height consistent across media types. Song and video tiles share the dimmed artwork and play, pause, and waveform transitions used in song rows.
 - The album Shuffle action starts playback with shuffle enabled. The dock toggle changes the queue order without interrupting the current song.

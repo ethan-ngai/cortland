@@ -11,7 +11,7 @@ use crate::{
         loading_indicator::loading_indicator,
         motion_artwork::MotionArtwork,
         playback_glyph::PlaybackGlyph,
-        shelf::{Shelf, ShelfLayout},
+        shelf::{Shelf, ShelfHeading, ShelfLayout},
         song_artwork::{PlaybackArtworkOverlay, playback_glyph_size},
     },
     theme::{
@@ -359,7 +359,12 @@ impl CortlandApp {
         });
         let shelf = Shelf {
             id: section_key.into(),
-            heading: section.title.as_str().into(),
+            heading: section.recommendation.as_ref().map_or_else(
+                || section.title.as_str().into(),
+                |subject| {
+                    ShelfHeading::recommendation(subject, Some(&section.title), self, window, cx)
+                },
+            ),
             layout,
             columns,
         }
