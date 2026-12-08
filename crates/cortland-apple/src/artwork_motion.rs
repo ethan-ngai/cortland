@@ -52,12 +52,10 @@ impl AppleCatalog {
             .get(asset.as_str())
             .call()
             .map_err(crate::catalog::map_http_error)?;
-        let body = response
-            .into_body()
-            .into_with_config()
-            .limit(VIDEO_LIMIT)
-            .reader();
-        read_motion_asset(body, preview_end, publish)
+        let body = response.into_body();
+        let bytes = crate::catalog::artwork_body_buffer(&body, VIDEO_LIMIT);
+        let body = body.into_with_config().limit(VIDEO_LIMIT).reader();
+        read_motion_asset(body, bytes, preview_end, publish)
             .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
     }
 
@@ -110,10 +108,10 @@ fn preview_end(playlist: &MediaPlaylist) -> Option<u64> {
 
 fn read_motion_asset(
     mut body: impl Read,
+    mut bytes: Vec<u8>,
     preview_end: u64,
     publish: &mut dyn FnMut(&[u8]),
 ) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
     body.by_ref().take(preview_end).read_to_end(&mut bytes)?;
     if bytes.len() as u64 == preview_end {
         publish(&bytes);
@@ -238,7 +236,13 @@ mod tests {
                         prefix_ready.send(bytes.to_owned()).unwrap();
                         tail_wait.recv().unwrap();
                     };
-                    Ok(read_motion_asset(&[1_u8, 2, 3, 4][..], 2, &mut publish).unwrap())
+                    Ok(read_motion_asset(
+                        &[1_u8, 2, 3, 4][..],
+                        Vec::with_capacity(4),
+                        2,
+                        &mut publish,
+                    )
+                    .unwrap())
                 })
             });
             assert_eq!(prefix_received.recv().unwrap(), [1, 2]);
@@ -259,7 +263,7 @@ mod tests {
     fn short_transfers_publish_no_prefix_and_body_errors_pass_through() {
         let mut publish = |_: &[u8]| panic!("short preview");
         assert_eq!(
-            read_motion_asset(&[1_u8, 2][..], 3, &mut publish).unwrap(),
+            read_motion_asset(&[1_u8, 2][..], Vec::new(), 3, &mut publish).unwrap(),
             [1, 2]
         );
         struct BrokenBody;
@@ -269,7 +273,7 @@ mod tests {
             }
         }
         assert_eq!(
-            read_motion_asset(BrokenBody, 3, &mut publish)
+            read_motion_asset(BrokenBody, Vec::new(), 3, &mut publish)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Other

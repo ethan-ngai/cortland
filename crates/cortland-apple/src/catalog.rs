@@ -135,12 +135,7 @@ impl AppleCatalog {
             .call()
             .map_err(map_http_error)?
             .into_body();
-        let capacity = body
-            .content_length()
-            .filter(|&length| length <= limit.min(MAX_INITIAL_ARTWORK_CAPACITY))
-            .and_then(|length| usize::try_from(length).ok())
-            .unwrap_or(0);
-        let mut bytes = Vec::with_capacity(capacity);
+        let mut bytes = artwork_body_buffer(&body, limit);
         // The declared length sizes the buffer. The reader still enforces the limit.
         body.into_with_config()
             .limit(limit)
@@ -1236,6 +1231,15 @@ impl CatalogProvider for AppleCatalog {
     fn artwork_identity(&self, url: &str) -> String {
         library_artwork_identity(url).unwrap_or_else(|| url.to_owned())
     }
+}
+
+pub(crate) fn artwork_body_buffer(body: &ureq::Body, limit: u64) -> Vec<u8> {
+    let capacity = body
+        .content_length()
+        .filter(|&length| length <= limit.min(MAX_INITIAL_ARTWORK_CAPACITY))
+        .and_then(|length| usize::try_from(length).ok())
+        .unwrap_or(0);
+    Vec::with_capacity(capacity)
 }
 
 fn catalog_search_with_fallback<T>(
