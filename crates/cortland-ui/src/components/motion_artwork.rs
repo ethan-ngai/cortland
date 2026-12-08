@@ -82,6 +82,8 @@ impl MotionArtwork {
                     .is_some()
                 {}
             });
+            // The scheduler timer wakes playback directly at its deadline.
+            let executor = cx.background_executor().scheduler_executor();
             let mut next_frame = Instant::now();
             loop {
                 // Backpressure parks the decoder while preserving its current loop position.
@@ -92,7 +94,6 @@ impl MotionArtwork {
                     break;
                 };
                 let _ = return_slot.try_send(());
-                let executor = cx.background_executor();
                 let wait = next_frame.saturating_duration_since(Instant::now());
                 if !wait.is_zero() {
                     executor.timer(wait).await;
