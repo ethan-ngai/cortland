@@ -46,6 +46,27 @@ fn is_tinted_glass_quad(quad: &Quad) -> bool {
     glass_angle(quad).is_some_and(|angle| angle < -7338.5)
 }
 
+fn is_scroll_glass(angle: f32) -> bool {
+    -7338.5 < angle && angle < -7334.5
+}
+
+fn samples_sharp_backdrop(quad: &Quad, angle: f32) -> bool {
+    if !is_scroll_glass(angle) {
+        return angle >= -7338.5;
+    }
+
+    // In lg_glass_fragment, the second stop selects a synthesized clean edge.
+    // SAFETY: Background is repr(C). Its two repr(C) LinearColorStops start at
+    // byte 28, with a percentage after each stop's Hsla color.
+    let placement = unsafe {
+        let base = (&raw const quad.background).cast::<u8>();
+        base.add(28 + mem::size_of::<gpui::LinearColorStop>() + mem::size_of::<gpui::Hsla>())
+            .cast::<f32>()
+            .read()
+    };
+    placement < 0.25
+}
+
 fn glass_sample_bounds(
     quads: &[Quad],
     viewport: Size<DevicePixels>,
@@ -56,14 +77,14 @@ fn glass_sample_bounds(
         .iter()
         .filter_map(|quad| {
             let angle = glass_angle(quad)?;
-            if angle < -7338.5 {
+            if angle < -7338.5 || (sharp && !samples_sharp_backdrop(quad, angle)) {
                 return None;
             }
             let clipped = quad.bounds.intersect(&quad.content_mask.bounds);
             if clipped.is_empty() {
                 return None;
             }
-            if !(-7338.5 < angle && angle < -7334.5) {
+            if !is_scroll_glass(angle) {
                 // Refraction moves a ray by at most 102 px, frost adds 24 px,
                 // and the shader clamps its UVs 0.001 inside the viewport.
                 let reach = if sharp { 102.0 } else { 126.0 };
@@ -402,13 +423,13 @@ pub(crate) fn draw_quads_or_glass(
             encoder.endEncoding();
 
             // 2. Ensure private snapshot & half-res blur textures match `texture`.
-            let tinted = scene.quads[i..j]
-                .iter()
-                .filter(|quad| is_tinted_glass_quad(quad))
-                .count();
-            let needs_diffuse_blur = tinted != 0;
+            let quads = &scene.quads[i..j];
+            let needs_diffuse_blur = quads.iter().any(is_tinted_glass_quad);
             let read_target = texture.usage().contains(MTLTextureUsage::ShaderRead);
-            let needs_snapshot = tinted != j - i || !read_target;
+            let needs_snapshot = !read_target
+                || quads.iter().any(|quad| {
+                    glass_angle(quad).is_some_and(|angle| samples_sharp_backdrop(quad, angle))
+                });
             let glass = &mut renderer.liquid_glass;
             glass.ensure_textures(
                 &renderer.device,
@@ -445,7 +466,7 @@ pub(crate) fn draw_quads_or_glass(
                     .context("creating Liquid Glass blit encoder")?;
                 let (width, height) = (texture.width(), texture.height());
                 let region = read_target
-                    .then(|| glass_sample_bounds(&scene.quads[i..j], viewport_size, true))
+                    .then(|| glass_sample_bounds(quads, viewport_size, true))
                     .flatten()
                     .and_then(|bounds| texture_scissor(bounds, viewport_size, width, height))
                     .unwrap_or(MTLScissorRect {
@@ -477,12 +498,7 @@ pub(crate) fn draw_quads_or_glass(
             let scissors = if needs_diffuse_blur {
                 None
             } else {
-                glass_blur_scissors(
-                    &scene.quads[i..j],
-                    viewport_size,
-                    blur_b.width(),
-                    blur_b.height(),
-                )
+                glass_blur_scissors(quads, viewport_size, blur_b.width(), blur_b.height())
             };
             encode_blur_pass(
                 command_buffer,
