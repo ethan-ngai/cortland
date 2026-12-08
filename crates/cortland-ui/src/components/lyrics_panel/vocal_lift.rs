@@ -1,5 +1,8 @@
 use cortland_core::LyricLine;
-use gpui_kit::{FontId, Hsla, Pixels, ShapedGlyph, Window, point, px};
+use gpui_kit::{
+    Bounds, ContentMask, FontId, Hsla, Pixels, SUBPIXEL_VARIANTS_X, ShapedGlyph, Window, point, px,
+    size,
+};
 use std::{ops::Range, time::Duration};
 
 const SETTLE_TAIL: f32 = 0.65;
@@ -124,21 +127,33 @@ fn smoothstep(progress: f32) -> f32 {
 #[derive(Clone, Copy)]
 pub(super) struct WordGlyphStyle {
     pub scale: f32,
-    pub font_size: Pixels,
+    sizes: [Pixels; 2],
+    fraction: f32,
 }
 
 impl WordGlyphStyle {
     pub(super) fn new(font_size: f32, scale: f32) -> Self {
-        // Bound the number of font sizes cached by GPUI while a word grows.
-        let scaled = if scale == 1.0 {
-            font_size
-        } else {
-            (font_size * scale * 16.0).round() / 16.0
-        };
+        let steps = font_size * (scale - 1.0) * 16.0;
+        let lower = steps.floor();
         Self {
             scale,
-            font_size: px(scaled),
+            sizes: [
+                px(font_size + lower / 16.0),
+                px(font_size + (lower + 1.0) / 16.0),
+            ],
+            fraction: steps - lower,
         }
+    }
+
+    fn columns(self, x: Pixels, device_scale: f32) -> ([Pixels; 2], f32) {
+        if self.scale == 1.0 {
+            return ([x, x], 0.0);
+        }
+        // Scaling shifts the shaped cluster horizontally, through the atlas' X variants.
+        let step = device_scale * f32::from(SUBPIXEL_VARIANTS_X);
+        let phase = f32::from(x) * step;
+        let lower = phase.floor();
+        ([px(lower / step), px((lower + 1.0) / step)], phase - lower)
     }
 }
 
@@ -170,37 +185,107 @@ impl WordBaseline {
         color: Hsla,
     ) {
         let y = glyph.position.y * style.scale;
-        let font_size = style.font_size;
         let origin = point(x, self.y + y);
         if glyph.is_emoji {
+            let font_size = style.sizes[usize::from(style.fraction >= 0.5)];
             let _ = window.paint_emoji(origin, font_id, glyph.id, font_size);
-        } else if self.fraction <= 0.002 || self.fraction >= 0.998 {
-            let _ = window.paint_glyph(origin, font_id, glyph.id, font_size, color);
-        } else {
-            // Blend the adjacent device-pixel rows to preserve fractional lift.
-            let alphas = blend_alphas(color.a, self.fraction);
-            for (row, alpha) in self.rows.into_iter().zip(alphas) {
-                if alpha > 0.002 {
-                    let _ = window.paint_glyph(
-                        point(x, row + y),
-                        font_id,
-                        glyph.id,
-                        font_size,
-                        color.alpha(alpha),
-                    );
+            return;
+        }
+        if self.fraction == 0.0 && style.scale == 1.0 {
+            let _ = window.paint_glyph(origin, font_id, glyph.id, style.sizes[0], color);
+            return;
+        }
+
+        // Interpolate adjacent atlas sizes and positions, keeping the atlas bounded.
+        let (columns, x_fraction) = style.columns(x, window.scale_factor().max(1.0));
+        let remaining = (1.0 - color.a).max(1e-4);
+        for (font_size, size_weight) in style.sizes.into_iter().zip(weights(style.fraction)) {
+            if size_weight == 0.0 {
+                continue;
+            }
+            for (row, row_weight) in self.rows.into_iter().zip(weights(self.fraction)) {
+                for (column, column_weight) in columns.into_iter().zip(weights(x_fraction)) {
+                    let weight = size_weight * row_weight * column_weight;
+                    if weight > 0.0005 {
+                        let _ = window.paint_glyph(
+                            point(column, row + y),
+                            font_id,
+                            glyph.id,
+                            font_size,
+                            color.alpha(1.0 - remaining.powf(weight)),
+                        );
+                    }
                 }
             }
         }
     }
 }
 
-fn blend_alphas(alpha: f32, fraction: f32) -> [f32; 2] {
-    // Preserve interior opacity under source-over compositing.
-    let remaining = (1.0 - alpha).max(1e-4);
-    [
-        1.0 - remaining.powf(1.0 - fraction),
-        1.0 - remaining.powf(fraction),
-    ]
+fn weights(fraction: f32) -> [f32; 2] {
+    [1.0 - fraction, fraction]
+}
+
+pub(super) struct SweepFeather {
+    pub left: f32,
+    pub width: f32,
+    pub held: f32,
+    pub dim: f32,
+    pub bright: f32,
+}
+
+impl SweepFeather {
+    fn alpha_at(&self, x: f32) -> f32 {
+        let t = ((x - self.left) / self.width).clamp(0.0, 1.0);
+        let eased = smoothstep(t);
+        self.bright + (self.dim - self.bright) * (eased + (t - eased) * self.held)
+    }
+
+    pub(super) fn paint(
+        &self,
+        window: &mut Window,
+        clip: Bounds<Pixels>,
+        paint_glyph: impl Fn(f32, &mut Window),
+    ) {
+        let left = f32::from(clip.origin.x);
+        let right = f32::from(clip.right());
+        let width = right - left;
+        let max_strips = if self.held > 0.0 { 8 } else { 5 };
+        let strips = ((width / 3.0).ceil() as usize).clamp(1, max_strips);
+        let scale = window.scale_factor().max(1.0);
+        let mut start = left;
+        let mut previous = left;
+        let mut run_alpha = None;
+
+        // Keep the mask columns fixed. Only their opacity follows the sweep.
+        let paint_run = |window: &mut Window, from: f32, to: f32, alpha| {
+            let bounds = Bounds::new(
+                point(px(from), clip.origin.y),
+                size(px(to - from), clip.size.height),
+            );
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                paint_glyph(alpha, window)
+            });
+        };
+        for i in 1..=strips {
+            let edge = left + width * i as f32 / strips as f32;
+            let edge = (edge * scale).round() / scale;
+            if edge <= previous {
+                continue;
+            }
+            let alpha = self.alpha_at((previous + edge) * 0.5);
+            if let Some(active) = run_alpha
+                && active != alpha
+            {
+                paint_run(window, start, previous, active);
+                start = previous;
+            }
+            run_alpha = Some(alpha);
+            previous = edge;
+        }
+        if let Some(alpha) = run_alpha {
+            paint_run(window, start, previous, alpha);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -288,8 +373,26 @@ mod tests {
             let [first, second] = baseline.rows.map(f32::from);
             let interpolated = first + (second - first) * baseline.fraction;
             assert!((interpolated - (12.0 - lift)).abs() < 1e-5);
-            let [a, b] = blend_alphas(0.96, baseline.fraction);
-            assert!((1.0 - (1.0 - a) * (1.0 - b) - 0.96).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn growth_crosses_atlas_sizes_without_an_opacity_step() {
+        for steps in [0.015, 0.0624, 0.0625, 0.0626, 0.1] {
+            let style = WordGlyphStyle::new(26.0, 1.0 + steps / 26.0);
+            let [lo, hi] = style.sizes.map(f32::from);
+            let sampled = lo + (hi - lo) * style.fraction;
+            assert!((sampled - (26.0 + steps)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn growing_glyph_tracks_fractional_horizontal_positions() {
+        let style = WordGlyphStyle::new(26.0, 1.05);
+        for x in [-0.126, -0.125, -0.124, 5.124, 5.125, 5.126] {
+            let (columns, fraction) = style.columns(px(x), 2.0);
+            let [lo, hi] = columns.map(f32::from);
+            assert!((lo + (hi - lo) * fraction - x).abs() < 1e-6);
         }
     }
 }

@@ -53,7 +53,6 @@ const LYRICS_TOTAL_ENTER_SECS: f32 = 0.62;
 const INTRO_BREAK_MIN: Duration = Duration::from_millis(3_500);
 const INTERLUDE_BREAK_MIN: Duration = Duration::from_millis(4_000);
 const INSTRUMENTAL_SLOT_H: f32 = 34.0;
-const SWEEP_FEATHER_STRIPS: usize = 12;
 const SCROLL_SETTLE_SECS: f32 = 0.40;
 const REJOIN_HOLD_SECS: f32 = 1.20;
 
@@ -1470,9 +1469,7 @@ fn render_swept_segment(
             let padding_top = (px(line_h) - shaped.ascent - shaped.descent) * 0.5;
             let scale = window.scale_factor().max(1.0);
             let snap = |v: f32| (v * scale).round() / scale;
-            let baseline_y = px(snap(f32::from(
-                bounds.origin.y + padding_top + shaped.ascent,
-            )));
+            let baseline_y = bounds.origin.y + padding_top + shaped.ascent;
             let resting_baseline = vocal_lift::WordBaseline::new(baseline_y, scale);
             let clip_pad = px(font_size * 0.40);
             let clip_top = bounds.origin.y - clip_pad;
@@ -1625,22 +1622,9 @@ fn render_swept_segment(
                         )
                     },
                 );
-                let alpha_mode = if let Some(st) = word_state {
-                    if st.unsung {
-                        None
-                    } else if st.fully_sung || gx_screen_r <= st.grad_l {
-                        Some(bright_alpha)
-                    } else if gx_screen_l >= st.grad_r {
-                        Some(dim_alpha)
-                    } else {
-                        Some(-1.0) // mid-letter feathered sweep
-                    }
-                } else {
-                    let lead_bright = words.first().is_some_and(|first| {
-                        glyph.index < first.visual_range.start && playhead >= first.start
-                    });
-                    Some(if lead_bright { bright_alpha } else { dim_alpha })
-                };
+                let pad = 3.0 + word_state.map_or(0.0, |st| st.motion.held * font_size * 0.10);
+                let clip_l = snap(gx_screen_l - pad);
+                let clip_r = snap(gx_screen_r + pad);
 
                 let paint_one = |alpha: f32, window: &mut Window| {
                     baseline.paint_glyph(
@@ -1653,62 +1637,32 @@ fn render_swept_segment(
                     );
                 };
 
-                match alpha_mode {
-                    None => paint_one(dim_alpha, window),
-                    Some(a) if a >= 0.0 => paint_one(a, window),
-                    Some(_) => {
-                        // Mid-letter feathered sweep across this glyph.
-                        let st = &word_states[word_idx.unwrap()];
-                        let padding = 3.0 + (glyph_style.scale - 1.0) * font_size;
-                        let clip_l = snap(gx_screen_l - padding);
-                        let clip_r = snap(gx_screen_r + padding);
-                        let f_left = snap(st.grad_l.clamp(clip_l, clip_r));
-                        let f_right = snap(st.grad_r.clamp(clip_l, clip_r));
-                        let paint_clipped = |l: f32, r: f32, alpha: f32, window: &mut Window| {
-                            if r <= l {
-                                return;
-                            }
-                            let mask_bounds = Bounds {
-                                origin: point(px(l), clip_top),
-                                size: size(px(r - l), clip_h),
-                            };
-                            window.with_content_mask(
-                                Some(ContentMask {
-                                    bounds: mask_bounds,
-                                }),
-                                |window| paint_one(alpha, window),
-                            );
-                        };
-                        if f_left > clip_l {
-                            paint_clipped(clip_l, f_left, bright_alpha, window);
+                if let Some(st) = word_state {
+                    if st.unsung {
+                        paint_one(dim_alpha, window);
+                    } else if st.fully_sung || clip_r <= st.grad_l {
+                        paint_one(bright_alpha, window);
+                    } else if clip_l >= st.grad_r {
+                        paint_one(dim_alpha, window);
+                    } else {
+                        vocal_lift::SweepFeather {
+                            left: st.grad_l,
+                            width: st.feather,
+                            held: st.motion.held,
+                            dim: dim_alpha,
+                            bright: bright_alpha,
                         }
-                        if f_right > f_left {
-                            let span_w = f_right - f_left;
-                            let mut prev_edge = f_left;
-                            for step in 1..=SWEEP_FEATHER_STRIPS {
-                                let edge = if step == SWEEP_FEATHER_STRIPS {
-                                    f_right
-                                } else {
-                                    snap(
-                                        f_left
-                                            + span_w * (step as f32 / SWEEP_FEATHER_STRIPS as f32),
-                                    )
-                                };
-                                if edge > prev_edge {
-                                    let mid = (prev_edge + edge) * 0.5;
-                                    let t = ((mid - st.grad_l) / st.feather).clamp(0.0, 1.0);
-                                    let eased = t * t * (3.0 - 2.0 * t);
-                                    let s = 1.0 - (eased + (t - eased) * st.motion.held);
-                                    let alpha = dim_alpha + (bright_alpha - dim_alpha) * s;
-                                    paint_clipped(prev_edge, edge, alpha, window);
-                                    prev_edge = edge;
-                                }
-                            }
-                        }
-                        if clip_r > f_right {
-                            paint_clipped(f_right, clip_r, dim_alpha, window);
-                        }
+                        .paint(
+                            window,
+                            Bounds::new(point(px(clip_l), clip_top), size(px(clip_r - clip_l), clip_h)),
+                            paint_one,
+                        );
                     }
+                } else {
+                    let lead_bright = words.first().is_some_and(|first| {
+                        glyph.index < first.visual_range.start && playhead >= first.start
+                    });
+                    paint_one(if lead_bright { bright_alpha } else { dim_alpha }, window);
                 }
             }
         },
