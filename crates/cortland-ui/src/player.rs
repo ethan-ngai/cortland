@@ -1,7 +1,10 @@
 use super::*;
 use cortland_core::CoreResult;
 use cortland_core::media_session::{MediaCommand, MediaSessionState};
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 
 pub(super) enum PlayerCommand {
     Play {
@@ -25,10 +28,11 @@ pub(super) enum PlayerCommand {
         next: Box<AppSettings>,
     },
     Refresh,
+    StateChanged,
 }
 
 pub(super) struct LivePlayer {
-    commands: mpsc::Sender<PlayerCommand>,
+    commands: Arc<mpsc::Sender<PlayerCommand>>,
     refresh_pending: bool,
     transport_pending: usize,
     play_pending: usize,
@@ -37,6 +41,7 @@ pub(super) struct LivePlayer {
     volume_pending: bool,
     supports_volume: bool,
     supports_settings: bool,
+    pub(super) notifies_state_changes: bool,
 }
 
 impl LivePlayer {
@@ -46,6 +51,17 @@ impl LivePlayer {
         cx: &mut Context<CortlandApp>,
     ) -> Self {
         let (commands, work) = mpsc::channel();
+        let commands = Arc::new(commands);
+        let weak_commands = Arc::downgrade(&commands);
+        let state_change_pending = Arc::new(AtomicBool::new(false));
+        let pending = state_change_pending.clone();
+        let notifies_state_changes = engine.notify_on_state_change(Box::new(move || {
+            if let Some(commands) = weak_commands.upgrade()
+                && !pending.swap(true, Ordering::Relaxed)
+            {
+                let _ = commands.send(PlayerCommand::StateChanged);
+            }
+        }));
         let (updates, results) = async_channel::unbounded();
         let supports_volume = engine.supports_volume();
         let supports_settings = save.is_some();
@@ -96,7 +112,11 @@ impl LivePlayer {
                         }
                         continue;
                     }
-                    PlayerCommand::Refresh => {
+                    PlayerCommand::Refresh | PlayerCommand::StateChanged => {
+                        if matches!(command, PlayerCommand::StateChanged) {
+                            // Clear before sampling so a change during refresh can queue another wake.
+                            state_change_pending.store(false, Ordering::Relaxed);
+                        }
                         if updates
                             .send_blocking((command, engine.refresh(), std::time::Instant::now()))
                             .is_err()
@@ -145,6 +165,7 @@ impl LivePlayer {
             volume_pending: false,
             supports_volume,
             supports_settings,
+            notifies_state_changes,
         }
     }
 }
@@ -403,11 +424,14 @@ impl CortlandApp {
                 }
             }
         }
-        let refresh = matches!(command, PlayerCommand::Refresh);
+        let refresh = matches!(
+            command,
+            PlayerCommand::Refresh | PlayerCommand::StateChanged
+        );
         let Some(player) = &mut self.live_player else {
             return;
         };
-        if refresh {
+        if matches!(command, PlayerCommand::Refresh) {
             player.refresh_pending = false;
         }
         if matches!(command, PlayerCommand::Pause | PlayerCommand::Resume) {

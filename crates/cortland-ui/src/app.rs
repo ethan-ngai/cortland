@@ -715,8 +715,11 @@ impl CortlandApp {
     }
 
     fn playback_tick(&self) -> Option<Duration> {
-        if self.live_player.is_some() {
+        if let Some(player) = &self.live_player {
             if self.playback.current_track_id.is_none() && !self.playback.is_buffering {
+                return None;
+            }
+            if player.notifies_state_changes && !self.playback.is_playing {
                 return None;
             }
             let millis = if self.playback_pending() {

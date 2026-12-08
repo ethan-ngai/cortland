@@ -248,6 +248,12 @@ pub trait PlaybackEngine: Send + Sync {
         Ok(self.state())
     }
 
+    /// Installs a wake callback for asynchronous transport, format, or error changes.
+    /// Engines that return true can be refreshed on wake while their playhead is stationary.
+    fn notify_on_state_change(&mut self, _wake: Box<dyn Fn() + Send>) -> bool {
+        false
+    }
+
     fn supports_volume(&self) -> bool {
         true
     }

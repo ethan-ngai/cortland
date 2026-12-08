@@ -147,6 +147,10 @@ impl NativePlaybackEngine {
 }
 
 impl PlaybackEngine for NativePlaybackEngine {
+    fn notify_on_state_change(&mut self, wake: Box<dyn Fn() + Send>) -> bool {
+        self.requests.send(Wake::Subscribe(wake)).is_ok()
+    }
+
     fn play_track(&mut self, track_id: &str) -> CoreResult<()> {
         self.play_at(track_id, Duration::ZERO)
     }
@@ -243,6 +247,7 @@ impl WorkerWake {
 
 enum Wake {
     Command(Request),
+    Subscribe(Box<dyn Fn() + Send>),
     OutputFailed,
     StreamOpened,
 }
@@ -277,6 +282,16 @@ struct StreamSwitch {
     drain: bool,
 }
 
+#[derive(PartialEq, Eq)]
+struct TransportStatus {
+    playing: bool,
+    buffering: bool,
+    finished: bool,
+    quality: Option<AudioQuality>,
+    pcm_rate: Option<PcmRate>,
+    failed: bool,
+}
+
 enum Replacement {
     Opening(StreamReader),
     Primed(Box<Session>),
@@ -296,7 +311,9 @@ impl Worker {
         if let Source::Streaming(config) = &self.source {
             config.prewarm_runtime();
         }
+        let mut notify = None::<Box<dyn Fn() + Send>>;
         loop {
+            let before = notify.as_ref().map(|_| self.transport_status());
             if let Err(error) = self.pump() {
                 self.session = None;
                 self.opening = None;
@@ -310,6 +327,11 @@ impl Worker {
                 self.state.pcm_rate = None;
                 self.fault = Some(error);
             }
+            if let Some(notify) = &notify
+                && before != Some(self.transport_status())
+            {
+                notify();
+            }
             let next = if let Some(interval) = self.refill_interval() {
                 work.recv_timeout(interval)
             } else {
@@ -317,6 +339,10 @@ impl Worker {
             };
             let request = match next {
                 Ok(Wake::Command(request)) => request,
+                Ok(Wake::Subscribe(callback)) => {
+                    notify = Some(callback);
+                    continue;
+                }
                 Ok(Wake::OutputFailed | Wake::StreamOpened) | Err(RecvTimeoutError::Timeout) => {
                     continue;
                 }
@@ -333,6 +359,19 @@ impl Worker {
             {
                 break;
             }
+        }
+    }
+
+    fn transport_status(&self) -> TransportStatus {
+        // Position ticks are sampled separately. Only discrete changes wake a stationary player.
+        let state = &self.state;
+        TransportStatus {
+            playing: state.is_playing,
+            buffering: state.is_buffering,
+            finished: state.finished,
+            quality: state.active_quality,
+            pcm_rate: state.pcm_rate,
+            failed: self.fault.is_some(),
         }
     }
 
