@@ -84,6 +84,7 @@ pub(super) struct LiveCatalog {
     artwork_backdrops: ResidentArtwork<[BackdropAsset; 2], BACKDROP_ARTWORK_BUDGET>,
     artwork_scale: f32,
     artwork_in_flight: usize,
+    artwork_prefetch_in_flight: bool,
     artwork_intent: Option<CollectionArtworkIntent>,
     artwork_search_focus: (String, HashSet<String>),
 }
@@ -471,6 +472,7 @@ impl LiveCatalog {
             artwork_backdrops: ResidentArtwork::default(),
             artwork_scale: 2.,
             artwork_in_flight: 0,
+            artwork_prefetch_in_flight: false,
             artwork_intent: None,
             artwork_search_focus: (String::new(), HashSet::new()),
         }
@@ -530,6 +532,17 @@ impl LiveCatalog {
         };
         let source = self.provider.artwork_identity(&location).into();
         (ArtworkRequest { source, kind }, location)
+    }
+
+    fn artwork_prefetch_intent(&self) -> Option<&CollectionArtworkIntent> {
+        // Queued demand goes first, and speculation uses only background capacity.
+        if self.artwork_prefetch_in_flight
+            || self.artwork_in_flight >= BACKGROUND_ARTWORK_CONCURRENCY
+            || !self.artwork.is_empty()
+        {
+            return None;
+        }
+        self.artwork_intent.as_ref().filter(|intent| intent.ready())
     }
 
     fn cover_pending(&self, id: &str) -> bool {
@@ -2290,14 +2303,10 @@ impl CortlandApp {
         }
     }
 
-    fn enqueue_artwork_prefetch(&mut self) {
+    fn enqueue_artwork_prefetch(&mut self) -> bool {
         let live = self.live.as_mut().unwrap();
-        // Give visible and playback artwork the workers before starting speculative work.
-        if !live.artwork.is_empty() || live.artwork_in_flight > 0 {
-            return;
-        }
-        let Some(intent) = live.artwork_intent.as_ref().filter(|intent| intent.ready()) else {
-            return;
+        let Some(intent) = live.artwork_prefetch_intent() else {
+            return false;
         };
         let id = &intent.id;
         let Some(url) = self
@@ -2306,22 +2315,27 @@ impl CortlandApp {
             .and_then(|collection| collection.artwork_url.as_deref())
         else {
             live.artwork_intent = None;
-            return;
+            return false;
         };
         let side = CoverUse::Hero.side(live.artwork_scale);
         let (mut request, location) = live.artwork_request(url, ArtworkKind::Cover(side));
         if live.artwork_cached(&request) {
-            // Reaching here again requires the same intent to survive the cover transfer.
+            // Backdrop preparation stays idle-only because it bakes multiple materials.
+            if live.artwork_in_flight > 0 {
+                return false;
+            }
             request.kind = ArtworkKind::Backdrop(side);
         }
         let spent = live.artwork_cached(&request) || live.artwork_waiting(&request, &location);
         let id = id.clone();
         live.artwork_intent.as_mut().unwrap().spent =
             spent || matches!(request.kind, ArtworkKind::Backdrop(_));
-        if !spent {
-            live.remember_artwork(&id, &request.source, location.into());
-            live.queue_artwork(request, ArtworkDemand::Persistent);
+        if spent {
+            return false;
         }
+        live.remember_artwork(&id, &request.source, location.into());
+        live.queue_artwork(request, ArtworkDemand::Persistent)
+            .is_some()
     }
 
     pub(super) fn canonical_album_for_track(&self, track: &Track) -> Option<&Collection> {
@@ -2391,14 +2405,8 @@ impl CortlandApp {
 
     pub(super) fn start_artwork(&mut self, cx: &mut Context<Self>) {
         let live = self.live.as_ref().unwrap();
-        let can_prefetch = live.artwork_in_flight == 0
-            && live
-                .artwork_intent
-                .as_ref()
-                .is_some_and(CollectionArtworkIntent::ready);
-        // Artwork callbacks also reach this path when the last queued item finishes.
         if live.artwork_in_flight >= ARTWORK_CONCURRENCY
-            || (live.artwork.is_empty() && !can_prefetch)
+            || (live.artwork.is_empty() && live.artwork_prefetch_intent().is_none())
         {
             return;
         }
@@ -2453,7 +2461,7 @@ impl CortlandApp {
             _ => HashSet::new(),
         };
         loop {
-            self.enqueue_artwork_prefetch();
+            let speculative = self.enqueue_artwork_prefetch();
             let live = self.live.as_mut().unwrap();
             if live.artwork_in_flight == ARTWORK_CONCURRENCY {
                 return;
@@ -2510,6 +2518,9 @@ impl CortlandApp {
             let location = live.artwork_locations[&item.source].clone();
             let requested_location = location.clone();
             live.artwork_in_flight += 1;
+            if speculative {
+                live.artwork_prefetch_in_flight = true;
+            }
             let artwork_epoch = self.navigation_epoch;
             let requested_at = match item.kind {
                 ArtworkKind::Backdrop(_) => live.artwork_backdrops.stamp(),
@@ -2554,6 +2565,9 @@ impl CortlandApp {
                     let live = app.live.as_mut().unwrap();
                     live.artwork_pending.remove(&item);
                     live.artwork_in_flight -= 1;
+                    if speculative {
+                        live.artwork_prefetch_in_flight = false;
+                    }
                     if result.is_err()
                         && live.artwork_locations.get(&item.source) != Some(&requested_location)
                         && !live.artwork_cached(&item)
@@ -2690,8 +2704,9 @@ fn combine_search_results(
 #[cfg(test)]
 mod artwork_tests {
     use super::{
-        ArtistHero, ArtworkDemand, ArtworkKind, BACKDROP_ARTWORK_BUDGET, CARD_ARTWORK_BUDGET,
-        CoverUse, LiveCatalog, ResidentArtwork, WORDMARK_ARTWORK_BUDGET,
+        ArtistHero, ArtworkDemand, ArtworkKind, BACKDROP_ARTWORK_BUDGET,
+        BACKGROUND_ARTWORK_CONCURRENCY, CARD_ARTWORK_BUDGET, CollectionArtworkIntent, CoverUse,
+        LiveCatalog, ResidentArtwork, WORDMARK_ARTWORK_BUDGET,
     };
     use crate::{
         artwork::{
@@ -2910,6 +2925,42 @@ mod artwork_tests {
         live.artwork_cards.trim(2);
         assert!(live.artwork_cards.get(&missing, 2).is_some());
         assert_eq!(live.artwork_cards.bytes, warm_capacity * bytes_per_card);
+    }
+
+    #[test]
+    fn artwork_prefetch_uses_spare_background_capacity_after_demand_and_survives_retargeting() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let ready_intent = |id: &str| CollectionArtworkIntent {
+            id: id.into(),
+            dwell: None,
+            spent: false,
+        };
+        live.artwork_intent = Some(ready_intent("first"));
+        live.artwork_in_flight = BACKGROUND_ARTWORK_CONCURRENCY - 1;
+        assert!(live.artwork_prefetch_intent().is_some());
+
+        let (visible, _) =
+            live.artwork_request("https://example.test/visible", ArtworkKind::Cover(192));
+        assert!(
+            live.queue_artwork(visible, ArtworkDemand::Viewport)
+                .is_some()
+        );
+        assert!(live.artwork_prefetch_intent().is_none());
+        live.discard_viewport_artwork();
+        assert!(live.artwork_prefetch_intent().is_some());
+
+        live.artwork_in_flight = BACKGROUND_ARTWORK_CONCURRENCY;
+        assert!(live.artwork_prefetch_intent().is_none());
+
+        live.artwork_in_flight = 1;
+        live.artwork_prefetch_in_flight = true;
+        live.artwork_intent = Some(ready_intent("second"));
+        assert!(live.artwork_prefetch_intent().is_none());
+        live.artwork_prefetch_in_flight = false;
+        assert_eq!(
+            live.artwork_prefetch_intent().unwrap().id.as_ref(),
+            "second"
+        );
     }
 
     #[test]
