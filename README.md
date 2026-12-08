@@ -3,7 +3,7 @@ Cross-platform native Apple Music client.
 
 ## Apple Music development
 
-Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, set these environment variables:
+Run `cargo run --release` to open your saved Apple Music profile, or `cargo run --release -- --demo` for offline demo data. Use a release build to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
 
 | Variable | Purpose |
 | --- | --- |
@@ -48,7 +48,7 @@ The quality tooltip shows the source and output rates when PCM is resampled. The
 
 Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. It runs the independently installed [Native Core v0.2.0 native helper and Apple runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
 
-Use the launch variables below with a new profile path to open Cortland’s sign-in window. Choose a directory under a private, existing parent. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can use `cargo run` by itself.
+Use the launch variables below with a new profile path to open Cortland’s sign-in window. Choose a directory under a private, existing parent. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can use `cargo run --release` by itself.
 
 To create a profile from a terminal instead:
 
@@ -64,7 +64,7 @@ Start the desktop player:
 CORTLAND_APPLE_RUNTIME_HELPER=/path/to/native-helper \
 CORTLAND_APPLE_RUNTIME_DIR=/path/to/runtime \
 CORTLAND_APPLE_PROFILE_DIR=/path/to/authenticated/session \
-cargo run -p cortland-desktop
+cargo run --release -p cortland-desktop
 ```
 
 On Windows, select the corresponding `.exe`. Leave `CORTLAND_NATIVE_MEDIA_LIBRARY` unset when streaming. For a standalone player, run `cargo run -p cortland-audio -- stream <native-helper> <runtime-dir> <session-dir>` with the same JSON commands and numeric catalog song IDs. The backend accepts `automatic`, `lossless`, `hires`, `stereo`, and `atmos`.
