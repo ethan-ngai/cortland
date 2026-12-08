@@ -6,8 +6,9 @@ use crate::{
         artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
-        glass::icon,
+        glass::{SpringIconButton, icon},
         item_menu::MenuTarget,
+        loading_indicator::loading_indicator,
         motion_artwork::MotionArtwork,
         playback_glyph::PlaybackGlyph,
         shelf::{Shelf, ShelfLayout},
@@ -23,7 +24,7 @@ use cortland_core::{
     CatalogResults, CoreError, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink,
     DiscoverySection,
 };
-use gpui_kit::base::{Spring, spring};
+use gpui_kit::base::{Placement, Spring, spring};
 use std::{collections::HashMap, rc::Rc};
 
 const MUSIC_VIDEO_ASPECT: f32 =
@@ -36,7 +37,7 @@ pub(super) struct DiscoveryState {
 
 enum DiscoveryLoad {
     Loading,
-    Ready(DiscoveryFeed),
+    Ready { feed: DiscoveryFeed, retrying: bool },
     Failed(CoreError),
 }
 
@@ -46,6 +47,10 @@ impl CortlandApp {
             return;
         }
         self.discovery.pages.insert(page, DiscoveryLoad::Loading);
+        self.request_discovery(page, cx);
+    }
+
+    fn request_discovery(&self, page: DiscoveryPage, cx: &mut Context<Self>) {
         self.catalog_request(
             cx,
             move |provider| provider.discovery(page),
@@ -53,9 +58,21 @@ impl CortlandApp {
                 let load = match result {
                     Ok(feed) => {
                         app.cache_discovery(&feed);
-                        DiscoveryLoad::Ready(feed)
+                        DiscoveryLoad::Ready {
+                            feed,
+                            retrying: false,
+                        }
                     }
-                    Err(error) => DiscoveryLoad::Failed(error),
+                    Err(error) => {
+                        // Keep the last successful shelves when a refresh fails.
+                        if let Some(DiscoveryLoad::Ready { retrying, .. }) =
+                            app.discovery.pages.get_mut(&page)
+                        {
+                            *retrying = false;
+                            return;
+                        }
+                        DiscoveryLoad::Failed(error)
+                    }
                 };
                 app.discovery.pages.insert(page, load);
             },
@@ -63,14 +80,17 @@ impl CortlandApp {
     }
 
     pub(super) fn retry_discovery(&mut self, page: DiscoveryPage, cx: &mut Context<Self>) {
-        if matches!(
-            self.discovery.pages.get(&page),
-            Some(DiscoveryLoad::Loading)
-        ) {
+        if self.live.is_none() {
             return;
         }
-        self.discovery.pages.remove(&page);
-        self.load_discovery(page, cx);
+        match self.discovery.pages.get_mut(&page) {
+            Some(DiscoveryLoad::Loading | DiscoveryLoad::Ready { retrying: true, .. }) => return,
+            Some(DiscoveryLoad::Ready { retrying, .. }) => *retrying = true,
+            _ => {
+                self.discovery.pages.insert(page, DiscoveryLoad::Loading);
+            }
+        }
+        self.request_discovery(page, cx);
         cx.notify();
     }
 
@@ -117,13 +137,14 @@ impl CortlandApp {
             DiscoveryPage::MadeForYou => "Made for You",
         };
         let theme = self.theme;
-        let ready = matches!(
-            self.discovery.pages.get(&page),
-            Some(DiscoveryLoad::Ready(_))
+        let load = self.discovery.pages.get(&page);
+        let settled = matches!(
+            load,
+            Some(DiscoveryLoad::Ready { .. } | DiscoveryLoad::Failed(_))
         );
         let reveal = spring(
             (title, "discovery-feed"),
-            f32::from(ready),
+            f32::from(settled),
             Spring::new(Duration::from_millis(220))
                 .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
             window,
@@ -132,7 +153,7 @@ impl CortlandApp {
         .clamp(0., 1.);
         let stage = self.viewport_metrics(window).stage_w;
         let inset = browse_page_inset(stage).to_pixels(window.rem_size());
-        let content = match self.discovery.pages.get(&page) {
+        let content = match load {
             None if self.live.is_none() => {
                 discovery_message("Connect Apple Music to explore this page.", theme)
                     .px(inset)
@@ -146,11 +167,22 @@ impl CortlandApp {
                     .child(self.catalog_loading_status())
                     .into_any_element();
             }
-            Some(DiscoveryLoad::Failed(error)) => div()
+            Some(DiscoveryLoad::Failed(error)) => self
+                .discovery_retry_status(
+                    page,
+                    if matches!(error, CoreError::AuthRequired(_)) {
+                        "Connect Apple Music to load this page."
+                    } else {
+                        "Couldn’t load this page."
+                    },
+                    false,
+                    window,
+                    cx,
+                )
                 .px(inset)
-                .child(self.catalog_error_status(error, cx))
+                .opacity(reveal)
                 .into_any_element(),
-            Some(DiscoveryLoad::Ready(feed)) => {
+            Some(DiscoveryLoad::Ready { feed, retrying }) => {
                 let mut content = div()
                     .w_full()
                     .min_w_0()
@@ -180,16 +212,80 @@ impl CortlandApp {
                         theme,
                     ).px(inset));
                 }
-                if feed.incomplete {
-                    content = content.child(div().px(inset).child(self.catalog_error_status(
-                        &CoreError::Network("Some Apple Music sections couldn’t load".into()),
-                        cx,
-                    )));
+                if feed.incomplete || *retrying {
+                    content = content.child(
+                        self.discovery_retry_status(
+                            page,
+                            "Some sections couldn’t load.",
+                            *retrying,
+                            window,
+                            cx,
+                        )
+                        .px(inset),
+                    );
                 }
                 content.into_any_element()
             }
         };
         self.browse_page_full_width(title, content, window)
+    }
+
+    fn discovery_retry_status(
+        &self,
+        page: DiscoveryPage,
+        message: &'static str,
+        retrying: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let retry = SpringIconButton::new(
+            "discovery-retry",
+            CortlandIcon::RotateCcw,
+            28.,
+            14.,
+            false,
+            theme.text_secondary,
+            theme.row_hover,
+            theme.row_hover,
+            cx.listener(move |app, _, _, cx| app.retry_discovery(page, cx)),
+        )
+        .tooltip("Try again", theme, Placement::Top)
+        .disabled(retrying);
+        let progress = spring(
+            "discovery-retry-progress",
+            f32::from(retrying),
+            Spring::new(Duration::from_millis(160))
+                .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        let control = div()
+            .relative()
+            .flex_none()
+            .child(div().opacity(1. - progress).child(retry))
+            .when(progress > 0., |control| {
+                control.child(
+                    div()
+                        .id("discovery-retry-progress")
+                        .role(Role::Status)
+                        .aria_label("Retrying Apple Music")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(progress)
+                        .child(loading_indicator(&theme, theme.text_secondary)),
+                )
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(discovery_message(message, theme))
+            .child(control)
     }
 
     fn render_discovery_section(
