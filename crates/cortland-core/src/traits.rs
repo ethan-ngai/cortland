@@ -182,12 +182,29 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Catalog search"))
     }
 
+    /// Stops optional follow-up requests when a preview is superseded.
+    fn search_while(
+        &self,
+        query: &str,
+        active: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<CatalogResults>> {
+        active().then(|| self.search(query)).transpose()
+    }
+
     fn search_artists(&self, query: &str) -> CoreResult<Vec<crate::Artist>> {
         self.search(query).map(|results| results.artists)
     }
 
     fn search_library(&self, _query: &str) -> CoreResult<CatalogResults> {
         Ok(CatalogResults::default())
+    }
+
+    fn search_library_while(
+        &self,
+        query: &str,
+        active: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<CatalogResults>> {
+        active().then(|| self.search_library(query)).transpose()
     }
 
     fn recording_album(&self, _isrc: &str) -> CoreResult<Option<Collection>> {

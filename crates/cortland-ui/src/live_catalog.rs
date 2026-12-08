@@ -24,7 +24,7 @@ use std::{
     ops::ControlFlow,
     sync::{
         Weak,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -108,6 +108,7 @@ impl ArtistHero {
 
 struct SearchLoad {
     dispatch: Arc<SearchDispatch>,
+    pending: u8,
     last_used: u64,
     catalog_failed: bool,
     catalog: Option<CoreResult<CatalogResults>>,
@@ -115,38 +116,17 @@ struct SearchLoad {
 }
 
 #[derive(Default)]
-struct SearchDispatch(AtomicU8);
+struct SearchDispatch(AtomicBool);
 
 impl SearchDispatch {
-    const QUEUED: u8 = 0;
-    const STARTED: u8 = 1;
-    const CANCELLED: u8 = 2;
-
-    fn start(&self) -> bool {
-        // Once either half starts, keep both so the cached query can be reused.
-        self.0.compare_exchange(
-            Self::QUEUED,
-            Self::STARTED,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) != Err(Self::CANCELLED)
-    }
-
-    fn cancel_queued(&self) -> bool {
-        self.0
-            .compare_exchange(
-                Self::QUEUED,
-                Self::CANCELLED,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            )
-            .is_ok()
+    fn active(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for SearchLoad {
     fn drop(&mut self) {
-        self.dispatch.cancel_queued();
+        self.dispatch.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -378,6 +358,7 @@ impl LiveCatalog {
             query.to_owned(),
             SearchLoad {
                 dispatch: dispatch.clone(),
+                pending: 2,
                 last_used: self.search_access,
                 catalog_failed: false,
                 catalog: None,
@@ -416,7 +397,7 @@ impl LiveCatalog {
             && self
                 .searches
                 .get(&self.preview_query)
-                .is_some_and(|search| search.dispatch.cancel_queued())
+                .is_some_and(|search| search.pending > 0)
         {
             self.searches.remove(&self.preview_query);
         }
@@ -1548,21 +1529,17 @@ impl CortlandApp {
         let catalog_start = dispatch.clone();
         self.catalog_request(
             cx,
-            move |provider| {
-                catalog_start
-                    .start()
-                    .then(|| provider.search(&term))
-                    .transpose()
-            },
+            move |provider| provider.search_while(&term, &|| catalog_start.active()),
             move |app, result, cx| {
-                let Some(mut result) = result.transpose() else {
-                    return;
-                };
                 let Some(state) = app
                     .live
                     .as_mut()
                     .and_then(|live| live.current_search(&catalog_query, &catalog_dispatch))
                 else {
+                    return;
+                };
+                state.pending -= 1;
+                let Some(mut result) = result.transpose() else {
                     return;
                 };
                 state.catalog_failed = result.is_err();
@@ -1577,17 +1554,8 @@ impl CortlandApp {
         let library_start = dispatch.clone();
         self.catalog_request(
             cx,
-            move |provider| {
-                library_start
-                    .start()
-                    .then(|| provider.search_library(&term))
-                    .transpose()
-            },
+            move |provider| provider.search_library_while(&term, &|| library_start.active()),
             move |app, result, cx| {
-                let Ok(Some(library)) = result else { return };
-                if library.is_empty() {
-                    return;
-                }
                 let Some(state) = app
                     .live
                     .as_mut()
@@ -1595,6 +1563,11 @@ impl CortlandApp {
                 else {
                     return;
                 };
+                state.pending -= 1;
+                let Ok(Some(library)) = result else { return };
+                if library.is_empty() {
+                    return;
+                }
                 if let Some(catalog) = state.catalog.take() {
                     state.catalog = Some(combine_search_results(catalog, library));
                 } else {
@@ -2601,24 +2574,26 @@ mod search_tests {
         assert!(!live.current_search("query", &retry).unwrap().catalog_failed);
     }
     #[test]
-    fn changed_preview_cancels_only_unstarted_work() {
+    fn changed_preview_cancels_pending_work_and_keeps_completed_and_submitted_searches() {
         let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
-        live.update_search_preview("queued", "");
-        let queued = live.begin_search("queued", "").unwrap();
-        live.update_search_preview("started", "");
-        assert!(!queued.start());
-        assert!(!queued.start());
-        assert!(live.current_search("queued", &queued).is_none());
+        live.update_search_preview("obsolete", "");
+        let obsolete = live.begin_search("obsolete", "").unwrap();
+        assert!(obsolete.active());
+        live.current_search("obsolete", &obsolete).unwrap().pending = 1;
 
-        let started = live.begin_search("started", "").unwrap();
-        assert!(started.start());
+        live.update_search_preview("completed", "");
+        assert!(!obsolete.active());
+        assert!(live.current_search("obsolete", &obsolete).is_none());
+        let completed = live.begin_search("completed", "").unwrap();
+        live.current_search("completed", &completed)
+            .unwrap()
+            .pending = 0;
+
         live.update_search_preview("submitted", "");
-        assert!(started.start());
-        assert!(live.current_search("started", &started).is_some());
-
+        assert!(live.begin_search("completed", "").is_none());
         let submitted = live.begin_search("submitted", "submitted").unwrap();
         live.update_search_preview("next", "submitted");
-        assert!(submitted.start());
+        assert!(submitted.active());
         assert!(live.current_search("submitted", &submitted).is_some());
     }
 }

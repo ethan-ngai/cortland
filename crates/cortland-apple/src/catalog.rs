@@ -1003,6 +1003,18 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn search(&self, query: &str) -> CoreResult<CatalogResults> {
+        self.search_while(query, &|| true)
+            .map(Option::unwrap_or_default)
+    }
+
+    fn search_while(
+        &self,
+        query: &str,
+        active: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<CatalogResults>> {
+        if !active() {
+            return Ok(None);
+        }
         let mut url = self.catalog_url(&["search"])?;
         url.query_pairs_mut().extend_pairs([
             ("term", query),
@@ -1034,13 +1046,18 @@ impl CatalogProvider for AppleCatalog {
         let token = self.tokens.media_user_token().ok().flatten();
         // The web client asks AMP for ranked groups. Keep catalog search available
         // if this first-party variant is unavailable in a storefront.
-        let response: Response<HashMap<String, Page>> = self
-            .request_with_timeout(&web_url, token.as_deref(), Some(Duration::from_secs(2)))
-            .or_else(|_| {
+        if !active() {
+            return Ok(None);
+        }
+        let response: Option<Response<HashMap<String, Page>>> = catalog_search_with_fallback(
+            active,
+            || self.request_with_timeout(&web_url, token.as_deref(), Some(Duration::from_secs(2))),
+            || {
                 url.query_pairs_mut().append_pair("with", "topResults");
                 self.get(&url)
-            })?;
-        Ok(catalog_search_results(response.results))
+            },
+        )?;
+        Ok(response.map(|response| catalog_search_results(response.results)))
     }
 
     fn search_artists(&self, query: &str) -> CoreResult<Vec<Artist>> {
@@ -1055,8 +1072,20 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn search_library(&self, query: &str) -> CoreResult<CatalogResults> {
+        self.search_library_while(query, &|| true)
+            .map(Option::unwrap_or_default)
+    }
+
+    fn search_library_while(
+        &self,
+        query: &str,
+        active: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<CatalogResults>> {
+        if !active() {
+            return Ok(None);
+        }
         let Some(token) = self.tokens.media_user_token()? else {
-            return Ok(CatalogResults::default());
+            return Ok(Some(CatalogResults::default()));
         };
         let mut url = Url::parse(&format!("{API}/v1/me/library/search")).unwrap();
         url.query_pairs_mut().extend_pairs([
@@ -1072,6 +1101,9 @@ impl CatalogProvider for AppleCatalog {
             ("include[library-songs]", "catalog"),
             ("relate[songs]", "albums,artists"),
         ]);
+        if !active() {
+            return Ok(None);
+        }
         let Response { mut results }: Response<HashMap<String, Page>> =
             self.request(&url, Some(&token))?;
         let mut found = CatalogResults::default();
@@ -1093,8 +1125,11 @@ impl CatalogProvider for AppleCatalog {
                 found.tracks.push(track);
             }
         }
+        if !active() {
+            return Ok(None);
+        }
         self.enrich_library_tracks(&mut found.tracks);
-        Ok(found)
+        Ok(Some(found))
     }
 
     fn artwork(&self, url: &str) -> CoreResult<Vec<u8>> {
@@ -1147,6 +1182,17 @@ impl CatalogProvider for AppleCatalog {
 
     fn artwork_identity(&self, url: &str) -> String {
         library_artwork_identity(url).unwrap_or_else(|| url.to_owned())
+    }
+}
+
+fn catalog_search_with_fallback<T>(
+    active: &dyn Fn() -> bool,
+    ranked: impl FnOnce() -> CoreResult<T>,
+    fallback: impl FnOnce() -> CoreResult<T>,
+) -> CoreResult<Option<T>> {
+    match ranked() {
+        Ok(response) => Ok(Some(response)),
+        Err(_) => active().then(fallback).transpose(),
     }
 }
 
@@ -1397,6 +1443,30 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obsolete_ranked_search_skips_fallback_after_failure() {
+        let active = std::cell::Cell::new(true);
+        let result = catalog_search_with_fallback::<u8>(
+            &|| active.get(),
+            || {
+                active.set(false);
+                Err(CoreError::Network("ranked endpoint failed".into()))
+            },
+            || panic!("obsolete search should skip fallback"),
+        );
+        assert_eq!(result.unwrap(), None);
+    }
+
+    #[test]
+    fn current_ranked_search_preserves_fallback_results() {
+        let result = catalog_search_with_fallback(
+            &|| true,
+            || Err(CoreError::Network("ranked endpoint failed".into())),
+            || Ok(42),
+        );
+        assert_eq!(result.unwrap(), Some(42));
+    }
 
     #[test]
     fn unknown_length_json_checks_the_complete_body() {
