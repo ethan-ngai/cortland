@@ -176,6 +176,8 @@ pub struct AlbumDetails {
     pub complete: Option<bool>,
     pub upc: Option<String>,
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_url: Option<String>,
     pub additional_genres: Vec<String>,
 }
 

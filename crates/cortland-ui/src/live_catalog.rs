@@ -54,7 +54,7 @@ pub(super) struct LiveCatalog {
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
-    related_artist_urls: HashMap<String, String>,
+    artist_url_hints: HashMap<String, String>,
     artist_hero_loads: HashMap<String, ArtistHeroLoad>,
     artist_prefetch: Option<Arc<str>>,
     prefetched_presentation: Option<PrefetchedArtistPresentation>,
@@ -543,7 +543,7 @@ impl LiveCatalog {
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
-            related_artist_urls: HashMap::new(),
+            artist_url_hints: HashMap::new(),
             artist_hero_loads: HashMap::new(),
             artist_prefetch: None,
             prefetched_presentation: None,
@@ -1240,7 +1240,9 @@ impl CortlandApp {
             self.stage_view == StageView::Collection && self.active_collection_id == preview.id;
         if let Some(previous) = self.library.collection(&preview.id) {
             // A refreshed header may supply a missing cover while preserving existing tracks.
-            if active && previous.artwork_url.is_none() {
+            let missing_cover = previous.artwork_url.is_none();
+            self.remember_album_artist_url(&preview);
+            if active && missing_cover {
                 self.cache_collection_artwork(
                     &preview.id,
                     preview.artwork_url.as_deref(),
@@ -1504,7 +1506,7 @@ impl CortlandApp {
             .or_else(|| {
                 self.live
                     .as_ref()?
-                    .related_artist_urls
+                    .artist_url_hints
                     .get(id)
                     .map(String::as_str)
             })
@@ -1883,7 +1885,7 @@ impl CortlandApp {
             page.artist.artwork_url.as_deref(),
             CoverUse::Card,
         );
-        let hints = &mut self.live.as_mut().unwrap().related_artist_urls;
+        let hints = &mut self.live.as_mut().unwrap().artist_url_hints;
         for related in &page.artist.related.similar_artists {
             if let Some(url) = &related.web_url {
                 hints.insert(related.id.clone(), url.clone());
@@ -2274,7 +2276,23 @@ impl CortlandApp {
     }
 
     fn cache_collection_summary(&mut self, collection: Collection) {
+        self.remember_album_artist_url(&collection);
         self.library.upsert_collection(collection, false);
+    }
+
+    fn remember_album_artist_url(&mut self, collection: &Collection) {
+        if let Some(id) = &collection.artist_id
+            && let Some(url) = collection
+                .album_details
+                .as_ref()
+                .and_then(|details| details.artist_url.as_ref())
+        {
+            self.live
+                .as_mut()
+                .unwrap()
+                .artist_url_hints
+                .insert(id.clone(), url.clone());
+        }
     }
 
     pub(crate) fn demand_cover(
@@ -2519,6 +2537,7 @@ impl CortlandApp {
     }
 
     fn cache_collection(&mut self, collection: Collection, full: bool, usage: CoverUse) {
+        self.remember_album_artist_url(&collection);
         self.cache_collection_artwork(&collection.id, collection.artwork_url.as_deref(), usage);
         for track in &collection.tracks {
             remember_track(&mut self.live.as_mut().unwrap().tracks, track);

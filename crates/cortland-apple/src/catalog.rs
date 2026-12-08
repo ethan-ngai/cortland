@@ -632,7 +632,7 @@ impl CatalogProvider for AppleCatalog {
         }
         let mut query = vec![
             ("include", "artists,tracks,record-labels"),
-            ("extend", "audioVariants"),
+            ("extend", "audioVariants,artistUrl"),
         ];
         query.extend_from_slice(ALBUM_TRACK_OPTIONS);
         let mut collection = self.resource(&["albums", id], &query)?;

@@ -3,6 +3,7 @@ use crate::{
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
     components::{
+        artwork_intent::ArtworkIntentTarget,
         destination_link::{DestinationLinkAction, destination_link_with_focus},
         glass::{
             ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, icon_wh,
@@ -518,14 +519,19 @@ fn collection_credit(
         .accent_text
         .blend(theme.text_primary.alpha(0.28 * strength));
     let menu = MenuTarget::artist(&artist_id);
+    let intent = interactive.then(|| ArtworkIntentTarget::artist(cx.weak_entity(), &artist_id));
     Some(
         Link::new(key)
             .min_w_0()
             .disabled(!interactive)
             .when(interactive, |link| menu.bind(link, cx.weak_entity()))
+            .when_some(intent.clone(), |link, target| target.track_pointer(link))
             .cursor_pointer()
             .focus_visible(|style| style.opacity(0.72))
             .on_hover(move |entered, _, cx| {
+                if let Some(intent) = &intent {
+                    intent.hover_changed(*entered, cx);
+                }
                 if hover.read(cx) != entered {
                     hover.update(cx, |hover, cx| {
                         *hover = *entered;

@@ -67,6 +67,7 @@ pub(crate) struct Resource {
 pub(crate) struct Attributes {
     pub(crate) name: String,
     pub(crate) artist_name: String,
+    artist_url: Option<String>,
     curator_name: String,
     pub(crate) url: String,
     pub(crate) playlist_type: String,
@@ -398,9 +399,7 @@ impl Resource {
     }
 
     fn apple_music_url(&self) -> Option<String> {
-        let url = Url::parse(&self.attributes.url).ok()?;
-        (url.scheme() == "https" && url.host_str() == Some("music.apple.com"))
-            .then(|| url.to_string())
+        apple_music_url(&self.attributes.url).map(Into::into)
     }
 
     fn album_details(&self) -> AlbumDetails {
@@ -418,6 +417,10 @@ impl Resource {
             complete: a.is_complete,
             upc: a.upc.as_deref().and_then(nonempty_text),
             url: self.apple_music_url(),
+            artist_url: self.relationship_id("artists").and_then(|id| {
+                let url = apple_music_url(a.artist_url.as_deref()?)?;
+                (url.path_segments()?.next_back()? == id).then(|| url.into())
+            }),
             additional_genres: a.genre_names.iter().skip(1).cloned().collect(),
         }
     }
@@ -540,6 +543,11 @@ impl Resource {
             collection_id: Some(self.id.clone()),
         }
     }
+}
+
+fn apple_music_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https" && url.host_str() == Some("music.apple.com")).then_some(url)
 }
 
 impl Notes {
@@ -714,9 +722,11 @@ mod tests {
 
     #[test]
     fn album_keeps_named_album_and_track_artist_credits() {
-        let album: Resource = serde_json::from_str(
+        let mut album: Resource = serde_json::from_str(
             r#"{
-            "id":"album", "type":"albums", "attributes":{"artistName":"Lead & Guest"},
+            "id":"album", "type":"albums", "attributes":{
+                "artistName":"Lead & Guest", "artistUrl":"https://music.apple.com/us/artist/lead/lead"
+            },
             "relationships":{"artists":{"data":[
                 {"type":"artists","id":"lead","attributes":{"name":"Lead"}},
                 {"type":"artists","id":"guest","attributes":{"name":"Guest"}},
@@ -738,6 +748,15 @@ mod tests {
         .unwrap();
         let collection = album.collection_with_tracks(&tracks);
         assert_eq!(collection.artist_id.as_deref(), Some("lead"));
+        assert_eq!(
+            collection
+                .album_details
+                .as_ref()
+                .unwrap()
+                .artist_url
+                .as_deref(),
+            Some("https://music.apple.com/us/artist/lead/lead")
+        );
         assert_eq!(collection.tracks[0].album_id.as_deref(), Some("album"));
         let credits: Vec<_> = collection
             .artist_credits
@@ -753,6 +772,9 @@ mod tests {
                 ("solo-artist", "Solo Artist"),
             ]
         );
+        album.attributes.artist_url = Some("https://music.apple.com/us/artist/guest/guest".into());
+        let details = album.collection(Vec::new()).album_details.unwrap();
+        assert!(details.artist_url.is_none());
     }
 
     #[test]
