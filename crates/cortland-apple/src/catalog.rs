@@ -604,8 +604,16 @@ impl CatalogProvider for AppleCatalog {
         if kind == CollectionKind::Playlist {
             return self.fetch_playlist_progressively(id, false, &mut |_| {});
         }
+        self.fetch_album_progressively(id, None)
+    }
+
+    fn fetch_album_progressively(
+        &self,
+        id: &str,
+        preview: Option<&mut dyn FnMut(Collection)>,
+    ) -> CoreResult<Collection> {
         if id.starts_with("l.") {
-            return self.library_album(id);
+            return self.library_album(id, preview);
         }
         let mut query = vec![
             ("include", "artists,tracks,record-labels"),
@@ -613,14 +621,16 @@ impl CatalogProvider for AppleCatalog {
         ];
         query.extend_from_slice(ALBUM_TRACK_OPTIONS);
         let mut collection = self.resource(&["albums", id], &query)?;
-        let songs = self.pages_with_query(
-            collection
-                .relationships
-                .remove("tracks")
-                .unwrap_or_default(),
-            None,
-            ALBUM_TRACK_OPTIONS,
-        )?;
+        let page = collection
+            .relationships
+            .remove("tracks")
+            .unwrap_or_default();
+        if page.next.is_some()
+            && let Some(publish) = preview
+        {
+            publish(collection.collection(Vec::new()));
+        }
+        let songs = self.pages_with_query(page, None, ALBUM_TRACK_OPTIONS)?;
         Ok(collection.collection_with_tracks(&songs))
     }
 

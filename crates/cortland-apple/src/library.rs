@@ -83,7 +83,11 @@ impl AppleCatalog {
         })
     }
 
-    pub(super) fn library_album(&self, id: &str) -> CoreResult<Collection> {
+    pub(super) fn library_album(
+        &self,
+        id: &str,
+        mut preview: Option<&mut dyn FnMut(Collection)>,
+    ) -> CoreResult<Collection> {
         let token = self.library_token()?;
         let mut options = vec![
             ("include", "catalog,tracks"),
@@ -92,15 +96,22 @@ impl AppleCatalog {
         options.extend_from_slice(ALBUM_TRACKS_OPTIONS);
         let url = Self::library_url(&["albums", id], &options);
         let mut album = first(self.request(&url, Some(&token))?, id)?;
-        let songs = self.pages_with_query(
-            album.relationships.remove("tracks").unwrap_or_default(),
-            Some(&token),
-            ALBUM_TRACKS_OPTIONS,
-        )?;
+        let page = album.relationships.remove("tracks").unwrap_or_default();
+        if page.next.is_some()
+            && let Some(publish) = preview.take()
+        {
+            publish(library_album_summary(&album, Vec::new()));
+        }
+        let songs = self.pages_with_query(page, Some(&token), ALBUM_TRACKS_OPTIONS)?;
         let mut tracks: Vec<_> = songs
             .iter()
             .filter_map(Resource::library_album_track)
             .collect();
+        if let Some(publish) = preview
+            && tracks.iter().any(needs_catalog_links)
+        {
+            publish(library_album_summary(&album, Vec::new()));
+        }
         self.enrich_library_tracks(&mut tracks);
         Ok(library_album_summary(&album, tracks))
     }

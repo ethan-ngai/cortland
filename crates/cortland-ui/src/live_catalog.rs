@@ -1009,9 +1009,13 @@ impl CortlandApp {
                 move |app, result, cx| app.finish_collection(id, result, cx),
             );
         } else {
-            self.catalog_request(
+            self.catalog_request_progressively(
                 cx,
-                move |provider| provider.fetch_collection_of_kind(&requested, kind),
+                None,
+                move |provider, preview| {
+                    provider.fetch_album_progressively(&requested, Some(preview))
+                },
+                Self::apply_album_preview,
                 move |app, result, cx| app.finish_collection(id, result, cx),
             );
         }
@@ -1066,6 +1070,26 @@ impl CortlandApp {
         let artwork = collection.artwork_url.clone();
         self.cache_collection_artwork(id, artwork.as_deref(), CoverUse::Thumbnail);
         self.apply_collection_update(id, false, true, cx);
+    }
+
+    fn apply_album_preview(&mut self, preview: Collection, cx: &mut Context<Self>) {
+        let active =
+            self.stage_view == StageView::Collection && self.active_collection_id == preview.id;
+        if let Some(previous) = self.library.collection(&preview.id) {
+            // A refreshed header may supply a missing cover while preserving existing tracks.
+            if active && previous.artwork_url.is_none() {
+                self.cache_collection_artwork(
+                    &preview.id,
+                    preview.artwork_url.as_deref(),
+                    CoverUse::Thumbnail,
+                );
+                self.start_artwork(cx);
+            }
+        } else if active {
+            self.apply_collection_page(preview, false, cx);
+        } else {
+            self.cache_collection_summary(preview);
+        }
     }
 
     fn apply_collection_page(

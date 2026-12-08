@@ -83,6 +83,15 @@ pub trait CatalogProvider: Send + Sync {
         self.fetch_collection(id)
     }
 
+    /// Publishes album metadata before fetching or enriching the remaining tracks.
+    fn fetch_album_progressively(
+        &self,
+        id: &str,
+        _preview: Option<&mut dyn FnMut(Collection)>,
+    ) -> CoreResult<Collection> {
+        self.fetch_collection_of_kind(id, CollectionKind::Album)
+    }
+
     fn fetch_album_discovery(&self, _id: &str) -> CoreResult<AlbumDiscovery> {
         Ok(AlbumDiscovery::default())
     }
