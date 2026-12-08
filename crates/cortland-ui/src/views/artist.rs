@@ -3,6 +3,7 @@ use crate::{
     artwork::{CoverImage, PORTRAIT_ASPECT_RATIO},
     assets::CortlandIcon,
     components::{
+        artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
         explicit_badge::explicit_badge,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
@@ -1083,11 +1084,14 @@ impl RenderOnce for SpringLatestReleaseCard {
         let theme = self.theme;
         let inset = ARTIST_LATEST_RELEASE_INSET.to_pixels(window.rem_size());
         let cover_size = ARTIST_LATEST_RELEASE_HEIGHT.to_pixels(window.rem_size()) - 2. * inset;
-        let prefetch = self.release.collection_id.clone();
-        let menu = prefetch
-            .clone()
-            .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
-        let play = prefetch.as_deref().map(|id| {
+        let collection_id = self.release.collection_id.as_deref();
+        let menu = collection_id.map(|id| {
+            menu_trigger(
+                self.app.clone(),
+                MenuTarget::new(SearchResultId::Album(id.to_owned())),
+            )
+        });
+        let play = collection_id.map(|id| {
             CollectionPlay::new(
                 "latest-release",
                 id,
@@ -1107,6 +1111,7 @@ impl RenderOnce for SpringLatestReleaseCard {
         } else {
             "Songs"
         };
+        let prefetch = collection_id.map(|id| ArtworkIntentTarget::new(self.app.clone(), id));
 
         div()
             .id("artist-latest-release-card")
@@ -1118,12 +1123,11 @@ impl RenderOnce for SpringLatestReleaseCard {
             .items_center()
             .gap_4()
             .cursor_pointer()
+            .when_some(prefetch.as_ref(), |card, target| target.track_pointer(card))
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
-                if let Some(id) = &prefetch {
-                    let _ = self
-                        .app
-                        .update(cx, |app, cx| app.collection_artwork_intent(id, entered, cx));
+                if let Some(target) = &prefetch {
+                    target.hover_changed(entered, cx);
                 }
                 hover_st.update(cx, |h, cx| {
                     if *h != entered {
@@ -1400,12 +1404,14 @@ impl RenderOnce for SpringAlbumCard {
         .clamp(0.0, 1.0);
 
         let theme = self.theme;
-        let has_collection = self.album.collection_id.is_some();
-        let prefetch = self.album.collection_id.clone();
-        let menu = prefetch
-            .clone()
-            .map(|id| menu_trigger(self.app.clone(), MenuTarget::new(SearchResultId::Album(id))));
-        let play = prefetch.as_deref().map(|id| {
+        let collection_id = self.album.collection_id.as_deref();
+        let menu = collection_id.map(|id| {
+            menu_trigger(
+                self.app.clone(),
+                MenuTarget::new(SearchResultId::Album(id.to_owned())),
+            )
+        });
+        let play = collection_id.map(|id| {
             CollectionPlay::new(
                 self.album.id.clone(),
                 id,
@@ -1415,6 +1421,7 @@ impl RenderOnce for SpringAlbumCard {
                 theme,
             )
         });
+        let prefetch = collection_id.map(|id| ArtworkIntentTarget::new(self.app.clone(), id));
 
         div()
             .id(SharedString::from(format!("album-card-{}", self.album.id)))
@@ -1425,13 +1432,12 @@ impl RenderOnce for SpringAlbumCard {
             .flex()
             .flex_col()
             .gap_2()
-            .when(has_collection, |el| el.cursor_pointer())
+            .when(collection_id.is_some(), |el| el.cursor_pointer())
+            .when_some(prefetch.as_ref(), |card, target| target.track_pointer(card))
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
-                if let Some(id) = &prefetch {
-                    let _ = self
-                        .app
-                        .update(cx, |app, cx| app.collection_artwork_intent(id, entered, cx));
+                if let Some(target) = &prefetch {
+                    target.hover_changed(entered, cx);
                 }
                 hover_st.update(cx, |h, cx| {
                     if *h != entered {

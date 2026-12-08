@@ -3,6 +3,7 @@ use crate::{
     artwork::CoverImage,
     assets::CortlandIcon,
     components::{
+        artwork_intent::ArtworkIntentTarget,
         glass::{ArtworkReveal, icon},
         image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
@@ -787,7 +788,7 @@ struct SidebarCoverRow {
     theme: CortlandTheme,
     labels: f32,
     on_click: ClickHandler,
-    prefetch: Option<(String, WeakEntity<CortlandApp>)>,
+    prefetch: Option<ArtworkIntentTarget>,
     on_menu: Option<MenuTrigger>,
 }
 
@@ -824,7 +825,7 @@ impl SidebarCoverRow {
                 app.clone(),
                 MenuTarget::collection(collection),
             ));
-            self.prefetch = Some((collection.id.clone(), app));
+            self.prefetch = Some(ArtworkIntentTarget::new(app, &collection.id));
         }
         self
     }
@@ -889,6 +890,9 @@ impl RenderOnce for SidebarCoverRow {
             .rounded(px(9.))
             .bg(bg)
             .cursor_pointer()
+            .when_some(self.prefetch.as_ref(), |row, target| {
+                target.track_pointer(row)
+            })
             .map(|row| {
                 hover_with_tooltip(
                     row,
@@ -897,10 +901,8 @@ impl RenderOnce for SidebarCoverRow {
                     }),
                     hovered,
                     move |entered, _, cx| {
-                        if let Some((id, app)) = &self.prefetch {
-                            let _ = app.update(cx, |app, cx| {
-                                app.collection_artwork_intent(id, *entered, cx)
-                            });
+                        if let Some(target) = &self.prefetch {
+                            target.hover_changed(*entered, cx);
                         }
                         hovered_state.update(cx, |h, cx| {
                             if *h != *entered {

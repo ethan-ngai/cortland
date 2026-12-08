@@ -1,9 +1,10 @@
-use crate::{app::CortlandApp, theme::CortlandTheme};
+use super::artwork_intent::ArtworkIntentTarget;
+use crate::theme::CortlandTheme;
 use gpui_kit::{
     base::{Link, Spring, spring},
     *,
 };
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 pub(crate) type DestinationLinkAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -51,7 +52,7 @@ pub(crate) fn destination_link_with_hover(
     id: impl Into<ElementId>,
     content: impl FnOnce(bool) -> Div,
     target: (DestinationLinkAction, String),
-    artwork_target: Option<(WeakEntity<CortlandApp>, Arc<str>)>,
+    artwork_target: Option<ArtworkIntentTarget>,
     theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut App,
@@ -77,7 +78,7 @@ fn present_link<T: StatefulInteractiveElement + Styled + ParentElement>(
     link: T,
     id: ElementId,
     content: impl FnOnce(bool) -> Div,
-    artwork_target: Option<(WeakEntity<CortlandApp>, Arc<str>)>,
+    artwork_target: Option<ArtworkIntentTarget>,
     theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut App,
@@ -92,13 +93,8 @@ fn present_link<T: StatefulInteractiveElement + Styled + ParentElement>(
         window,
         cx,
     );
-    let link = if let Some((app, id)) = artwork_target.clone() {
-        // Layout can generate hover transitions without pointer movement.
-        link.on_mouse_move(move |event, _, cx| {
-            if event.pressed_button.is_none() && !cx.has_active_drag() {
-                let _ = app.update(cx, |app, cx| app.collection_artwork_intent(&id, true, cx));
-            }
-        })
+    let link = if let Some(target) = &artwork_target {
+        target.track_pointer(link)
     } else {
         link
     };
@@ -107,8 +103,8 @@ fn present_link<T: StatefulInteractiveElement + Styled + ParentElement>(
         .cursor_pointer()
         .focus_visible(|style| style.opacity(0.72))
         .on_hover(move |entered, _, cx| {
-            if !*entered && let Some((app, id)) = &artwork_target {
-                let _ = app.update(cx, |app, cx| app.collection_artwork_intent(id, false, cx));
+            if let Some(target) = &artwork_target {
+                target.hover_changed(*entered, cx);
             }
             if hovered.read(cx) != entered {
                 hovered.update(cx, |hovered, cx| {

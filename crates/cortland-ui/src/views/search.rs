@@ -2,6 +2,7 @@ use crate::{
     app::{CortlandApp, StageView},
     assets::CortlandIcon,
     components::{
+        artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
         explicit_badge::explicit_badge,
         glass::{ArtworkReveal, SpringIconButton, icon},
@@ -1151,7 +1152,8 @@ fn hit_link(
 ) -> (Link, bool, SharedString) {
     let id = hit.id().to_owned();
     let key: SharedString = format!("search-{group}-{}-{id}", hit.kind()).into();
-    let prefetch = matches!(hit, SearchHit::Collection(_)).then(|| id.clone());
+    let prefetch = matches!(hit, SearchHit::Collection(_))
+        .then(|| ArtworkIntentTarget::new(cx.weak_entity(), &id));
     let action = match hit {
         SearchHit::Artist(_) => SearchAction::Artist(id),
         SearchHit::Collection(_) => SearchAction::Collection(id),
@@ -1194,7 +1196,7 @@ pub(crate) fn result_link(
     id: SharedString,
     theme: CortlandTheme,
     card: bool,
-    prefetch: Option<String>,
+    prefetch: Option<ArtworkIntentTarget>,
     window: &mut Window,
     activate: impl Fn(&mut CortlandApp, &mut Window, &mut Context<CortlandApp>) + 'static,
     cx: &mut Context<CortlandApp>,
@@ -1211,6 +1213,7 @@ pub(crate) fn result_link(
     let link = Link::new(id)
         .min_w_0()
         .cursor_pointer()
+        .when_some(prefetch.as_ref(), |link, target| target.track_pointer(link))
         .when(card, |link| link.rounded(TOP_RESULT_RADIUS))
         .when(!card, |link| link.rounded_md())
         .focus_visible(move |style| {
@@ -1220,9 +1223,9 @@ pub(crate) fn result_link(
                 style.bg(theme.row_hover)
             }
         })
-        .on_hover(cx.listener(move |app, entered, _, cx| {
-            if let Some(id) = &prefetch {
-                app.collection_artwork_intent(id, *entered, cx);
+        .on_hover(move |entered, _, cx| {
+            if let Some(target) = &prefetch {
+                target.hover_changed(*entered, cx);
             }
             hover.update(cx, |hover, cx| {
                 if *hover != *entered {
@@ -1230,7 +1233,7 @@ pub(crate) fn result_link(
                     cx.notify();
                 }
             });
-        }))
+        })
         .on_activate(cx.listener(move |app, _, window, cx| {
             app.dismiss_search_preview(cx);
             activate(app, window, cx);

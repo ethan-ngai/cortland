@@ -3,6 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         artwork_caption::artwork_caption,
+        artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
         glass::icon,
@@ -662,7 +663,8 @@ impl CortlandApp {
                     .child(label)
             },
             (action, accessible_label),
-            matches!(item, DiscoveryItem::Collection { .. }).then(|| (cx.weak_entity(), id.into())),
+            matches!(item, DiscoveryItem::Collection { .. })
+                .then(|| ArtworkIntentTarget::new(cx.weak_entity(), id)),
             &theme,
             window,
             cx,
