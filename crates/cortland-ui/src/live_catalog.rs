@@ -71,6 +71,7 @@ pub(super) struct LiveCatalog {
     artwork: VecDeque<ArtworkRequest>,
     artwork_pending: HashSet<ArtworkRequest>,
     viewport_artwork: HashSet<ArtworkRequest>,
+    artwork_draw: u64,
     artwork_failures: HashMap<ArtworkRequest, (Arc<str>, std::time::Instant)>,
     artwork_sources: HashMap<String, Arc<str>>,
     artwork_locations: HashMap<Arc<str>, Arc<str>>,
@@ -446,6 +447,7 @@ impl LiveCatalog {
             artwork: VecDeque::new(),
             artwork_pending: HashSet::new(),
             viewport_artwork: HashSet::new(),
+            artwork_draw: 0,
             artwork_failures: HashMap::new(),
             artwork_sources: HashMap::new(),
             artwork_locations: HashMap::new(),
@@ -558,6 +560,9 @@ impl LiveCatalog {
     }
 
     fn discard_viewport_artwork(&mut self) {
+        if self.viewport_artwork.is_empty() {
+            return;
+        }
         // A newly visible card can offer the work again, including across Back/Forward.
         self.artwork.retain(|request| {
             if self.viewport_artwork.remove(request) {
@@ -2027,12 +2032,14 @@ impl CortlandApp {
         self.track_release_requests(track, ArtworkDemand::Viewport)
             .next()?;
         let id = track.id.clone();
+        let draw = self.live.as_ref()?.artwork_draw;
         let epoch = self.navigation_epoch;
         Some(
             viewport_intent(rems(4.), move |cx| {
                 let _ = app.update(cx, |app, cx| {
                     let live = app.live.as_ref().unwrap();
                     if app.navigation_epoch != epoch
+                        || live.artwork_draw != draw
                         || live.artwork.len() >= ARTWORK_CONCURRENCY * 2
                     {
                         return;
@@ -2106,12 +2113,14 @@ impl CortlandApp {
         }
         let location = location.into();
         let id = id.to_owned();
+        let draw = live.artwork_draw;
         let epoch = self.navigation_epoch;
         Some(
             viewport_intent(rems(4.), move |cx| {
                 let _ = app.update(cx, |app, cx| {
                     let live = app.live.as_mut().unwrap();
                     if app.navigation_epoch != epoch
+                        || live.artwork_draw != draw
                         || live.artwork.len() >= ARTWORK_CONCURRENCY * 2
                     {
                         return;
@@ -2223,6 +2232,14 @@ impl CortlandApp {
             .is_some_and(|(target, _)| target == id)
         {
             live.artwork_intent = None;
+        }
+    }
+
+    pub(super) fn begin_stage_artwork_draw(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.artwork_draw += 1;
+            // Prepaint offers nearby artwork again using the current scroll clips.
+            live.discard_viewport_artwork();
         }
     }
 

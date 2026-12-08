@@ -2568,6 +2568,7 @@ mod ambient_gradient_tests {
 
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.begin_stage_artwork_draw();
         self.sync_sliders(window, cx);
         let first_render = self.search_input.is_none();
         if self
