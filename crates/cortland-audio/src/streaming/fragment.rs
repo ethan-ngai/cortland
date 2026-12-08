@@ -4,6 +4,7 @@ use std::ops::Range;
 const MAX_DESCRIPTIONS: usize = 16;
 const MAX_SAMPLES: usize = 32_768;
 const MAX_RANGES: usize = 262_144;
+const MAX_REUSABLE_TABLE_ENTRIES: usize = 4096;
 const PIFF_SENC: [u8; 16] = [
     0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14, 0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4,
 ];
@@ -33,6 +34,7 @@ pub(super) struct Sample {
     pub(super) protected: Range<usize>,
 }
 
+#[derive(Default)]
 pub(super) struct FragmentSamples {
     pub(super) samples: Vec<Sample>,
     // Sample ranges index this shared table to avoid a heap allocation per packet.
@@ -157,15 +159,24 @@ impl Init {
         self.eac3_description.as_deref()
     }
 
-    pub(super) fn samples(
+    pub(super) fn read_samples(
         &self,
         segment: &[u8],
         segment_offset: u64,
-    ) -> CoreResult<FragmentSamples> {
+        output: &mut FragmentSamples,
+    ) -> CoreResult<()> {
+        let FragmentSamples { samples, protected } = output;
+        // Reuse normal tables without retaining unusually large fragment allocations.
+        if samples.capacity() > MAX_REUSABLE_TABLE_ENTRIES {
+            *samples = Vec::new();
+        }
+        if protected.capacity() > MAX_REUSABLE_TABLE_ENTRIES {
+            *protected = Vec::new();
+        }
+        samples.clear();
+        protected.clear();
         let mut input = Bytes(segment);
         let mut fragment = None;
-        let mut samples = Vec::new();
-        let mut protected = Vec::new();
         let mut range_budget = MAX_RANGES;
         while !input.0.is_empty() {
             let offset = segment.len() - input.0.len();
@@ -182,13 +193,8 @@ impl Init {
                     let end = segment.len() - input.0.len();
                     let start = end - atom.data.len();
                     let first = samples.len();
-                    self.read_runs(track, moof_offset, segment_offset, start..end, &mut samples)?;
-                    protection(
-                        track,
-                        &mut samples[first..],
-                        &mut protected,
-                        &mut range_budget,
-                    )?;
+                    self.read_runs(track, moof_offset, segment_offset, start..end, samples)?;
+                    protection(track, &mut samples[first..], protected, &mut range_budget)?;
                 }
                 _ => {}
             }
@@ -196,7 +202,7 @@ impl Init {
         if fragment.is_some() || samples.is_empty() {
             return Err(invalid("incomplete audio fragment"));
         }
-        Ok(FragmentSamples { samples, protected })
+        Ok(())
     }
 
     fn read_runs(
@@ -701,6 +707,34 @@ mod tests {
         [atom(b"styp", b"iso6"), make_moof(offset), mdat].concat()
     }
 
+    fn parse_samples(init: &Init, bytes: &[u8], offset: u64) -> CoreResult<FragmentSamples> {
+        let mut tables = FragmentSamples::default();
+        init.read_samples(bytes, offset, &mut tables)?;
+        Ok(tables)
+    }
+
+    #[test]
+    fn fragment_tables_can_be_reused_after_a_truncated_read() {
+        let init = Init::parse(&fixture_init(b"alac", b"alac", &[0; 28])).unwrap();
+        let pair = fixture_fragment(&atom(b"senc", &[word(0), word(2)].concat()), &[31, 34]);
+        let one = fixture_fragment(&atom(b"senc", &[word(0), word(1)].concat()), &[17]);
+        let mut tables = FragmentSamples::default();
+        init.read_samples(&pair, 0, &mut tables).unwrap();
+        let capacities = (tables.samples.capacity(), tables.protected.capacity());
+        assert!(
+            init.read_samples(&pair[..pair.len() - 1], 0, &mut tables)
+                .is_err()
+        );
+        init.read_samples(&one, 0, &mut tables).unwrap();
+        assert_eq!(tables.samples.len(), 1);
+        assert_eq!(tables.protected.len(), 1);
+        assert_eq!(tables.protected[0], 0..17);
+        assert_eq!(
+            (tables.samples.capacity(), tables.protected.capacity()),
+            capacities
+        );
+    }
+
     #[test]
     fn parses_audio_codec_configurations() {
         let alac = [0xa1; 24];
@@ -735,7 +769,8 @@ mod tests {
         let init = Init::parse(&fixture_init(b"alac", b"alac", &[0; 28])).unwrap();
         let senc = atom(b"senc", &[word(0), word(2)].concat());
         let segment = fixture_fragment(&senc, &[31, 34]);
-        let FragmentSamples { samples, protected } = init.samples(&segment, 17_000).unwrap();
+        let FragmentSamples { samples, protected } =
+            parse_samples(&init, &segment, 17_000).unwrap();
         assert_eq!(samples.len(), 2);
         assert_eq!(samples[0].duration, 4096);
         assert_eq!(samples[0].protected.len(), 1);
@@ -763,12 +798,12 @@ mod tests {
         ]
         .concat();
         let segment = fixture_fragment(&atom(b"uuid", &table), &[35, 26]);
-        let FragmentSamples { samples, protected } = init.samples(&segment, 0).unwrap();
+        let FragmentSamples { samples, protected } = parse_samples(&init, &segment, 0).unwrap();
         assert_eq!(samples[0].duration, 1536);
         assert_eq!(protected[samples[0].protected.clone()], [2..18, 19..35]);
         assert_eq!(samples[1].protected.len(), 1);
         assert_eq!(protected[samples[1].protected.start], 5..26);
-        assert!(init.samples(&segment[..segment.len() - 1], 0).is_err());
+        assert!(parse_samples(&init, &segment[..segment.len() - 1], 0).is_err());
     }
 
     #[test]
@@ -790,7 +825,7 @@ mod tests {
             fixture_fragment(&[], &[128, 256]),
         ]
         .concat();
-        let FragmentSamples { samples, protected } = init.samples(&segment, 0).unwrap();
+        let FragmentSamples { samples, protected } = parse_samples(&init, &segment, 0).unwrap();
         assert_eq!(samples.len(), 4);
         assert!(protected[samples[0].protected.clone()].is_empty());
         for (sample, end) in samples[1..].iter().zip([64, 128, 256]) {
@@ -819,12 +854,12 @@ mod tests {
         let init = Init::parse(&fixture_init(b"alac", b"alac", &[0; 28])).unwrap();
         let senc = atom(b"senc", &[word(0), word(3)].concat());
         let segment = fixture_fragment(&senc, &[16, 32]);
-        assert!(init.samples(&segment, 0).is_err());
+        assert!(parse_samples(&init, &segment, 0).is_err());
         let senc = atom(
             b"senc",
             &[&word(2)[..], &word(1), &[0, 1, 0, 1], &word(32)].concat(),
         );
         let segment = fixture_fragment(&senc, &[32]);
-        assert!(init.samples(&segment, 0).is_err());
+        assert!(parse_samples(&init, &segment, 0).is_err());
     }
 }

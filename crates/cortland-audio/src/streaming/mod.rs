@@ -769,6 +769,7 @@ impl Producer {
             emission.output = StreamOutput::Windows;
         }
         let mut first_bytes = Some(bytes);
+        let mut tables = FragmentSamples::default();
         for (relative_index, segment) in segments.iter().enumerate() {
             self.check_cancelled()?;
             let first = first_bytes.is_some();
@@ -782,10 +783,11 @@ impl Producer {
                 .byte_range
                 .as_ref()
                 .map_or(0, |range| range.offset);
-            let FragmentSamples { samples, protected } = init.samples(&bytes, offset)?;
+            init.read_samples(&bytes, offset, &mut tables)?;
+            let FragmentSamples { samples, protected } = &mut tables;
             let skip = if first && init.codec() == Codec::Eac3 {
                 let (skip, skipped) = whole_packets_before(
-                    &samples,
+                    samples,
                     decode_from.saturating_sub(first_start),
                     init.timescale(),
                 );
@@ -849,7 +851,7 @@ impl Producer {
                 .as_deref_mut()
                 .and_then(Option::as_mut)
                 .map(|(_, decoder)| decoder);
-            for sample in samples.into_iter().skip(skip) {
+            for sample in samples.drain(..).skip(skip) {
                 self.check_cancelled()?;
                 let data = bytes
                     .get_mut(sample.range)
