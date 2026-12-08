@@ -764,10 +764,28 @@ fn waveform_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
         .round()
         .clamp(1.0, ih as f32) as u32;
     let crop_y = (ih.saturating_sub(crop_h)) / 2;
-    let cropped = decoded.crop_imm(0, crop_y, iw, crop_h);
-    let small = cropped
-        .resize_exact(gw as u32, gh as u32, FilterType::Triangle)
-        .to_rgb8();
+    // Keep native channels and sample the crop without copying its pixel buffer.
+    let small = match decoded {
+        image::DynamicImage::ImageRgb8(rgb) => image::imageops::resize(
+            &*image::imageops::crop_imm(rgb, 0, crop_y, iw, crop_h),
+            gw as u32,
+            gh as u32,
+            FilterType::Triangle,
+        ),
+        image::DynamicImage::ImageRgba8(rgba) => {
+            image::DynamicImage::ImageRgba8(image::imageops::resize(
+                &*image::imageops::crop_imm(rgba, 0, crop_y, iw, crop_h),
+                gw as u32,
+                gh as u32,
+                FilterType::Triangle,
+            ))
+            .into_rgb8()
+        }
+        _ => decoded
+            .crop_imm(0, crop_y, iw, crop_h)
+            .resize_exact(gw as u32, gh as u32, FilterType::Triangle)
+            .to_rgb8(),
+    };
 
     let mut grid = vec![[0.0_f32; 3]; gw * gh];
     for (i, px) in small.pixels().enumerate() {
