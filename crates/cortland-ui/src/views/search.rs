@@ -874,7 +874,7 @@ pub fn render_search_results(
             page = page.child(
                 Shelf {
                     id: format!("search-{group:?}-{query}").into(),
-                    title: group.title().into(),
+                    heading: group.title().into(),
                     layout,
                     columns,
                 }

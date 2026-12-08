@@ -263,7 +263,7 @@ impl CortlandApp {
         });
         let shelf = Shelf {
             id: section_key.into(),
-            title: section.title.clone().into(),
+            heading: section.title.as_str().into(),
             layout,
             columns,
         }

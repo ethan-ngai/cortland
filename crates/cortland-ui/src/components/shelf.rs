@@ -1,12 +1,17 @@
 use super::{
-    glass::{SpringIconButton, icon},
+    glass::{ArtworkReveal, SpringIconButton, icon},
     scroll_edge_blur::scroll_edge_blur,
     scroll_gesture::{SCROLL_GESTURE_GAP, dominant_axis},
 };
 use crate::{
     app::CortlandApp,
+    artwork::CoverImage,
     assets::CortlandIcon,
-    theme::{CortlandTheme, SHELF_SCROLL_EDGE_LENGTHS, display_font},
+    theme::{
+        ARTWORK_CORNER_FRACTION, CortlandTheme, SHELF_HEADING_ARTWORK_SIZE,
+        SHELF_HEADING_ARTWORK_TITLE_SIZE, SHELF_HEADING_EYEBROW_SIZE, SHELF_SCROLL_EDGE_LENGTHS,
+        display_font,
+    },
 };
 use gpui_kit::{
     base::{Link, Spring, spring},
@@ -133,9 +138,102 @@ impl ShelfLayout {
     }
 }
 
+pub(crate) struct ShelfHeading {
+    title: SharedString,
+    eyebrow: Option<&'static str>,
+    artwork: Option<(CoverImage, CoverImage)>,
+}
+
+impl From<&str> for ShelfHeading {
+    fn from(title: &str) -> Self {
+        Self {
+            title: title.into(),
+            eyebrow: None,
+            artwork: None,
+        }
+    }
+}
+
+impl ShelfHeading {
+    pub(crate) fn with_artwork(
+        title: impl Into<SharedString>,
+        eyebrow: Option<&'static str>,
+        artwork_id: &str,
+        app: &CortlandApp,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            eyebrow,
+            artwork: Some((app.cover_for(artwork_id), app.placeholder_cover())),
+        }
+    }
+
+    fn label(&self) -> SharedString {
+        self.eyebrow.map_or_else(
+            || self.title.clone(),
+            |eyebrow| format!("{eyebrow} {}", self.title).into(),
+        )
+    }
+
+    fn render(
+        self,
+        id: &SharedString,
+        theme: CortlandTheme,
+        chevron: Option<Svg>,
+        window: &Window,
+    ) -> Div {
+        let artwork = self.artwork.map(|(image, placeholder)| {
+            let size = SHELF_HEADING_ARTWORK_SIZE.to_pixels(window.rem_size());
+            ArtworkReveal::new(
+                format!("{id}-heading-cover"),
+                image,
+                placeholder,
+                size,
+                size * ARTWORK_CORNER_FRACTION,
+                theme,
+            )
+        });
+        let title = section_heading(self.title, &theme)
+            .min_w_0()
+            .truncate()
+            .when(artwork.is_some(), |title| {
+                title.text_size(SHELF_HEADING_ARTWORK_TITLE_SIZE)
+            });
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .children(artwork)
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .children(self.eyebrow.map(|eyebrow| {
+                        div()
+                            .truncate()
+                            .text_size(SHELF_HEADING_EYEBROW_SIZE)
+                            .line_height(relative(1.2))
+                            .text_color(theme.text_muted)
+                            .child(eyebrow)
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(title)
+                            .children(chevron.map(|chevron| chevron.flex_none())),
+                    ),
+            )
+    }
+}
+
 pub(crate) struct Shelf {
     pub(crate) id: SharedString,
-    pub(crate) title: SharedString,
+    pub(crate) heading: ShelfHeading,
     pub(crate) layout: ShelfLayout,
     pub(crate) columns: Vec<AnyElement>,
 }
@@ -162,7 +260,7 @@ impl Shelf {
     ) -> Div {
         let Self {
             id,
-            title,
+            heading,
             layout,
             columns,
         } = self;
@@ -224,7 +322,7 @@ impl Shelf {
         )
         .clamp(0.0, 1.0);
 
-        let heading = section_heading(&title, &theme);
+        let title = heading.label();
         let heading = if let Some(open_section) = open_section.filter(|_| content > 2.0 * viewport)
         {
             let hover = window.use_keyed_state(
@@ -242,8 +340,8 @@ impl Shelf {
             .clamp(0.0, 1.0);
             Link::new(format!("{id}-heading"))
                 .flex()
-                .items_center()
-                .gap_1()
+                .min_w_0()
+                .accessibility_label(title.clone())
                 .cursor_pointer()
                 .focus_visible(|style| style.opacity(0.72))
                 .on_hover(move |entered, _, cx| {
@@ -255,15 +353,19 @@ impl Shelf {
                     });
                 })
                 .on_activate(open_section)
-                .child(heading)
-                .child(icon(
-                    CortlandIcon::ChevronRight,
-                    px(16.),
-                    theme.text_muted.blend(theme.text_primary.opacity(tint)),
+                .child(heading.render(
+                    &id,
+                    theme,
+                    Some(icon(
+                        CortlandIcon::ChevronRight,
+                        px(16.),
+                        theme.text_muted.blend(theme.text_primary.opacity(tint)),
+                    )),
+                    window,
                 ))
                 .into_any_element()
         } else {
-            heading.into_any_element()
+            heading.render(&id, theme, None, window).into_any_element()
         };
 
         let step = (layout.column_width + layout.gap) * layout.columns_per_step;
@@ -319,7 +421,14 @@ impl Shelf {
                     .justify_between()
                     .child(heading)
                     .when(controls > 0.02, |el| {
-                        el.child(div().opacity(controls).flex().gap_1p5().children(buttons))
+                        el.child(
+                            div()
+                                .flex_none()
+                                .opacity(controls)
+                                .flex()
+                                .gap_1p5()
+                                .children(buttons),
+                        )
                     }),
             )
             .child(

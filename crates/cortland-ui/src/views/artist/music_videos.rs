@@ -53,7 +53,7 @@ pub(super) fn render_music_video_shelf(
             .collect();
         Shelf {
             id: id.into(),
-            title: music_video_title(stage).into(),
+            heading: music_video_title(stage).into(),
             layout,
             columns,
         }

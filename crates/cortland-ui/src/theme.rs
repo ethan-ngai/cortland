@@ -29,6 +29,9 @@ pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {
 }
 pub(crate) const COMPANION_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(96.)];
 pub(crate) const SHELF_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(36.), px(48.)];
+pub(crate) const SHELF_HEADING_ARTWORK_SIZE: Rems = rems(3.75);
+pub(crate) const SHELF_HEADING_ARTWORK_TITLE_SIZE: Rems = rems(1.375);
+pub(crate) const SHELF_HEADING_EYEBROW_SIZE: Rems = rems(0.9375);
 pub(crate) const COMPACT_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(24.); 2];
 pub const TRAFFIC_LIGHT_INSET: Pixels = px(16.0);
 #[cfg(target_os = "macos")]

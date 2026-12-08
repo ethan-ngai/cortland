@@ -263,7 +263,7 @@ pub fn render_artist_stage(
 
     let top_songs_section = Shelf {
         id: format!("artist-{}-top-songs", artist.id).into(),
-        title: "Top Songs".into(),
+        heading: "Top Songs".into(),
         layout: songs_layout,
         columns: artist
             .top_songs
@@ -302,7 +302,7 @@ pub fn render_artist_stage(
                 let card_width = layout.column_width;
                 Shelf {
                     id: id.into(),
-                    title: title.into(),
+                    heading: title.into(),
                     layout,
                     columns: releases
                         .iter()
@@ -629,7 +629,7 @@ fn render_concerts(
         .collect();
     Shelf {
         id: format!("artist-{artist_id}-concerts").into(),
-        title: UPCOMING_CONCERTS.into(),
+        heading: UPCOMING_CONCERTS.into(),
         layout,
         columns,
     }

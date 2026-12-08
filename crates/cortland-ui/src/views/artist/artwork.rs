@@ -1,6 +1,6 @@
 use crate::{
     app::{CortlandApp, StageView},
-    components::shelf::{Shelf, ShelfLayout},
+    components::shelf::{Shelf, ShelfHeading, ShelfLayout},
     views::search::{ArtworkCaption, SearchHit, artwork_grid, artwork_tile},
 };
 use cortland_core::{Artist, CollectionKind};
@@ -85,7 +85,15 @@ impl ArtworkSection {
                 .collect();
             Shelf {
                 id: id.into(),
-                title: self.title().into(),
+                heading: match self {
+                    Self::SimilarArtists => ShelfHeading::with_artwork(
+                        format!("{} Fans Like", artist.name),
+                        None,
+                        &artist.portrait_id,
+                        app,
+                    ),
+                    Self::FeaturedPlaylists => self.title().into(),
+                },
                 layout,
                 columns,
             }

@@ -262,7 +262,7 @@ impl CortlandApp {
                         .collect();
                     Shelf {
                         id: "playlist-featured-artists".into(),
-                        title: if artists.len() == 1 {
+                        heading: if artists.len() == 1 {
                             "Featured Artist"
                         } else {
                             "Featured Artists"

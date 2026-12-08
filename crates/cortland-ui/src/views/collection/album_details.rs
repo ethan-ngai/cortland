@@ -3,7 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::icon,
-        shelf::{Shelf, ShelfLayout},
+        shelf::{Shelf, ShelfHeading, ShelfLayout},
         staggered_reveal::StaggeredReveal,
     },
     theme::{ALBUM_METADATA_SIZE, CortlandTheme, MUSIC_VIDEO_CARD_WIDTH, phonogram_font_family},
@@ -26,7 +26,7 @@ impl AlbumShelf<'_> {
     fn metadata(&self) -> (&'static str, &'static str, usize) {
         match self {
             Self::OtherVersions(albums) => ("other-versions", "Other Versions", albums.len()),
-            Self::RelatedAlbums(albums) => ("related-albums", "Related Albums", albums.len()),
+            Self::RelatedAlbums(albums) => ("related-albums", "More Like", albums.len()),
             Self::AppearsOn(playlists) => ("appears-on", "Appears On", playlists.len()),
             Self::MusicVideos(videos) => ("related-videos", "Music Videos", videos.len()),
         }
@@ -145,7 +145,11 @@ pub(super) fn render(
             };
             let shelf = Shelf {
                 id: format!("album-{}-{key}", album.id).into(),
-                title: title.into(),
+                heading: if matches!(section, AlbumShelf::RelatedAlbums(_)) {
+                    ShelfHeading::with_artwork(album.title.clone(), Some(title), &album.id, app)
+                } else {
+                    title.into()
+                },
                 layout,
                 columns,
             }
