@@ -997,15 +997,31 @@ impl CatalogProvider for AppleCatalog {
                 )
             };
             let (songs, albums, singles) = std::thread::scope(|scope| {
-                let albums = scope.spawn(|| load(albums.next, &album_credits));
-                let singles = scope.spawn(|| load(singles.next, &album_credits));
-                let songs = load(songs.next, &[("limit", "100")]);
+                let album_query = &album_credits;
+                let load = &load;
                 let albums = albums
-                    .join()
-                    .map_err(|_| CoreError::Network("Album loading worker failed".into()));
+                    .next
+                    .map(|next| scope.spawn(move || load(Some(next), album_query)));
                 let singles = singles
-                    .join()
-                    .map_err(|_| CoreError::Network("Singles loading worker failed".into()));
+                    .next
+                    .map(|next| scope.spawn(move || load(Some(next), album_query)));
+                let songs = load(songs.next, &[("limit", "100")]);
+                let albums = albums.map_or_else(
+                    || Ok(Ok(Vec::new())),
+                    |worker| {
+                        worker
+                            .join()
+                            .map_err(|_| CoreError::Network("Album loading worker failed".into()))
+                    },
+                );
+                let singles = singles.map_or_else(
+                    || Ok(Ok(Vec::new())),
+                    |worker| {
+                        worker
+                            .join()
+                            .map_err(|_| CoreError::Network("Singles loading worker failed".into()))
+                    },
+                );
                 Ok::<_, CoreError>((songs?, albums??, singles??))
             })?;
             append_artist_songs(&mut page, songs);
