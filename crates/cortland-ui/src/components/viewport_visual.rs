@@ -17,19 +17,34 @@ pub(crate) fn viewport_elements<const N: usize>(
     size: Size<Length>,
     build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> [Option<AnyElement>; N] + 'static,
 ) -> impl IntoElement {
+    viewport_element_with_style(
+        move || Style {
+            size,
+            flex_shrink: 0.,
+            ..Default::default()
+        },
+        build,
+    )
+}
+
+pub(crate) fn viewport_element_with_style<const N: usize>(
+    style: impl Fn() -> Style + 'static,
+    build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> [Option<AnyElement>; N] + 'static,
+) -> impl IntoElement {
     ViewportElement {
-        size,
+        style,
         build: Some(build),
     }
 }
 
-struct ViewportElement<F> {
-    size: Size<Length>,
+struct ViewportElement<S, F> {
+    style: S,
     build: Option<F>,
 }
 
-impl<F, const N: usize> Element for ViewportElement<F>
+impl<S, F, const N: usize> Element for ViewportElement<S, F>
 where
+    S: Fn() -> Style + 'static,
     F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> [Option<AnyElement>; N] + 'static,
 {
     type RequestLayoutState = ();
@@ -50,12 +65,7 @@ where
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let style = Style {
-            size: self.size,
-            flex_shrink: 0.,
-            ..Default::default()
-        };
-        (window.request_layout(style, [], cx), ())
+        (window.request_layout((self.style)(), [], cx), ())
     }
 
     fn prepaint(
