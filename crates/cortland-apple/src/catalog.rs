@@ -15,7 +15,7 @@ use std::{
     io::Read,
     ops::ControlFlow,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use url::Url;
@@ -74,8 +74,34 @@ pub struct AppleCatalog {
     pub(crate) agent: ureq::Agent,
     pub(crate) tokens: Arc<dyn TokenProvider>,
     storefront_override: Option<String>,
-    user_storefront: Mutex<Option<String>>,
+    user_storefront: StorefrontLookup,
     artwork: ArtworkCache,
+}
+
+type StorefrontAttempt = OnceLock<CoreResult<String>>;
+
+#[derive(Default)]
+struct StorefrontLookup(Mutex<Arc<StorefrontAttempt>>);
+
+impl StorefrontLookup {
+    fn resolve(&self, fetch: impl FnOnce() -> CoreResult<String>) -> CoreResult<String> {
+        let attempt = {
+            let current = self.0.lock().unwrap();
+            if let Some(Ok(storefront)) = current.get() {
+                return Ok(storefront.clone());
+            }
+            current.clone()
+        };
+        let result = attempt.get_or_init(fetch);
+        if result.is_err() {
+            let mut current = self.0.lock().unwrap();
+            // Waiters keep this result. A later caller can start another attempt.
+            if Arc::ptr_eq(&current, &attempt) {
+                *current = Arc::default();
+            }
+        }
+        result.clone()
+    }
 }
 
 impl AppleCatalog {
@@ -89,7 +115,7 @@ impl AppleCatalog {
             agent,
             tokens,
             storefront_override: storefront,
-            user_storefront: Mutex::default(),
+            user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
         }
     }
@@ -119,16 +145,11 @@ impl AppleCatalog {
         let Some(token) = self.tokens.media_user_token()? else {
             return Ok("us".into());
         };
-        // Startup requests share the first storefront lookup.
-        let mut cached = self.user_storefront.lock().unwrap();
-        if let Some(storefront) = cached.as_ref() {
-            return Ok(storefront.clone());
-        }
-        let url = Url::parse(&format!("{API}/v1/me/storefront")).unwrap();
-        let page: Page = self.request(&url, Some(&token))?;
-        let storefront = first(page, "Apple Music storefront")?.id;
-        *cached = Some(storefront.clone());
-        Ok(storefront)
+        self.user_storefront.resolve(|| {
+            let url = Url::parse(&format!("{API}/v1/me/storefront")).unwrap();
+            let page: Page = self.request(&url, Some(&token))?;
+            Ok(first(page, "Apple Music storefront")?.id)
+        })
     }
 
     pub(crate) fn catalog_url(&self, segments: &[&str]) -> CoreResult<Url> {
@@ -1266,6 +1287,9 @@ fn playlist_without_track(
 }
 
 fn library_artwork_identity(location: &str) -> Option<String> {
+    if !location.contains('?') {
+        return None;
+    }
     let mut url = Url::parse(location).ok()?;
     artwork_limit(&url)?;
     if !library_artwork_host(url.host_str()?)
@@ -1443,6 +1467,55 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_storefront_failures_share_one_attempt_and_later_calls_retry() {
+        use std::{sync::mpsc, thread, time::Instant};
+
+        let lookup = StorefrontLookup::default();
+        thread::scope(|scope| {
+            let (started, starting) = mpsc::channel();
+            let (finish, finishing) = mpsc::channel();
+            let lookup = &lookup;
+            let first = scope.spawn(move || {
+                lookup.resolve(|| {
+                    started.send(()).unwrap();
+                    finishing.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Err(CoreError::Network("fixture unavailable".into()))
+                })
+            });
+            starting.recv_timeout(Duration::from_secs(5)).unwrap();
+            let waiters: Vec<_> = (0..7)
+                .map(|_| scope.spawn(|| lookup.resolve(|| panic!("duplicate storefront lookup"))))
+                .collect();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            // Each caller must join the in-flight attempt before it finishes.
+            let joined = loop {
+                if Arc::strong_count(&lookup.0.lock().unwrap()) == waiters.len() + 2 {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                thread::yield_now();
+            };
+            finish.send(()).unwrap();
+            assert!(joined, "storefront waiters did not join the first attempt");
+            for caller in std::iter::once(first).chain(waiters) {
+                assert!(
+                    matches!(caller.join().unwrap(), Err(CoreError::Network(message)) if message == "fixture unavailable")
+                );
+            }
+        });
+
+        assert_eq!(lookup.resolve(|| Ok("gb".into())).unwrap(), "gb");
+        assert_eq!(
+            lookup
+                .resolve(|| panic!("successful storefront is cached"))
+                .unwrap(),
+            "gb"
+        );
+    }
 
     #[test]
     fn obsolete_ranked_search_skips_fallback_after_failure() {

@@ -6,7 +6,7 @@ use crate::{AlbumDiscovery, LibraryPage, LibrarySection, PlaybackSettings, Playl
 use std::{ops::ControlFlow, sync::Arc, time::Duration};
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum CoreError {
     #[error("authentication required: {0}")]
     AuthRequired(String),
