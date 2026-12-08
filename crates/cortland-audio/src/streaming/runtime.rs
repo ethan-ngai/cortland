@@ -121,8 +121,14 @@ impl PlaybackRuntime {
         if let Some(mut pending) = self.pending.take()
             && matches!(pending.session.child.try_wait(), Ok(None))
         {
-            return pending.wait(canceled);
+            match pending.wait(canceled.clone()) {
+                Ok(session) => return Ok(session),
+                Err(error @ CoreError::AuthRequired(_)) => return Err(error),
+                Err(_) => {}
+            }
         }
+        // Speculative startup can fail before playback asks for the helper.
+        check_canceled(&canceled)?;
         self.config.launch()?.wait(canceled)
     }
 }
@@ -330,6 +336,38 @@ fn wait<T>(
 #[cfg(test)]
 mod cancellation_tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_prewarm_is_replaced_by_a_fresh_helper() {
+        let dir =
+            std::env::temp_dir().join(format!("cortland-helper-retry-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("helper.sh");
+        std::fs::write(
+            &script,
+            r#"if [ -e "$3/attempted" ]; then
+    printf '%s\n' '{"event":"decryptPipeReady","authenticated":true}'
+else
+    touch "$3/attempted"
+    printf '%s\n' '{"event":"failure","reason":"fixture_failure"}'
+fi
+exec /bin/sleep 60
+"#,
+        )
+        .unwrap();
+        let mut runtime = PlaybackRuntime::new(Runtime {
+            helper: "/bin/sh".into(),
+            runtime: script,
+            profile: dir.clone(),
+        });
+
+        runtime.prewarm();
+        assert!(runtime.pending.is_some());
+        let result = runtime.start(Arc::default());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok(), "failed prewarm should allow a cold start");
+    }
 
     #[test]
     fn a_seek_can_drain_an_in_flight_sample_reply() {
