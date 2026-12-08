@@ -2,6 +2,7 @@ use super::{AppleCatalog, map_http_error};
 use crate::artwork_motion::{Motion, Photo};
 use cortland_core::{ArtistConcert, ArtistPresentation, CoreError, CoreResult};
 use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -85,15 +86,25 @@ struct ArtistData<T> {
 }
 
 #[derive(Deserialize)]
-struct Sections {
-    sections: Vec<Section>,
+struct Sections<'a> {
+    #[serde(borrow)]
+    sections: Vec<Section<'a>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Section {
+struct Section<'a> {
     item_kind: String,
-    items: Vec<serde_json::Value>,
+    #[serde(borrow)]
+    items: Vec<&'a RawValue>,
+}
+
+impl Section<'_> {
+    fn items(&self) -> impl Iterator<Item = Value> + '_ {
+        self.items
+            .iter()
+            .filter_map(|item| serde_json::from_str(item.get()).ok())
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -119,7 +130,7 @@ struct WideMotion {
     fullscreen: Option<Motion>,
 }
 
-fn artist_sections(html: &str) -> Option<ArtistData<Vec<ArtistData<Sections>>>> {
+fn artist_sections(html: &str) -> Option<ArtistData<Vec<ArtistData<Sections<'_>>>>> {
     let json = html
         .split_once("id=\"serialized-server-data\">")?
         .1
@@ -135,14 +146,14 @@ fn artist_from_page(html: &str, id: &str) -> Option<ArtistPresentation> {
         let header = sections
             .iter()
             .filter(|section| section.item_kind == "artistDetailHeader")
-            .flat_map(|section| &section.items)
+            .flat_map(Section::items)
             .find(|item| item["id"].as_str() == Some(id))?;
         let bio = header["bio"]
             .as_str()
             .map(str::trim)
             .filter(|bio| !bio.is_empty())
             .map(str::to_owned);
-        let header = Header::deserialize(header).unwrap_or_default();
+        let header = Header::deserialize(&header).unwrap_or_default();
         Some((header, bio, sections))
     })?;
     let wide_image = header.wide_artwork.and_then(|artwork| {
@@ -179,7 +190,7 @@ fn concerts_from_page(html: &str, id: &str) -> Option<Vec<ArtistConcert>> {
             .sections
             .iter()
             .filter(|section| section.item_kind == "artistConcertsHeaderLockup")
-            .flat_map(|section| &section.items)
+            .flat_map(Section::items)
             .any(|item| item["id"].as_str() == Some(&header_id))
     })?;
     Some(artist_concerts(page.data.sections))
@@ -192,12 +203,12 @@ struct ConcertLockup {
     subtitle: String,
 }
 
-fn artist_concerts(sections: Vec<Section>) -> Vec<ArtistConcert> {
+fn artist_concerts(sections: Vec<Section<'_>>) -> Vec<ArtistConcert> {
     let mut seen = HashSet::new();
     sections
-        .into_iter()
+        .iter()
         .filter(|section| section.item_kind == "calendarEventLockup")
-        .flat_map(|section| section.items)
+        .flat_map(Section::items)
         .filter_map(|item| {
             let event = ConcertLockup::deserialize(&item).ok()?;
             let id = item
