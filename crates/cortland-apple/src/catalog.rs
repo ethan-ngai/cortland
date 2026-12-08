@@ -194,13 +194,11 @@ impl AppleCatalog {
         timeout: Option<Duration>,
     ) -> CoreResult<T> {
         let body = self.response_body(url, music_user_token, timeout)?;
-        let known_length = body.content_length().is_some();
-        let body = body.into_with_config().limit(RESPONSE_LIMIT);
-        if known_length {
-            body.read_json().map_err(|_| invalid_response())
-        } else {
-            read_unknown_length_json(body.reader())
-        }
+        let length = body.content_length();
+        read_response_json(
+            body.into_with_config().limit(RESPONSE_LIMIT).reader(),
+            length,
+        )
     }
 
     fn search_response<T: DeserializeOwned>(
@@ -218,19 +216,7 @@ impl AppleCatalog {
             .and_then(|body| {
                 let length = body.content_length();
                 let body = body.into_with_config().limit(RESPONSE_LIMIT).reader();
-                let mut reader = SearchResponseReader { body, active };
-                match length {
-                    Some(length) if length <= FIXED_JSON_BUFFER_LIMIT => {
-                        let mut bytes = Vec::new();
-                        reader
-                            .read_to_end(&mut bytes)
-                            .map_err(|_| invalid_response())?;
-                        serde_json::from_slice(&bytes).map_err(|_| invalid_response())
-                    }
-                    Some(_) => serde_json::from_reader(BufReader::new(reader))
-                        .map_err(|_| invalid_response()),
-                    None => read_unknown_length_json(BufReader::new(reader)),
-                }
+                read_response_json(SearchResponseReader { body, active }, length)
             });
         if active() { result.map(Some) } else { Ok(None) }
     }
@@ -473,6 +459,23 @@ impl<R: Read> Read for SearchResponseReader<'_, R> {
     }
 }
 
+fn read_response_json<T: DeserializeOwned>(
+    mut reader: impl Read,
+    length: Option<u64>,
+) -> CoreResult<T> {
+    match length {
+        Some(length) if length <= FIXED_JSON_BUFFER_LIMIT => {
+            let mut bytes = Vec::new();
+            reader
+                .read_to_end(&mut bytes)
+                .map_err(|_| invalid_response())?;
+            serde_json::from_slice(&bytes).map_err(|_| invalid_response())
+        }
+        Some(_) => serde_json::from_reader(BufReader::new(reader)).map_err(|_| invalid_response()),
+        None => read_unknown_length_json(reader),
+    }
+}
+
 fn read_unknown_length_json<T: DeserializeOwned>(mut reader: impl Read) -> CoreResult<T> {
     // ureq streams compressed JSON byte by byte. Buffer typical pages and cap the extra memory.
     let mut prefix = Vec::new();
@@ -484,7 +487,7 @@ fn read_unknown_length_json<T: DeserializeOwned>(mut reader: impl Read) -> CoreR
     if prefix.len() < JSON_BUFFER_LIMIT as usize {
         serde_json::from_slice(&prefix)
     } else {
-        serde_json::from_reader(prefix.as_slice().chain(reader))
+        serde_json::from_reader(prefix.as_slice().chain(BufReader::new(reader)))
     }
     .map_err(|_| invalid_response())
 }
