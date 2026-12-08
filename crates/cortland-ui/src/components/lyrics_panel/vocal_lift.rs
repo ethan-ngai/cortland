@@ -63,6 +63,37 @@ impl WordMotion {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MagneticLift {
+    center: f32,
+    radius: f32,
+    amplitude: f32,
+}
+
+impl MagneticLift {
+    pub(super) fn new(
+        center: f32,
+        font_size: f32,
+        strength: f32,
+        playhead: Duration,
+        start: Duration,
+        end: Duration,
+    ) -> Self {
+        let attack = smoothstep(playhead.saturating_sub(start).as_secs_f32() / 0.12);
+        let release = smoothstep(playhead.saturating_sub(end).as_secs_f32() / 0.22);
+        Self {
+            center,
+            radius: font_size * 1.45,
+            amplitude: font_size * 0.030 * strength * attack * (1.0 - release),
+        }
+    }
+
+    pub(super) fn at(self, x: f32) -> f32 {
+        // A broad crest keeps adjacent letters close to the shared baseline.
+        self.amplitude * smoothstep(1.0 - (x - self.center).abs() / self.radius)
+    }
+}
+
 fn smoothstep(progress: f32) -> f32 {
     let t = progress.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -107,6 +138,14 @@ impl WordBaseline {
         }
     }
 
+    pub(super) fn lifted(self, lift: f32, scale: f32) -> Self {
+        if lift > 0.0 {
+            Self::new(self.y - px(lift), scale)
+        } else {
+            self
+        }
+    }
+
     pub(super) fn paint_glyph(
         self,
         window: &mut Window,
@@ -124,8 +163,7 @@ impl WordBaseline {
         } else if self.fraction <= 0.002 || self.fraction >= 0.998 {
             let _ = window.paint_glyph(origin, font_id, glyph.id, font_size, color);
         } else {
-            // GPUI snaps Y to device pixels. Blend the same two baseline rows for
-            // every glyph, preserving the font's original mark and letter offsets.
+            // Blend the adjacent device-pixel rows to preserve fractional lift.
             let alphas = blend_alphas(color.a, self.fraction);
             for (row, alpha) in self.rows.into_iter().zip(alphas) {
                 if alpha > 0.002 {
@@ -188,6 +226,28 @@ mod tests {
         assert!((held.lift_em * 48.0 - 7.9).abs() < 0.15);
         assert!((held.scale() - 1.075).abs() < 0.001);
         assert_eq!(motion(1_950, 1_300, 1.2).emphasis, 0.0);
+    }
+
+    #[test]
+    fn magnetic_crest_favors_the_sung_letter_without_a_sharp_step() {
+        let sample = |ms| {
+            MagneticLift::new(
+                100.0,
+                48.0,
+                1.0,
+                Duration::from_millis(ms),
+                Duration::ZERO,
+                Duration::from_millis(500),
+            )
+        };
+        assert_eq!(sample(0).at(100.0), 0.0);
+        let crest = sample(240);
+        let peak = crest.at(100.0);
+        let neighbor = crest.at(124.0);
+        assert!(peak > neighbor && peak - neighbor < 0.5);
+        assert_eq!(crest.at(175.0), 0.0);
+        assert!(sample(610).at(100.0) > 0.0);
+        assert_eq!(sample(720).at(100.0), 0.0);
     }
 
     #[test]

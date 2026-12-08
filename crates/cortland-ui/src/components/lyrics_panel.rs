@@ -35,10 +35,8 @@ use std::{
 };
 
 const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
-const LYRIC_FOCUS_OUT_SPRING: Spring = Spring::new(Duration::from_millis(110));
-const LYRIC_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(515))
-    .with_damping(0.94)
-    .with_epsilon(0.25);
+const LYRIC_FOCUS_SPRING: Spring = Spring::new(Duration::from_millis(390)).with_epsilon(0.002);
+const LYRIC_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(660)).with_epsilon(0.15);
 const LYRIC_BREAK_SPRING: Spring = Spring::new(Duration::from_millis(380)).with_epsilon(0.001);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
 const TAB_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.92);
@@ -368,15 +366,12 @@ fn render_lyrics_body(
     let gap = if compact { 16.0 } else { 20.0 };
     let top_padding = 56.0;
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
-    let follow_anchor = (viewport * 0.16).max(54.0);
+    let follow_anchor = viewport * 0.40;
     let bottom_padding = (viewport - follow_anchor - active_line_h).max(120.0);
-    let active_row = follow_index.unwrap_or_default();
-    let stagger = (!reduce_motion && !transition_state.read(cx).user_detached)
-        .then(|| transition_state.read(cx).follow_stagger.clone());
     let mut line_top = top_padding;
     let mut follow_top = top_padding;
     let mut follow_h = active_line_h;
-    let mut rendered_items: Vec<AnyElement> = Vec::with_capacity(lyrics.len() + 2);
+    let mut rendered_items = Vec::with_capacity(lyrics.len());
     let eager_rows = window.is_a11y_active();
     let app = cx.entity();
     for (idx, line) in lyrics.iter().enumerate() {
@@ -432,21 +427,13 @@ fn render_lyrics_body(
             && ((follow_target == Some(LyricsFollowTarget::Line(idx))
                 && (idx + 1 < lyrics.len() || before_vocal_end))
                 || (active_break.is_none() && vocal_end.is_some() && before_vocal_end));
-        let stagger_y = stagger
-            .as_ref()
-            .map_or(0.0, |motion| motion.row_offset(idx, active_row));
         let is_past = started && !is_active;
         let seek_to = line.start;
 
         let focus_t = spring(
             SharedString::from(format!("lyric-focus-{idx}")),
             if is_active { 1.0_f32 } else { 0.0 },
-            if is_active {
-                LYRIC_SPRING
-            } else {
-                LYRIC_FOCUS_OUT_SPRING
-            }
-            .with_travel(!reduce_motion),
+            LYRIC_FOCUS_SPRING.with_travel(!reduce_motion),
             window,
             cx,
         )
@@ -510,7 +497,7 @@ fn render_lyrics_body(
             if is_active {
                 1.0
             } else {
-                vocal_lift::line_envelope(line, playhead)
+                vocal_lift::line_envelope(line, playhead).max(focus_t)
             }
         } else {
             0.0
@@ -612,7 +599,7 @@ fn render_lyrics_body(
         let app = app.clone();
         let lyric_font = lyric_font.clone();
         let subline_font = subline_font.clone();
-        let build_row = move |line: &LyricLine| {
+        let build_row = move |line: &LyricLine, stagger_y| {
             let base_alpha = if is_past {
                 theme.lyrics_past.a
             } else {
@@ -841,35 +828,40 @@ fn render_lyrics_body(
                 )
                 .into_any_element()
         };
-        let row = if eager_rows {
-            build_row(line)
-        } else {
-            viewport_element_with_style(
-                move || Style {
-                    size: size(relative(1.).into(), px(slot_h).into()),
-                    min_size: size(Length::Auto, px(min_height.min(slot_h)).into()),
-                    ..Default::default()
-                },
-                move |bounds, window, cx| {
-                    let clip = window.content_mask().bounds.dilate(px(64.));
-                    // Keep the hovered row alive until its hover-exit event.
-                    if !lyric_hovered && !clip.intersects(&bounds) {
-                        return [None];
-                    }
-                    [app.read(cx).current_lyrics().get(idx).map(build_row)]
-                },
-            )
-            .into_any_element()
-        };
-        rendered_items.push(if let Some(break_row) = break_row {
-            div()
-                .flex()
-                .flex_col()
-                .child(break_row)
-                .child(row)
+        rendered_items.push(move |stagger_y| {
+            let row = if eager_rows {
+                build_row(line, stagger_y)
+            } else {
+                viewport_element_with_style(
+                    move || Style {
+                        size: size(relative(1.).into(), px(slot_h).into()),
+                        min_size: size(Length::Auto, px(min_height.min(slot_h)).into()),
+                        ..Default::default()
+                    },
+                    move |bounds, window, cx| {
+                        let clip = window.content_mask().bounds.dilate(px(64.));
+                        // Keep the hovered row alive until its hover-exit event.
+                        if !lyric_hovered && !clip.intersects(&bounds) {
+                            return [None];
+                        }
+                        [app.read(cx)
+                            .current_lyrics()
+                            .get(idx)
+                            .map(|line| build_row(line, stagger_y))]
+                    },
+                )
                 .into_any_element()
-        } else {
-            row
+            };
+            if let Some(break_row) = break_row {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(break_row)
+                    .child(row)
+                    .into_any_element()
+            } else {
+                row
+            }
         });
     }
 
@@ -964,9 +956,35 @@ fn render_lyrics_body(
                 if moving {
                     window.request_animation_frame();
                 }
+            } else {
+                transition_state.update(cx, |st, _| {
+                    st.follow_stagger = Default::default();
+                });
             }
         }
     }
+
+    // Sample the row delay against the same offset that this frame scrolls to.
+    let stagger_anchor = spring(
+        "lyrics-stagger-anchor",
+        follow_index.unwrap_or_default() as f32,
+        LYRIC_FOCUS_SPRING.with_travel(!reduce_motion && !transition_state.read(cx).user_detached),
+        window,
+        cx,
+    );
+    let stagger = &transition_state.read(cx).follow_stagger;
+    let rendered_items: Vec<_> = rendered_items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, build)| {
+            let offset = if reduce_motion {
+                0.0
+            } else {
+                stagger.row_offset(idx, stagger_anchor)
+            };
+            build(offset)
+        })
+        .collect();
 
     let (writers_alpha, writers_y) = line_enter(0.24, LYRICS_LINE_ENTER_SECS);
     let wheel_transition = transition_state.clone();
@@ -1424,6 +1442,7 @@ fn render_swept_segment(
             struct WordSweepState {
                 baseline: vocal_lift::WordBaseline,
                 glyph_style: vocal_lift::WordGlyphStyle,
+                magnet: vocal_lift::MagneticLift,
                 center_x: f32,
                 held: f32,
                 feather: f32,
@@ -1457,12 +1476,18 @@ fn render_swept_segment(
                     let half_f = feather * 0.5;
                     let unsung = playhead < word.start;
                     let fully_sung = playhead >= word.end || (!unsung && reduce_motion);
+                    let raw_x = if unsung {
+                        wx0
+                    } else if fully_sung {
+                        wx1
+                    } else {
+                        word_raw_sweep_x(word, &shaped, playhead, wx0, wx1)
+                    };
                     let (grad_l, grad_r) = if unsung {
                         (text_left + wx0, text_left + wx0)
                     } else if fully_sung {
                         (text_left + wx1 + 4.0, text_left + wx1 + 4.0)
                     } else {
-                        let raw_x = word_raw_sweep_x(word, &shaped, playhead, wx0, wx1);
                         let u = ((raw_x - wx0) / word_w).clamp(0.0, 1.0);
                         let sweep_x = (wx0 - half_f) + (word_w + feather) * u;
                         (text_left + sweep_x - half_f, text_left + sweep_x + half_f)
@@ -1495,6 +1520,14 @@ fn render_swept_segment(
                     WordSweepState {
                         baseline: vocal_lift::WordBaseline::new(lifted_y, scale),
                         glyph_style: vocal_lift::WordGlyphStyle::new(font_size, magnification),
+                        magnet: vocal_lift::MagneticLift::new(
+                            text_left + raw_x,
+                            font_size,
+                            lift_t * lift_scale * (1.0 - 0.5 * motion.held),
+                            playhead,
+                            word.start,
+                            word.end,
+                        ),
                         center_x,
                         held: motion.held,
                         feather,
@@ -1542,7 +1575,8 @@ fn render_swept_segment(
                         (
                             px(st.center_x + (gx_screen_l - st.center_x) * st.glyph_style.scale),
                             st.glyph_style,
-                            st.baseline,
+                            st.baseline
+                                .lifted(st.magnet.at((gx_screen_l + gx_screen_r) * 0.5), scale),
                         )
                     },
                 );

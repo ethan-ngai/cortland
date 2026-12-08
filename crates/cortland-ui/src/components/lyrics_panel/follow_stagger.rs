@@ -19,12 +19,12 @@ impl FollowStagger {
         }
     }
 
-    pub(super) fn row_offset(&self, row: usize, anchor: usize) -> f32 {
+    pub(super) fn row_offset(&self, row: usize, anchor: f32) -> f32 {
         let Some(&(now, current)) = self.samples.back() else {
             return 0.0;
         };
-        let distance = row.saturating_sub(anchor.saturating_sub(1)).min(3);
-        let target = now - ROW_DELAY * distance as u32;
+        let distance = (row as f32 - (anchor - 1.0).max(0.0)).clamp(0.0, 3.0);
+        let target = now - ROW_DELAY.mul_f32(distance);
         let mut before = self.samples[0];
         for &after in self.samples.iter().skip(1) {
             if after.0 >= target {
@@ -56,10 +56,11 @@ mod tests {
         for t in 0..=64 {
             stagger.record(now + Duration::from_millis(t), t as f32);
         }
-        assert_eq!(stagger.row_offset(3, 4), 0.0);
-        assert_eq!(stagger.row_offset(4, 4), 16.0);
-        assert_eq!(stagger.row_offset(5, 4), 32.0);
-        assert_eq!(stagger.row_offset(6, 4), 48.0);
+        assert_eq!(stagger.row_offset(3, 4.0), 0.0);
+        assert_eq!(stagger.row_offset(4, 4.0), 16.0);
+        assert_eq!(stagger.row_offset(5, 4.0), 32.0);
+        assert_eq!(stagger.row_offset(6, 4.0), 48.0);
+        assert_eq!(stagger.row_offset(5, 4.5), 24.0);
         stagger.record(now + Duration::from_millis(128), 64.0);
         assert!(!stagger.is_moving());
     }
