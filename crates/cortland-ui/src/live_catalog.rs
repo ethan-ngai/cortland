@@ -936,13 +936,11 @@ impl CortlandApp {
             move |provider, publish| {
                 // Replacing or dropping the scan invalidates the worker's weak marker.
                 let still_active = || active.strong_count() != 0;
-                if !still_active() {
-                    return Ok(());
-                }
-                provider.fetch_personal_playlists_while(&mut |page| {
-                    if still_active() {
-                        publish(page);
+                provider.fetch_personal_playlists_cancellable(&still_active, &mut |page| {
+                    if !still_active() {
+                        return ControlFlow::Break(());
                     }
+                    publish(page);
                     if still_active() {
                         ControlFlow::Continue(())
                     } else {

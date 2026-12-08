@@ -122,6 +122,25 @@ pub trait CatalogProvider: Send + Sync {
         })
     }
 
+    /// Stops a playlist scan when its consumer no longer needs the result.
+    fn fetch_personal_playlists_cancellable(
+        &self,
+        active: &dyn Fn() -> bool,
+        publish: &mut dyn FnMut(PlaylistPage) -> ControlFlow<()>,
+    ) -> CoreResult<()> {
+        if !active() {
+            return Ok(());
+        }
+        let result = self.fetch_personal_playlists_while(&mut |page| {
+            if active() {
+                publish(page)
+            } else {
+                ControlFlow::Break(())
+            }
+        });
+        if active() { result } else { Ok(()) }
+    }
+
     /// Returns immediate children of a folder, or of the library root without an ID.
     fn playlist_folder(&self, _id: Option<&str>) -> CoreResult<PlaylistPage> {
         Err(CoreError::Unavailable("Playlist folders"))

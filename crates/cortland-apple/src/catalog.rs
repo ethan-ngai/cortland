@@ -201,7 +201,7 @@ impl AppleCatalog {
         )
     }
 
-    fn search_response<T: DeserializeOwned>(
+    fn request_while<T: DeserializeOwned>(
         &self,
         url: &Url,
         music_user_token: Option<&str>,
@@ -216,7 +216,7 @@ impl AppleCatalog {
             .and_then(|body| {
                 let length = body.content_length();
                 let body = body.into_with_config().limit(RESPONSE_LIMIT).reader();
-                read_response_json(SearchResponseReader { body, active }, length)
+                read_response_json(ActiveResponseReader { body, active }, length)
             });
         if active() { result.map(Some) } else { Ok(None) }
     }
@@ -412,7 +412,7 @@ impl AppleCatalog {
     ) -> CoreResult<Vec<Resource>> {
         let mut data = page.data;
         drop(page.resources);
-        self.visit_continuation(page.next, token, include, |page, _| {
+        self.visit_continuation(page.next, token, include, None, |page, _| {
             data.extend(page);
             ControlFlow::Continue(())
         })?;
@@ -424,6 +424,7 @@ impl AppleCatalog {
         mut next: Option<String>,
         token: Option<&str>,
         include: &[(&str, &str)],
+        active: Option<&dyn Fn() -> bool>,
         mut visit: impl FnMut(Vec<Resource>, bool) -> ControlFlow<()>,
     ) -> CoreResult<()> {
         let mut seen = HashSet::new();
@@ -434,7 +435,14 @@ impl AppleCatalog {
                 return Err(CoreError::Network("Invalid Apple Music pagination".into()));
             }
             let url = continuation_url(&path, include)?;
-            let page = self.request::<Page>(&url, token)?.resolve_resources();
+            let page = match active {
+                Some(active) => self.request_while(&url, token, None, active)?,
+                None => Some(self.request::<Page>(&url, token)?),
+            };
+            let Some(page) = page else {
+                break;
+            };
+            let page = page.resolve_resources();
             next = page.next;
             if visit(page.data, next.is_some()).is_break() {
                 break;
@@ -444,12 +452,12 @@ impl AppleCatalog {
     }
 }
 
-struct SearchResponseReader<'a, R> {
+struct ActiveResponseReader<'a, R> {
     body: R,
     active: &'a dyn Fn() -> bool,
 }
 
-impl<R: Read> Read for SearchResponseReader<'_, R> {
+impl<R: Read> Read for ActiveResponseReader<'_, R> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         // A blocking read may finish after supersession. Stop before draining the tail.
         if !(self.active)() {
@@ -599,7 +607,7 @@ impl AppleCatalog {
                 .resolve_resources();
             let mut resources = page.data;
             // Optional shelves keep their loaded results if a continuation fails.
-            let _ = self.visit_continuation(page.next, None, &[], |page, _| {
+            let _ = self.visit_continuation(page.next, None, &[], None, |page, _| {
                 resources.extend(page);
                 ControlFlow::Continue(())
             });
@@ -755,22 +763,42 @@ impl CatalogProvider for AppleCatalog {
         &self,
         publish: &mut dyn FnMut(PlaylistPage) -> ControlFlow<()>,
     ) -> CoreResult<()> {
+        self.fetch_personal_playlists_cancellable(&|| true, publish)
+    }
+
+    fn fetch_personal_playlists_cancellable(
+        &self,
+        active: &dyn Fn() -> bool,
+        publish: &mut dyn FnMut(PlaylistPage) -> ControlFlow<()>,
+    ) -> CoreResult<()> {
+        if !active() {
+            return Ok(());
+        }
         let Some(token) = self.tokens.media_user_token()? else {
             return Ok(());
         };
         let mut url = Url::parse(&format!("{API}/v1/me/library/playlists")).unwrap();
         url.query_pairs_mut().extend_pairs(LIBRARY_PLAYLIST_OPTIONS);
-        let page = self
-            .request::<Page>(&url, Some(&token))?
-            .resolve_resources();
-        if publish(Resource::playlist_page(page.data)).is_break() {
+        let Some(page) = self.request_while::<Page>(&url, Some(&token), None, active)? else {
+            return Ok(());
+        };
+        let mut publish_page = |data| {
+            if active() {
+                publish(Resource::playlist_page(data))
+            } else {
+                ControlFlow::Break(())
+            }
+        };
+        let page = page.resolve_resources();
+        if publish_page(page.data).is_break() {
             return Ok(());
         }
         self.visit_continuation(
             page.next,
             Some(&token),
             LIBRARY_PLAYLIST_OPTIONS,
-            |data, _| publish(Resource::playlist_page(data)),
+            Some(active),
+            |data, _| publish_page(data),
         )
     }
 
@@ -971,16 +999,22 @@ impl CatalogProvider for AppleCatalog {
                 playlist.collection(tracks.clone()),
             )));
         }
-        self.visit_continuation(page.next, token.as_deref(), options, |page, has_more| {
-            let previous_len = tracks.len();
-            tracks.extend(page.iter().filter_map(playable));
-            let added = &tracks[previous_len..];
-            needs_enrichment |= personal && added.iter().any(needs_catalog_links);
-            if !added.is_empty() && (has_more || needs_enrichment) {
-                preview(PlaylistPreview::Append(added.to_vec()));
-            }
-            ControlFlow::Continue(())
-        })?;
+        self.visit_continuation(
+            page.next,
+            token.as_deref(),
+            options,
+            None,
+            |page, has_more| {
+                let previous_len = tracks.len();
+                tracks.extend(page.iter().filter_map(playable));
+                let added = &tracks[previous_len..];
+                needs_enrichment |= personal && added.iter().any(needs_catalog_links);
+                if !added.is_empty() && (has_more || needs_enrichment) {
+                    preview(PlaylistPreview::Append(added.to_vec()));
+                }
+                ControlFlow::Continue(())
+            },
+        )?;
         if personal {
             self.enrich_library_tracks(&mut tracks);
         }
@@ -1133,6 +1167,7 @@ impl CatalogProvider for AppleCatalog {
                             Some(next),
                             None,
                             &album_credits,
+                            None,
                             |resources, _| {
                                 items.extend(resources);
                                 ControlFlow::Continue(())
@@ -1202,7 +1237,7 @@ impl CatalogProvider for AppleCatalog {
         let response: Option<Response<HashMap<String, Page>>> = catalog_search_with_fallback(
             active,
             || {
-                self.search_response(
+                self.request_while(
                     &web_url,
                     token.as_deref(),
                     Some(Duration::from_secs(2)),
@@ -1211,7 +1246,7 @@ impl CatalogProvider for AppleCatalog {
             },
             || {
                 url.query_pairs_mut().append_pair("with", "topResults");
-                self.search_response(&url, None, None, active)
+                self.request_while(&url, None, None, active)
             },
         )?;
         Ok(response.map(|response| catalog_search_results(response.results)))
@@ -1262,7 +1297,7 @@ impl CatalogProvider for AppleCatalog {
             return Ok(None);
         }
         let Some(Response { mut results }): Option<Response<HashMap<String, Page>>> =
-            self.search_response(&url, Some(&token), None, active)?
+            self.request_while(&url, Some(&token), None, active)?
         else {
             return Ok(None);
         };
@@ -2033,9 +2068,9 @@ mod tests {
     }
 
     #[test]
-    fn superseded_search_stops_reading_the_response() {
+    fn inactive_request_stops_reading_the_response() {
         let active = std::cell::Cell::new(true);
-        let mut body = SearchResponseReader {
+        let mut body = ActiveResponseReader {
             body: b"response".as_slice(),
             active: &|| active.get(),
         };
