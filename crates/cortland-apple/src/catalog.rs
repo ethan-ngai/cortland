@@ -1112,7 +1112,7 @@ impl CatalogProvider for AppleCatalog {
             ("omit[resource]", "autos"),
             (
                 "fields[artists]",
-                "artistBio,artwork,editorialNotes,genreNames,name",
+                "artistBio,artwork,editorialNotes,genreNames,name,url",
             ),
             (
                 "fields[albums]",
