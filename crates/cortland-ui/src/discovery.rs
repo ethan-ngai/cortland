@@ -434,6 +434,7 @@ impl CortlandApp {
                 || section.title.as_str().into(),
                 |subject| {
                     ShelfHeading::recommendation(subject, Some(&section.title), self, window, cx)
+                        .link_subject(subject, cx)
                 },
             ),
             layout,

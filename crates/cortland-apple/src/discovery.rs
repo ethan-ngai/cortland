@@ -504,6 +504,7 @@ fn recommendation_subject(resource: &Resource) -> Option<RecommendationSubject> 
     let name = resource.attributes.name.trim();
     (!name.is_empty()).then(|| RecommendationSubject {
         kind,
+        id: resource.id.clone(),
         artwork_id: resource.id.clone(),
         name: name.into(),
         artwork_url: resource.attributes.artwork_url(480),

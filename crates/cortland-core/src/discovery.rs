@@ -38,6 +38,7 @@ pub enum RecommendationKind {
 #[derive(Debug, Clone)]
 pub struct RecommendationSubject {
     pub kind: RecommendationKind,
+    pub id: String,
     pub artwork_id: String,
     pub name: String,
     pub artwork_url: Option<String>,
@@ -47,6 +48,7 @@ impl From<&Collection> for RecommendationSubject {
     fn from(album: &Collection) -> Self {
         Self {
             kind: RecommendationKind::Album,
+            id: album.id.clone(),
             artwork_id: album.id.clone(),
             name: album.title.clone(),
             artwork_url: album.artwork_url.clone(),
@@ -58,6 +60,7 @@ impl From<&Artist> for RecommendationSubject {
     fn from(artist: &Artist) -> Self {
         Self {
             kind: RecommendationKind::Artist,
+            id: artist.id.clone(),
             artwork_id: artist.portrait_id.clone(),
             name: artist.name.clone(),
             artwork_url: artist.artwork_url.clone(),

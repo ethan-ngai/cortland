@@ -1,4 +1,5 @@
 use super::{
+    destination_link::{DestinationLinkAction, destination_link_with_hover},
     glass::{ArtworkReveal, SpringIconButton, icon},
     scroll_edge_blur::scroll_edge_blur,
     scroll_gesture::{SCROLL_GESTURE_GAP, dominant_axis},
@@ -21,6 +22,7 @@ use gpui_kit::{
 };
 use std::{
     cell::RefCell,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -143,6 +145,7 @@ pub(crate) struct ShelfHeading {
     title: SharedString,
     eyebrow: Option<SharedString>,
     artwork: Option<HeadingArtwork>,
+    destination: Option<(DestinationLinkAction, String)>,
 }
 
 struct HeadingArtwork {
@@ -159,6 +162,7 @@ impl From<&str> for ShelfHeading {
             title: title.into(),
             eyebrow: None,
             artwork: None,
+            destination: None,
         }
     }
 }
@@ -202,6 +206,7 @@ impl ShelfHeading {
         Self {
             title,
             eyebrow: eyebrow.map(Into::into),
+            destination: None,
             artwork: Some(HeadingArtwork {
                 cover: app.cover_for(&subject.artwork_id),
                 placeholder: app.placeholder_cover(),
@@ -215,6 +220,27 @@ impl ShelfHeading {
                 ),
             }),
         }
+    }
+
+    pub(crate) fn link_subject(
+        mut self,
+        subject: &RecommendationSubject,
+        cx: &Context<CortlandApp>,
+    ) -> Self {
+        let id = subject.id.clone();
+        let kind = subject.kind;
+        let label = match kind {
+            RecommendationKind::Album => "Open album",
+            RecommendationKind::Artist => "Open artist",
+        };
+        self.destination = Some((
+            Rc::new(cx.listener(move |app, _, _, cx| match kind {
+                RecommendationKind::Album => app.select_collection(&id, cx),
+                RecommendationKind::Artist => app.select_artist(&id, cx),
+            })),
+            format!("{label} {}", subject.name),
+        ));
+        self
     }
 
     fn label(&self) -> SharedString {
@@ -373,9 +399,27 @@ impl Shelf {
         )
         .clamp(0.0, 1.0);
 
+        let mut heading = heading;
         let title = heading.label();
-        let heading = if let Some(open_section) = open_section.filter(|_| content > 2.0 * viewport)
-        {
+        let heading = if let Some(destination) = heading.destination.take() {
+            destination_link_with_hover(
+                format!("{id}-heading"),
+                |_| {
+                    heading.render(
+                        &id,
+                        theme,
+                        Some(icon(CortlandIcon::ChevronRight, px(16.), theme.text_muted)),
+                    )
+                },
+                destination,
+                None,
+                &theme,
+                window,
+                cx,
+            )
+            .flex()
+            .into_any_element()
+        } else if let Some(open_section) = open_section.filter(|_| content > 2.0 * viewport) {
             let hover = window.use_keyed_state(
                 (ElementId::from(id.clone()), "heading-hover"),
                 cx,
