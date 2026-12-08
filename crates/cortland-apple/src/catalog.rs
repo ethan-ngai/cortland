@@ -367,6 +367,7 @@ impl AppleCatalog {
         include: &[(&str, &str)],
     ) -> CoreResult<Vec<Resource>> {
         let mut data = page.data;
+        drop(page.resources);
         self.visit_continuation(page.next, token, include, |page, _| {
             data.extend(page);
             ControlFlow::Continue(())

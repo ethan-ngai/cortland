@@ -21,9 +21,12 @@ pub(crate) struct Page {
 
 impl Page {
     pub fn resolve_resources(mut self) -> Self {
+        let mut resources = std::mem::take(&mut self.resources);
+        if resources.is_empty() {
+            return self;
+        }
         for item in &mut self.data {
-            if let Some(resource) = self
-                .resources
+            if let Some(resource) = resources
                 .get_mut(&item.kind)
                 .and_then(|group| group.remove(&item.id))
             {
@@ -696,7 +699,9 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let result = Resource::playlist_page(page.resolve_resources().data);
+        let page = page.resolve_resources();
+        assert!(page.resources.is_empty());
+        let result = Resource::playlist_page(page.data);
         assert_eq!(result.favorite_songs_id.as_deref(), Some("p.system"));
         assert_eq!(result.folders[0].id, "p.folder");
         assert_eq!(result.playlists.len(), 2);
