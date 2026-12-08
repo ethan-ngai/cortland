@@ -99,7 +99,7 @@ fn stream_open_wakes_after_publishing_result_and_closing_channel() {
     let wake_sender = Arc::new(wake_sender);
     let (sender, events) = mpsc::sync_channel(1);
     let notify =
-        streaming::StreamEventSender::new(sender, Some(WorkerWake(Arc::downgrade(&wake_sender))));
+        streaming::StreamEventSender::new(sender, WorkerWake(Arc::downgrade(&wake_sender)));
     let producer = thread::spawn(move || {
         notify
             .send(Err(CoreError::Playback("fixture failed".into())))
@@ -126,7 +126,7 @@ fn stream_open_wakes_on_unwind_before_publishing_a_result() {
     let wake_sender = Arc::new(wake_sender);
     let (sender, events) = mpsc::sync_channel(1);
     let notify =
-        streaming::StreamEventSender::new(sender, Some(WorkerWake(Arc::downgrade(&wake_sender))));
+        streaming::StreamEventSender::new(sender, WorkerWake(Arc::downgrade(&wake_sender)));
     let producer = thread::spawn(move || {
         let _notify = notify;
         panic!("fixture producer stopped");
@@ -141,6 +141,38 @@ fn stream_open_wakes_on_unwind_before_publishing_a_result() {
         Err(mpsc::TryRecvError::Disconnected)
     ));
     assert!(producer.join().is_err());
+}
+
+#[test]
+fn prepared_handoff_wakes_worker_before_producer_waits_for_playhead() {
+    let (wake_sender, work) = mpsc::channel();
+    let wake_sender = Arc::new(wake_sender);
+    let (sender, events) = mpsc::sync_channel(1);
+    let notify =
+        streaming::StreamEventSender::new(sender, WorkerWake(Arc::downgrade(&wake_sender)));
+    let producer = thread::spawn(move || {
+        let (playhead, position) = mpsc::sync_channel(1);
+        notify.send(Ok(StreamEvent::Prepared(playhead))).unwrap();
+        assert_eq!(position.recv().unwrap(), Duration::from_secs(12));
+        notify
+            .send(Err(CoreError::Playback("replacement failed".into())))
+            .unwrap();
+    });
+
+    assert!(matches!(
+        work.recv_timeout(Duration::from_secs(1)),
+        Ok(Wake::StreamOpened)
+    ));
+    let Ok(Ok(StreamEvent::Prepared(playhead))) = events.try_recv() else {
+        panic!("prepared handoff must be published before waking");
+    };
+    playhead.send(Duration::from_secs(12)).unwrap();
+    assert!(matches!(
+        work.recv_timeout(Duration::from_secs(1)),
+        Ok(Wake::StreamOpened)
+    ));
+    assert!(matches!(events.try_recv(), Ok(Err(CoreError::Playback(_)))));
+    producer.join().unwrap();
 }
 
 #[test]

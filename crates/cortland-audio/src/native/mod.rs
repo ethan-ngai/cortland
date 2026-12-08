@@ -376,9 +376,6 @@ impl Worker {
     }
 
     fn refill_interval(&self) -> Option<Duration> {
-        if self.switching.is_some() {
-            return Some(REFILL_INTERVAL);
-        }
         let session = self.session.as_ref()?;
         if !self.state.is_playing {
             return session.output.polls_for_errors().then_some(REFILL_INTERVAL);
@@ -576,6 +573,7 @@ impl Worker {
                     next,
                     StreamStartMode::Handoff(self.state.position),
                     Some(reader),
+                    self.wake.clone(),
                 )?;
                 self.switching = Some(StreamSwitch {
                     selection: next,
@@ -624,8 +622,9 @@ impl Worker {
             config,
             &id,
             selection,
-            StreamStartMode::Immediate(position, self.wake.clone()),
+            StreamStartMode::Immediate(position),
             previous,
+            self.wake.clone(),
         )?;
         let duration = if same_track {
             self.state.duration

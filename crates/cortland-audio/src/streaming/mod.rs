@@ -306,7 +306,7 @@ pub(crate) enum StreamEvent {
 }
 
 pub(crate) enum StreamStartMode {
-    Immediate(Duration, WorkerWake),
+    Immediate(Duration),
     Handoff(Duration),
 }
 
@@ -348,6 +348,7 @@ pub(crate) fn open(
     selection: Selection,
     mode: StreamStartMode,
     previous: Option<&StreamReader>,
+    wake: WorkerWake,
 ) -> CoreResult<StreamReader> {
     if id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(failure(
@@ -361,11 +362,10 @@ pub(crate) fn open(
     let cached = previous.and_then(|reader| reader.prepared.get()).cloned();
     let track = previous.map_or_else(Arc::default, |reader| reader.track.clone());
     let producer_track = track.clone();
-    let (position, wake) = match mode {
-        StreamStartMode::Immediate(position, wake) => (position, Some(wake)),
-        StreamStartMode::Handoff(position) => (position, None),
+    let (position, handoff) = match mode {
+        StreamStartMode::Immediate(position) => (position, false),
+        StreamStartMode::Handoff(position) => (position, true),
     };
-    let handoff = wake.is_none();
     let prepared = Arc::new(OnceLock::new());
     let publish_prepared = prepared.clone();
     let (notify, events) = mpsc::sync_channel(1);
@@ -509,14 +509,11 @@ fn start_segment(
 
 pub(crate) struct StreamEventSender {
     sender: Option<SyncSender<CoreResult<StreamEvent>>>,
-    wake: Option<WorkerWake>,
+    wake: WorkerWake,
 }
 
 impl StreamEventSender {
-    pub(crate) fn new(
-        sender: SyncSender<CoreResult<StreamEvent>>,
-        wake: Option<WorkerWake>,
-    ) -> Self {
+    pub(crate) fn new(sender: SyncSender<CoreResult<StreamEvent>>, wake: WorkerWake) -> Self {
         Self {
             sender: Some(sender),
             wake,
@@ -524,11 +521,17 @@ impl StreamEventSender {
     }
 
     pub(crate) fn send(&self, event: CoreResult<StreamEvent>) -> CoreResult<()> {
+        let handoff_waiting = matches!(event, Ok(StreamEvent::Prepared(_)));
         self.sender
             .as_ref()
             .expect("stream events sender is open")
             .send(event)
-            .map_err(|_| stopped())
+            .map_err(|_| stopped())?;
+        if handoff_waiting {
+            // The producer keeps the channel open for Ready while it waits for the playhead.
+            self.wake.stream_opened();
+        }
+        Ok(())
     }
 }
 
@@ -536,9 +539,7 @@ impl Drop for StreamEventSender {
     fn drop(&mut self) {
         // Close before waking so a parked worker can observe an early exit or panic.
         drop(self.sender.take());
-        if let Some(wake) = &self.wake {
-            wake.stream_opened();
-        }
+        self.wake.stream_opened();
     }
 }
 
