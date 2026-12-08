@@ -36,6 +36,7 @@ const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
 const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
+const PORTRAIT_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 const WORDMARK_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 const ARTIST_HERO_BUDGET: usize = 32 * 1024 * 1024;
 
@@ -76,7 +77,7 @@ pub(super) struct LiveCatalog {
     artwork_card_sizes: HashMap<String, (u32, u32)>,
     artwork_cards: CardArtworkCache,
     artwork_wordmarks: ResidentArtwork<ArtworkWithBleed, WORDMARK_ARTWORK_BUDGET>,
-    artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
+    artwork_portraits: ResidentArtwork<CoverImage, PORTRAIT_ARTWORK_BUDGET>,
     artwork_backdrops: ResidentArtwork<[BackdropAsset; 2], BACKDROP_ARTWORK_BUDGET>,
     artwork_scale: f32,
     artwork_in_flight: usize,
@@ -342,7 +343,7 @@ enum BakedArtwork {
     Card(Box<CoverArt>),
     Wordmark(ArtworkWithBleed),
     Backdrops(Box<[BackdropAsset; 2]>),
-    Portrait(Arc<Image>),
+    Portrait(CoverImage),
 }
 
 impl LiveCatalog {
@@ -443,7 +444,7 @@ impl LiveCatalog {
             artwork_card_sizes: HashMap::new(),
             artwork_cards: CardArtworkCache::default(),
             artwork_wordmarks: ResidentArtwork::default(),
-            artwork_portraits: HashMap::new(),
+            artwork_portraits: ResidentArtwork::default(),
             artwork_backdrops: ResidentArtwork::default(),
             artwork_scale: 2.,
             artwork_in_flight: 0,
@@ -465,8 +466,9 @@ impl LiveCatalog {
             .map(|(_, cover)| cover)
     }
 
-    pub(super) fn portrait(&self, id: &str) -> Option<&Arc<Image>> {
-        self.artwork_portraits.get(self.artwork_sources.get(id)?)
+    pub(super) fn portrait(&self, id: &str) -> Option<&CoverImage> {
+        self.artwork_portraits
+            .get(self.artwork_sources.get(id)?.as_ref())
     }
 
     pub(super) fn backdrop(&self, id: &str, mode: AppearanceMode) -> Option<&BackdropAsset> {
@@ -534,7 +536,7 @@ impl LiveCatalog {
             ArtworkKind::Card(_) => self.artwork_cards.cards.contains_key(request),
             ArtworkKind::Wordmark => self.artwork_wordmarks.entries.contains_key(&request.source),
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.get(&request.source).is_some(),
-            ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
+            ArtworkKind::Portrait => self.artwork_portraits.entries.contains_key(&request.source),
         }
     }
 
@@ -822,12 +824,14 @@ impl CortlandApp {
 
     pub(super) fn load_current_stage(&mut self, cx: &mut Context<Self>) {
         let logo_source = self.active_artist_logo_source();
+        let portrait_source = self.active_artist_portrait_source();
         if let Some(live) = &mut self.live {
             live.artwork_cards.trim(self.navigation_epoch);
             let active =
                 (self.stage_view == StageView::Artist).then_some(self.active_artist_id.as_str());
             live.artist_wide_heroes.trim(active);
             live.artwork_wordmarks.trim(logo_source.as_deref());
+            live.artwork_portraits.trim(portrait_source.as_deref());
         }
         match self.stage_view {
             StageView::Discovery(page) => self.load_discovery(page, cx),
@@ -1447,6 +1451,14 @@ impl CortlandApp {
             window,
             cx,
         ))
+    }
+
+    fn active_artist_portrait_source(&self) -> Option<Arc<str>> {
+        if self.stage_view != StageView::Artist || !self.artist_uses_portrait() {
+            return None;
+        }
+        let id = &self.active_artist()?.portrait_id;
+        self.live.as_ref()?.artwork_sources.get(id).cloned()
     }
 
     fn enqueue_fallback_artist_portrait(&mut self) {
@@ -2218,6 +2230,7 @@ impl CortlandApp {
             let requested_at = match item.kind {
                 ArtworkKind::Backdrop(_) => live.artwork_backdrops.stamp(),
                 ArtworkKind::Wordmark => live.artwork_wordmarks.stamp(),
+                ArtworkKind::Portrait => live.artwork_portraits.stamp(),
                 _ => 0,
             };
             self.catalog_request(
@@ -2250,6 +2263,9 @@ impl CortlandApp {
                 move |app, result, cx| {
                     let logo_source = matches!(item.kind, ArtworkKind::Wordmark)
                         .then(|| app.active_artist_logo_source())
+                        .flatten();
+                    let portrait_source = matches!(item.kind, ArtworkKind::Portrait)
+                        .then(|| app.active_artist_portrait_source())
                         .flatten();
                     let live = app.live.as_mut().unwrap();
                     let prefetched = live.artwork_prefetch.as_ref() == Some(&item);
@@ -2309,7 +2325,14 @@ impl CortlandApp {
                             );
                         }
                         (_, Ok(BakedArtwork::Portrait(portrait))) => {
-                            live.artwork_portraits.insert(item.source, portrait);
+                            let bytes = portrait.pixel_bytes();
+                            live.artwork_portraits.insert(
+                                item.source,
+                                portrait,
+                                bytes,
+                                requested_at,
+                                portrait_source.as_deref(),
+                            );
                         }
                         (_, Ok(BakedArtwork::Backdrops(backdrops))) => {
                             let bytes = backdrop_pixel_bytes(&backdrops);

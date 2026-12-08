@@ -123,7 +123,7 @@ impl PaletteBackdropKey {
 /// frames head and upper torso cleanly and dissolves its left, bottom, and far-right
 /// perimeter into the ambient canvas so it integrates organically with zero circular
 /// cutout or hard rectangular box border.
-pub fn load_artist_portrait_hero(portrait_id: &str) -> Option<Arc<Image>> {
+pub fn load_artist_portrait_hero(portrait_id: &str) -> Option<CoverImage> {
     let bytes = bundled_cover_bytes(portrait_id)?;
     let decoded = image::load_from_memory(bytes).ok()?;
     Some(bake_feathered_portrait(&decoded))
@@ -133,7 +133,7 @@ const PORTRAIT_WIDTH: u32 = 800;
 const PORTRAIT_HEIGHT: u32 = 640;
 pub(crate) const PORTRAIT_ASPECT_RATIO: f32 = PORTRAIT_WIDTH as f32 / PORTRAIT_HEIGHT as f32;
 
-fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
+fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
     let (out_w, out_h) = (PORTRAIT_WIDTH, PORTRAIT_HEIGHT);
     let (iw, ih) = (decoded.width(), decoded.height());
     // Frame the top ~84% of a square studio portrait so the artist's head, hair,
@@ -151,7 +151,7 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
         t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
     };
 
-    let mut rgba = vec![0u8; (out_w * out_h * 4) as usize];
+    let mut rgba = image::RgbaImage::new(out_w, out_h);
     for y in 0..out_h {
         let ny = y as f32 / (out_h - 1) as f32;
         // Smooth C2 dissolve only along the bottom ~28% so her face, hair, and
@@ -167,24 +167,18 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> Arc<Image> {
             let right_fade = 1.0 - smootherstep(0.84, 1.0, nx);
 
             let alpha = (left_fade * bot_fade * right_fade).clamp(0.0, 1.0);
-            let idx = ((y * out_w + x) * 4) as usize;
             if alpha <= 0.002 {
                 continue;
             }
 
             let src = rgb.get_pixel(x, y);
             let dither = ign_dither(x as usize, y as usize);
-            rgba[idx] = src[0];
-            rgba[idx + 1] = src[1];
-            rgba[idx + 2] = src[2];
-            rgba[idx + 3] = (alpha * 255.0 + dither).round().clamp(0.0, 255.0) as u8;
+            let opacity = (alpha * 255.0 + dither).round().clamp(0.0, 255.0) as u8;
+            rgba.put_pixel(x, y, image::Rgba([src[0], src[1], src[2], opacity]));
         }
     }
 
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        encode_rgba_png(out_w, out_h, &rgba),
-    ))
+    CoverImage::from_rgba(rgba)
 }
 
 /// Baked artwork pixels and the lifetime of their uploaded atlas entries.
@@ -313,7 +307,7 @@ pub(crate) fn bake_remote_backdrops(bytes: &[u8]) -> Option<[BackdropAsset; 2]> 
     Some(artwork_backdrops(&decoded))
 }
 
-pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<Arc<Image>> {
+pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<CoverImage> {
     Some(bake_feathered_portrait(&decode_remote_artwork(bytes)?))
 }
 

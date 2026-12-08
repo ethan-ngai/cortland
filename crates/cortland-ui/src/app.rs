@@ -228,7 +228,7 @@ pub struct CortlandApp {
     account_avatar: Option<crate::artwork::ArtworkWithBleed>,
     fallback_cover: CoverArt,
     cover_cache: HashMap<String, CoverArt>,
-    artist_portrait_cache: HashMap<String, Arc<Image>>,
+    artist_portrait_cache: HashMap<String, CoverImage>,
     backdrop_cache: HashMap<PaletteBackdropKey, BackdropAsset>,
     ambient_gradient: Option<AmbientGradient>,
     stage_view: StageView,
@@ -786,7 +786,7 @@ impl CortlandApp {
         self.library.artist(&self.active_artist_id)
     }
 
-    pub fn artist_portrait(&self, portrait_id: &str) -> Option<Arc<Image>> {
+    pub fn artist_portrait(&self, portrait_id: &str) -> Option<CoverImage> {
         self.live
             .as_ref()
             .and_then(|live| live.portrait(portrait_id))

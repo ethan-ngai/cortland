@@ -102,12 +102,9 @@ pub fn render_artist_stage(
     let meta_color = theme
         .text_secondary
         .blend(theme.artwork_foreground.alpha(0.82 * wide_opacity));
-    let portrait_ready = portrait
-        .as_ref()
-        .is_some_and(|image| image.clone().use_render_image(window, cx).is_some());
     let portrait_opacity = spring(
         ("artist-portrait", artist.id.clone()),
-        f32::from(portrait_ready),
+        f32::from(portrait.is_some()),
         CARD_HOVER_SPRING.with_travel(!theme.reduce_motion),
         window,
         cx,
