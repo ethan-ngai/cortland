@@ -5,17 +5,17 @@ pub(crate) fn viewport_visual(
     side: Pixels,
     build: impl FnOnce() -> AnyElement + 'static,
 ) -> impl IntoElement {
-    viewport_element(size(side.into(), side.into()), move |bounds, window, _| {
+    viewport_elements(size(side.into(), side.into()), move |bounds, window, _| {
         // Keep one artwork height beyond the clip to warm incoming scroll content.
         let nearby = window.content_mask().bounds.dilate(side);
-        nearby.intersects(&bounds).then(build)
+        [nearby.intersects(&bounds).then(build)]
     })
 }
 
-/// Reserves a layout slot before deciding whether to build its child at prepaint.
-pub(crate) fn viewport_element(
+/// Reserves a layout slot before deciding which children to build at prepaint.
+pub(crate) fn viewport_elements<const N: usize>(
     size: Size<Length>,
-    build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> [Option<AnyElement>; N] + 'static,
 ) -> impl IntoElement {
     ViewportElement {
         size,
@@ -28,12 +28,12 @@ struct ViewportElement<F> {
     build: Option<F>,
 }
 
-impl<F> Element for ViewportElement<F>
+impl<F, const N: usize> Element for ViewportElement<F>
 where
-    F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> [Option<AnyElement>; N] + 'static,
 {
     type RequestLayoutState = ();
-    type PrepaintState = Option<AnyElement>;
+    type PrepaintState = [Option<AnyElement>; N];
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -66,16 +66,20 @@ where
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<AnyElement> {
-        let build = self.build.take()?;
-        let mut child = build(bounds, window, cx)?;
-        child.prepaint_as_root(
-            bounds.origin,
-            bounds.size.map(AvailableSpace::Definite),
-            window,
-            cx,
+    ) -> Self::PrepaintState {
+        let mut children = self.build.take().map_or_else(
+            || std::array::from_fn(|_| None),
+            |build| build(bounds, window, cx),
         );
-        Some(child)
+        for child in children.iter_mut().flatten() {
+            child.prepaint_as_root(
+                bounds.origin,
+                bounds.size.map(AvailableSpace::Definite),
+                window,
+                cx,
+            );
+        }
+        children
     }
 
     fn paint(
@@ -84,11 +88,11 @@ where
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        child: &mut Option<AnyElement>,
+        children: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(child) = child {
+        for child in children.iter_mut().flatten() {
             child.paint(window, cx);
         }
     }

@@ -1,5 +1,5 @@
 use super::{COLLECTION_BOTTOM_INSET, COLLECTION_TOP_INSET, TRACK_JUMP_SPRING};
-use crate::{app::CortlandApp, components::viewport_visual::viewport_element};
+use crate::{app::CortlandApp, components::viewport_visual::viewport_elements};
 use cortland_core::Collection;
 use gpui_kit::{base::spring, *};
 use std::{cell::RefCell, rc::Rc};
@@ -123,7 +123,54 @@ impl TrackInteractionPin {
 pub(super) type DeferredTrackRenderer = dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>;
 
 #[derive(Clone)]
-pub(super) struct PlaylistRows(Rc<RefCell<PlaylistTrackFocus>>);
+pub(super) struct PlaylistRows {
+    focus: Rc<RefCell<PlaylistTrackFocus>>,
+    gap: Rc<RefCell<OffscreenGap>>,
+}
+
+#[derive(Default)]
+struct OffscreenGap {
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+impl OffscreenGap {
+    fn visit(&mut self, index: usize, artist_enabled: bool, album_enabled: bool) -> Option<usize> {
+        let artist = artist_enabled.then_some(index * 2);
+        let album = album_enabled.then_some(index * 2 + 1);
+        self.last = album.or(artist).or(self.last);
+        let first = artist.or(album);
+        if self.first.is_some() {
+            None
+        } else {
+            self.first = first;
+            first
+        }
+    }
+
+    fn close(&mut self) -> Option<usize> {
+        let gap = std::mem::take(self);
+        gap.last.filter(|last| Some(*last) != gap.first)
+    }
+}
+
+impl PlaylistTrackFocus {
+    fn focus_proxy(&self, index: usize) -> Option<AnyElement> {
+        let row = &self.rows[index / 2];
+        let handle = if index.is_multiple_of(2) {
+            &row.links.artist
+        } else {
+            &row.links.album
+        };
+        Some(
+            div()
+                .id(("offscreen-track-link", index))
+                .size_0()
+                .track_focus(handle.as_ref()?)
+                .into_any_element(),
+        )
+    }
+}
 
 impl PlaylistRows {
     pub(super) fn prepare(
@@ -193,17 +240,20 @@ impl PlaylistRows {
                 cx,
             );
         }
-        Self(focus)
+        Self {
+            focus,
+            gap: Rc::new(RefCell::new(OffscreenGap::default())),
+        }
     }
 
     pub(super) fn link_focus(&self, index: usize) -> TrackLinkFocus {
-        self.0.borrow().rows[index].links.clone()
+        self.focus.borrow().rows[index].links.clone()
     }
 
     pub(super) fn pin(&self, index: usize) -> TrackInteractionPin {
         TrackInteractionPin {
             index,
-            focus: self.0.clone(),
+            focus: self.focus.clone(),
         }
     }
 
@@ -213,8 +263,9 @@ impl PlaylistRows {
         height: f32,
         build: Rc<DeferredTrackRenderer>,
     ) -> AnyElement {
-        let focus = self.0.clone();
-        viewport_element(
+        let focus = self.focus.clone();
+        let gap = self.gap.clone();
+        viewport_elements(
             size(relative(1.).into(), rems(height).into()),
             move |bounds, window, cx| {
                 let overscan = bounds
@@ -222,38 +273,59 @@ impl PlaylistRows {
                     .height
                     .max(rems(4.).to_pixels(window.rem_size()));
                 let clip = window.content_mask().bounds.dilate(overscan);
-                let pinned = {
-                    let state = focus.borrow();
-                    [state.focused_row, state.pressed_heart, state.queue_swipe]
-                        .contains(&Some(index))
-                };
+                let state = focus.borrow();
+                let pinned = [state.focused_row, state.pressed_heart, state.queue_swipe]
+                    .contains(&Some(index));
                 if pinned || clip.intersects(&bounds) {
-                    return build(index, window, cx);
+                    let prior = gap
+                        .borrow_mut()
+                        .close()
+                        .and_then(|stop| state.focus_proxy(stop));
+                    drop(state);
+                    return [prior, build(index, window, cx)];
                 }
-                let focus = focus.borrow();
-                let links = &focus.rows[index].links;
-                if links.artist.is_none() && links.album.is_none() {
-                    return None;
-                }
-                // These lightweight slots keep offscreen links in native Tab order.
-                Some(
-                    div()
-                        .children(
-                            [links.artist.as_ref(), links.album.as_ref()]
-                                .into_iter()
-                                .enumerate()
-                                .filter_map(|(link, handle)| {
-                                    Some(
-                                        div()
-                                            .id(("offscreen-track-link", index * 2 + link))
-                                            .track_focus(handle?),
-                                    )
-                                }),
-                        )
-                        .into_any_element(),
-                )
+                // A dirty focus change is redrawn before GPUI dispatches the next key.
+                // Keep both entrances to each clipped run in native tab order.
+                let links = &state.rows[index].links;
+                let mut gap = gap.borrow_mut();
+                let first = gap.visit(index, links.artist.is_some(), links.album.is_some());
+                let last = if index + 1 == state.rows.len() {
+                    gap.close()
+                } else {
+                    None
+                };
+                [
+                    first.and_then(|stop| state.focus_proxy(stop)),
+                    last.and_then(|stop| state.focus_proxy(stop)),
+                ]
             },
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OffscreenGap;
+
+    #[test]
+    fn gap_skips_empty_rows_and_does_not_repeat_a_single_link() {
+        let mut gap = OffscreenGap::default();
+        assert_eq!(gap.visit(0, false, false), None);
+        assert_eq!(gap.visit(1, false, true), Some(3));
+        assert_eq!(gap.visit(2, false, false), None);
+        assert_eq!(gap.close(), None);
+    }
+
+    #[test]
+    fn materialized_rows_end_each_gap_at_its_last_eligible_link() {
+        let mut gap = OffscreenGap::default();
+        assert_eq!(gap.visit(0, true, true), Some(0));
+        assert_eq!(gap.visit(1, true, false), None);
+        assert_eq!(gap.close(), Some(2));
+
+        assert_eq!(gap.visit(3, true, true), Some(6));
+        assert_eq!(gap.visit(4, false, false), None);
+        assert_eq!(gap.close(), Some(7));
     }
 }
