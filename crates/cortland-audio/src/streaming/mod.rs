@@ -628,12 +628,14 @@ impl Producer {
         }
         self.check_cancelled()?;
         let master = Arc::new(config.source.master(id)?);
-        let prepared =
-            self.prepare_rendition(config, selection, position, &master, cached.as_ref())?;
-        *track
+        // The refreshed master can advertise the same rendition URL with new segment URLs.
+        let prepared = self.prepare_rendition(config, selection, position, &master, None)?;
+        let mut cached_master = track
             .master
             .lock()
-            .map_err(|_| failure("Apple Music rendition cache failed"))? = Some(master);
+            .map_err(|_| failure("Apple Music rendition cache failed"))?;
+        self.check_cancelled()?;
+        *cached_master = Some(master);
         Ok(prepared)
     }
 
