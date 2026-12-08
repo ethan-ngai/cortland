@@ -40,7 +40,8 @@ impl AppleCatalog {
                         token,
                         &["recent", "played"],
                         &[
-                            ("types", "albums,library-albums,playlists,library-playlists,artists,curators,stations"),
+                            // Apple rejects the documented curators type on this endpoint.
+                            ("types", "albums,library-albums,playlists,library-playlists,artists,stations"),
                             ("include[library-albums]", "catalog"),
                         ],
                         (RECENTLY_PLAYED_SECTION, "Recently Played", DiscoveryLayout::Covers),
@@ -68,7 +69,7 @@ impl AppleCatalog {
                 let heavy = self.history_shelf(
                     token,
                     &["history", "heavy-rotation"],
-                    &[("limit", "16")],
+                    &[],
                     ("rotation", "Heavy Rotation", DiscoveryLayout::Covers),
                 );
                 vec![
