@@ -24,7 +24,8 @@ use gpui_kit::{
     *,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashMap,
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
@@ -480,7 +481,7 @@ fn render_lyrics_body(
             );
             slot_h += wrapped.len().max(1) as f32 * active_line_h;
             let has_spans = use_sweep && !line.spans.is_empty();
-            for segment in wrapped {
+            for segment in wrapped.iter().cloned() {
                 if has_spans {
                     rows.push(render_swept_segment(
                         &line.text,
@@ -547,7 +548,7 @@ fn render_lyrics_body(
                 .text_size(px(bg_font_size))
                 .line_height(px(bg_line_h))
                 .text_color(bg_color);
-            for segment in wrapped {
+            for segment in wrapped.iter().cloned() {
                 if bg_has_spans {
                     bg_rows = bg_rows.child(render_swept_segment(
                         &bg.text,
@@ -611,7 +612,7 @@ fn render_lyrics_body(
                     .text_size(px(rom_font_size))
                     .line_height(px(rom_line_h))
                     .text_color(theme.lyrics_active.alpha(rom_alpha));
-                for segment in wrapped {
+                for segment in wrapped.iter().cloned() {
                     if rom_has_spans {
                         rom_rows = rom_rows.child(render_swept_segment(
                             &rom.text,
@@ -670,7 +671,7 @@ fn render_lyrics_body(
                         .text_size(px(tr_font_size))
                         .line_height(px(tr_line_h))
                         .text_color(theme.lyrics_active.alpha(tr_alpha))
-                        .children(wrapped.into_iter().map(|segment| {
+                        .children(wrapped.iter().cloned().map(|segment| {
                             div()
                                 .whitespace_nowrap()
                                 .child(StyledText::new(translation[segment].to_owned()))
@@ -875,6 +876,24 @@ fn render_lyrics_body(
         .into_any_element()
 }
 
+struct LyricWrapStyle {
+    width: u32,
+    size: u32,
+    font: Font,
+}
+
+type LyricWrapRanges = Rc<[Range<usize>]>;
+
+#[derive(Default)]
+struct LyricWrapCache {
+    entries: usize,
+    by_text: HashMap<String, Vec<(LyricWrapStyle, LyricWrapRanges)>>,
+}
+
+thread_local! {
+    static LYRIC_WRAP_CACHE: RefCell<LyricWrapCache> = RefCell::default();
+}
+
 // Keep the source byte ranges so timed spans survive wrapping.
 fn wrap_lyric_lines(
     text: &str,
@@ -882,23 +901,19 @@ fn wrap_lyric_lines(
     font_size: Pixels,
     font: &Font,
     window: &Window,
-) -> Vec<Range<usize>> {
-    use std::{
-        collections::HashMap,
-        sync::{Mutex, OnceLock},
-    };
-    type WrapCacheMap = HashMap<(String, u32, u32), Vec<Range<usize>>>;
-    static WRAP_CACHE: OnceLock<Mutex<WrapCacheMap>> = OnceLock::new();
-    let cache = WRAP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (
-        text.to_owned(),
-        (f32::from(max_width) * 2.0).round() as u32,
-        (f32::from(font_size) * 2.0).round() as u32,
-    );
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&key)
-    {
-        return hit.clone();
+) -> LyricWrapRanges {
+    let width = (f32::from(max_width) * 2.0).round() as u32;
+    let size = (f32::from(font_size) * 2.0).round() as u32;
+    let hit = LYRIC_WRAP_CACHE.with_borrow(|cache| {
+        cache
+            .by_text
+            .get(text)?
+            .iter()
+            .find(|(style, _)| style.width == width && style.size == size && style.font == *font)
+            .map(|(_, ranges)| ranges.clone())
+    });
+    if let Some(ranges) = hit {
+        return ranges;
     }
 
     let mut lines = Vec::new();
@@ -928,13 +943,23 @@ fn wrap_lyric_lines(
         }
     }
     lines.push(current);
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 512 {
-            guard.clear();
+    let ranges: LyricWrapRanges = lines.into();
+    LYRIC_WRAP_CACHE.with_borrow_mut(|cache| {
+        if cache.entries >= 512 {
+            cache.by_text.clear();
+            cache.entries = 0;
         }
-        guard.insert(key, lines.clone());
-    }
-    lines
+        cache.entries += 1;
+        cache.by_text.entry(text.to_owned()).or_default().push((
+            LyricWrapStyle {
+                width,
+                size,
+                font: font.clone(),
+            },
+            ranges.clone(),
+        ));
+    });
+    ranges
 }
 
 fn is_active_in_viewport(top: f32, height: f32, scroll_y: f32, viewport_h: f32) -> bool {
