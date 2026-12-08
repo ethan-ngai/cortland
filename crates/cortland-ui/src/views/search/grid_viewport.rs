@@ -1,6 +1,6 @@
 use super::{
     ARTWORK_TILE_GAP, ARTWORK_TILE_PADDING, ArtworkCaption, ArtworkTileLayout, SearchHit,
-    artwork_tile_with_layout, hit_key, result_hover,
+    artwork_grid_cell, artwork_tile_with_layout, hit_key, result_hover,
 };
 use crate::{
     app::CortlandApp,
@@ -200,9 +200,11 @@ impl ArtworkGridViewport {
         side: Pixels,
         caption: Pixels,
         rem: Pixels,
+        opacity: f32,
     ) -> AnyElement {
         let height = side + caption + (ARTWORK_TILE_PADDING * 2. + ARTWORK_TILE_GAP).to_pixels(rem);
-        // Preserve flex-wrap row breaks and reserve the same height as the complete tile.
+        // Keep flex-wrap geometry without laying out an outer cell for clipped tiles.
+        // Materialized cells retain the original opacity wrapper.
         viewport_elements(
             gpui_kit::size(width.into(), height.into()),
             move |bounds, window, cx| {
@@ -239,7 +241,9 @@ impl ArtworkGridViewport {
                             } else {
                                 ArtworkCaption::Creator
                             };
-                            Some(
+                            Some(artwork_grid_cell(
+                                width,
+                                opacity,
                                 artwork_tile_with_layout(
                                     app,
                                     self.group,
@@ -250,7 +254,7 @@ impl ArtworkGridViewport {
                                     cx,
                                 )
                                 .into_any_element(),
-                            )
+                            ))
                         })
                         .ok()
                         .flatten();

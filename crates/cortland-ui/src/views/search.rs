@@ -1164,7 +1164,7 @@ pub(crate) fn artwork_grid<'a>(
         (width, gap),
         window,
         cx,
-        |index, width, window, cx| {
+        |index, width, opacity, window, cx| {
             let caption = if show_kind {
                 ArtworkCaption::KindAndCreator
             } else {
@@ -1186,17 +1186,20 @@ pub(crate) fn artwork_grid<'a>(
                 && let Some(height) = clipped_caption_height
                 && grid.has_item(index)
             {
-                return grid.clone().reserve(index, width, side, height, rem);
+                return grid
+                    .clone()
+                    .reserve(index, width, side, height, rem, opacity);
             }
             let layout = ArtworkTileLayout {
                 width,
                 clipped_caption_height,
             };
             let tile = artwork_tile_with_layout(app, id, hit, layout, caption, window, cx);
-            match &grid {
+            let tile = match &grid {
                 Some(grid) => grid.clone().retain(index, tile.into_any_element()),
                 None => tile.into_any_element(),
-            }
+            };
+            artwork_grid_cell(width, opacity, tile)
         },
     )
 }
@@ -1207,10 +1210,29 @@ pub(crate) fn artwork_tile_grid(
     count: usize,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
-    tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
+    mut tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
 ) -> Div {
     let geometry = artwork_grid_geometry(app, window);
-    render_artwork_tile_grid(app, id, count, geometry, window, cx, tile)
+    render_artwork_tile_grid(
+        app,
+        id,
+        count,
+        geometry,
+        window,
+        cx,
+        |index, width, opacity, window, cx| {
+            artwork_grid_cell(width, opacity, tile(index, width, window, cx))
+        },
+    )
+}
+
+fn artwork_grid_cell(width: Pixels, opacity: f32, tile: AnyElement) -> AnyElement {
+    div()
+        .w(width)
+        .flex_none()
+        .opacity(opacity)
+        .child(tile)
+        .into_any_element()
 }
 
 fn artwork_grid_geometry(app: &CortlandApp, window: &Window) -> (Pixels, Pixels) {
@@ -1232,17 +1254,11 @@ fn render_artwork_tile_grid(
     (width, gap): (Pixels, Pixels),
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
-    mut tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
+    mut tile: impl FnMut(usize, Pixels, f32, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
 ) -> Div {
     let reveal = StaggeredReveal::sample(id.into(), count, app.theme().reduce_motion, window, cx);
     let tiles: Vec<_> = (0..count)
-        .map(|index| {
-            div()
-                .w(width)
-                .flex_none()
-                .opacity(reveal.read(cx).opacity(index))
-                .child(tile(index, width, window, cx))
-        })
+        .map(|index| tile(index, width, reveal.read(cx).opacity(index), window, cx))
         .collect();
     div().flex().flex_wrap().gap(gap).children(tiles)
 }
