@@ -194,15 +194,14 @@ fn prepared_handoff_wakes_worker_before_producer_waits_for_playhead() {
     producer.join().unwrap();
 }
 
-#[test]
-fn refresh_samples_playing_pcm_between_refill_iterations() {
+fn worker_in_handoff(drain: bool) -> Worker {
     let format = StreamFormat {
         sample_rate: 48_000,
         channels: 2,
         duration: Duration::from_secs(2),
         quality: None,
     };
-    let mut worker = Worker {
+    Worker {
         source: Source::Local(Box::new(FixtureSource)),
         wake: WorkerWake::default(),
         state: PlaybackState {
@@ -212,7 +211,7 @@ fn refresh_samples_playing_pcm_between_refill_iterations() {
         },
         session: Some(Session {
             path: None,
-            decoder: SessionDecoder::Draining,
+            decoder: SessionDecoder::Handoff { drain },
             format,
             sound_check_gain: 1.0,
             output: output::output_with_played_frames(format, 1_536),
@@ -231,10 +230,36 @@ fn refresh_samples_playing_pcm_between_refill_iterations() {
         settings: None,
         active_selection: None,
         fault: None,
-    };
+    }
+}
 
+#[test]
+fn refresh_samples_playing_pcm_between_refill_iterations() {
+    let mut worker = worker_in_handoff(true);
     worker.handle(Command::Refresh).unwrap();
     assert_eq!(worker.state.position, Duration::from_millis(1_032));
+}
+
+#[test]
+fn resume_during_paused_handoff_keeps_the_old_output_paused() {
+    let mut worker = worker_in_handoff(false);
+    worker.state.is_playing = false;
+    let old = &mut worker.session.as_mut().unwrap().output;
+    old.set_gain(1.0);
+    old.push(&[0.5; 512]).unwrap();
+
+    worker.handle(Command::Resume).unwrap();
+    assert!(worker.state.is_playing);
+    assert!(worker.state.is_buffering);
+    worker.pump_session().unwrap();
+    assert!(worker.state.is_buffering);
+
+    let old = &worker.session.as_ref().unwrap().output;
+    let mut samples = [1.0; 512];
+    old.render_pcm(&mut samples);
+    assert_eq!(samples, [0.0; 512]);
+    assert_eq!(old.played_frames(), 1_536);
+    assert_eq!(old.queued_frames(), 256);
 }
 
 #[test]

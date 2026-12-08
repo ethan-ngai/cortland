@@ -295,7 +295,6 @@ struct Worker {
 struct StreamSwitch {
     selection: streaming::Selection,
     replacement: Replacement,
-    drain: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -395,7 +394,7 @@ impl Worker {
         if !self.state.is_playing {
             return session.output.polls_for_errors().then_some(REFILL_INTERVAL);
         }
-        if session.eof || session.is_draining() || session.waiting_for_audio {
+        if session.eof || session.in_handoff() || session.waiting_for_audio {
             return Some(REFILL_INTERVAL);
         }
         let interval = session.output.refill_interval();
@@ -458,7 +457,7 @@ impl Worker {
                 }
                 if let (Some(switching), Some(id)) =
                     (&self.switching, self.state.current_track_id.clone())
-                    && switching.drain
+                    && self.session.as_ref().is_some_and(Session::drains_handoff)
                 {
                     // A pause during the tail moves the handoff back to the actual playhead.
                     self.begin_stream(id, self.state.position, switching.selection, false)?;
@@ -474,7 +473,7 @@ impl Worker {
                 if let Some(session) = &mut self.session {
                     session.resume()?;
                     self.state.is_playing = true;
-                    self.state.is_buffering = session.waiting_for_audio;
+                    self.state.is_buffering = session.holds_handoff() || session.waiting_for_audio;
                 }
             }
             Command::Seek(position) => {
@@ -599,7 +598,6 @@ impl Worker {
                 self.switching = Some(StreamSwitch {
                     selection: next,
                     replacement: Replacement::Opening(replacement),
-                    drain: false,
                 });
                 self.fault = None;
             }
@@ -756,7 +754,7 @@ impl Worker {
         match self.advance_switch(switching) {
             Ok(switching) => self.switching = switching,
             Err(error) => {
-                if self.session.as_ref().is_some_and(Session::is_draining)
+                if self.session.as_ref().is_some_and(Session::in_handoff)
                     && let (Some(id), Some(active)) =
                         (self.state.current_track_id.clone(), self.active_selection)
                 {
@@ -778,15 +776,17 @@ impl Worker {
         {
             match event {
                 StreamEvent::Prepared(start) => {
-                    switching.drain = self.state.is_playing && current.output.queued_frames() != 0;
-                    let position = if switching.drain {
+                    let drain = self.state.is_playing && current.output.queued_frames() != 0;
+                    let position = if drain {
                         current.buffered_end()
                     } else {
-                        current.position()
+                        current.output.pause()?;
+                        self.state.position = current.position();
+                        self.state.position
                     };
                     // Release the licensed producer, then play out audio already queued to the device.
-                    current.decoder = SessionDecoder::Draining;
-                    if switching.drain && current.waiting_for_audio {
+                    current.decoder = SessionDecoder::Handoff { drain };
+                    if drain && current.waiting_for_audio {
                         current.resume()?;
                     }
                     start.send(position).map_err(|_| disconnected())?;
@@ -802,7 +802,7 @@ impl Worker {
                 }
             }
         }
-        if switching.drain && current.output.queued_frames() != 0 {
+        if current.drains_handoff() && current.output.queued_frames() != 0 {
             return Ok(Some(switching));
         }
         if let Replacement::Primed(replacement) = switching.replacement {
@@ -829,11 +829,15 @@ impl Worker {
         if !self.state.is_playing {
             return Ok(());
         }
+        if session.holds_handoff() {
+            self.state.is_buffering = true;
+            return Ok(());
+        }
         session.refill_playing()?;
         self.state.is_buffering = session.waiting_for_audio
-            || session.is_draining() && session.output.queued_frames() == 0;
+            || session.drains_handoff() && session.output.queued_frames() == 0;
         self.state.position = session.position();
-        if !session.is_draining()
+        if !session.in_handoff()
             && session.eof
             && session.offset == session.pending.len()
             && session.output.queued_frames() == 0
@@ -936,16 +940,20 @@ struct Session {
 enum SessionDecoder {
     Local(Decoder),
     Streaming(StreamReader),
-    Draining,
+    Handoff { drain: bool },
 }
 
 impl Session {
     fn resume(&mut self) -> CoreResult<()> {
+        // A paused handoff has already committed to the held playhead.
+        if self.holds_handoff() {
+            return Ok(());
+        }
         // Short streams must play their tail even when it cannot fill the reserve.
         let reserve = output::refill_frames(self.output.sample_rate());
         if !self.waiting_for_audio
             || self.eof
-            || self.is_draining()
+            || self.drains_handoff()
             || self.output.queued_frames() >= reserve
         {
             self.output.resume()?;
@@ -964,7 +972,7 @@ impl Session {
             self.waiting_for_audio = true;
         }
         self.fill()?;
-        if self.waiting_for_audio && !self.is_draining() {
+        if self.waiting_for_audio && !self.in_handoff() {
             self.resume()?;
         }
         Ok(())
@@ -977,8 +985,16 @@ impl Session {
         }
     }
 
-    fn is_draining(&self) -> bool {
-        matches!(self.decoder, SessionDecoder::Draining)
+    fn in_handoff(&self) -> bool {
+        matches!(self.decoder, SessionDecoder::Handoff { .. })
+    }
+
+    fn drains_handoff(&self) -> bool {
+        matches!(self.decoder, SessionDecoder::Handoff { drain: true })
+    }
+
+    fn holds_handoff(&self) -> bool {
+        matches!(self.decoder, SessionDecoder::Handoff { drain: false })
     }
 
     fn frame_position(&self, frames: u64) -> Duration {
@@ -1095,7 +1111,7 @@ impl Session {
     }
 
     fn fill(&mut self) -> CoreResult<()> {
-        if self.is_draining() {
+        if self.in_handoff() {
             return Ok(());
         }
         let format = self.format;
@@ -1127,7 +1143,7 @@ impl Session {
                         streaming::Packet::Pending => break,
                         streaming::Packet::End => None,
                     },
-                    SessionDecoder::Draining => unreachable!("draining output has no decoder"),
+                    SessionDecoder::Handoff { .. } => unreachable!("handoff output has no decoder"),
                 };
                 let Some(next) = next else {
                     self.eof = true;
