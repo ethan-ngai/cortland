@@ -1,6 +1,6 @@
 use cortland_core::LyricLine;
 use gpui_kit::{FontId, Hsla, Pixels, ShapedGlyph, Window, point, px};
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 const SETTLE_TAIL: f32 = 0.65;
 const REST_LIFT_EM: f32 = 0.085;
@@ -28,37 +28,63 @@ pub(super) struct WordMotion {
     pub held: f32,
 }
 
+pub(super) struct HeldNote {
+    timing: Range<Duration>,
+    pub strength: f32,
+}
+
+impl HeldNote {
+    pub(super) fn new(
+        timing: Range<Duration>,
+        voiced: Duration,
+        width_em: f32,
+        syllables: usize,
+    ) -> Self {
+        // A short vowel needs less time to sound stretched than a long word.
+        let expected = 0.22
+            + 0.08 * width_em.clamp(0.5, 4.0)
+            + 0.12 * syllables.saturating_sub(1).min(4) as f32;
+        Self {
+            timing,
+            strength: smoothstep((voiced.as_secs_f32() - expected) / 0.28),
+        }
+    }
+
+    fn emphasis(&self, playhead: Duration) -> f32 {
+        let duration = self
+            .timing
+            .end
+            .saturating_sub(self.timing.start)
+            .as_secs_f32();
+        if duration <= 0.0 {
+            return 0.0;
+        }
+        let elapsed = playhead.saturating_sub(self.timing.start).as_secs_f32();
+        let rise = smoothstep(elapsed / duration.min(1.6)).powf(1.2);
+        let release =
+            smoothstep(playhead.saturating_sub(self.timing.end).as_secs_f32() / SETTLE_TAIL);
+        self.strength * rise * (1.0 - release)
+    }
+}
+
 impl WordMotion {
     pub(super) fn scale(self) -> f32 {
         1.0 + 0.075 * self.emphasis
     }
 
-    pub(super) fn sample(
-        playhead: Duration,
-        start: Duration,
-        end: Duration,
-        width_em: f32,
-    ) -> Self {
+    pub(super) fn sample(playhead: Duration, start: Duration, hold: HeldNote) -> Self {
         let elapsed = playhead.saturating_sub(start).as_secs_f32();
         if elapsed <= 0.0 {
             return Self::default();
         }
-        let duration = end.saturating_sub(start).as_secs_f32();
-        let held =
-            smoothstep((duration - 0.92) / 0.38) * (1.0 - 0.4 * smoothstep((width_em - 2.0) / 3.0));
         // A 4 px rise at 48 px type, ~90% complete 900 ms after the onset.
         let t = (elapsed * 6.2).min(30.0);
         let rise = 1.0 - (-t).exp() * (1.0 + t + 0.5 * t * t);
-        let sustain = if elapsed < duration {
-            let progress = elapsed / duration;
-            progress * progress * (2.0 - progress)
-        } else {
-            1.0 - smoothstep((elapsed - duration) / SETTLE_TAIL)
-        };
+        let emphasis = hold.emphasis(playhead);
         Self {
-            lift_em: REST_LIFT_EM * (rise + held * (1.0 - rise) * sustain) + 0.080 * held * sustain,
-            emphasis: held * sustain,
-            held,
+            lift_em: REST_LIFT_EM * (rise + (1.0 - rise) * emphasis) + 0.080 * emphasis,
+            emphasis,
+            held: hold.strength,
         }
     }
 }
@@ -79,12 +105,12 @@ impl MagneticLift {
         start: Duration,
         end: Duration,
     ) -> Self {
-        let attack = smoothstep(playhead.saturating_sub(start).as_secs_f32() / 0.12);
-        let release = smoothstep(playhead.saturating_sub(end).as_secs_f32() / 0.22);
+        let attack = smoothstep(playhead.saturating_sub(start).as_secs_f32() / 0.16);
+        let release = smoothstep(playhead.saturating_sub(end).as_secs_f32() / 0.28);
         Self {
             center,
-            radius: font_size * 1.45,
-            amplitude: font_size * 0.030 * strength * attack * (1.0 - release),
+            radius: font_size * 1.80,
+            amplitude: font_size * 0.014 * strength * attack * (1.0 - release),
         }
     }
 
@@ -194,11 +220,11 @@ mod tests {
     use super::*;
 
     fn motion(ms: u64, duration_ms: u64, width_em: f32) -> WordMotion {
+        let end = Duration::from_millis(duration_ms);
         WordMotion::sample(
             Duration::from_millis(ms),
             Duration::ZERO,
-            Duration::from_millis(duration_ms),
-            width_em,
+            HeldNote::new(Duration::ZERO..end, end, width_em, 1),
         )
     }
 
@@ -229,6 +255,33 @@ mod tests {
     }
 
     #[test]
+    fn short_held_vowel_grows_before_release() {
+        let quick = motion(220, 220, 1.1);
+        let held = motion(490, 520, 1.1);
+        assert_eq!(quick.scale(), 1.0);
+        assert!(held.scale() > 1.05 && held.lift_em > 0.135);
+    }
+
+    #[test]
+    fn late_held_syllable_emphasizes_its_word_after_the_syllable_starts() {
+        let motion = |ms| {
+            WordMotion::sample(
+                Duration::from_millis(ms),
+                Duration::ZERO,
+                HeldNote::new(
+                    Duration::from_millis(300)..Duration::from_millis(850),
+                    Duration::from_millis(550),
+                    1.0,
+                    1,
+                ),
+            )
+        };
+        assert_eq!(motion(250).scale(), 1.0);
+        assert!(motion(850).scale() > 1.06);
+        assert_eq!(motion(1500).scale(), 1.0);
+    }
+
+    #[test]
     fn magnetic_crest_favors_the_sung_letter_without_a_sharp_step() {
         let sample = |ms| {
             MagneticLift::new(
@@ -244,10 +297,10 @@ mod tests {
         let crest = sample(240);
         let peak = crest.at(100.0);
         let neighbor = crest.at(124.0);
-        assert!(peak > neighbor && peak - neighbor < 0.5);
-        assert_eq!(crest.at(175.0), 0.0);
+        assert!(peak > neighbor && peak - neighbor < 0.2);
+        assert_eq!(crest.at(195.0), 0.0);
         assert!(sample(610).at(100.0) > 0.0);
-        assert_eq!(sample(720).at(100.0), 0.0);
+        assert_eq!(sample(780).at(100.0), 0.0);
     }
 
     #[test]

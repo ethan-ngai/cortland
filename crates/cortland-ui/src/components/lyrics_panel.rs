@@ -366,7 +366,7 @@ fn render_lyrics_body(
     let gap = if compact { 16.0 } else { 20.0 };
     let top_padding = 56.0;
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
-    let follow_anchor = viewport * 0.40;
+    let follow_anchor = viewport * 0.30;
     let bottom_padding = (viewport - follow_anchor - active_line_h).max(120.0);
     let mut line_top = top_padding;
     let mut follow_top = top_padding;
@@ -1336,6 +1336,44 @@ fn group_segment_words(
     groups
 }
 
+fn word_hold(
+    word: &WordGroup,
+    shaped: &LineLayout,
+    width_em: f32,
+    font_size: f32,
+) -> vocal_lift::HeldNote {
+    let mut voiced = Duration::ZERO;
+    let mut voiced_until = word.start;
+    let mut strongest = None::<vocal_lift::HeldNote>;
+    for span in &word.spans {
+        voiced += span.end.saturating_sub(span.start.max(voiced_until));
+        voiced_until = voiced_until.max(span.end);
+
+        // A long vowel can accent a whole word even among shorter consonant timings.
+        if word.spans.len() > 1 && span.end.saturating_sub(span.start) >= Duration::from_millis(320)
+        {
+            let start_x = shaped.x_for_index(span.range.start);
+            let end_x = shaped.x_for_index(span.range.end);
+            let note = vocal_lift::HeldNote::new(
+                span.start..span.end,
+                span.end - span.start,
+                f32::from(end_x - start_x).abs() / font_size,
+                1,
+            );
+            if strongest
+                .as_ref()
+                .is_none_or(|old| note.strength >= old.strength)
+            {
+                strongest = Some(note);
+            }
+        }
+    }
+    let whole = vocal_lift::HeldNote::new(word.start..word.end, voiced, width_em, word.spans.len());
+    strongest
+        .filter(|note| note.strength >= whole.strength)
+        .unwrap_or(whole)
+}
+
 fn word_raw_sweep_x(
     word: &WordGroup,
     shaped: &LineLayout,
@@ -1461,12 +1499,9 @@ fn render_swept_segment(
                     let motion = if playhead < word.start || reduce_motion || lift_t <= 0.0 {
                         vocal_lift::WordMotion::default()
                     } else {
-                        vocal_lift::WordMotion::sample(
-                            playhead,
-                            word.start,
-                            word.end,
-                            (wx1 - wx0).abs() / font_size,
-                        )
+                        let hold =
+                            word_hold(word, &shaped, (wx1 - wx0).abs() / font_size, font_size);
+                        vocal_lift::WordMotion::sample(playhead, word.start, hold)
                     };
                     let narrow_feather = (font_size * 0.80)
                         .clamp(12.0, 26.0)
@@ -1483,6 +1518,12 @@ fn render_swept_segment(
                     } else {
                         word_raw_sweep_x(word, &shaped, playhead, wx0, wx1)
                     };
+                    let elapsed = playhead.saturating_sub(word.start).as_secs_f32();
+                    let duration = word.end.saturating_sub(word.start).as_secs_f32().max(0.001);
+                    let word_phase = (elapsed / duration).clamp(0.0, 1.0);
+                    let travel_x = wx0 + (wx1 - wx0) * word_phase;
+                    // Blend toward syllable timing without jumping at split or overlapping spans.
+                    let magnet_x = travel_x + (raw_x - travel_x) * 0.30;
                     let (grad_l, grad_r) = if unsung {
                         (text_left + wx0, text_left + wx0)
                     } else if fully_sung {
@@ -1521,9 +1562,9 @@ fn render_swept_segment(
                         baseline: vocal_lift::WordBaseline::new(lifted_y, scale),
                         glyph_style: vocal_lift::WordGlyphStyle::new(font_size, magnification),
                         magnet: vocal_lift::MagneticLift::new(
-                            text_left + raw_x,
+                            text_left + magnet_x,
                             font_size,
-                            lift_t * lift_scale * (1.0 - 0.5 * motion.held),
+                            lift_t * lift_scale * (1.0 - 0.85 * motion.held),
                             playhead,
                             word.start,
                             word.end,
