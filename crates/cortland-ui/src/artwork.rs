@@ -3,7 +3,10 @@ use crate::{
     theme::{ARTWORK_CORNER_FRACTION, AppearanceMode},
 };
 use cortland_core::ArtworkPalette;
-use gpui_kit::{AppContext, Entity, Hsla, Image, ImageFormat, ImageSource, RenderImage, Rgba};
+use gpui_kit::{
+    AppContext, DevicePixels, Entity, Hsla, Image, ImageFormat, ImageSource, RenderImage, Rgba,
+    Size,
+};
 use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder},
@@ -201,6 +204,10 @@ impl CoverImage {
         }))
     }
 
+    pub(crate) fn size(&self) -> Size<DevicePixels> {
+        self.0.image.size(0)
+    }
+
     pub(crate) fn pixel_bytes(&self) -> usize {
         self.0.image.as_bytes(0).map_or(0, <[u8]>::len)
     }
@@ -318,7 +325,7 @@ pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(CoverImage, [BackdropAss
 
 #[derive(Clone)]
 pub(crate) struct ArtworkWithBleed {
-    pub image: Arc<RenderImage>,
+    pub image: CoverImage,
     /// Pixels on each edge excluded from layout.
     pub bleed: u32,
 }
@@ -326,7 +333,7 @@ pub(crate) struct ArtworkWithBleed {
 pub(crate) fn bake_remote_avatar(bytes: &[u8]) -> Option<ArtworkWithBleed> {
     let avatar = decode_remote_artwork(bytes)?.resize_to_fill(96, 96, FilterType::Lanczos3);
     Some(ArtworkWithBleed {
-        image: render_artwork(avatar.into_rgba8()),
+        image: CoverImage::from_rgba(avatar.into_rgba8()),
         bleed: 0,
     })
 }
@@ -355,7 +362,7 @@ pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<ArtworkWithBleed> {
     });
     image::imageops::overlay(&mut result, &logo, offset, offset);
     Some(ArtworkWithBleed {
-        image: render_artwork(result),
+        image: CoverImage::from_rgba(result),
         bleed: inset - layout_padding,
     })
 }

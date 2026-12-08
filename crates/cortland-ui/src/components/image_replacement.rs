@@ -32,7 +32,7 @@ pub(crate) fn image_replacement(
         .min_h(bounds.height * opacity)
         .child(fallback.opacity(1. - opacity))
         .when_some(image, |el, ArtworkWithBleed { image, bleed }| {
-            let size = image.size(0);
+            let size = image.size();
             let bleed = bleed as f32;
             let width = size.width.0 as f32;
             let height = size.height.0 as f32;

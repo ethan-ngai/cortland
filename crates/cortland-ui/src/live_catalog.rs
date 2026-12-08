@@ -36,6 +36,7 @@ const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
 const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
+const WORDMARK_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 const ARTIST_HERO_BUDGET: usize = 32 * 1024 * 1024;
 
 pub(super) struct LiveCatalog {
@@ -74,7 +75,7 @@ pub(super) struct LiveCatalog {
     artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     artwork_card_sizes: HashMap<String, (u32, u32)>,
     artwork_cards: CardArtworkCache,
-    artwork_wordmarks: HashMap<Arc<str>, ArtworkWithBleed>,
+    artwork_wordmarks: ResidentArtwork<ArtworkWithBleed, WORDMARK_ARTWORK_BUDGET>,
     artwork_portraits: HashMap<Arc<str>, Arc<Image>>,
     artwork_backdrops: ResidentArtwork<[BackdropAsset; 2], BACKDROP_ARTWORK_BUDGET>,
     artwork_scale: f32,
@@ -441,7 +442,7 @@ impl LiveCatalog {
             artwork_covers: HashMap::new(),
             artwork_card_sizes: HashMap::new(),
             artwork_cards: CardArtworkCache::default(),
-            artwork_wordmarks: HashMap::new(),
+            artwork_wordmarks: ResidentArtwork::default(),
             artwork_portraits: HashMap::new(),
             artwork_backdrops: ResidentArtwork::default(),
             artwork_scale: 2.,
@@ -531,7 +532,7 @@ impl LiveCatalog {
                 .get(&request.source)
                 .is_some_and(|(existing, _)| *existing >= side),
             ArtworkKind::Card(_) => self.artwork_cards.cards.contains_key(request),
-            ArtworkKind::Wordmark => self.artwork_wordmarks.contains_key(&request.source),
+            ArtworkKind::Wordmark => self.artwork_wordmarks.entries.contains_key(&request.source),
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.get(&request.source).is_some(),
             ArtworkKind::Portrait => self.artwork_portraits.contains_key(&request.source),
         }
@@ -820,11 +821,13 @@ impl CortlandApp {
     }
 
     pub(super) fn load_current_stage(&mut self, cx: &mut Context<Self>) {
+        let logo_source = self.active_artist_logo_source();
         if let Some(live) = &mut self.live {
             live.artwork_cards.trim(self.navigation_epoch);
             let active =
                 (self.stage_view == StageView::Artist).then_some(self.active_artist_id.as_str());
             live.artist_wide_heroes.trim(active);
+            live.artwork_wordmarks.trim(logo_source.as_deref());
         }
         match self.stage_view {
             StageView::Discovery(page) => self.load_discovery(page, cx),
@@ -840,6 +843,9 @@ impl CortlandApp {
             }
             stage if stage.is_artist() && !self.active_artist_id.is_empty() => {
                 if stage == StageView::Artist {
+                    if let Some(url) = self.active_artist_logo_url().map(str::to_owned) {
+                        self.enqueue_artwork(&url, Some(&url), ArtworkKind::Wordmark);
+                    }
                     self.load_artist_hero(cx);
                 }
                 if stage == StageView::UpcomingConcerts {
@@ -1399,14 +1405,26 @@ impl CortlandApp {
         })
     }
 
+    fn active_artist_logo_url(&self) -> Option<&str> {
+        (self.stage_view == StageView::Artist)
+            .then(|| {
+                self.artist_presentation(&self.active_artist_id)?
+                    .logo_url
+                    .as_deref()
+            })
+            .flatten()
+    }
+
+    fn active_artist_logo_source(&self) -> Option<Arc<str>> {
+        let url = self.active_artist_logo_url()?;
+        self.live.as_ref()?.artwork_sources.get(url).cloned()
+    }
+
     pub(crate) fn artist_logo(&self) -> (Option<ArtworkWithBleed>, bool) {
         let Some(live) = &self.live else {
             return (None, false);
         };
-        let Some(url) = self
-            .artist_presentation(&self.active_artist_id)
-            .and_then(|page| page.logo_url.as_deref())
-        else {
+        let Some(url) = self.active_artist_logo_url() else {
             return (None, false);
         };
         let (request, _) = live.artwork_request(url, ArtworkKind::Wordmark);
@@ -2099,12 +2117,7 @@ impl CortlandApp {
         let stage_source = stage_id
             .and_then(|id| live.artwork_sources.get(id))
             .cloned();
-        let stage_logo_source = (self.stage_view == StageView::Artist)
-            .then(|| self.artist_presentation(&self.active_artist_id))
-            .flatten()
-            .and_then(|page| page.logo_url.as_deref())
-            .and_then(|url| live.artwork_sources.get(url))
-            .cloned();
+        let stage_logo_source = self.active_artist_logo_source();
         let playback_source = self
             .playback
             .current_track_id
@@ -2202,8 +2215,11 @@ impl CortlandApp {
             let requested_location = location.clone();
             live.artwork_in_flight += 1;
             let artwork_epoch = self.navigation_epoch;
-            let backdrop_requested_at = matches!(item.kind, ArtworkKind::Backdrop(_))
-                .then(|| live.artwork_backdrops.stamp());
+            let requested_at = match item.kind {
+                ArtworkKind::Backdrop(_) => live.artwork_backdrops.stamp(),
+                ArtworkKind::Wordmark => live.artwork_wordmarks.stamp(),
+                _ => 0,
+            };
             self.catalog_request(
                 cx,
                 move |provider| {
@@ -2232,6 +2248,9 @@ impl CortlandApp {
                     .ok_or(CoreError::Unavailable("Artwork"))
                 },
                 move |app, result, cx| {
+                    let logo_source = matches!(item.kind, ArtworkKind::Wordmark)
+                        .then(|| app.active_artist_logo_source())
+                        .flatten();
                     let live = app.live.as_mut().unwrap();
                     let prefetched = live.artwork_prefetch.as_ref() == Some(&item);
                     if prefetched {
@@ -2280,7 +2299,14 @@ impl CortlandApp {
                             live.artwork_cards.trim(app.navigation_epoch);
                         }
                         (_, Ok(BakedArtwork::Wordmark(image))) => {
-                            live.artwork_wordmarks.insert(item.source, image);
+                            let bytes = image.image.pixel_bytes();
+                            live.artwork_wordmarks.insert(
+                                item.source,
+                                image,
+                                bytes,
+                                requested_at,
+                                logo_source.as_deref(),
+                            );
                         }
                         (_, Ok(BakedArtwork::Portrait(portrait))) => {
                             live.artwork_portraits.insert(item.source, portrait);
@@ -2295,7 +2321,7 @@ impl CortlandApp {
                                 item.source,
                                 *backdrops,
                                 bytes,
-                                backdrop_requested_at.unwrap(),
+                                requested_at,
                                 active,
                             );
                         }
@@ -2367,14 +2393,86 @@ fn combine_search_results(
 mod artwork_tests {
     use super::{
         ArtistHero, ArtworkKind, BACKDROP_ARTWORK_BUDGET, CARD_ARTWORK_BUDGET, CoverUse,
-        LiveCatalog, ResidentArtwork,
+        LiveCatalog, ResidentArtwork, WORDMARK_ARTWORK_BUDGET,
     };
     use crate::{
-        artwork::{bake_remote_backdrops, bake_remote_hero, load_cover_image},
+        artwork::{
+            bake_remote_backdrops, bake_remote_hero, bake_remote_wordmark, load_cover_image,
+        },
         theme::SEARCH_PALETTE,
     };
     use cortland_core::SampleCatalogProvider;
     use std::sync::Arc;
+
+    #[test]
+    fn wordmark_residency_pins_the_active_source_and_requeues_an_evicted_alias() {
+        let bake = || bake_remote_wordmark(include_bytes!("../assets/artwork/angel.jpg")).unwrap();
+        let artwork = bake();
+        let bytes = artwork.image.pixel_bytes();
+        assert_eq!(bytes, 752 * 752 * 4);
+        assert_eq!(artwork.bleed, 46);
+        let capacity = WORDMARK_ARTWORK_BUDGET / bytes;
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let kind = ArtworkKind::Wordmark;
+        let active_url = "https://example.test/active";
+        let active = live.request_artwork(active_url, active_url, kind).unwrap();
+        assert!(live.artwork.pop_front() == Some(active.clone()));
+        let active_stamp = live.artwork_wordmarks.stamp();
+        let late_url = "https://example.test/late";
+        let late = live.request_artwork(late_url, late_url, kind).unwrap();
+        assert!(live.artwork.pop_front() == Some(late.clone()));
+        let late_stamp = live.artwork_wordmarks.stamp();
+        assert!(live.artwork_pending.remove(&active));
+        live.artwork_wordmarks.insert(
+            active.source.clone(),
+            artwork,
+            bytes,
+            active_stamp,
+            Some(&active.source),
+        );
+
+        for index in 0..capacity - 1 {
+            let url = format!("https://example.test/logos/{index}");
+            let (request, _) = live.artwork_request(&url, kind);
+            let stamp = live.artwork_wordmarks.stamp();
+            live.artwork_wordmarks.insert(
+                request.source,
+                bake(),
+                bytes,
+                stamp,
+                Some(&active.source),
+            );
+        }
+        assert!(live.artwork_pending.remove(&late));
+        live.artwork_wordmarks.insert(
+            late.source.clone(),
+            bake(),
+            bytes,
+            late_stamp,
+            Some(&active.source),
+        );
+        assert!(!live.artwork_cached(&late));
+        assert!(live.artwork_cached(&active));
+        assert_eq!(live.artwork_sources.get(late_url), Some(&late.source));
+        let revisit = live.request_artwork(late_url, late_url, kind).unwrap();
+        assert!(revisit == late);
+        assert!(live.request_artwork("alias", late_url, kind).is_none());
+
+        assert!(live.artwork.pop_front() == Some(revisit.clone()));
+        assert!(live.artwork_pending.remove(&revisit));
+        let revisit_stamp = live.artwork_wordmarks.stamp();
+        live.artwork_wordmarks.insert(
+            revisit.source.clone(),
+            bake(),
+            bytes,
+            revisit_stamp,
+            Some(&revisit.source),
+        );
+        assert!(live.artwork_cached(&revisit));
+        assert!(!live.artwork_cached(&active));
+        assert_eq!(live.artwork_sources.get("alias"), Some(&revisit.source));
+        assert_eq!(live.artwork_wordmarks.bytes, capacity * bytes);
+    }
 
     #[test]
     fn wide_hero_residency_accounts_for_the_poster_and_releases_oversized_art_after_navigation() {
