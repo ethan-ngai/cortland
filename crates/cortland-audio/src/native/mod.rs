@@ -38,6 +38,7 @@ const PREFERENCES: &[PlaybackPreference] = &[
     PlaybackPreference::DolbyAtmos,
 ];
 const REFILL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_STREAMING_REFILL_INTERVAL: Duration = Duration::from_millis(40);
 
 pub fn parse_preference(value: &str) -> CoreResult<PlaybackPreference> {
     match value {
@@ -388,7 +389,12 @@ impl Worker {
         if session.eof || session.is_draining() {
             return Some(REFILL_INTERVAL);
         }
-        Some(session.output.refill_interval())
+        let interval = session.output.refill_interval();
+        Some(match session.decoder {
+            // Streaming refill also consumes producer messages, so limit its wait.
+            SessionDecoder::Streaming(_) => interval.min(MAX_STREAMING_REFILL_INTERVAL),
+            _ => interval,
+        })
     }
 
     fn handle(&mut self, command: Command) -> CoreResult<()> {

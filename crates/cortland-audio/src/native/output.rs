@@ -14,7 +14,6 @@ use std::{
     time::Duration,
 };
 
-const MAX_PCM_REFILL_INTERVAL: Duration = Duration::from_millis(40);
 const PCM_REFILL_RESERVE: Duration = Duration::from_millis(160);
 const MAX_ADAPTIVE_CALLBACK: Duration = Duration::from_millis(20);
 
@@ -343,7 +342,7 @@ fn pcm_refill_interval(
     }
     Duration::from_secs_f64(queued_frames as f64 / rate)
         .saturating_sub(PCM_REFILL_RESERVE)
-        .clamp(REFILL_INTERVAL, MAX_PCM_REFILL_INTERVAL)
+        .max(REFILL_INTERVAL)
 }
 
 fn channel_rank(source: u16, output: u16) -> Option<(u8, u16)> {
@@ -555,7 +554,7 @@ mod tests {
         );
         assert_eq!(
             pcm_refill_interval(48_000, 12_000, 512),
-            MAX_PCM_REFILL_INTERVAL
+            Duration::from_millis(90)
         );
         assert_eq!(
             pcm_refill_interval(96_000, 17_280, 1_024),
