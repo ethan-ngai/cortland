@@ -124,8 +124,7 @@ impl PaletteBackdropKey {
 /// perimeter into the ambient canvas so it integrates organically with zero circular
 /// cutout or hard rectangular box border.
 pub fn load_artist_portrait_hero(portrait_id: &str) -> Option<CoverImage> {
-    let bytes = bundled_cover_bytes(portrait_id)?;
-    let decoded = image::load_from_memory(bytes).ok()?;
+    let decoded = decode_bundled_cover(portrait_id)?;
     Some(bake_feathered_portrait(&decoded))
 }
 
@@ -369,6 +368,24 @@ pub(crate) fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> 
         bake_squircle_cover(&decoded, size)
     } else {
         bake_fallback_cover(&generate_fallback_backdrop(palette, true), size)
+    }
+}
+
+pub(crate) fn load_cover_with_artist_portrait(
+    id: &str,
+    palette: ArtworkPalette,
+) -> (CoverArt, Option<CoverImage>) {
+    let size = bundled_cover_size(id);
+    if let Some(decoded) = decode_bundled_cover(id) {
+        (
+            bake_squircle_cover(&decoded, size),
+            Some(bake_feathered_portrait(&decoded)),
+        )
+    } else {
+        (
+            bake_fallback_cover(&generate_fallback_backdrop(palette, true), size),
+            None,
+        )
     }
 }
 

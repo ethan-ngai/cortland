@@ -25,7 +25,8 @@ mod settings;
 use crate::{
     artwork::{
         BackdropAsset, CoverArt, CoverImage, PaletteBackdropKey, generate_ambient_backdrop,
-        load_artist_portrait_hero, load_cover_image, load_cover_with_backdrop,
+        load_artist_portrait_hero, load_cover_image, load_cover_with_artist_portrait,
+        load_cover_with_backdrop,
     },
     components::{
         item_menu::{ItemMenu, render_item_menu},
@@ -71,7 +72,7 @@ use serde::{Deserialize, Serialize};
 use settings::{SaveSettings, SettingsState, SettingsWriter};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     rc::Rc,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -476,10 +477,16 @@ impl CortlandApp {
         }
         let mut artist_portrait_cache = HashMap::with_capacity(library.artists().len());
         for artist in library.artists() {
-            cover_cache
-                .entry(artist.portrait_id.clone())
-                .or_insert_with(|| load_cover_image(&artist.portrait_id, artist.palette));
-            if let Some(hero) = load_artist_portrait_hero(&artist.portrait_id) {
+            let hero = match cover_cache.entry(artist.portrait_id.clone()) {
+                Entry::Vacant(entry) => {
+                    let (cover, hero) =
+                        load_cover_with_artist_portrait(&artist.portrait_id, artist.palette);
+                    entry.insert(cover);
+                    hero
+                }
+                Entry::Occupied(_) => load_artist_portrait_hero(&artist.portrait_id),
+            };
+            if let Some(hero) = hero {
                 artist_portrait_cache.insert(artist.portrait_id.clone(), hero);
             }
             for album in artist.releases() {
