@@ -40,7 +40,8 @@ const COLD_COVER_BUDGET: usize = 48 * 1024 * 1024;
 const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 const PORTRAIT_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
-const WORDMARK_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
+const WORDMARK_ARTWORK_BUDGET: usize = 4 * 1024 * 1024;
+const COLD_WORDMARK_BUDGET: usize = 4 * 1024 * 1024;
 const ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
 const COLD_ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -88,6 +89,8 @@ pub(super) struct LiveCatalog {
     artwork_card_sizes: HashMap<String, (u32, u32)>,
     artwork_cards: CardArtworkCache,
     artwork_wordmarks: ResidentArtwork<ArtworkWithBleed, WORDMARK_ARTWORK_BUDGET>,
+    cold_wordmarks: ResidentArtwork<Arc<ColdWordmark>, COLD_WORDMARK_BUDGET>,
+    compacting_wordmarks: HashMap<Arc<str>, ArtworkWithBleed>,
     artwork_portraits: ResidentArtwork<CoverImage, PORTRAIT_ARTWORK_BUDGET>,
     artwork_backdrops: ResidentArtwork<[BackdropAsset; 2], BACKDROP_ARTWORK_BUDGET>,
     artwork_scale: f32,
@@ -129,6 +132,27 @@ impl ColdArtistHero {
 
     fn pixel_bytes(&self) -> usize {
         self.still.bytes() + backdrop_pixel_bytes(&self.backdrops)
+    }
+}
+
+struct ColdWordmark {
+    image: ColdImage,
+    bleed: u32,
+}
+
+impl ColdWordmark {
+    fn encode(wordmark: ArtworkWithBleed) -> Option<Self> {
+        Some(Self {
+            image: ColdImage::encode(&wordmark.image)?,
+            bleed: wordmark.bleed,
+        })
+    }
+
+    fn restore(&self) -> Option<ArtworkWithBleed> {
+        Some(ArtworkWithBleed {
+            image: self.image.restore()?,
+            bleed: self.bleed,
+        })
     }
 }
 
@@ -531,6 +555,8 @@ impl LiveCatalog {
             artwork_card_sizes: HashMap::new(),
             artwork_cards: CardArtworkCache::default(),
             artwork_wordmarks: ResidentArtwork::default(),
+            cold_wordmarks: ResidentArtwork::default(),
+            compacting_wordmarks: HashMap::new(),
             artwork_portraits: ResidentArtwork::default(),
             artwork_backdrops: ResidentArtwork::default(),
             artwork_scale: 2.,
@@ -979,9 +1005,9 @@ impl CortlandApp {
         let portrait_source = self.active_artist_portrait_source();
         if let Some(live) = &mut self.live {
             live.artwork_cards.trim(self.navigation_epoch);
-            live.artwork_wordmarks.trim(logo_source.as_deref());
             live.artwork_portraits.trim(portrait_source.as_deref());
             self.trim_artist_heroes(cx);
+            self.trim_wordmarks(logo_source.as_deref(), cx);
         }
         match self.stage_view {
             StageView::Discovery(page) => self.load_discovery(page, cx),
@@ -1538,7 +1564,9 @@ impl CortlandApp {
         live.artist_wide_heroes.trim_where(
             |source, entry| (Some(source) != active).then(|| entry.last_used.get()),
             |source, hero| {
-                if live.compacting_artist_heroes.len() + live.compacting_covers.len()
+                if live.compacting_artist_heroes.len()
+                    + live.compacting_covers.len()
+                    + live.compacting_wordmarks.len()
                     < COVER_COMPACTION_LIMIT
                     && !live.compacting_artist_heroes.contains_key(&source)
                     && live.cold_artist_heroes.get(&source).is_none()
@@ -1643,6 +1671,46 @@ impl CortlandApp {
                 Some(ArtistHeroLoad::Portrait | ArtistHeroLoad::Failed)
             )
         })
+    }
+
+    fn trim_wordmarks(&mut self, active: Option<&str>, cx: &mut Context<Self>) {
+        let live = self.live.as_mut().unwrap();
+        let mut jobs = Vec::new();
+        live.artwork_wordmarks.trim_where(
+            |source, entry| (Some(source) != active).then(|| entry.last_used.get()),
+            |source, image| {
+                if live.compacting_artist_heroes.len()
+                    + live.compacting_covers.len()
+                    + live.compacting_wordmarks.len()
+                    < COVER_COMPACTION_LIMIT
+                    && !live.compacting_wordmarks.contains_key(&source)
+                    && live.cold_wordmarks.get(&source).is_none()
+                {
+                    live.compacting_wordmarks
+                        .insert(source.clone(), image.clone());
+                    jobs.push((source, image));
+                }
+            },
+        );
+        for (source, image) in jobs {
+            cx.spawn(async move |this, cx| {
+                let cold = cx
+                    .background_executor()
+                    .spawn(async move { ColdWordmark::encode(image) })
+                    .await;
+                let _ = this.update(cx, |app, _| {
+                    let live = app.live.as_mut().unwrap();
+                    live.compacting_wordmarks.remove(&source);
+                    if let Some(cold) = cold {
+                        let bytes = cold.image.bytes();
+                        let access = live.cold_wordmarks.stamp();
+                        live.cold_wordmarks
+                            .insert(source, Arc::new(cold), bytes, access, None);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn active_artist_logo_url(&self) -> Option<&str> {
@@ -2647,7 +2715,9 @@ impl CortlandApp {
                 cover.image.mark_evicted();
                 let side = cover.image.size().width.0 as u32;
                 if side > 144
-                    && live.compacting_covers.len() + live.compacting_artist_heroes.len()
+                    && live.compacting_covers.len()
+                        + live.compacting_artist_heroes.len()
+                        + live.compacting_wordmarks.len()
                         < COVER_COMPACTION_LIMIT
                     && !live.compacting_covers.contains_key(&source)
                     && !live
@@ -2800,6 +2870,15 @@ impl CortlandApp {
             }
             let request = item.clone();
             let location = live.artwork_locations[&item.source].url.clone();
+            let (cold_wordmark, compacting_wordmark) = if matches!(item.kind, ArtworkKind::Wordmark)
+            {
+                (
+                    live.cold_wordmarks.get(&item.source).cloned(),
+                    live.compacting_wordmarks.get(&item.source).cloned(),
+                )
+            } else {
+                (None, None)
+            };
             let cold = match item.kind {
                 ArtworkKind::Cover(side) => live
                     .cold_covers
@@ -2832,6 +2911,11 @@ impl CortlandApp {
             self.catalog_request(
                 cx,
                 move |provider| {
+                    if let Some(image) = compacting_wordmark
+                        .or_else(|| cold_wordmark.and_then(|image| image.restore()))
+                    {
+                        return Ok(BakedArtwork::Wordmark(image));
+                    }
                     if let Some(cover) =
                         compacting.or_else(|| cold.and_then(|cover| cover.restore()))
                     {
@@ -2921,13 +3005,9 @@ impl CortlandApp {
                         }
                         (_, Ok(BakedArtwork::Wordmark(image))) => {
                             let bytes = image.image.pixel_bytes();
-                            live.artwork_wordmarks.insert(
-                                item.source,
-                                image,
-                                bytes,
-                                requested_at,
-                                logo_source.as_deref(),
-                            );
+                            live.artwork_wordmarks
+                                .store(item.source, image, bytes, requested_at);
+                            app.trim_wordmarks(logo_source.as_deref(), cx);
                         }
                         (_, Ok(BakedArtwork::Portrait(portrait))) => {
                             let bytes = portrait.pixel_bytes();
