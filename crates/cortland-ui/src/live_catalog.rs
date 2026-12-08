@@ -70,6 +70,7 @@ pub(super) struct LiveCatalog {
     recording_albums: HashMap<String, Option<Collection>>,
     artwork: VecDeque<ArtworkRequest>,
     artwork_pending: HashSet<ArtworkRequest>,
+    viewport_artwork: HashSet<ArtworkRequest>,
     artwork_failures: HashMap<ArtworkRequest, (Arc<str>, std::time::Instant)>,
     artwork_sources: HashMap<String, Arc<str>>,
     artwork_locations: HashMap<Arc<str>, Arc<str>>,
@@ -151,6 +152,12 @@ enum LoadState {
 struct ArtworkRequest {
     source: Arc<str>,
     kind: ArtworkKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArtworkDemand {
+    Persistent,
+    Viewport,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -438,6 +445,7 @@ impl LiveCatalog {
             recording_albums: HashMap::new(),
             artwork: VecDeque::new(),
             artwork_pending: HashSet::new(),
+            viewport_artwork: HashSet::new(),
             artwork_failures: HashMap::new(),
             artwork_sources: HashMap::new(),
             artwork_locations: HashMap::new(),
@@ -494,7 +502,7 @@ impl LiveCatalog {
     ) -> Option<ArtworkRequest> {
         let (request, location) = self.artwork_request(url, kind);
         self.remember_artwork(id, &request.source, location.into());
-        self.queue_artwork(request)
+        self.queue_artwork(request, ArtworkDemand::Persistent)
     }
 
     fn remember_artwork(&mut self, id: &str, source: &Arc<str>, location: Arc<str>) {
@@ -530,13 +538,35 @@ impl LiveCatalog {
                 })
     }
 
-    fn queue_artwork(&mut self, request: ArtworkRequest) -> Option<ArtworkRequest> {
+    fn queue_artwork(
+        &mut self,
+        request: ArtworkRequest,
+        demand: ArtworkDemand,
+    ) -> Option<ArtworkRequest> {
+        if demand == ArtworkDemand::Persistent {
+            self.viewport_artwork.remove(&request);
+        }
         if !self.artwork_cached(&request) && self.artwork_pending.insert(request.clone()) {
+            if demand == ArtworkDemand::Viewport {
+                self.viewport_artwork.insert(request.clone());
+            }
             self.artwork.push_back(request.clone());
             Some(request)
         } else {
             None
         }
+    }
+
+    fn discard_viewport_artwork(&mut self) {
+        // A newly visible card can offer the work again, including across Back/Forward.
+        self.artwork.retain(|request| {
+            if self.viewport_artwork.remove(request) {
+                self.artwork_pending.remove(request);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn artwork_cached(&self, request: &ArtworkRequest) -> bool {
@@ -1944,6 +1974,7 @@ impl CortlandApp {
     fn track_release_requests<'a>(
         &'a self,
         track: &'a Track,
+        demand: ArtworkDemand,
     ) -> impl Iterator<Item = (ArtworkRequest, Arc<str>)> + 'a {
         let live = self.live.as_ref();
         let available = live.is_some_and(|live| {
@@ -1956,7 +1987,11 @@ impl CortlandApp {
             .filter(move |id| live.is_some_and(|live| live.deferred_artist_releases.contains(*id)))
             .filter_map(|id| self.registered_release_artwork(id))
             .filter(move |(request, location)| {
-                live.is_some_and(|live| !live.artwork_waiting(request, location))
+                live.is_some_and(|live| {
+                    !live.artwork_waiting(request, location)
+                        || demand == ArtworkDemand::Persistent
+                            && live.viewport_artwork.contains(request)
+                })
             })
     }
 
@@ -1965,7 +2000,8 @@ impl CortlandApp {
         track: &Track,
         app: WeakEntity<Self>,
     ) -> Option<AnyElement> {
-        self.track_release_requests(track).next()?;
+        self.track_release_requests(track, ArtworkDemand::Viewport)
+            .next()?;
         let id = track.id.clone();
         let epoch = self.navigation_epoch;
         Some(
@@ -1981,9 +2017,11 @@ impl CortlandApp {
                     let requests = app
                         .library_track(&id)
                         .into_iter()
-                        .flat_map(|track| app.track_release_requests(track))
+                        .flat_map(|track| {
+                            app.track_release_requests(track, ArtworkDemand::Viewport)
+                        })
                         .collect::<Vec<_>>();
-                    if app.queue_release_requests(requests) {
+                    if app.queue_release_requests(requests, ArtworkDemand::Viewport) {
                         app.start_artwork(cx);
                     }
                 });
@@ -2007,11 +2045,15 @@ impl CortlandApp {
         self.demand_track_release_covers(self.library_track(id)?, cx.weak_entity())
     }
 
-    fn queue_release_requests(&mut self, requests: Vec<(ArtworkRequest, Arc<str>)>) -> bool {
+    fn queue_release_requests(
+        &mut self,
+        requests: Vec<(ArtworkRequest, Arc<str>)>,
+        demand: ArtworkDemand,
+    ) -> bool {
         let live = self.live.as_mut().unwrap();
         let mut queued = false;
         for (request, _) in requests {
-            queued |= live.queue_artwork(request).is_some();
+            queued |= live.queue_artwork(request, demand).is_some();
         }
         queued
     }
@@ -2020,9 +2062,9 @@ impl CortlandApp {
         let requests = self
             .current_track()
             .into_iter()
-            .flat_map(|track| self.track_release_requests(track))
+            .flat_map(|track| self.track_release_requests(track, ArtworkDemand::Persistent))
             .collect::<Vec<_>>();
-        self.queue_release_requests(requests);
+        self.queue_release_requests(requests, ArtworkDemand::Persistent);
     }
 
     fn demand_artwork_request(
@@ -2059,7 +2101,9 @@ impl CortlandApp {
                     live.artwork_locations
                         .insert(request.source.clone(), location.clone());
                     if !live.artwork_waiting(&request, &location)
-                        && live.queue_artwork(request.clone()).is_some()
+                        && live
+                            .queue_artwork(request.clone(), ArtworkDemand::Viewport)
+                            .is_some()
                     {
                         app.start_artwork(cx);
                     } else if previous.as_ref() != Some(&request.source)
@@ -2155,6 +2199,12 @@ impl CortlandApp {
             .is_some_and(|(target, _)| target == id)
         {
             live.artwork_intent = None;
+        }
+    }
+
+    pub(super) fn discard_stage_artwork_demand(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.discard_viewport_artwork();
         }
     }
 
@@ -2365,6 +2415,7 @@ impl CortlandApp {
                 None => return,
             };
             let Some(item) = item else { return };
+            live.viewport_artwork.remove(&item);
             if live.artwork_cached(&item) {
                 live.artwork_pending.remove(&item);
                 continue;
@@ -2425,7 +2476,7 @@ impl CortlandApp {
                         && live.artwork_locations.get(&item.source) != Some(&requested_location)
                         && !live.artwork_cached(&item)
                     {
-                        let retry = live.queue_artwork(item);
+                        let retry = live.queue_artwork(item, ArtworkDemand::Persistent);
                         if prefetched {
                             live.artwork_prefetch = retry;
                         }
@@ -2446,10 +2497,13 @@ impl CortlandApp {
                         (ArtworkKind::Cover(side), Ok(BakedArtwork::Cover(cover))) => {
                             if prefetched {
                                 // Warm the background from the same downloaded cover.
-                                live.artwork_prefetch = live.queue_artwork(ArtworkRequest {
-                                    source: item.source.clone(),
-                                    kind: ArtworkKind::Backdrop(side),
-                                });
+                                live.artwork_prefetch = live.queue_artwork(
+                                    ArtworkRequest {
+                                        source: item.source.clone(),
+                                        kind: ArtworkKind::Backdrop(side),
+                                    },
+                                    ArtworkDemand::Persistent,
+                                );
                             }
                             if live
                                 .artwork_covers
@@ -2567,8 +2621,8 @@ fn combine_search_results(
 #[cfg(test)]
 mod artwork_tests {
     use super::{
-        ArtistHero, ArtworkKind, BACKDROP_ARTWORK_BUDGET, CARD_ARTWORK_BUDGET, CoverUse,
-        LiveCatalog, ResidentArtwork, WORDMARK_ARTWORK_BUDGET,
+        ArtistHero, ArtworkDemand, ArtworkKind, BACKDROP_ARTWORK_BUDGET, CARD_ARTWORK_BUDGET,
+        CoverUse, LiveCatalog, ResidentArtwork, WORDMARK_ARTWORK_BUDGET,
     };
     use crate::{
         artwork::{
@@ -2787,6 +2841,47 @@ mod artwork_tests {
         live.artwork_cards.trim(2);
         assert!(live.artwork_cards.get(&missing, 2).is_some());
         assert_eq!(live.artwork_cards.bytes, warm_capacity * bytes_per_card);
+    }
+
+    #[test]
+    fn changing_stage_discards_only_unstarted_viewport_artwork() {
+        let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
+        let kind = ArtworkKind::Cover(192);
+        let (in_flight, _) = live.artwork_request("https://example.test/in-flight", kind);
+        let (stale, _) = live.artwork_request("https://example.test/stale", kind);
+        let shared_url = "https://example.test/shared";
+        let (shared, _) = live.artwork_request(shared_url, kind);
+
+        assert!(
+            live.queue_artwork(in_flight.clone(), ArtworkDemand::Viewport)
+                .is_some()
+        );
+        assert!(live.artwork.pop_front() == Some(in_flight.clone()));
+        live.viewport_artwork.remove(&in_flight);
+        assert!(
+            live.queue_artwork(stale.clone(), ArtworkDemand::Viewport)
+                .is_some()
+        );
+        assert!(
+            live.queue_artwork(stale.clone(), ArtworkDemand::Viewport)
+                .is_none()
+        );
+        assert!(
+            live.queue_artwork(shared.clone(), ArtworkDemand::Viewport)
+                .is_some()
+        );
+        assert!(
+            live.queue_artwork(shared.clone(), ArtworkDemand::Persistent)
+                .is_none()
+        );
+
+        live.discard_viewport_artwork();
+
+        assert!(live.artwork.iter().eq([&shared]));
+        assert!(live.artwork_pending.contains(&in_flight));
+        assert!(live.artwork_pending.contains(&shared));
+        assert!(!live.artwork_pending.contains(&stale));
+        assert!(live.queue_artwork(stale, ArtworkDemand::Viewport).is_some());
     }
 
     #[test]

@@ -1382,6 +1382,7 @@ impl CortlandApp {
     fn apply_navigation(&mut self, entry: NavigationEntry, cx: &mut Context<Self>) {
         self.item_menu.open = false;
         self.cancel_artwork_intent();
+        self.discard_stage_artwork_demand();
         self.tooltips.dismiss(cx);
         self.search_preview_open = false;
         let old_source = self.active_backdrop_source().0;
