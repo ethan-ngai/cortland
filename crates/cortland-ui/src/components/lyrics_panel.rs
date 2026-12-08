@@ -1339,12 +1339,12 @@ fn group_segment_words(
 fn word_hold(
     word: &WordGroup,
     shaped: &LineLayout,
-    width_em: f32,
+    bounds: Range<f32>,
     font_size: f32,
-) -> vocal_lift::HeldNote {
+) -> (vocal_lift::HeldNote, Range<f32>) {
     let mut voiced = Duration::ZERO;
     let mut voiced_until = word.start;
-    let mut strongest = None::<vocal_lift::HeldNote>;
+    let mut strongest = None::<(vocal_lift::HeldNote, Range<f32>)>;
     for span in &word.spans {
         voiced += span.end.saturating_sub(span.start.max(voiced_until));
         voiced_until = voiced_until.max(span.end);
@@ -1352,26 +1352,27 @@ fn word_hold(
         // A long vowel can accent a whole word even among shorter consonant timings.
         if word.spans.len() > 1 && span.end.saturating_sub(span.start) >= Duration::from_millis(320)
         {
-            let start_x = shaped.x_for_index(span.range.start);
-            let end_x = shaped.x_for_index(span.range.end);
+            let start_x = f32::from(shaped.x_for_index(span.range.start));
+            let end_x = f32::from(shaped.x_for_index(span.range.end));
             let note = vocal_lift::HeldNote::new(
                 span.start..span.end,
                 span.end - span.start,
-                f32::from(end_x - start_x).abs() / font_size,
+                (end_x - start_x).abs() / font_size,
                 1,
             );
             if strongest
                 .as_ref()
-                .is_none_or(|old| note.strength >= old.strength)
+                .is_none_or(|(old, _)| note.strength >= old.strength)
             {
-                strongest = Some(note);
+                strongest = Some((note, start_x..end_x));
             }
         }
     }
+    let width_em = (bounds.end - bounds.start).abs() / font_size;
     let whole = vocal_lift::HeldNote::new(word.start..word.end, voiced, width_em, word.spans.len());
     strongest
-        .filter(|note| note.strength >= whole.strength)
-        .unwrap_or(whole)
+        .filter(|(note, _)| note.strength >= whole.strength)
+        .unwrap_or((whole, bounds))
 }
 
 fn word_raw_sweep_x(
@@ -1479,10 +1480,9 @@ fn render_swept_segment(
 
             struct WordSweepState {
                 baseline: vocal_lift::WordBaseline,
-                glyph_style: vocal_lift::WordGlyphStyle,
-                magnet: vocal_lift::MagneticLift,
+                motion: vocal_lift::WordMotion,
+                belt: Range<f32>,
                 center_x: f32,
-                held: f32,
                 feather: f32,
                 grad_l: f32,
                 grad_r: f32,
@@ -1496,12 +1496,11 @@ fn render_swept_segment(
                     let wx0 = f32::from(shaped.x_for_index(word.visual_range.start));
                     let wx1 = f32::from(shaped.x_for_index(word.visual_range.end));
                     let word_w = (wx1 - wx0).max(1.0);
-                    let motion = if playhead < word.start || reduce_motion || lift_t <= 0.0 {
-                        vocal_lift::WordMotion::default()
+                    let (motion, belt) = if playhead < word.start || reduce_motion || lift_t <= 0.0 {
+                        (vocal_lift::WordMotion::default(), wx0..wx1)
                     } else {
-                        let hold =
-                            word_hold(word, &shaped, (wx1 - wx0).abs() / font_size, font_size);
-                        vocal_lift::WordMotion::sample(playhead, word.start, hold)
+                        let (hold, belt) = word_hold(word, &shaped, wx0..wx1, font_size);
+                        (vocal_lift::WordMotion::sample(playhead, word.start, hold), belt)
                     };
                     let narrow_feather = (font_size * 0.80)
                         .clamp(12.0, 26.0)
@@ -1518,12 +1517,6 @@ fn render_swept_segment(
                     } else {
                         word_raw_sweep_x(word, &shaped, playhead, wx0, wx1)
                     };
-                    let elapsed = playhead.saturating_sub(word.start).as_secs_f32();
-                    let duration = word.end.saturating_sub(word.start).as_secs_f32().max(0.001);
-                    let word_phase = (elapsed / duration).clamp(0.0, 1.0);
-                    let travel_x = wx0 + (wx1 - wx0) * word_phase;
-                    // Blend toward syllable timing without jumping at split or overlapping spans.
-                    let magnet_x = travel_x + (raw_x - travel_x) * 0.30;
                     let (grad_l, grad_r) = if unsung {
                         (text_left + wx0, text_left + wx0)
                     } else if fully_sung {
@@ -1533,16 +1526,20 @@ fn render_swept_segment(
                         let sweep_x = (wx0 - half_f) + (word_w + feather) * u;
                         (text_left + sweep_x - half_f, text_left + sweep_x + half_f)
                     };
-                    let emphasis = motion.emphasis * lift_t * lift_scale;
-                    let magnification = 1.0 + (motion.scale() - 1.0) * lift_t * lift_scale;
                     let center_x = text_left + (wx0 + wx1) * 0.5;
-                    let lifted_y =
-                        baseline_y - px(motion.lift_em * font_size * lift_t * lift_scale);
+                    let lift_factor = font_size * lift_t * lift_scale;
+                    let baseline = vocal_lift::WordBaseline::new(
+                        baseline_y - px(motion.lift_em * lift_factor),
+                        scale,
+                    );
+                    let glow = motion.letter(0.5);
+                    let emphasis = glow.growth * 10.0 * lift_t * lift_scale;
                     if emphasis > 0.005 {
-                        let height = px(font_size * 0.52 * magnification);
-                        let width = px(word_w * magnification);
+                        let height = px(font_size * 0.52);
+                        let width = px((belt.end - belt.start).abs());
+                        let glow_y = baseline_y - px(glow.lift_em * lift_factor);
                         let glow_bounds = Bounds::new(
-                            point(px(center_x) - width * 0.5, lifted_y - height),
+                            point(px(text_left + belt.start.min(belt.end)), glow_y - height),
                             size(width, height),
                         );
                         window.paint_drop_shadows(
@@ -1556,21 +1553,11 @@ fn render_swept_segment(
                             .blur_radius(px(font_size * 0.27))],
                         );
                     }
-                    // Scale around the center of the ink, keeping the word's advance fixed.
-                    let lifted_y = lifted_y + px(font_size * 0.34 * (magnification - 1.0));
                     WordSweepState {
-                        baseline: vocal_lift::WordBaseline::new(lifted_y, scale),
-                        glyph_style: vocal_lift::WordGlyphStyle::new(font_size, magnification),
-                        magnet: vocal_lift::MagneticLift::new(
-                            text_left + magnet_x,
-                            font_size,
-                            lift_t * lift_scale * (1.0 - 0.85 * motion.held),
-                            playhead,
-                            word.start,
-                            word.end,
-                        ),
+                        baseline,
+                        motion,
+                        belt,
                         center_x,
-                        held: motion.held,
                         feather,
                         grad_l,
                         grad_r,
@@ -1588,12 +1575,21 @@ fn render_swept_segment(
                 }
             }
 
+            let mut cluster = None;
+            let mut cluster_center = 0.0;
             for (g_idx, &(font_id, glyph)) in glyphs.iter().enumerate() {
                 let gx0 = f32::from(glyph.position.x);
                 let gx1 = glyphs
                     .get(g_idx + 1)
                     .map_or(line_w, |&(_, next)| f32::from(next.position.x))
                     .max(gx0 + 1.0);
+                if cluster != Some(glyph.index) {
+                    cluster = Some(glyph.index);
+                    let cluster_end = glyphs[g_idx + 1..].iter()
+                        .find(|(_, next)| next.index != glyph.index)
+                        .map_or(line_w, |(_, next)| f32::from(next.position.x));
+                    cluster_center = (gx0 + cluster_end.max(gx0 + 1.0)) * 0.5;
+                }
                 let gx_screen_l = text_left + gx0;
                 let gx_screen_r = text_left + gx1;
 
@@ -1604,20 +1600,28 @@ fn render_swept_segment(
                     .map(|_| word_index);
 
                 let word_state = word_idx.map(|wi| &word_states[wi]);
-                let (origin_x, glyph_style, baseline) = word_state.map_or_else(
-                    || {
-                        (
-                            px(gx_screen_l),
-                            vocal_lift::WordGlyphStyle::new(font_size, 1.0),
-                            resting_baseline,
-                        )
-                    },
+                let glyph_style = vocal_lift::WordGlyphStyle::new(font_size, 1.0);
+                let (origin_x, glyph_style, baseline) = word_state.map_or(
+                    (px(gx_screen_l), glyph_style, resting_baseline),
                     |st| {
+                        let start = st.belt.start;
+                        let width = st.belt.end - start;
+                        if st.motion.held <= 0.0
+                            || width == 0.0
+                            || !(start.min(st.belt.end)..start.max(st.belt.end)).contains(&cluster_center)
+                        {
+                            return (px(gx_screen_l), glyph_style, st.baseline);
+                        }
+                        let letter = st.motion.letter((cluster_center - start) / width);
+                        let growth = letter.growth * lift_t * lift_scale;
+                        let center = text_left + cluster_center;
+                        // Keep each letter anchored to its shaped cluster as it grows.
+                        let x = gx_screen_l + growth * (gx_screen_l - center + (center - st.center_x) * 0.45);
+                        let y = baseline_y - px(font_size * (letter.lift_em * lift_t * lift_scale - 0.34 * growth));
                         (
-                            px(st.center_x + (gx_screen_l - st.center_x) * st.glyph_style.scale),
-                            st.glyph_style,
-                            st.baseline
-                                .lifted(st.magnet.at((gx_screen_l + gx_screen_r) * 0.5), scale),
+                            px(x),
+                            vocal_lift::WordGlyphStyle::new(font_size, 1.0 + growth),
+                            vocal_lift::WordBaseline::new(y, scale),
                         )
                     },
                 );
@@ -1655,7 +1659,7 @@ fn render_swept_segment(
                     Some(_) => {
                         // Mid-letter feathered sweep across this glyph.
                         let st = &word_states[word_idx.unwrap()];
-                        let padding = 3.0 + (st.glyph_style.scale - 1.0) * font_size;
+                        let padding = 3.0 + (glyph_style.scale - 1.0) * font_size;
                         let clip_l = snap(gx_screen_l - padding);
                         let clip_r = snap(gx_screen_r + padding);
                         let f_left = snap(st.grad_l.clamp(clip_l, clip_r));
@@ -1694,7 +1698,7 @@ fn render_swept_segment(
                                     let mid = (prev_edge + edge) * 0.5;
                                     let t = ((mid - st.grad_l) / st.feather).clamp(0.0, 1.0);
                                     let eased = t * t * (3.0 - 2.0 * t);
-                                    let s = 1.0 - (eased + (t - eased) * st.held);
+                                    let s = 1.0 - (eased + (t - eased) * st.motion.held);
                                     let alpha = dim_alpha + (bright_alpha - dim_alpha) * s;
                                     paint_clipped(prev_edge, edge, alpha, window);
                                     prev_edge = edge;
