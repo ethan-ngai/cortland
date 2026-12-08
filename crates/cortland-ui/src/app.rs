@@ -72,6 +72,7 @@ use serde::{Deserialize, Serialize};
 use settings::{SaveSettings, SettingsState, SettingsWriter};
 use std::{
     cell::{Cell, RefCell},
+    cmp::Ordering,
     collections::{HashMap, HashSet, hash_map::Entry},
     rc::Rc,
     sync::{Arc, Mutex, OnceLock},
@@ -265,6 +266,8 @@ pub struct CortlandApp {
     ad_hoc_playing_track: Option<Track>,
     playback: PlaybackState,
     playback_sampled_at: std::time::Instant,
+    window_visible: bool,
+    transport_slide_steps: [u32; 2],
     scrub_epoch: Rc<Cell<u64>>,
     scrub_active: bool,
     seek_task: Option<Task<()>>,
@@ -657,6 +660,8 @@ impl CortlandApp {
                 active_quality: initial_quality,
                 pcm_rate: None,
             },
+            window_visible: false,
+            transport_slide_steps: [0; 2],
             scrub_epoch: Rc::default(),
             scrub_active: false,
             seek_task: None,
@@ -2008,7 +2013,9 @@ impl CortlandApp {
     }
 
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
-        self.step_queue(true, true, cx);
+        if self.step_queue(true, true, cx) {
+            self.record_transport_slide(Ordering::Greater);
+        }
         cx.notify();
     }
 
@@ -2020,8 +2027,8 @@ impl CortlandApp {
             && self.playback.position >= Duration::from_secs(3)
         {
             self.seek_to(Duration::ZERO, cx);
-        } else {
-            self.step_queue(false, true, cx);
+        } else if self.step_queue(false, true, cx) {
+            self.record_transport_slide(Ordering::Less);
         }
         cx.notify();
     }
@@ -2057,6 +2064,7 @@ impl CortlandApp {
             return;
         }
         let position = position.min(self.playback.duration);
+        let previous = self.playback.position;
         if self.live.is_some() {
             self.send_player(PlayerCommand::Seek(position), cx);
             if self.live_player.is_some() {
@@ -2065,7 +2073,24 @@ impl CortlandApp {
         } else {
             self.playback.position = position;
         }
+        self.record_transport_slide(self.playback.position.cmp(&previous));
         cx.notify();
+    }
+
+    fn record_transport_slide(&mut self, direction: Ordering) {
+        if !self.window_visible || self.theme.reduce_motion {
+            return;
+        }
+        let steps = match direction {
+            Ordering::Less => &mut self.transport_slide_steps[0],
+            Ordering::Greater => &mut self.transport_slide_steps[1],
+            Ordering::Equal => return,
+        };
+        *steps = steps.wrapping_add(1);
+    }
+
+    pub(crate) fn transport_slide_steps(&self) -> [u32; 2] {
+        self.transport_slide_steps
     }
 
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
@@ -2593,6 +2618,15 @@ impl Render for CortlandApp {
             });
         }
         if first_render {
+            self.window_visible = window.is_visible();
+            let app = cx.weak_entity();
+            window
+                .observe_window_visibility(move |visibility, _, cx| {
+                    let _ = app.update(cx, |app, _| {
+                        app.window_visible = visibility.is_visible();
+                    });
+                })
+                .detach();
             self.initialize_search(window, cx);
             let focus = self.focus_handle.clone();
             window.defer(cx, move |window, cx| {

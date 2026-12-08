@@ -111,7 +111,6 @@ pub fn format_duration(secs: u64) -> String {
 struct PressState {
     hovered: bool,
     pressed: bool,
-    clicks: u32,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -133,6 +132,7 @@ pub struct SpringIconButton {
     hover_bg: Hsla,
     pop_key: bool,
     slide_distance: Pixels,
+    slide_steps: u32,
     on_click: ClickHandler,
 }
 
@@ -164,12 +164,14 @@ impl SpringIconButton {
             hover_bg,
             pop_key: active,
             slide_distance: Pixels::ZERO,
+            slide_steps: 0,
             on_click: Box::new(on_click),
         }
     }
 
-    pub fn slide_on_click(mut self, distance: Pixels) -> Self {
+    pub fn slide_on_step(mut self, distance: Pixels, steps: u32) -> Self {
         self.slide_distance = distance;
+        self.slide_steps = steps;
         self
     }
 
@@ -208,14 +210,14 @@ impl RenderOnce for SpringIconButton {
             |_, _| PressState::default(),
         );
         let snap = *press_state.read(cx);
-        let directional = self.slide_distance != Pixels::ZERO && !cx.reduce_motion();
+        let directional = self.slide_distance != Pixels::ZERO;
         let swap_t = if directional {
-            // Each whole step replaces the outgoing copy. Rapid clicks extend the same spring.
-            let target = snap.clicks as f32;
+            // Each whole step replaces the outgoing copy. Rapid steps extend the same spring.
+            let target = self.slide_steps as f32;
             spring(
                 ("sb-swap", self.id.clone()),
                 target,
-                ICON_SWAP_SPRING,
+                ICON_SWAP_SPRING.with_travel(window.is_visible()),
                 window,
                 cx,
             )
@@ -272,7 +274,6 @@ impl RenderOnce for SpringIconButton {
         let hover_state = press_state.clone();
         let down_state = press_state.clone();
         let up_state = press_state.clone();
-        let click_state = press_state.clone();
         let up_out_state = press_state;
         let active_t = self.active_glyph.map_or(0.0, |_| pop_t.clamp(0.0, 1.0));
         let glyph = |offset: f32, opacity: f32| {
@@ -342,12 +343,6 @@ impl RenderOnce for SpringIconButton {
             .on_click(move |event, window, cx| {
                 if self.disabled {
                     return;
-                }
-                if directional && matches!(event, ClickEvent::Mouse(_)) {
-                    click_state.update(cx, |s, cx| {
-                        s.clicks += 1;
-                        cx.notify();
-                    });
                 }
                 (self.on_click)(event, window, cx);
             })

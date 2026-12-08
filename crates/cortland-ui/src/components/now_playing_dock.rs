@@ -387,11 +387,7 @@ pub fn render_now_playing_dock(
     let play_icon = DOCK_PLAY_ICON_SIZE - if compact { 2.5 } else { 0.0 };
     let util_btn = if compact { 20.0 } else { 22.0 };
     let vol_w = if compact { 36.0 } else { 52.0 };
-    let skip_travel = if theme.reduce_motion {
-        Pixels::ZERO
-    } else {
-        DOCK_SKIP_TRAVEL
-    };
+    let [back_steps, forward_steps] = app.transport_slide_steps();
 
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
@@ -470,7 +466,7 @@ pub fn render_now_playing_dock(
                                 theme.row_hover,
                                 cx.listener(|this, _, _, cx| this.prev_track(cx)),
                             )
-                            .slide_on_click(-skip_travel),
+                            .slide_on_step(-DOCK_SKIP_TRAVEL, back_steps),
                         )
                         .child(
                             div().relative().size(px(play_btn)).flex_none()
@@ -496,7 +492,7 @@ pub fn render_now_playing_dock(
                                 theme.row_hover,
                                 cx.listener(|this, _, _, cx| this.next_track(cx)),
                             )
-                            .slide_on_click(skip_travel),
+                            .slide_on_step(DOCK_SKIP_TRAVEL, forward_steps),
                         )
                         .child(SpringIconButton::new(
                             "dock-repeat",
