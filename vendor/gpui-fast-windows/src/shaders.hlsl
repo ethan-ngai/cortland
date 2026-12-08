@@ -293,8 +293,8 @@ float corner_exponent(float2 radius, float2 half_size) {
 
 // Distance and outward normal of a superellipse in the positive quadrant.
 // Gradient normalization gives a pixel-space distance at the antialiased edge.
-float3 superellipse_corner(float2 point, float2 radius, float exponent) {
-    float2 unit = point / radius;
+float3 superellipse_corner(float2 local_point, float2 radius, float exponent) {
+    float2 unit = local_point / radius;
     float2 powers = pow(unit, float2(exponent, exponent));
     float norm = pow(powers.x + powers.y, 1.0 / exponent);
     float2 gradient = pow(unit / max(norm, 1e-6), float2(exponent - 1.0, exponent - 1.0)) / radius;
@@ -302,11 +302,11 @@ float3 superellipse_corner(float2 point, float2 radius, float exponent) {
     return float3((norm - 1.0) / magnitude, gradient / magnitude);
 }
 
-float quad_sdf_impl(float2 point, float radius, float exponent) {
-    if (radius > 0.0 && point.x > 0.0 && point.y > 0.0) {
-        return superellipse_corner(point, float2(radius, radius), exponent).x;
+float quad_sdf_impl(float2 local_point, float radius, float exponent) {
+    if (radius > 0.0 && local_point.x > 0.0 && local_point.y > 0.0) {
+        return superellipse_corner(local_point, float2(radius, radius), exponent).x;
     }
-    return max(point.x, point.y) - radius;
+    return max(local_point.x, local_point.y) - radius;
 }
 
 float quad_sdf(float2 pt, Bounds bounds, Corners corner_radii) {

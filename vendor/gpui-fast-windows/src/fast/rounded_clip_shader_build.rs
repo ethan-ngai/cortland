@@ -92,7 +92,7 @@ pub fn source(original: &str, alpha: &str) -> String {
     format!(
         r#"
 float corner_exponent(float2 radius, float2 half_size);
-float3 superellipse_corner(float2 point, float2 radius, float exponent);
+float3 superellipse_corner(float2 local_point, float2 radius, float exponent);
 struct FastRoundedClip {{
   float4 bounds;
   float4 horizontal;
