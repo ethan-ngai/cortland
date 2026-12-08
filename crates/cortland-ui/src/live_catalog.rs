@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
     artwork::{
-        ArtworkWithBleed, bake_remote_backdrops, bake_remote_card, bake_remote_cover,
-        bake_remote_portrait,
+        ArtworkWithBleed, ColdCover, bake_remote_backdrops, bake_remote_card, bake_remote_cover,
+        bake_remote_portrait, cover_usage_stamp,
     },
     components::{
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
         motion_artwork::MotionArtwork,
-        viewport_intent::viewport_intent,
+        viewport_intent::{observe_viewport, viewport_intent},
     },
     views::{
         editorial::{editorial_credit_queries, resolve_artist_credit},
@@ -34,6 +34,9 @@ const ARTWORK_INTENT_DWELL: Duration = Duration::from_millis(150);
 const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
+const COVER_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
+const COVER_COMPACTION_LIMIT: usize = 3;
+const COLD_COVER_BUDGET: usize = 48 * 1024 * 1024;
 const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 const PORTRAIT_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
@@ -74,8 +77,10 @@ pub(super) struct LiveCatalog {
     artwork_draw: u64,
     artwork_failures: HashMap<ArtworkRequest, (Arc<str>, std::time::Instant)>,
     artwork_sources: HashMap<String, Arc<str>>,
-    artwork_locations: HashMap<Arc<str>, Arc<str>>,
-    artwork_covers: HashMap<Arc<str>, (u32, CoverArt)>,
+    artwork_locations: HashMap<Arc<str>, ArtworkLocation>,
+    artwork_covers: ResidentArtwork<CoverArt, COVER_ARTWORK_BUDGET>,
+    cold_covers: ResidentArtwork<Arc<ColdCover>, COLD_COVER_BUDGET>,
+    compacting_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     deferred_artist_releases: HashSet<String>,
     artwork_card_sizes: HashMap<String, (u32, u32)>,
     artwork_cards: CardArtworkCache,
@@ -147,6 +152,11 @@ struct PlaylistScan {
 enum LoadState {
     Loading,
     Complete(CoreResult<()>),
+}
+
+struct ArtworkLocation {
+    url: Arc<str>,
+    cover_side: u32,
 }
 
 struct CollectionArtworkIntent {
@@ -245,6 +255,11 @@ impl<T, const BUDGET: usize> ResidentArtwork<T, BUDGET> {
         requested_at: u64,
         active: Option<&str>,
     ) {
+        self.store(source, artwork, bytes, requested_at);
+        self.trim(active);
+    }
+
+    fn store(&mut self, source: Arc<str>, artwork: T, bytes: usize, requested_at: u64) {
         let last_used = self.entries.get(&source).map_or(requested_at, |entry| {
             requested_at.max(entry.last_used.get())
         });
@@ -259,20 +274,32 @@ impl<T, const BUDGET: usize> ResidentArtwork<T, BUDGET> {
             self.bytes -= previous.bytes;
         }
         self.bytes += bytes;
-        self.trim(active);
     }
 
     fn trim(&mut self, active: Option<&str>) {
+        self.trim_where(
+            |source, entry| (Some(source) != active).then(|| entry.last_used.get()),
+            |_, artwork| drop(artwork),
+        );
+    }
+
+    fn trim_where(
+        &mut self,
+        eviction_order: impl Fn(&str, &ResidentEntry<T>) -> Option<u64>,
+        mut evicted: impl FnMut(Arc<str>, T),
+    ) {
         while self.bytes > BUDGET {
             // Delayed completions compete at dispatch recency and cannot displace active artwork.
             let coldest = self
                 .entries
                 .iter()
-                .filter(|(source, _)| Some(source.as_ref()) != active)
-                .min_by_key(|(_, entry)| entry.last_used.get())
-                .map(|(source, _)| source.clone());
+                .filter_map(|(source, entry)| Some((eviction_order(source, entry)?, source)))
+                .min_by_key(|(priority, _)| *priority)
+                .map(|(_, source)| source.clone());
             let Some(coldest) = coldest else { break };
-            self.bytes -= self.entries.remove(&coldest).unwrap().bytes;
+            let old = self.entries.remove(&coldest).unwrap();
+            self.bytes -= old.bytes;
+            evicted(coldest, old.artwork);
         }
     }
 }
@@ -463,7 +490,9 @@ impl LiveCatalog {
             artwork_failures: HashMap::new(),
             artwork_sources: HashMap::new(),
             artwork_locations: HashMap::new(),
-            artwork_covers: HashMap::new(),
+            artwork_covers: ResidentArtwork::default(),
+            cold_covers: ResidentArtwork::default(),
+            compacting_covers: HashMap::new(),
             deferred_artist_releases: HashSet::new(),
             artwork_card_sizes: HashMap::new(),
             artwork_cards: CardArtworkCache::default(),
@@ -485,9 +514,11 @@ impl LiveCatalog {
     }
 
     pub(super) fn cover(&self, id: &str) -> Option<&CoverArt> {
-        self.artwork_covers
-            .get(self.artwork_sources.get(id)?)
-            .map(|(_, cover)| cover)
+        let entry = self
+            .artwork_covers
+            .entries
+            .get(self.artwork_sources.get(id)?)?;
+        Some(&entry.artwork)
     }
 
     pub(super) fn portrait(&self, id: &str) -> Option<&CoverImage> {
@@ -520,8 +551,17 @@ impl LiveCatalog {
     }
 
     fn remember_artwork(&mut self, id: &str, source: &Arc<str>, location: Arc<str>) {
-        self.artwork_locations.insert(source.clone(), location);
+        self.remember_artwork_location(source, location);
         self.artwork_sources.insert(id.to_owned(), source.clone());
+    }
+
+    fn remember_artwork_location(&mut self, source: &Arc<str>, url: Arc<str>) {
+        match self.artwork_locations.entry(source.clone()) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => entry.get_mut().url = url,
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(ArtworkLocation { url, cover_side: 0 });
+            }
+        }
     }
 
     fn artwork_request(&self, url: &str, kind: ArtworkKind) -> (ArtworkRequest, String) {
@@ -530,7 +570,15 @@ impl LiveCatalog {
         } else {
             self.provider.artwork_rendition(url, 480)
         };
-        let source = self.provider.artwork_identity(&location).into();
+        let source: Arc<str> = self.provider.artwork_identity(&location).into();
+        let kind = match kind {
+            ArtworkKind::Cover(side) => ArtworkKind::Cover(
+                self.artwork_locations
+                    .get(&source)
+                    .map_or(side, |location| location.cover_side.max(side)),
+            ),
+            _ => kind,
+        };
         (ArtworkRequest { source, kind }, location)
     }
 
@@ -599,10 +647,10 @@ impl LiveCatalog {
 
     fn artwork_cached(&self, request: &ArtworkRequest) -> bool {
         match request.kind {
-            ArtworkKind::Cover(side) => self
-                .artwork_covers
-                .get(&request.source)
-                .is_some_and(|(existing, _)| *existing >= side),
+            ArtworkKind::Cover(side) => {
+                self.artwork_covers.entries.contains_key(&request.source)
+                    && self.artwork_locations[&request.source].cover_side >= side
+            }
             ArtworkKind::Card(_) => self.artwork_cards.cards.contains_key(request),
             ArtworkKind::Wordmark => self.artwork_wordmarks.entries.contains_key(&request.source),
             ArtworkKind::Backdrop(_) => self.artwork_backdrops.get(&request.source).is_some(),
@@ -926,6 +974,7 @@ impl CortlandApp {
                     self.load_artist_concerts(cx);
                 }
                 self.load_artist(self.active_artist_id.clone(), cx);
+                self.reload_artist_cover();
                 self.enqueue_fallback_artist_portrait();
                 self.start_artwork(cx);
             }
@@ -1555,6 +1604,19 @@ impl CortlandApp {
         self.live.as_ref()?.artwork_sources.get(id).cloned()
     }
 
+    fn reload_artist_cover(&mut self) {
+        let Some(artist) = self.active_artist() else {
+            return;
+        };
+        let Some((request, _)) = self.registered_cover_request(&artist.portrait_id) else {
+            return;
+        };
+        self.live
+            .as_mut()
+            .unwrap()
+            .queue_artwork(request, ArtworkDemand::Persistent);
+    }
+
     fn enqueue_fallback_artist_portrait(&mut self) {
         if self.stage_view == StageView::Artist
             && self.artist_uses_portrait()
@@ -2003,24 +2065,43 @@ impl CortlandApp {
         self.demand_artwork_request(id, request, location, cx.weak_entity())
     }
 
-    pub(crate) fn demand_artist_release_cover(
+    pub(crate) fn demand_registered_cover(
         &self,
         id: &str,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.live.as_ref()?.deferred_artist_releases.contains(id) {
-            return None;
-        }
-        let (request, location) = self.registered_release_artwork(id)?;
+        let (request, location) = self.registered_cover_request(id)?;
         self.demand_artwork_request(id, request, location, cx.weak_entity())
     }
 
-    fn registered_release_artwork(&self, id: &str) -> Option<(ArtworkRequest, Arc<str>)> {
+    fn registered_cover_request(&self, id: &str) -> Option<(ArtworkRequest, Arc<str>)> {
         let live = self.live.as_ref()?;
         let source = live.artwork_sources.get(id)?.clone();
-        let kind = ArtworkKind::Cover(CoverUse::Card.side(live.artwork_scale));
-        let location = live.artwork_locations.get(&source)?.clone();
-        Some((ArtworkRequest { source, kind }, location))
+        let location = live.artwork_locations.get(&source)?;
+        let side = if live.deferred_artist_releases.contains(id) {
+            location
+                .cover_side
+                .max(CoverUse::Card.side(live.artwork_scale))
+        } else {
+            location.cover_side
+        };
+        if side == 0 {
+            return None;
+        }
+        Some((
+            ArtworkRequest {
+                source,
+                kind: ArtworkKind::Cover(side),
+            },
+            location.url.clone(),
+        ))
+    }
+
+    fn evicted_cover_request(&self, id: &str) -> Option<(ArtworkRequest, Arc<str>)> {
+        let live = self.live.as_ref()?;
+        let (request, location) = self.registered_cover_request(id)?;
+        (!live.artwork_cached(&request) && !live.artwork_waiting(&request, &location))
+            .then_some((request, location))
     }
 
     fn track_release_requests<'a>(
@@ -2030,14 +2111,11 @@ impl CortlandApp {
     ) -> impl Iterator<Item = (ArtworkRequest, Arc<str>)> + 'a {
         let live = self.live.as_ref();
         let available = live.is_some_and(|live| {
-            !live.deferred_artist_releases.is_empty()
-                && self.cached_cover(&track.id).is_none()
-                && !live.cover_pending(&track.id)
+            self.cached_cover(&track.id).is_none() && !live.cover_pending(&track.id)
         });
         self.track_album_cover_ids(track)
             .take_while(move |id| available && self.cached_cover(id).is_none())
-            .filter(move |id| live.is_some_and(|live| live.deferred_artist_releases.contains(*id)))
-            .filter_map(|id| self.registered_release_artwork(id))
+            .filter_map(|id| self.registered_cover_request(id))
             .filter(move |(request, location)| {
                 live.is_some_and(|live| {
                     !live.artwork_waiting(request, location)
@@ -2052,8 +2130,10 @@ impl CortlandApp {
         track: &Track,
         app: WeakEntity<Self>,
     ) -> Option<AnyElement> {
-        self.track_release_requests(track, ArtworkDemand::Viewport)
-            .next()?;
+        if self.evicted_cover_request(&track.id).is_none() {
+            self.track_release_requests(track, ArtworkDemand::Viewport)
+                .next()?;
+        }
         let id = track.id.clone();
         let draw = self.live.as_ref()?.artwork_draw;
         let epoch = self.navigation_epoch;
@@ -2067,14 +2147,16 @@ impl CortlandApp {
                     {
                         return;
                     }
-                    // A direct cover may have been queued by an earlier viewport intent.
-                    let requests = app
-                        .library_track(&id)
-                        .into_iter()
-                        .flat_map(|track| {
-                            app.track_release_requests(track, ArtworkDemand::Viewport)
-                        })
-                        .collect::<Vec<_>>();
+                    let Some(track) = app.library_track(&id) else {
+                        return;
+                    };
+                    let requests = if let Some(reload) = app.evicted_cover_request(&track.id) {
+                        vec![reload]
+                    } else {
+                        // A direct cover may have been queued by an earlier viewport intent.
+                        app.track_release_requests(track, ArtworkDemand::Viewport)
+                            .collect()
+                    };
                     if app.queue_release_requests(requests, ArtworkDemand::Viewport) {
                         app.start_artwork(cx);
                     }
@@ -2093,7 +2175,7 @@ impl CortlandApp {
         if self.cached_cover(artwork_id).is_some() {
             return None;
         }
-        if let Some(demand) = self.demand_artist_release_cover(artwork_id, cx) {
+        if let Some(demand) = self.demand_registered_cover(artwork_id, cx) {
             return Some(demand);
         }
         self.demand_track_release_covers(self.library_track(id)?, cx.weak_entity())
@@ -2129,10 +2211,19 @@ impl CortlandApp {
         app: WeakEntity<Self>,
     ) -> Option<AnyElement> {
         let live = self.live.as_ref()?;
-        if live.artwork_sources.get(id) == Some(&request.source)
-            && (live.artwork_cached(&request) || live.artwork_waiting(&request, location.as_ref()))
-        {
-            return None;
+        if live.artwork_sources.get(id) == Some(&request.source) {
+            if live.artwork_cached(&request) {
+                if !matches!(request.kind, ArtworkKind::Cover(_)) {
+                    return None;
+                }
+                let image = live.cover(id)?.image.clone();
+                return Some(
+                    observe_viewport(rems(4.), move |_, _| image.mark_visible()).into_any_element(),
+                );
+            }
+            if live.artwork_waiting(&request, location.as_ref()) {
+                return None;
+            }
         }
         let location = location.into();
         let id = id.to_owned();
@@ -2154,8 +2245,7 @@ impl CortlandApp {
                     if let ArtworkKind::Card(size) = request.kind {
                         live.artwork_card_sizes.insert(id.clone(), size);
                     }
-                    live.artwork_locations
-                        .insert(request.source.clone(), location.clone());
+                    live.remember_artwork_location(&request.source, location.clone());
                     if !live.artwork_waiting(&request, &location)
                         && live
                             .queue_artwork(request.clone(), ArtworkDemand::Viewport)
@@ -2283,11 +2373,27 @@ impl CortlandApp {
         });
     }
 
-    pub(super) fn begin_stage_artwork_draw(&mut self) {
+    pub(super) fn begin_stage_artwork_draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
-            live.artwork_draw += 1;
-            // Prepaint offers nearby artwork again using the current scroll clips.
+            live.artwork_draw = cover_usage_stamp();
+            // Let prepaint mark the new viewport before trimming the previous one.
             live.discard_viewport_artwork();
+            if live.artwork_covers.bytes > COVER_ARTWORK_BUDGET {
+                let app = cx.weak_entity();
+                let draw = live.artwork_draw;
+                window.defer(cx, move |_, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        if app
+                            .live
+                            .as_ref()
+                            .is_some_and(|live| live.artwork_draw == draw)
+                            && app.trim_covers(cx)
+                        {
+                            cx.notify();
+                        }
+                    });
+                });
+            }
         }
     }
 
@@ -2403,6 +2509,90 @@ impl CortlandApp {
         self.start_artwork(cx);
     }
 
+    fn trim_covers(&mut self, cx: &mut Context<Self>) -> bool {
+        let live = self.live.as_ref().unwrap();
+        if live.artwork_covers.bytes <= COVER_ARTWORK_BUDGET {
+            return false;
+        }
+        let stage = if self.stage_view == StageView::Collection {
+            Some(self.active_collection_id.as_str())
+        } else if self.stage_view.is_artist() {
+            self.active_artist()
+                .map(|artist| artist.portrait_id.as_str())
+        } else {
+            None
+        };
+        let playing = self.current_track().into_iter().flat_map(|track| {
+            std::iter::once(track.id.as_str()).chain(self.track_album_cover_ids(track))
+        });
+        let protected: Vec<_> = stage
+            .into_iter()
+            .chain(playing)
+            .filter_map(|id| live.artwork_sources.get(id).cloned())
+            .collect();
+        let live = self.live.as_mut().unwrap();
+        let mut jobs = Vec::new();
+        let draw = live.artwork_draw;
+        let before = live.artwork_covers.bytes;
+        live.artwork_covers.trim_where(
+            |source, entry| {
+                if entry.artwork.image.last_visible() > draw
+                    || protected
+                        .iter()
+                        .any(|candidate| candidate.as_ref() == source)
+                {
+                    return None;
+                }
+                Some(
+                    entry
+                        .last_used
+                        .get()
+                        .max(entry.artwork.image.last_visible()),
+                )
+            },
+            |source, cover| {
+                cover.image.mark_evicted();
+                let side = cover.image.size().width.0 as u32;
+                if side > 144
+                    && live.compacting_covers.len() < COVER_COMPACTION_LIMIT
+                    && !live.compacting_covers.contains_key(&source)
+                    && !live
+                        .cold_covers
+                        .get(&source)
+                        .is_some_and(|cover| cover.side() == side)
+                {
+                    live.compacting_covers
+                        .insert(source.clone(), (side, cover.clone()));
+                    jobs.push((source, side, cover));
+                }
+            },
+        );
+        let trimmed = live.artwork_covers.bytes < before;
+        // Run compaction only under decoded pressure, away from artwork requests and paints.
+        for (source, side, cover) in jobs {
+            cx.spawn(async move |this, cx| {
+                let cold = cx
+                    .background_executor()
+                    .spawn(async move { ColdCover::encode(&cover) })
+                    .await;
+                let _ = this.update(cx, |app, _| {
+                    let live = app.live.as_mut().unwrap();
+                    live.compacting_covers.remove(&source);
+                    if let Some(cold) = cold
+                        && live.artwork_locations[&source].cover_side == side
+                    {
+                        let bytes = cold.bytes();
+                        let access = live.cold_covers.stamp();
+                        live.cold_covers
+                            .insert(source, Arc::new(cold), bytes, access, None);
+                    }
+                });
+            })
+            .detach();
+        }
+        trimmed
+    }
+
     pub(super) fn start_artwork(&mut self, cx: &mut Context<Self>) {
         let live = self.live.as_ref().unwrap();
         if live.artwork_in_flight >= ARTWORK_CONCURRENCY
@@ -2509,13 +2699,29 @@ impl CortlandApp {
                 None => return,
             };
             let Some(item) = item else { return };
-            live.viewport_artwork.remove(&item);
+            let viewport_demand = live.viewport_artwork.remove(&item);
             if live.artwork_cached(&item) {
                 live.artwork_pending.remove(&item);
                 continue;
             }
             let request = item.clone();
-            let location = live.artwork_locations[&item.source].clone();
+            let location = live.artwork_locations[&item.source].url.clone();
+            let cold = match item.kind {
+                ArtworkKind::Cover(side) => live
+                    .cold_covers
+                    .get(&item.source)
+                    .filter(|cover| cover.side() == side)
+                    .cloned(),
+                _ => None,
+            };
+            let compacting = match item.kind {
+                ArtworkKind::Cover(side) => live
+                    .compacting_covers
+                    .get(&item.source)
+                    .filter(|(stored, _)| *stored == side)
+                    .map(|(_, cover)| cover.clone()),
+                _ => None,
+            };
             let requested_location = location.clone();
             live.artwork_in_flight += 1;
             if speculative {
@@ -2523,6 +2729,7 @@ impl CortlandApp {
             }
             let artwork_epoch = self.navigation_epoch;
             let requested_at = match item.kind {
+                ArtworkKind::Cover(_) => cover_usage_stamp(),
                 ArtworkKind::Backdrop(_) => live.artwork_backdrops.stamp(),
                 ArtworkKind::Wordmark => live.artwork_wordmarks.stamp(),
                 ArtworkKind::Portrait => live.artwork_portraits.stamp(),
@@ -2531,6 +2738,11 @@ impl CortlandApp {
             self.catalog_request(
                 cx,
                 move |provider| {
+                    if let Some(cover) =
+                        compacting.or_else(|| cold.and_then(|cover| cover.restore()))
+                    {
+                        return Ok(BakedArtwork::Cover(Box::new(cover)));
+                    }
                     let location = match request.kind {
                         ArtworkKind::Cover(side) | ArtworkKind::Backdrop(side) => {
                             provider.artwork_rendition(&location, side)
@@ -2569,7 +2781,11 @@ impl CortlandApp {
                         live.artwork_prefetch_in_flight = false;
                     }
                     if result.is_err()
-                        && live.artwork_locations.get(&item.source) != Some(&requested_location)
+                        && live
+                            .artwork_locations
+                            .get(&item.source)
+                            .map(|location| &location.url)
+                            != Some(&requested_location)
                         && !live.artwork_cached(&item)
                     {
                         live.queue_artwork(item, ArtworkDemand::Persistent);
@@ -2588,13 +2804,22 @@ impl CortlandApp {
                     }
                     match (item.kind, result) {
                         (ArtworkKind::Cover(side), Ok(BakedArtwork::Cover(cover))) => {
-                            if live
-                                .artwork_covers
-                                .get(&item.source)
-                                .is_none_or(|(size, _)| *size < side)
-                            {
-                                live.artwork_covers.insert(item.source, (side, *cover));
+                            let location = live.artwork_locations.get_mut(&item.source).unwrap();
+                            if side >= location.cover_side {
+                                location.cover_side = side;
+                                let access =
+                                    if viewport_demand && artwork_epoch == app.navigation_epoch {
+                                        cover.image.mark_visible();
+                                        cover.image.last_visible()
+                                    } else {
+                                        requested_at
+                                    };
+                                cover.image.mark_resident();
+                                let bytes = cover.image.pixel_bytes();
+                                live.artwork_covers
+                                    .store(item.source, *cover, bytes, access);
                             }
+                            app.trim_covers(cx);
                         }
                         (_, Ok(BakedArtwork::Card(card))) => {
                             live.artwork_cards.insert(item, *card, artwork_epoch);
@@ -3016,10 +3241,28 @@ mod artwork_tests {
         let request = live.artwork.pop_front().unwrap();
         live.artwork_pending.remove(&request);
         let cover = load_cover_image("angel", SEARCH_PALETTE);
-        live.artwork_covers.insert(request.source, (480, cover));
+        live.artwork_locations
+            .get_mut(&request.source)
+            .unwrap()
+            .cover_side = 480;
+        let bytes = cover.image.pixel_bytes();
+        live.artwork_covers
+            .store(request.source.clone(), cover, bytes, 0);
         live.request_artwork("track-c", url, ArtworkKind::Cover(96));
         assert!(live.artwork.is_empty());
         assert!(live.cover("album").unwrap().image == live.cover("track-c").unwrap().image);
+
+        live.artwork_covers = ResidentArtwork::default();
+        assert!(live.cover("album").is_none());
+        let reload = live
+            .request_artwork("track-c", url, ArtworkKind::Cover(96))
+            .unwrap();
+        assert_eq!(reload.source, request.source);
+        assert!(matches!(reload.kind, ArtworkKind::Cover(480)));
+        assert!(
+            live.request_artwork("album", url, ArtworkKind::Cover(96))
+                .is_none()
+        );
         assert_eq!(CoverUse::Thumbnail.side(1.), 48);
         assert_eq!(CoverUse::Thumbnail.side(2.), 96);
     }

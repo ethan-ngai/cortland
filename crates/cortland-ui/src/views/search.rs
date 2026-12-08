@@ -186,7 +186,7 @@ impl<'a> SearchHit<'a> {
         if let Some(id) = self.playback_id() {
             app.demand_song_release_covers(id, self.artwork_id(), cx)
         } else {
-            app.demand_artist_release_cover(self.artwork_id(), cx)
+            app.demand_registered_cover(self.artwork_id(), cx)
         }
     }
 
@@ -984,6 +984,7 @@ fn artwork_card(
             radius,
             theme,
         )
+        .release_evicted()
         .into_any_element()
     };
     div()

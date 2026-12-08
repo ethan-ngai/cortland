@@ -861,6 +861,7 @@ pub(crate) struct ArtworkReveal {
     radius: Pixels,
     theme: CortlandTheme,
     elevated: bool,
+    release_evicted: bool,
 }
 
 #[derive(Clone)]
@@ -897,11 +898,17 @@ impl ArtworkReveal {
             radius,
             theme,
             elevated: false,
+            release_evicted: false,
         }
     }
 
     pub(crate) fn content(mut self, content: impl IntoElement) -> Self {
         self.content = Some(content.into_any_element());
+        self
+    }
+
+    pub(crate) fn release_evicted(mut self) -> Self {
+        self.release_evicted = true;
         self
     }
 
@@ -924,6 +931,12 @@ impl RenderOnce for ArtworkReveal {
         );
         if self.image != self.placeholder && self.image != artwork.read(cx).visible {
             artwork.update(cx, |layers, _| layers.show(&self.image));
+        }
+        if self.release_evicted
+            && self.image == self.placeholder
+            && artwork.read(cx).visible.is_evicted()
+        {
+            artwork.update(cx, |layers, _| layers.visible = self.placeholder.clone());
         }
         let ArtworkLayers {
             visible,

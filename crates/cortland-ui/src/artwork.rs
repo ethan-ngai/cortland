@@ -13,7 +13,10 @@ use std::{
     borrow::Cow,
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 const ANGEL_COVER: &[u8] = include_bytes!("../assets/artwork/angel.jpg");
@@ -185,14 +188,49 @@ pub struct CoverImage(Arc<CoverPixels>);
 struct CoverPixels {
     image: Arc<RenderImage>,
     atlas_owner: OnceLock<Entity<()>>,
+    last_visible: AtomicU64,
+    evicted: AtomicBool,
+}
+
+pub(crate) fn cover_usage_stamp() -> u64 {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    SEQUENCE.fetch_add(1, Ordering::Relaxed)
 }
 
 impl CoverImage {
     pub(crate) fn from_rgba(rgba: image::RgbaImage) -> Self {
+        Self::from_render_image(render_artwork(rgba))
+    }
+
+    fn from_render_image(image: Arc<RenderImage>) -> Self {
         Self(Arc::new(CoverPixels {
-            image: render_artwork(rgba),
+            image,
             atlas_owner: OnceLock::new(),
+            last_visible: AtomicU64::new(0),
+            evicted: AtomicBool::new(false),
         }))
+    }
+
+    pub(crate) fn mark_visible(&self) {
+        self.0
+            .last_visible
+            .store(cover_usage_stamp(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn last_visible(&self) -> u64 {
+        self.0.last_visible.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn mark_evicted(&self) {
+        self.0.evicted.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn mark_resident(&self) {
+        self.0.evicted.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_evicted(&self) -> bool {
+        self.0.evicted.load(Ordering::Relaxed)
     }
 
     pub(crate) fn size(&self) -> Size<DevicePixels> {
@@ -232,6 +270,97 @@ pub(crate) struct CoverArt {
     pub(crate) image: CoverImage,
     pub(crate) shade: Arc<RenderImage>,
     pub(crate) waveform_gradient: [(Hsla, Hsla); 6],
+}
+
+pub(crate) struct ColdImage {
+    width: u32,
+    height: u32,
+    bgra: Box<[u8]>,
+}
+
+impl ColdImage {
+    pub(crate) fn encode(image: &CoverImage) -> Option<Self> {
+        let size = image.size();
+        let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+        let pixels = image.0.image.as_bytes(0)?;
+        // Treat the baked BGRA as four opaque channels to preserve exact texture bytes.
+        let encoded = qoi::encode_to_vec(pixels, width, height).ok()?;
+        (encoded.len() < pixels.len()).then(|| Self {
+            width,
+            height,
+            bgra: encoded.into_boxed_slice(),
+        })
+    }
+
+    pub(crate) fn restore(&self) -> Option<CoverImage> {
+        let (_, pixels) = qoi::decode_to_vec(&*self.bgra).ok()?;
+        let frame = image::Frame::new(image::RgbaImage::from_raw(self.width, self.height, pixels)?);
+        Some(CoverImage::from_render_image(Arc::new(RenderImage::new([
+            frame,
+        ]))))
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bgra.len()
+    }
+}
+
+pub(crate) struct ColdCover {
+    image: ColdImage,
+    waveform_gradient: [(Hsla, Hsla); 6],
+}
+
+impl ColdCover {
+    pub(crate) fn encode(cover: &CoverArt) -> Option<Self> {
+        Some(Self {
+            image: ColdImage::encode(&cover.image)?,
+            waveform_gradient: cover.waveform_gradient,
+        })
+    }
+
+    pub(crate) fn side(&self) -> u32 {
+        self.image.width
+    }
+
+    pub(crate) fn restore(&self) -> Option<CoverArt> {
+        Some(CoverArt {
+            image: self.image.restore()?,
+            shade: squircle_mask((self.side(), self.side())).shade.clone(),
+            waveform_gradient: self.waveform_gradient,
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.image.bytes()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cold_image_restores_nonsquare_transparent_bgra() {
+    let pixels = image::RgbaImage::from_fn(27, 18, |x, y| {
+        image::Rgba([180, x as u8, 75, if y < 3 { 0 } else { 200 }])
+    });
+    let original = CoverImage::from_rgba(pixels);
+    let restored = ColdImage::encode(&original).unwrap().restore().unwrap();
+
+    assert_eq!(original.size(), restored.size());
+    assert_eq!(original.0.image.as_bytes(0), restored.0.image.as_bytes(0));
+}
+
+#[cfg(test)]
+#[test]
+fn cold_cover_restores_baked_pixels_and_metadata() {
+    let bytes = bundled_cover_bytes("angel").unwrap();
+    let original = bake_remote_cover(bytes, 288).unwrap();
+    let restored = ColdCover::encode(&original).unwrap().restore().unwrap();
+
+    assert_eq!(
+        original.image.0.image.as_bytes(0),
+        restored.image.0.image.as_bytes(0)
+    );
+    assert!(Arc::ptr_eq(&original.shade, &restored.shade));
+    assert_eq!(original.waveform_gradient, restored.waveform_gradient);
 }
 
 pub(crate) fn load_cover_image(collection_id: &str, palette: ArtworkPalette) -> CoverArt {

@@ -540,6 +540,13 @@ fn sidebar_playlist(
             rems(1.5).to_pixels(window.rem_size()),
             cx,
         ))
+        .children(
+            playlist
+                .artwork_url
+                .is_none()
+                .then(|| app.demand_registered_cover(&id, cx))
+                .flatten(),
+        )
         .child(
             SidebarCoverRow::new(
                 SharedString::from(format!("{group}-{id}")),

@@ -219,7 +219,7 @@ pub fn render_artist_stage(
 
     let latest_section = artist.latest_release.clone().map(|latest| {
         let cover = app.cover_for(&latest.id);
-        let demand = app.demand_artist_release_cover(&latest.id, cx);
+        let demand = app.demand_registered_cover(&latest.id, cx);
         let is_saved = app.is_collection_saved(&latest.id);
         let target_collection = latest.collection_id.clone();
         let save_id = latest.id.clone();
@@ -1370,7 +1370,7 @@ impl SpringAlbumCard {
                 .map(str::to_owned)
                 .or_else(|| (release.release_year > 0).then(|| release.release_year.to_string())),
             cover: app.cover_for(&release.id),
-            demand: app.demand_artist_release_cover(&release.id, cx),
+            demand: app.demand_registered_cover(&release.id, cx),
             width,
             theme: app.theme(),
             app: cx.weak_entity(),

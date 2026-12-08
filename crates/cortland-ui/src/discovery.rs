@@ -533,6 +533,9 @@ impl CortlandApp {
         let fallback_intent = (mix.is_some() && editorial_art.is_some() && baked.is_none())
             .then(|| self.demand_cover(cover_key, discovery_item_artwork(item), size.width, cx))
             .flatten();
+        let registered_intent = (!is_video && baked.is_none() && artwork_intent.is_none())
+            .then(|| self.demand_registered_cover(cover_key, cx))
+            .flatten();
         let artwork = baked.or_else(|| (!is_video).then(|| self.cached_cover(cover_key)).flatten());
         let image_t = spring(
             (ElementId::from(key.clone()), "artwork"),
@@ -569,6 +572,7 @@ impl CortlandApp {
             .relative()
             .children(artwork_intent)
             .children(fallback_intent)
+            .children(registered_intent)
             .flex_none()
             .w(size.width)
             .h(size.height)
