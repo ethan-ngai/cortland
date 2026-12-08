@@ -1,13 +1,77 @@
+#import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <CoreMedia/CoreMedia.h>
+#include <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>
+
+static const AudioFormatID atmosFormat = 'ec+3';
+static _Thread_local bool submittingAtmos;
+
+static bool advertisesAtmos(CMAudioFormatDescriptionRef format) {
+    size_t size = 0;
+    const AudioFormatListItem *formats = CMAudioFormatDescriptionGetFormatList(format, &size);
+    for (size_t i = 0; formats && i < size / sizeof(*formats); i++) {
+        if (formats[i].mASBD.mFormatID == atmosFormat) return true;
+    }
+    return false;
+}
+
+static void registerAtmosDecoder(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const AudioComponentDescription decoder = {
+            .componentType = kAudioDecoderComponentType,
+            .componentSubType = atmosFormat,
+            .componentManufacturer = 'appl',
+            .componentFlags = kAudioComponentFlag_SandboxSafe
+        };
+        if (AudioComponentFindNext(NULL, &decoder)) return;
+
+        // Register the same process-local decoder that AVPlayer loads for JOC.
+        void *codecs = dlopen(
+            "/System/Library/Components/AudioCodecs.component/Contents/MacOS/AudioCodecs",
+            RTLD_LOCAL | RTLD_LAZY);
+        if (!codecs) return;
+        AudioComponentFactoryFunction factory =
+            (AudioComponentFactoryFunction)dlsym(codecs, "ACAC3DecoderNewFactory");
+        if (!factory || !AudioComponentRegister(&decoder, CFSTR(""), 0, factory)) {
+            dlclose(codecs);
+        }
+        // A registered factory must remain loaded for the life of the process.
+    });
+}
+
+static OSStatus setQueueProperty(AudioQueueRef queue, AudioQueuePropertyID property,
+                                 const void *data, UInt32 size) {
+    OSStatus status = AudioQueueSetProperty(queue, property, data, size);
+    // AVFoundation creates the queue synchronously while we submit the first sample.
+    if (status == noErr && submittingAtmos && property == 'q_sp') {
+        AudioStreamBasicDescription format = {0};
+        UInt32 formatSize = sizeof(format);
+        if (AudioQueueGetProperty(queue, kAudioQueueProperty_StreamDescription,
+                                 &format, &formatSize) == noErr &&
+                format.mFormatID == atmosFormat) {
+            // Match AVPlayer's BestAvailableContentType for a negotiated Atmos queue.
+            const UInt32 dolbyAtmos = 3;
+            AudioQueueSetProperty(queue, 'bact', &dolbyAtmos, sizeof(dolbyAtmos));
+        }
+    }
+    return status;
+}
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct {
+    const void *replacement;
+    const void *original;
+} queueInterposer = { setQueueProperty, AudioQueueSetProperty };
 
 @interface CortlandSpatial : NSObject
 @property(nonatomic, strong) AVSampleBufferAudioRenderer *renderer;
 @property(nonatomic, strong) AVSampleBufferRenderSynchronizer *clock;
 @property(nonatomic, assign) CMAudioFormatDescriptionRef format;
+@property(nonatomic, assign) bool atmos;
 @end
 
 @implementation CortlandSpatial
@@ -36,6 +100,8 @@ void *cortland_spatial_open(const uint8_t *description, size_t size, float gain)
             if (status != noErr || format == NULL) return NULL;
             CortlandSpatial *output = [CortlandSpatial new];
             output.format = format;
+            output.atmos = advertisesAtmos(format);
+            if (output.atmos) registerAtmosDecoder();
             output.renderer = [AVSampleBufferAudioRenderer new];
             output.renderer.volume = gain;
             output.renderer.allowedAudioSpatializationFormats = AVAudioSpatializationFormatMultichannel;
@@ -78,7 +144,10 @@ int32_t cortland_spatial_enqueue(void *handle, const uint8_t *bytes, uint32_t si
                 time, kCMAttachmentMode_ShouldPropagate);
             CFRelease(time);
         }
+        bool previous = submittingAtmos;
+        submittingAtmos = output.atmos;
         [output.renderer enqueueSampleBuffer:sample];
+        submittingAtmos = previous;
         CFRelease(sample);
         return noErr;
     }
