@@ -138,10 +138,12 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
     // Frame the top ~84% of a square studio portrait so the artist's head, hair,
     // and shoulders sit with editorial breathing room.
     let crop_h = ((ih as f32) * 0.84).round().clamp(1.0, ih as f32) as u32;
-    let cropped = decoded.crop_imm(0, 0, iw, crop_h);
-    let rgb = cropped
-        .resize_exact(out_w, out_h, FilterType::Lanczos3)
-        .to_rgb8();
+    let rgb = resize_artwork_crop(
+        decoded,
+        (0, 0, iw, crop_h),
+        (out_w, out_h),
+        FilterType::Lanczos3,
+    );
 
     // C2 quintic smootherstep (zero 1st and 2nd derivative at endpoints so there
     // are never visible Mach bands or rectangular feather creases).
@@ -150,6 +152,10 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
         t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
     };
 
+    let columns: [(f32, f32); PORTRAIT_WIDTH as usize] = std::array::from_fn(|x| {
+        let nx = x as f32 / (out_w - 1) as f32;
+        (nx, 1.0 - smootherstep(0.84, 1.0, nx))
+    });
     let mut rgba = image::RgbaImage::new(out_w, out_h);
     for y in 0..out_h {
         let ny = y as f32 / (out_h - 1) as f32;
@@ -157,13 +163,13 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
         // jacket stay 100% crisp and visible while melting cleanly above the shelves.
         let bot_fade = 1.0 - smootherstep(0.70, 1.0, ny);
 
-        for x in 0..out_w {
-            let nx = x as f32 / (out_w - 1) as f32;
+        let left_edge = 0.28 + ny * 0.06;
+        for (x, &(nx, right_fade)) in columns.iter().enumerate() {
+            let x = x as u32;
             // Smooth C2 dissolve only along the leftmost ~28% and rightmost ~16%,
             // reaching strict 0.0 alpha at both edges with zero hard vertical seams
             // while preserving the full un-dimmed studio portrait across the interior.
-            let left_fade = smootherstep(0.0, 0.28 + ny * 0.06, nx);
-            let right_fade = 1.0 - smootherstep(0.84, 1.0, nx);
+            let left_fade = smootherstep(0.0, left_edge, nx);
 
             let alpha = (left_fade * bot_fade * right_fade).clamp(0.0, 1.0);
             if alpha <= 0.002 {
@@ -431,7 +437,7 @@ pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
 }
 
 pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Option<CoverArt> {
-    let decoded = decode_remote_artwork(bytes)?.resize_to_fill(width, height, FilterType::Lanczos3);
+    let decoded = resize_artwork_to_fill(decode_remote_artwork(bytes)?, width, height);
     let waveform_gradient = extract_waveform_gradient(&decoded, true);
     let mut rgba = decoded.into_rgba8();
     let mask = squircle_mask((width, height));
@@ -482,7 +488,7 @@ pub(crate) struct ArtworkWithBleed {
 }
 
 pub(crate) fn bake_remote_avatar(bytes: &[u8]) -> Option<ArtworkWithBleed> {
-    let avatar = decode_remote_artwork(bytes)?.resize_to_fill(96, 96, FilterType::Lanczos3);
+    let avatar = resize_artwork_to_fill(decode_remote_artwork(bytes)?, 96, 96);
     Some(ArtworkWithBleed {
         image: CoverImage::from_rgba(avatar.into_rgba8()),
         bleed: 0,
@@ -523,6 +529,53 @@ fn render_artwork(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
         pixel.0.swap(0, 2);
     }
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))
+}
+
+// Sample native channels without allocating a copy of the crop.
+fn resize_artwork_crop(
+    decoded: &image::DynamicImage,
+    (crop_x, crop_y, crop_w, crop_h): (u32, u32, u32, u32),
+    (out_w, out_h): (u32, u32),
+    filter: FilterType,
+) -> image::RgbImage {
+    match decoded {
+        image::DynamicImage::ImageRgb8(rgb) => image::imageops::resize(
+            &*image::imageops::crop_imm(rgb, crop_x, crop_y, crop_w, crop_h),
+            out_w,
+            out_h,
+            filter,
+        ),
+        image::DynamicImage::ImageRgba8(rgba) => {
+            image::DynamicImage::ImageRgba8(image::imageops::resize(
+                &*image::imageops::crop_imm(rgba, crop_x, crop_y, crop_w, crop_h),
+                out_w,
+                out_h,
+                filter,
+            ))
+            .into_rgb8()
+        }
+        _ => decoded
+            .crop_imm(crop_x, crop_y, crop_w, crop_h)
+            .resize_exact(out_w, out_h, filter)
+            .into_rgb8(),
+    }
+}
+
+fn resize_artwork_to_fill(
+    decoded: image::DynamicImage,
+    width: u32,
+    height: u32,
+) -> image::DynamicImage {
+    let (source_width, source_height) = (decoded.width(), decoded.height());
+    if (source_width, source_height) == (width, height) {
+        decoded
+    } else if u64::from(source_width) * u64::from(height)
+        == u64::from(source_height) * u64::from(width)
+    {
+        decoded.resize_exact(width, height, FilterType::Lanczos3)
+    } else {
+        decoded.resize_to_fill(width, height, FilterType::Lanczos3)
+    }
 }
 
 fn decode_remote_artwork(bytes: &[u8]) -> Option<image::DynamicImage> {
@@ -764,28 +817,12 @@ fn waveform_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
         .round()
         .clamp(1.0, ih as f32) as u32;
     let crop_y = (ih.saturating_sub(crop_h)) / 2;
-    // Keep native channels and sample the crop without copying its pixel buffer.
-    let small = match decoded {
-        image::DynamicImage::ImageRgb8(rgb) => image::imageops::resize(
-            &*image::imageops::crop_imm(rgb, 0, crop_y, iw, crop_h),
-            gw as u32,
-            gh as u32,
-            FilterType::Triangle,
-        ),
-        image::DynamicImage::ImageRgba8(rgba) => {
-            image::DynamicImage::ImageRgba8(image::imageops::resize(
-                &*image::imageops::crop_imm(rgba, 0, crop_y, iw, crop_h),
-                gw as u32,
-                gh as u32,
-                FilterType::Triangle,
-            ))
-            .into_rgb8()
-        }
-        _ => decoded
-            .crop_imm(0, crop_y, iw, crop_h)
-            .resize_exact(gw as u32, gh as u32, FilterType::Triangle)
-            .to_rgb8(),
-    };
+    let small = resize_artwork_crop(
+        decoded,
+        (0, crop_y, iw, crop_h),
+        (gw as u32, gh as u32),
+        FilterType::Triangle,
+    );
 
     let mut grid = vec![[0.0_f32; 3]; gw * gh];
     for (i, px) in small.pixels().enumerate() {
