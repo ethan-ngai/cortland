@@ -834,7 +834,8 @@ impl Producer {
                 .map_or(0, |range| range.offset);
             init.read_samples(&bytes, offset, &mut tables)?;
             let FragmentSamples { samples, protected } = &mut tables;
-            let skip = if first && init.codec() == Codec::Eac3 {
+            // At EOF, inspect a packet for the output format before skipping audio.
+            let skip = if first && init.codec() == Codec::Eac3 && start < duration {
                 let (skip, skipped) = whole_packets_before(
                     samples,
                     decode_from.saturating_sub(first_start),
@@ -923,6 +924,11 @@ impl Producer {
                 } else {
                     #[cfg(target_os = "macos")]
                     self.emit_spatial(&mut emission, init, duration, sample.duration, data)?;
+                }
+                if start == duration
+                    && let Some(format) = emission.format
+                {
+                    return self.announce(format, &mut emission);
                 }
             }
             if relative_index + 1 == segments.len()
