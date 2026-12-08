@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    io::Read,
+    io::{self, BufReader, Read},
     ops::ControlFlow,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
@@ -39,6 +39,8 @@ const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]"
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
 const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
+// Match ureq's buffered JSON cutoff for fixed-length bodies.
+const FIXED_JSON_BUFFER_LIMIT: u64 = RESPONSE_LIMIT / 3;
 const JSON_BUFFER_LIMIT: u64 = 128 * 1024;
 const ARTIST_VIEWS: &str = concat!(
     "top-songs,full-albums,singles,latest-release,",
@@ -191,6 +193,54 @@ impl AppleCatalog {
         music_user_token: Option<&str>,
         timeout: Option<Duration>,
     ) -> CoreResult<T> {
+        let body = self.response_body(url, music_user_token, timeout)?;
+        let known_length = body.content_length().is_some();
+        let body = body.into_with_config().limit(RESPONSE_LIMIT);
+        if known_length {
+            body.read_json().map_err(|_| invalid_response())
+        } else {
+            read_unknown_length_json(body.reader())
+        }
+    }
+
+    fn search_response<T: DeserializeOwned>(
+        &self,
+        url: &Url,
+        music_user_token: Option<&str>,
+        timeout: Option<Duration>,
+        active: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<T>> {
+        if !active() {
+            return Ok(None);
+        }
+        let result = self
+            .response_body(url, music_user_token, timeout)
+            .and_then(|body| {
+                let length = body.content_length();
+                let body = body.into_with_config().limit(RESPONSE_LIMIT).reader();
+                let mut reader = SearchResponseReader { body, active };
+                match length {
+                    Some(length) if length <= FIXED_JSON_BUFFER_LIMIT => {
+                        let mut bytes = Vec::new();
+                        reader
+                            .read_to_end(&mut bytes)
+                            .map_err(|_| invalid_response())?;
+                        serde_json::from_slice(&bytes).map_err(|_| invalid_response())
+                    }
+                    Some(_) => serde_json::from_reader(BufReader::new(reader))
+                        .map_err(|_| invalid_response()),
+                    None => read_unknown_length_json(BufReader::new(reader)),
+                }
+            });
+        if active() { result.map(Some) } else { Ok(None) }
+    }
+
+    fn response_body(
+        &self,
+        url: &Url,
+        music_user_token: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> CoreResult<ureq::Body> {
         let token = self.tokens.developer_or_web_token()?;
         let mut request = self
             .agent
@@ -209,14 +259,7 @@ impl AppleCatalog {
                 response.status()
             )));
         }
-        let body = response.into_body();
-        let known_length = body.content_length().is_some();
-        let body = body.into_with_config().limit(RESPONSE_LIMIT);
-        if known_length {
-            body.read_json().map_err(|_| invalid_response())
-        } else {
-            read_unknown_length_json(body.reader())
-        }
+        Ok(response.into_body())
     }
 
     fn write_library(
@@ -412,6 +455,21 @@ impl AppleCatalog {
             }
         }
         Ok(())
+    }
+}
+
+struct SearchResponseReader<'a, R> {
+    body: R,
+    active: &'a dyn Fn() -> bool,
+}
+
+impl<R: Read> Read for SearchResponseReader<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        // A blocking read may finish after supersession. Stop before draining the tail.
+        if !(self.active)() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        self.body.read(bytes)
     }
 }
 
@@ -1140,10 +1198,17 @@ impl CatalogProvider for AppleCatalog {
         }
         let response: Option<Response<HashMap<String, Page>>> = catalog_search_with_fallback(
             active,
-            || self.request_with_timeout(&web_url, token.as_deref(), Some(Duration::from_secs(2))),
+            || {
+                self.search_response(
+                    &web_url,
+                    token.as_deref(),
+                    Some(Duration::from_secs(2)),
+                    active,
+                )
+            },
             || {
                 url.query_pairs_mut().append_pair("with", "topResults");
-                self.get(&url)
+                self.search_response(&url, None, None, active)
             },
         )?;
         Ok(response.map(|response| catalog_search_results(response.results)))
@@ -1193,8 +1258,11 @@ impl CatalogProvider for AppleCatalog {
         if !active() {
             return Ok(None);
         }
-        let Response { mut results }: Response<HashMap<String, Page>> =
-            self.request(&url, Some(&token))?;
+        let Some(Response { mut results }): Option<Response<HashMap<String, Page>>> =
+            self.search_response(&url, Some(&token), None, active)?
+        else {
+            return Ok(None);
+        };
         let mut found = CatalogResults::default();
         for mut item in [
             "library-artists",
@@ -1304,12 +1372,13 @@ pub(crate) fn artwork_body_buffer(body: &ureq::Body, limit: u64) -> Vec<u8> {
 
 fn catalog_search_with_fallback<T>(
     active: &dyn Fn() -> bool,
-    ranked: impl FnOnce() -> CoreResult<T>,
-    fallback: impl FnOnce() -> CoreResult<T>,
+    ranked: impl FnOnce() -> CoreResult<Option<T>>,
+    fallback: impl FnOnce() -> CoreResult<Option<T>>,
 ) -> CoreResult<Option<T>> {
     match ranked() {
-        Ok(response) => Ok(Some(response)),
-        Err(_) => active().then(fallback).transpose(),
+        Ok(response) => Ok(response),
+        Err(_) if active() => fallback(),
+        Err(_) => Ok(None),
     }
 }
 
@@ -1632,7 +1701,7 @@ mod tests {
         let result = catalog_search_with_fallback(
             &|| true,
             || Err(CoreError::Network("ranked endpoint failed".into())),
-            || Ok(42),
+            || Ok(Some(42)),
         );
         assert_eq!(result.unwrap(), Some(42));
     }
@@ -1958,5 +2027,24 @@ mod tests {
         ] {
             assert!(artwork_limit(&Url::parse(url).unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn superseded_search_stops_reading_the_response() {
+        let active = std::cell::Cell::new(true);
+        let mut body = SearchResponseReader {
+            body: b"response".as_slice(),
+            active: &|| active.get(),
+        };
+        let mut bytes = [0; 4];
+        body.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"resp");
+
+        active.set(false);
+        assert_eq!(
+            body.read(&mut bytes).unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted,
+        );
+        assert_eq!(body.body, b"onse");
     }
 }
