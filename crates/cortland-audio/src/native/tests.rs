@@ -263,6 +263,24 @@ fn resume_during_paused_handoff_keeps_the_old_output_paused() {
 }
 
 #[test]
+fn pause_and_resume_update_buffering_while_a_stream_opens() {
+    let mut worker = worker_in_handoff(false);
+    worker.session = None;
+    worker.opening = Some(StreamReader::test_packets().0);
+    worker.state.is_playing = false;
+    worker.state.is_buffering = true;
+
+    worker.handle(Command::Pause).unwrap();
+    assert!(!worker.state.is_buffering);
+    assert!(!worker.play_when_ready);
+
+    worker.handle(Command::Resume).unwrap();
+    assert!(worker.state.is_buffering);
+    assert!(!worker.state.is_playing);
+    assert!(worker.play_when_ready);
+}
+
+#[test]
 fn streaming_output_waits_for_reserve_and_plays_a_short_final_packet() {
     let format = StreamFormat {
         sample_rate: 8_000,

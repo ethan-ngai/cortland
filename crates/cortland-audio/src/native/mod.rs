@@ -451,10 +451,10 @@ impl Worker {
                 self.play_when_ready = false;
                 if let Some(session) = &mut self.session {
                     session.output.pause()?;
-                    self.state.is_playing = false;
-                    self.state.is_buffering = false;
                     self.state.position = session.position();
                 }
+                self.state.is_playing = false;
+                self.state.is_buffering = false;
                 if let (Some(switching), Some(id)) =
                     (&self.switching, self.state.current_track_id.clone())
                     && self.session.as_ref().is_some_and(Session::drains_handoff)
@@ -474,6 +474,8 @@ impl Worker {
                     session.resume()?;
                     self.state.is_playing = true;
                     self.state.is_buffering = session.holds_handoff() || session.waiting_for_audio;
+                } else if self.opening.is_some() {
+                    self.state.is_buffering = true;
                 }
             }
             Command::Seek(position) => {
@@ -673,7 +675,7 @@ impl Worker {
             position,
             duration,
             active_quality,
-            is_buffering: true,
+            is_buffering: playing,
             volume: self.state.volume,
             ..PlaybackState::default()
         };
