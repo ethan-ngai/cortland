@@ -403,10 +403,17 @@ impl Worker {
         if !self.state.is_playing {
             return session.output.polls_for_errors().then_some(REFILL_INTERVAL);
         }
-        if session.eof || session.in_handoff() || session.waiting_for_audio {
+        if session.in_handoff() || session.waiting_for_audio {
             return Some(REFILL_INTERVAL);
         }
-        let interval = session.output.refill_interval();
+        if session.eof {
+            return Some(if session.offset == session.pending.len() {
+                session.output.refill_interval(true)
+            } else {
+                REFILL_INTERVAL
+            });
+        }
+        let interval = session.output.refill_interval(false);
         Some(match session.decoder {
             // Streaming refill also consumes producer messages, so limit its wait.
             SessionDecoder::Streaming(_) => interval.min(MAX_STREAMING_REFILL_INTERVAL),

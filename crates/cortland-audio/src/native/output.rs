@@ -16,6 +16,10 @@ use std::{
 
 const PCM_REFILL_RESERVE: Duration = Duration::from_millis(160);
 const MAX_ADAPTIVE_CALLBACK: Duration = Duration::from_millis(20);
+// Resume short polling before two callback bursts can empty the tail.
+const PCM_DRAIN_RESERVE: Duration = MAX_ADAPTIVE_CALLBACK
+    .saturating_mul(2)
+    .saturating_add(REFILL_INTERVAL);
 
 fn pcm_refill_frames(sample_rate: u32) -> usize {
     (sample_rate as usize / 4).max(1)
@@ -88,12 +92,13 @@ impl Output {
         }
     }
 
-    pub(super) fn refill_interval(&self) -> Duration {
+    pub(super) fn refill_interval(&self, draining: bool) -> Duration {
         match self {
             Self::Pcm(output) if self.supports_adaptive_refill() => pcm_refill_interval(
                 output.rate,
                 output.queued_frames(),
                 output.queue.max_callback_frames.load(Ordering::Relaxed),
+                draining,
             ),
             _ => REFILL_INTERVAL,
         }
@@ -375,6 +380,7 @@ fn pcm_refill_interval(
     sample_rate: u32,
     queued_frames: usize,
     max_callback_frames: usize,
+    draining: bool,
 ) -> Duration {
     let rate = f64::from(sample_rate);
     // Stay on the short interval for unknown callback sizes and large device bursts.
@@ -383,8 +389,13 @@ fn pcm_refill_interval(
     {
         return REFILL_INTERVAL;
     }
+    let reserve = if draining {
+        PCM_DRAIN_RESERVE
+    } else {
+        PCM_REFILL_RESERVE
+    };
     Duration::from_secs_f64(queued_frames as f64 / rate)
-        .saturating_sub(PCM_REFILL_RESERVE)
+        .saturating_sub(reserve)
         .max(REFILL_INTERVAL)
 }
 
@@ -631,20 +642,42 @@ mod tests {
     }
 
     #[test]
-    fn pcm_refill_wait_keeps_reserve_and_respects_callback_size() {
-        assert_eq!(pcm_refill_interval(48_000, 12_000, 0), REFILL_INTERVAL);
-        assert_eq!(pcm_refill_interval(48_000, 12_000, 961), REFILL_INTERVAL);
-        assert_eq!(pcm_refill_interval(48_000, 0, 512), REFILL_INTERVAL);
+    fn pcm_drain_wait_polls_at_the_tail() {
         assert_eq!(
-            pcm_refill_interval(48_000, 8_640, 512),
+            pcm_refill_interval(48_000, 12_000, 512, true),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            pcm_refill_interval(48_000, 2_400, 512, true),
+            REFILL_INTERVAL
+        );
+        assert_eq!(
+            pcm_refill_interval(48_000, 12_000, 961, true),
+            REFILL_INTERVAL
+        );
+    }
+
+    #[test]
+    fn pcm_refill_wait_keeps_reserve_and_respects_callback_size() {
+        assert_eq!(
+            pcm_refill_interval(48_000, 12_000, 0, false),
+            REFILL_INTERVAL
+        );
+        assert_eq!(
+            pcm_refill_interval(48_000, 12_000, 961, false),
+            REFILL_INTERVAL
+        );
+        assert_eq!(pcm_refill_interval(48_000, 0, 512, false), REFILL_INTERVAL);
+        assert_eq!(
+            pcm_refill_interval(48_000, 8_640, 512, false),
             Duration::from_millis(20)
         );
         assert_eq!(
-            pcm_refill_interval(48_000, 12_000, 512),
+            pcm_refill_interval(48_000, 12_000, 512, false),
             Duration::from_millis(90)
         );
         assert_eq!(
-            pcm_refill_interval(96_000, 17_280, 1_024),
+            pcm_refill_interval(96_000, 17_280, 1_024, false),
             Duration::from_millis(20)
         );
     }
