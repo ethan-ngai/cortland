@@ -13,6 +13,7 @@ use crate::{
         playback_glyph::PlaybackGlyph,
         shelf::{Shelf, ShelfHeading, ShelfLayout},
         song_artwork::{PlaybackArtworkOverlay, playback_glyph_size},
+        song_row_text::{SongRowText, song_row_subtitle},
     },
     theme::{
         ARTWORK_CAPTION_INSET, ARTWORK_CAPTION_LINE_HEIGHT, ARTWORK_CAPTION_LINES,
@@ -683,55 +684,69 @@ impl CortlandApp {
         };
         let glyph_size =
             playback_glyph_size(image_size.width.min(image_size.height), window.rem_size());
-        let label = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .w_full()
-            .gap_0p5()
-            .when_some(
-                feature.and_then(|feature| feature.heading.clone()),
-                |label, heading| {
-                    label.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.accent_text)
-                            .truncate()
-                            .child(heading),
-                    )
-                },
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .truncate()
-                    .child(title.to_owned())
-                    .when(
-                        discovery_layout == Some(DiscoveryLayout::Feature),
-                        |label| label.font(display_font()).text_size(rems(1.25)),
-                    ),
-            )
-            .when(mix.is_none() && !subtitle.is_empty(), |label| {
-                label.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.text_secondary)
-                        .truncate()
-                        .child(subtitle.to_owned()),
+        let label = if let DiscoveryItem::Song(track) = item {
+            SongRowText {
+                title: title.to_owned().into(),
+                title_weight: FontWeight::MEDIUM,
+                title_color: theme.text_primary,
+                explicit: track.explicit,
+                title_accessory: None,
+                subtitle: (!subtitle.is_empty())
+                    .then(|| song_row_subtitle(subtitle.to_owned(), &theme).into_any_element()),
+            }
+            .into_div(&theme)
+            .pt_0()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .w_full()
+                .gap_0p5()
+                .when_some(
+                    feature.and_then(|feature| feature.heading.clone()),
+                    |label, heading| {
+                        label.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.accent_text)
+                                .truncate()
+                                .child(heading),
+                        )
+                    },
                 )
-            })
-            .when_some(
-                feature.and_then(|feature| feature.description.clone()),
-                |label, description| {
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(title.to_owned())
+                        .when(
+                            discovery_layout == Some(DiscoveryLayout::Feature),
+                            |label| label.font(display_font()).text_size(rems(1.25)),
+                        ),
+                )
+                .when(mix.is_none() && !subtitle.is_empty(), |label| {
                     label.child(
                         div()
                             .text_sm()
                             .text_color(theme.text_secondary)
                             .truncate()
-                            .child(description),
+                            .child(subtitle.to_owned()),
                     )
-                },
-            );
+                })
+                .when_some(
+                    feature.and_then(|feature| feature.description.clone()),
+                    |label, description| {
+                        label.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.text_secondary)
+                                .truncate()
+                                .child(description),
+                        )
+                    },
+                )
+        };
         let content = div().w_full().min_w_0().flex().when_else(
             discovery_layout == Some(DiscoveryLayout::Rows),
             |content| {

@@ -1593,19 +1593,20 @@ fn hit_subtitle(hit: SearchHit<'_>, show_kind: bool) -> Option<String> {
 
 fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
     let subtitle = hit_subtitle(hit, show_kind);
-    if hit.playback_id().is_some() {
-        return SongRowText {
-            title: hit.title().to_owned().into(),
-            title_weight: FontWeight::MEDIUM,
-            title_color: theme.text_primary,
-            explicit: false,
-            title_accessory: None,
-            subtitle: subtitle.map(|text| song_row_subtitle(text, theme).into_any_element()),
-        }
-        .into_div(theme);
+    let explicit = match hit {
+        SearchHit::Song(track, _) => track.explicit,
+        SearchHit::ArtistSong(_, song) => song.explicit,
+        _ => return catalog_item_text(hit.title(), subtitle, false, theme),
+    };
+    SongRowText {
+        title: hit.title().to_owned().into(),
+        title_weight: FontWeight::MEDIUM,
+        title_color: theme.text_primary,
+        explicit,
+        title_accessory: None,
+        subtitle: subtitle.map(|text| song_row_subtitle(text, theme).into_any_element()),
     }
-
-    catalog_item_text(hit.title(), subtitle, false, theme)
+    .into_div(theme)
 }
 
 fn catalog_item_text(
