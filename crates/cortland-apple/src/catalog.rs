@@ -145,6 +145,14 @@ impl AppleCatalog {
         Ok(bytes)
     }
 
+    fn account_avatar(&self, url: &Url, limit: u64) -> CoreResult<Arc<Vec<u8>>> {
+        // Keep these bytes private even when the profile supplies a public CDN URL.
+        self.artwork
+            .load(&format!("avatar:{url}"), false, limit, [], || {
+                self.download_artwork(url, limit)
+            })
+    }
+
     pub(crate) fn storefront(&self) -> CoreResult<String> {
         if let Some(storefront) = &self.storefront_override {
             return Ok(storefront.clone());
@@ -570,8 +578,9 @@ impl CatalogProvider for AppleCatalog {
             .and_then(|url| Url::parse(&url.replace("{c}", "bb")).ok())
             .and_then(|url| {
                 let limit = artwork_limit(&url)?;
-                // Keep account artwork out of the shared on-disk catalog cache.
-                self.download_artwork(&url, limit).ok()
+                self.account_avatar(&url, limit)
+                    .ok()
+                    .map(Arc::unwrap_or_clone)
             });
         Ok(Some(AccountProfile {
             name: profile.attributes.name,
@@ -1623,6 +1632,47 @@ mod tests {
         let mut owned = catalog.artwork(url).unwrap();
         owned[3] = 0;
         assert_eq!(shared[3], 42);
+    }
+
+    #[test]
+    fn account_avatar_reuses_one_download_without_persisting() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(String::new(), None)),
+            Some("us".into()),
+        )
+        .with_artwork_cache(Some(directory.path().to_owned()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/avatar.jpg",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let fixture = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut stream = BufReader::new(stream);
+            for line in stream.by_ref().lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            stream
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\xff\xd8\xff*")
+                .unwrap();
+        });
+
+        let first = catalog.account_avatar(&url, 1024).unwrap();
+        assert_eq!(*first, [0xff, 0xd8, 0xff, 42]);
+        fixture.join().unwrap();
+        let second = catalog.account_avatar(&url, 1024).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]
