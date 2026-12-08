@@ -259,6 +259,11 @@ pub trait CatalogProvider: Send + Sync {
         self.artwork(url).map(Arc::new)
     }
 
+    /// Compressed artwork from the requested locator, preserving its rendition.
+    fn artwork_exact(&self, url: &str) -> CoreResult<Arc<Vec<u8>>> {
+        self.artwork_shared(url)
+    }
+
     fn artwork_rendition(&self, url: &str, _side: u32) -> String {
         url.to_owned()
     }

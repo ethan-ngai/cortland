@@ -1,13 +1,57 @@
+use std::sync::Arc;
+
 use cortland_core::{
     RepeatMode,
     media_session::{MediaCommand, MediaSessionState},
 };
 use playwire::{Capabilities, Event, MediaControls, PlaybackState, PlayerConfig, Repeat, Track};
 
+#[derive(Clone)]
+pub struct MediaArtwork(Arc<NativeArtwork>);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type NativeArtwork = playwire::NativeArtwork;
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod runtime_artwork;
+
+#[cfg(target_os = "linux")]
+struct NativeArtwork {
+    url: String,
+    _file: runtime_artwork::RuntimeArtwork,
+}
+
+impl MediaArtwork {
+    pub fn from_bytes(bytes: Arc<Vec<u8>>) -> playwire::Result<Self> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let artwork = NativeArtwork::from_bytes(bytes)?;
+
+        #[cfg(target_os = "linux")]
+        let artwork = {
+            let publish_error =
+                |error| playwire::Error::Publish(format!("Preparing MPRIS artwork: {error}"));
+            let uid = rustix::process::geteuid().as_raw();
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::Path::new("/run/user").join(uid.to_string()));
+            let file = runtime_artwork::RuntimeArtwork::new(&runtime, uid, &bytes)
+                .map_err(publish_error)?;
+            let url = url::Url::from_file_path(file.path())
+                .map_err(|()| playwire::Error::Publish("Invalid MPRIS artwork file URL".into()))?;
+            NativeArtwork {
+                url: url.into(),
+                _file: file,
+            }
+        };
+        Ok(Self(Arc::new(artwork)))
+    }
+}
+
 pub struct MediaSession {
     controls: MediaControls,
     state: PlaybackState,
     needs_publish: bool,
+    artwork: Option<MediaArtwork>,
 }
 
 impl MediaSession {
@@ -37,11 +81,27 @@ impl MediaSession {
             controls,
             state: PlaybackState::default(),
             needs_publish: true,
+            artwork: None,
         })
     }
 
-    pub fn publish(&mut self, state: MediaSessionState<'_>) -> playwire::Result<()> {
-        let artwork_url = state.artwork_url.unwrap_or_default();
+    pub fn publish(
+        &mut self,
+        state: MediaSessionState<'_>,
+        artwork: Option<&MediaArtwork>,
+    ) -> playwire::Result<()> {
+        #[cfg(target_os = "linux")]
+        let artwork_url = artwork
+            .map(|artwork| artwork.0.url.as_str())
+            .unwrap_or_default();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let artwork_url = "";
+
+        let artwork_changed = match (&self.artwork, artwork) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(&old.0, &new.0),
+            (None, None) => false,
+            _ => true,
+        };
         let old_track = self.state.track.take();
         let same_track = match (old_track.as_ref(), state.track) {
             (Some(old), Some(new)) => {
@@ -72,7 +132,7 @@ impl MediaSession {
                 can_seek: state.can_seek,
             },
         };
-        self.needs_publish |= !same_track || self.state != next;
+        self.needs_publish |= !same_track || self.state != next || artwork_changed;
         next.track = if same_track {
             old_track
         } else {
@@ -87,7 +147,18 @@ impl MediaSession {
         };
         self.state = next;
         if self.needs_publish {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(artwork) = artwork {
+                self.controls
+                    .set_state_with_artwork(&self.state, &artwork.0)?;
+            } else {
+                self.controls.set_state(&self.state)?;
+            }
+            #[cfg(target_os = "linux")]
             self.controls.set_state(&self.state)?;
+
+            // MPRIS clients can open the previous file until replacement succeeds.
+            self.artwork = artwork.cloned();
             self.needs_publish = false;
         }
         Ok(())

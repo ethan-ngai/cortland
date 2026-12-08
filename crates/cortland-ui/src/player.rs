@@ -1,6 +1,6 @@
 use super::*;
-use cortland_core::CoreResult;
 use cortland_core::media_session::{MediaCommand, MediaSessionState};
+use cortland_core::{CatalogProvider, CoreResult};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
@@ -309,6 +309,10 @@ impl CortlandApp {
             can_skip: self.playback_order.len() > 1 && !self.playback_pending(),
             can_seek: self.can_seek() && !self.playback_pending(),
         }
+    }
+
+    pub fn media_artwork_provider(&self) -> Option<&Arc<dyn CatalogProvider>> {
+        self.live.as_ref().map(|live| &live.provider)
     }
 
     pub fn handle_media_command(&mut self, command: MediaCommand, cx: &mut Context<Self>) {

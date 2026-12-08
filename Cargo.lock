@@ -1237,6 +1237,9 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "playwire",
  "raw-window-handle",
+ "rustix",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
@@ -5653,8 +5656,6 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "playwire"
 version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f535dbffc68034cd1b69c3eae2a04381ff0d4a78ea589af50bede32c523050c3"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",

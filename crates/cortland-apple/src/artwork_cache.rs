@@ -1,6 +1,7 @@
 use cortland_core::{CoreError, CoreResult, traits::ArtworkVideoPreview};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, VecDeque},
     fs::File,
     io::{self, Read, Write},
@@ -25,6 +26,7 @@ type DownloadResult = CoreResult<Arc<Vec<u8>>>;
 struct DownloadState {
     result: OnceLock<DownloadResult>,
     motion: OnceLock<MotionProgress>,
+    aliased: AtomicBool,
 }
 
 #[derive(Default)]
@@ -73,6 +75,14 @@ struct RecentDownload {
     bytes: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct ArtworkFetch<'a> {
+    url: &'a str,
+    key: &'a str,
+    public: bool,
+    limit: u64,
+}
+
 impl ArtworkCache {
     pub(super) fn load(
         &self,
@@ -81,8 +91,107 @@ impl ArtworkCache {
         limit: u64,
         cached_alternatives: impl IntoIterator<Item = String>,
         fetch: impl FnOnce() -> CoreResult<Vec<u8>>,
-    ) -> CoreResult<Arc<Vec<u8>>> {
-        let download = self.recent.lock().unwrap().touch(url);
+    ) -> DownloadResult {
+        self.load_preferred(url, public, limit, cached_alternatives, fetch, || None)
+    }
+
+    pub(super) fn load_preferred(
+        &self,
+        url: &str,
+        public: bool,
+        limit: u64,
+        cached_alternatives: impl IntoIterator<Item = String>,
+        fetch: impl FnOnce() -> CoreResult<Vec<u8>>,
+        fallback: impl FnOnce() -> Option<DownloadResult>,
+    ) -> DownloadResult {
+        let (key, download) = self.recent.lock().unwrap().touch_still(url);
+        let request = ArtworkFetch {
+            url,
+            key: &key,
+            public,
+            limit,
+        };
+        let mut fallback = Some(fallback);
+        let result = self.load_still(request, &download, Some(cached_alternatives), fetch, || {
+            fallback.take().unwrap()()
+        });
+        // An exact requester can finish the shared flight first.
+        if matches!(result, Err(CoreError::NotFound(_)))
+            && let Some(load_fallback) = fallback
+            && let Some(fallback) = load_fallback()
+        {
+            return fallback;
+        }
+        result
+    }
+
+    pub(super) fn load_exact(
+        &self,
+        url: &str,
+        public: bool,
+        limit: u64,
+        fetch: impl FnOnce() -> CoreResult<Vec<u8>>,
+    ) -> DownloadResult {
+        let mut fetch = Some(fetch);
+        loop {
+            let (key, download) = self.recent.lock().unwrap().touch_still(url);
+            let request = ArtworkFetch {
+                url,
+                key: &key,
+                public,
+                limit,
+            };
+            let result = self.load_still(
+                request,
+                &download,
+                None::<[String; 0]>,
+                || fetch.take().unwrap()(),
+                || None,
+            );
+            if !download.aliased.load(Ordering::Relaxed) {
+                return result;
+            }
+
+            // A ready alias may be evicted while its callers still have a handle.
+            let exact_key = exact_artwork_key(url);
+            let exact = {
+                let mut recent = self.recent.lock().unwrap();
+                if !recent
+                    .downloads
+                    .get(url)
+                    .is_some_and(|current| Arc::ptr_eq(&current.download, &download))
+                {
+                    continue;
+                }
+                recent.touch(&exact_key)
+            };
+            return self.load_still(
+                ArtworkFetch {
+                    key: &exact_key,
+                    ..request
+                },
+                &exact,
+                None::<[String; 0]>,
+                fetch.unwrap(),
+                || None,
+            );
+        }
+    }
+
+    fn load_still(
+        &self,
+        request: ArtworkFetch<'_>,
+        download: &Download,
+        cached_alternatives: Option<impl IntoIterator<Item = String>>,
+        fetch: impl FnOnce() -> CoreResult<Vec<u8>>,
+        fallback: impl FnOnce() -> Option<DownloadResult>,
+    ) -> DownloadResult {
+        let ArtworkFetch {
+            url,
+            key,
+            public,
+            limit,
+        } = request;
         if let Some(Ok(bytes)) = download.result.get() {
             return Ok(bytes.clone());
         }
@@ -102,7 +211,8 @@ impl ArtworkCache {
                     Err(_) => true,
                 }
             });
-            for candidate in cached_alternatives {
+            let prefer_cached = cached_alternatives.is_some();
+            for candidate in cached_alternatives.into_iter().flatten() {
                 let ready = self
                     .recent
                     .lock()
@@ -115,14 +225,29 @@ impl ArtworkCache {
                     let directory = read_directory?;
                     read_image(&cache_path(directory, &candidate), limit).map(Arc::new)
                 }) {
+                    download.aliased.store(true, Ordering::Relaxed);
                     return Ok(bytes);
                 }
             }
             let file = read_directory.map(|directory| cache_path(directory, url));
             if let Some(bytes) = file.as_deref().and_then(|path| read_image(path, limit)) {
-                return Ok(Arc::new(bytes));
+                // Older caches wrote JPEG fallbacks under the WebP URL.
+                let aliased = url.ends_with(".webp") && bytes.starts_with(&[0xff, 0xd8, 0xff]);
+                if prefer_cached || !aliased {
+                    download.aliased.store(aliased, Ordering::Relaxed);
+                    return Ok(Arc::new(bytes));
+                }
             }
-            let bytes = fetch()?;
+            let bytes = match fetch() {
+                Err(error @ CoreError::NotFound(_)) => {
+                    if let Some(result) = fallback() {
+                        download.aliased.store(result.is_ok(), Ordering::Relaxed);
+                        return result;
+                    }
+                    return Err(error);
+                }
+                result => result?,
+            };
             if let Some(directory) = directory
                 && looks_like_image(&bytes)
             {
@@ -131,7 +256,7 @@ impl ArtworkCache {
             }
             Ok(Arc::new(bytes))
         });
-        self.finish(url, &download, result)
+        self.finish(key, download, result)
     }
 
     pub(super) fn load_motion(
@@ -227,7 +352,22 @@ impl ArtworkCache {
     }
 }
 
+fn exact_artwork_key(url: &str) -> String {
+    format!("artwork-exact:{url}")
+}
+
 impl RecentDownloads {
+    fn touch_still<'a>(&mut self, url: &'a str) -> (Cow<'a, str>, Download) {
+        if !self.downloads.contains_key(url) {
+            let exact_key = exact_artwork_key(url);
+            if self.downloads.contains_key(&exact_key) {
+                let download = self.touch(&exact_key);
+                return (Cow::Owned(exact_key), download);
+            }
+        }
+        (Cow::Borrowed(url), self.touch(url))
+    }
+
     fn touch(&mut self, url: &str) -> Download {
         if let Some(entry) = self.downloads.get(url) {
             if self.order.back().is_some_and(|key| key != url)
@@ -440,6 +580,118 @@ mod tests {
             .unwrap();
         assert_eq!(*result, jpeg);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn exact_and_preferred_consumers_share_a_single_origin_flight() {
+        use std::sync::{Barrier, atomic::AtomicUsize};
+
+        let cache = ArtworkCache::default();
+        let start = Barrier::new(2);
+        let fetches = AtomicUsize::new(0);
+        let fetch = || {
+            fetches.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![0xff, 0xd8, 0xff, 42])
+        };
+        std::thread::scope(|scope| {
+            let ui = scope.spawn(|| {
+                start.wait();
+                cache.load("cover.jpg", true, 1024, [], fetch).unwrap()
+            });
+            start.wait();
+            let native = cache.load_exact("cover.jpg", true, 1024, fetch).unwrap();
+            assert!(Arc::ptr_eq(&native, &ui.join().unwrap()));
+        });
+        let recent = cache.recent.lock().unwrap();
+        assert_eq!(recent.downloads.len(), 1);
+        assert_eq!(recent.bytes, 4);
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn exact_consumers_keep_alias_and_verified_origin_as_separate_entries() {
+        let cache = ArtworkCache::default();
+        let larger = cache
+            .load_exact("larger.webp", true, 1024, || {
+                Ok(b"RIFFdataWEBPlarger".to_vec())
+            })
+            .unwrap();
+        let preferred = cache
+            .load("cover.jpg", true, 1024, ["larger.webp".into()], || {
+                panic!("the larger candidate should satisfy the UI")
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&larger, &preferred));
+        let broken = cache.load_exact("cover.jpg", true, 1024, || {
+            Err(CoreError::Network("offline".into()))
+        });
+        assert!(broken.is_err());
+        let exact = cache
+            .load_exact("cover.jpg", true, 1024, || Ok(vec![0xff, 0xd8, 0xff, 42]))
+            .unwrap();
+        let retry = cache
+            .load_exact("cover.jpg", true, 1024, || panic!("exact bytes are cached"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&exact, &retry));
+        assert_eq!(*exact, [0xff, 0xd8, 0xff, 42]);
+        let ui = cache
+            .load("cover.jpg", true, 1024, [], || {
+                panic!("the UI should keep its cached alias")
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&preferred, &ui));
+    }
+
+    #[test]
+    fn a_pending_exact_flight_is_reused_after_eviction_of_its_alias() {
+        let cache = ArtworkCache::default();
+        cache
+            .load_exact("larger.webp", true, 1024, || {
+                Ok(b"RIFFdataWEBPlarger".to_vec())
+            })
+            .unwrap();
+        cache
+            .load("cover.jpg", true, 1024, ["larger.webp".into()], || {
+                panic!("use alias")
+            })
+            .unwrap();
+        let exact_key = exact_artwork_key("cover.jpg");
+        let pending = cache.recent.lock().unwrap().touch(&exact_key);
+        for index in 0..MAX_RECENT {
+            cache
+                .load(&format!("later{index}"), true, 0, [], || Ok(vec![0]))
+                .unwrap();
+        }
+        let mut recent = cache.recent.lock().unwrap();
+        assert!(!recent.downloads.contains_key("cover.jpg"));
+        let (key, download) = recent.touch_still("cover.jpg");
+        assert_eq!(key, exact_key);
+        assert!(Arc::ptr_eq(&download, &pending));
+    }
+
+    #[test]
+    fn exact_consumer_rejects_legacy_jpeg_at_webp_disk_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = ArtworkCache {
+            directory: Some(directory.path().to_owned()),
+            ..Default::default()
+        };
+        let legacy_jpeg = [0xff, 0xd8, 0xff, 42];
+        let exact_webp = b"RIFFdataWEBPactual";
+        let path = cache_path(directory.path(), "cover.webp");
+        std::fs::write(&path, legacy_jpeg).unwrap();
+        let preferred = cache
+            .load("cover.webp", true, 1024, [], || {
+                panic!("legacy fallback is usable")
+            })
+            .unwrap();
+        assert_eq!(*preferred, legacy_jpeg);
+        let exact = cache
+            .load_exact("cover.webp", true, 1024, || Ok(exact_webp.to_vec()))
+            .unwrap();
+        assert_eq!(&exact[..], exact_webp);
+        assert_eq!(std::fs::read(path).unwrap(), exact_webp);
+        assert_eq!(cache.recent.lock().unwrap().downloads.len(), 2);
     }
 
     #[test]

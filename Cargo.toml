@@ -64,3 +64,6 @@ opt-level = 2
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
 gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
+
+# Carry native artwork streams until Playwire exposes byte-backed publication.
+playwire = { path = "vendor/playwire" }

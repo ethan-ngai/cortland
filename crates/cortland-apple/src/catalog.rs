@@ -1254,15 +1254,34 @@ impl CatalogProvider for AppleCatalog {
         } else {
             Cow::Owned(self.artwork_identity(url.as_str()))
         };
-        self.artwork
-            .load(&identity, public, limit, cached_alternatives, || {
-                match (self.download_artwork(&url, limit), jpeg.as_deref()) {
-                    (Err(CoreError::NotFound(_)), Some(jpeg)) => {
-                        self.download_artwork(&Url::parse(jpeg).unwrap(), limit)
-                    }
-                    (result, _) => result,
-                }
-            })
+        self.artwork.load_preferred(
+            &identity,
+            public,
+            limit,
+            cached_alternatives,
+            || self.download_artwork(&url, limit),
+            || {
+                let jpeg = Url::parse(jpeg.as_deref()?).ok()?;
+                Some(self.artwork.load_exact(jpeg.as_str(), true, limit, || {
+                    self.download_artwork(&jpeg, limit)
+                }))
+            },
+        )
+    }
+
+    fn artwork_exact(&self, url: &str) -> CoreResult<Arc<Vec<u8>>> {
+        let url = Url::parse(url).map_err(|_| CoreError::Network("Invalid artwork URL".into()))?;
+        let limit = artwork_limit(&url)
+            .ok_or_else(|| CoreError::Network("Invalid Apple artwork host".into()))?;
+        let public = public_artwork_url(&url);
+        let identity = if public {
+            Cow::Borrowed(url.as_str())
+        } else {
+            Cow::Owned(self.artwork_identity(url.as_str()))
+        };
+        self.artwork.load_exact(&identity, public, limit, || {
+            self.download_artwork(&url, limit)
+        })
     }
 
     fn artwork_rendition(&self, url: &str, side: u32) -> String {
