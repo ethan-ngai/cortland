@@ -401,35 +401,41 @@ fn squircle_coverage(width: u32, height: u32) -> impl Iterator<Item = f32> {
 fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
     use std::{collections::HashMap, sync::Mutex};
 
-    type Masks = HashMap<(u32, u32), Arc<SquircleMask>>;
+    type Masks = HashMap<(u32, u32), Arc<OnceLock<Arc<SquircleMask>>>>;
     static MASKS: OnceLock<Mutex<Masks>> = OnceLock::new();
-    let mut masks = MASKS.get_or_init(Mutex::default).lock().unwrap();
-    masks
-        .entry((width, height))
-        .or_insert_with(|| {
-            let area = width as usize * height as usize;
-            let mut alpha = Vec::with_capacity(area);
-            let mut shade = vec![0; area * 4];
+    let slot = {
+        let mut masks = MASKS.get_or_init(Mutex::default).lock().unwrap();
+        let slot = masks.entry((width, height)).or_default();
+        if let Some(mask) = slot.get() {
+            return mask.clone();
+        }
+        slot.clone()
+    };
+    // Share a single build per size while allowing other sizes to build concurrently.
+    slot.get_or_init(|| {
+        let area = width as usize * height as usize;
+        let mut alpha = Vec::with_capacity(area);
+        let mut shade = vec![0; area * 4];
 
-            for (pixel, coverage) in shade
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(squircle_coverage(width, height))
-            {
-                pixel[3] = (coverage * 255.0).round() as u8;
-                alpha.push(pixel[3]);
-            }
+        for (pixel, coverage) in shade
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(squircle_coverage(width, height))
+        {
+            pixel[3] = (coverage * 255.0).round() as u8;
+            alpha.push(pixel[3]);
+        }
 
-            // Black is identical in RGBA and GPUI's BGRA layout.
-            let shade = image::RgbaImage::from_raw(width, height, shade)
-                .expect("shade buffer matches mask dimensions");
-            Arc::new(SquircleMask {
-                alpha,
-                shade: Arc::new(RenderImage::new([image::Frame::new(shade)])),
-            })
+        // Black is identical in RGBA and GPUI's BGRA layout.
+        let shade = image::RgbaImage::from_raw(width, height, shade)
+            .expect("shade buffer matches mask dimensions");
+        Arc::new(SquircleMask {
+            alpha,
+            shade: Arc::new(RenderImage::new([image::Frame::new(shade)])),
         })
-        .clone()
+    })
+    .clone()
 }
 
 /// Masks cover artwork with a shared antialiased squircle.
