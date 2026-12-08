@@ -284,6 +284,9 @@ impl StreamSource {
 
     pub fn fetch(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
         let (_, mut response) = self.cdn_request(resource.url.clone(), resource.byte_range)?;
+        if !response.status().is_success() {
+            return Err(network_status(response.status().as_u16()));
+        }
         let limit = match resource.byte_range {
             Some(range) => {
                 let has_matching_range = response
@@ -631,10 +634,12 @@ fn rendition_quality(info: &str, group: &str, channels: Option<&str>) -> Option<
         let alac_group = group.starts_with("audio-alac-");
         let sample_rate_hz = attribute(info, "SAMPLE-RATE")
             .and_then(|rate| rate.parse::<u32>().ok())
+            .filter(|rate| *rate != 0)
             .or_else(|| alac_group.then_some(group_rate).flatten())
             .filter(|rate| *rate != 0);
         let bit_depth = attribute(info, "BIT-DEPTH")
             .and_then(|bits| bits.parse::<u8>().ok())
+            .filter(|bits| *bits != 0)
             .or_else(|| alac_group.then_some(group_depth).flatten())
             .filter(|bits| *bits != 0);
         return Some(if sample_rate_hz.is_some_and(|rate| rate > 48_000) {
@@ -727,15 +732,13 @@ fn attribute<'a>(mut attributes: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn playlist_lines(body: &str) -> CoreResult<std::iter::Peekable<impl Iterator<Item = &str>>> {
-    let mut lines = body
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .peekable();
+    let mut lines = body.lines().map(str::trim).filter(|line| !line.is_empty());
     if lines.next() != Some("#EXTM3U") {
         return Err(playback("Missing HLS playlist header"));
     }
-    Ok(lines)
+    Ok(lines
+        .filter(|line| !line.starts_with('#') || line.starts_with("#EXT"))
+        .peekable())
 }
 
 fn parse_media_playlist(
@@ -876,6 +879,29 @@ mod tests {
 
     fn base() -> Url {
         Url::parse("https://audio-ssl.itunes.apple.com/playlists/master.m3u8").unwrap()
+    }
+
+    #[test]
+    fn comments_and_invalid_optional_hints_keep_the_advertised_rendition() {
+        let master = r#"#EXTM3U
+#EXT-X-STREAM-INF:CODECS="alac",AUDIO="audio-alac-96000-24",SAMPLE-RATE=0,BIT-DEPTH=0
+#This comment does not separate the variant from its URI.
+hires.m3u8
+"#;
+        let rendition = select_rendition(
+            &base(),
+            master,
+            RenditionChoice::Exact(PlaybackPreference::HiResLossless),
+        )
+        .unwrap();
+        assert_eq!(rendition.url, base().join("hires.m3u8").unwrap());
+        assert_eq!(
+            rendition.quality,
+            AudioQuality::HiResLossless {
+                sample_rate_hz: Some(96_000),
+                bit_depth: Some(24),
+            },
+        );
     }
 
     #[test]

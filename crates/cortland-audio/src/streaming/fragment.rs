@@ -284,6 +284,18 @@ impl Init {
         if samples.len() == first {
             return Err(invalid("fragment contains no audio samples"));
         }
+        let added = &samples[first..];
+        if added
+            .windows(2)
+            .any(|pair| pair[0].range.end > pair[1].range.start)
+        {
+            // Explicit offsets can reorder runs, but decryption must never touch bytes twice.
+            let mut by_offset: Vec<_> = added.iter().map(|sample| &sample.range).collect();
+            by_offset.sort_unstable_by_key(|range| range.start);
+            if by_offset.windows(2).any(|pair| pair[0].end > pair[1].start) {
+                return Err(invalid("overlapping audio samples"));
+            }
+        }
         Ok(())
     }
 }
@@ -780,6 +792,30 @@ mod tests {
         assert_eq!(samples[0].range.end, samples[1].range.start);
         assert_eq!(&segment[samples[0].range.clone()], &[0xee; 31]);
         assert_eq!(&segment[samples[1].range.clone()], &[0xee; 34]);
+    }
+
+    #[test]
+    fn explicit_runs_may_reverse_order_but_must_not_overlap() {
+        let init = Init::parse(&fixture_init(b"alac", b"alac", &[0; 28])).unwrap();
+        let tfhd = atom(b"tfhd", &[[0, 2, 0, 0], word(1)].concat());
+        let trun = |offset| {
+            atom(
+                b"trun",
+                &[[0, 0, 2, 1], word(1), word(offset), word(32)].concat(),
+            )
+        };
+        let fragment = |first, second| {
+            atom(
+                b"moof",
+                &atom(b"traf", &[&tfhd[..], &trun(first), &trun(second)].concat()),
+            )
+        };
+        let start = fragment(0, 0).len() as u32 + 8;
+        let mdat = atom(b"mdat", &[0; 64]);
+        let reversed = [fragment(start + 32, start), mdat.clone()].concat();
+        let overlap = [fragment(start, start + 16), mdat].concat();
+        assert!(parse_samples(&init, &reversed, 0).is_ok());
+        assert!(parse_samples(&init, &overlap, 0).is_err());
     }
 
     #[test]
