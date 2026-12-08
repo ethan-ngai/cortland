@@ -438,20 +438,26 @@ impl PcmQueue {
                 "The audio output buffer is full".into(),
             ));
         }
-        for (slot, sample) in self.samples_at(write, interleaved.len()).zip(interleaved) {
-            slot.store(sample.to_bits(), Ordering::Relaxed);
+        let (first, second) = self.sample_spans(write, interleaved.len());
+        let (first_input, second_input) = interleaved.split_at(first.len());
+        for (slots, input) in [(first, first_input), (second, second_input)] {
+            for (slot, sample) in slots.iter().zip(input) {
+                slot.store(sample.to_bits(), Ordering::Relaxed);
+            }
         }
         self.write
             .store((write + frames) % self.slots, Ordering::Release);
         Ok(())
     }
 
-    fn samples_at(&self, frame: usize, len: usize) -> impl Iterator<Item = &AtomicU32> {
+    // Keep wrap handling outside the per-sample loops.
+    fn sample_spans(&self, frame: usize, len: usize) -> (&[AtomicU32], &[AtomicU32]) {
         let start = frame * self.channels;
         let first = len.min(self.samples.len() - start);
-        self.samples[start..start + first]
-            .iter()
-            .chain(&self.samples[..len - first])
+        (
+            &self.samples[start..start + first],
+            &self.samples[..len - first],
+        )
     }
 
     fn distance(&self, read: usize, write: usize) -> usize {
@@ -495,9 +501,13 @@ impl PcmQueue {
             // A muted output still consumes frames and advances the playhead.
             audible.fill(silence);
         } else if channels == self.channels {
-            let source = self.samples_at(read, audible.len());
-            for (destination, source) in audible.iter_mut().zip(source) {
-                *destination = device_sample(f32::from_bits(source.load(Ordering::Relaxed)) * gain);
+            let (first, second) = self.sample_spans(read, audible.len());
+            let (first_output, second_output) = audible.split_at_mut(first.len());
+            for (input, output) in [(first, first_output), (second, second_output)] {
+                for (source, destination) in input.iter().zip(output) {
+                    let sample = f32::from_bits(source.load(Ordering::Relaxed));
+                    *destination = device_sample(sample * gain);
+                }
             }
         } else {
             let mut index = read;
