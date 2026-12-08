@@ -282,6 +282,18 @@ pub struct CortlandApp {
     focus_handle: FocusHandle,
 }
 
+fn collect_queue<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Vec<QueuedTrack> {
+    tracks
+        .into_iter()
+        .enumerate()
+        .map(|(source_index, track)| QueuedTrack {
+            id: track.id.clone(),
+            source_index,
+            placement: None,
+        })
+        .collect()
+}
+
 fn append_playlist_tracks(queue: &mut Vec<QueuedTrack>, tracks: &[Track]) -> bool {
     // Source positions still identify the playlist prefix after its queue rows move.
     let source_entries = queue.iter().filter(|entry| entry.placement.is_none());
@@ -503,15 +515,7 @@ impl CortlandApp {
         } else {
             (HashSet::new(), HashSet::new())
         };
-        let playback_order = initial_tracks
-            .iter()
-            .enumerate()
-            .map(|(source_index, track)| QueuedTrack {
-                id: track.id.clone(),
-                source_index,
-                placement: None,
-            })
-            .collect();
+        let playback_order = collect_queue(initial_tracks);
 
         let scrub_slider = cx.new(|_| {
             SliderState::new()
@@ -1510,13 +1514,13 @@ impl CortlandApp {
             return;
         };
         if self.live.is_some() {
-            let tracks: Vec<_> = artist
-                .top_songs
-                .iter()
-                .filter_map(|song| self.library_track(song.playback_id()))
-                .cloned()
-                .collect();
-            self.play_tracks(&tracks, None, None, cx);
+            let queue = collect_queue(
+                artist
+                    .top_songs
+                    .iter()
+                    .filter_map(|song| self.library_track(song.playback_id())),
+            );
+            self.play_queue(queue, None, None, cx);
         } else if let Some(first) = artist.top_songs.first().cloned() {
             self.play_artist_top_song(&first, cx);
         }
@@ -1685,8 +1689,9 @@ impl CortlandApp {
             .collection(id)
             .filter(|collection| self.can_play_collection_tracks(collection))
         {
+            let queue = collect_queue(&collection.tracks);
             let source = self.collection_source(collection);
-            self.play_tracks(&collection.tracks.clone(), Some(source), None, cx);
+            self.play_collection_sequence(queue, source, None, cx);
             true
         } else {
             false
@@ -1732,29 +1737,18 @@ impl CortlandApp {
             })
     }
 
-    fn play_tracks(
+    fn play_collection_sequence(
         &mut self,
-        tracks: &[Track],
-        source: Option<PlaybackCollection>,
+        queue: Vec<QueuedTrack>,
+        source: PlaybackCollection,
         current: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        let queue = tracks
-            .iter()
-            .enumerate()
-            .map(|(source_index, track)| QueuedTrack {
-                id: track.id.clone(),
-                source_index,
-                placement: None,
-            })
-            .collect();
-        let progressive = !tracks.is_empty()
+        let progressive = !queue.is_empty()
             && !self.playback.shuffle
-            && source.as_ref().is_some_and(|source| {
-                source.kind == CollectionKind::Playlist
-                    && !self.collection_load_complete(&source.id)
-            });
-        self.play_queue(queue, source, current, cx);
+            && source.kind == CollectionKind::Playlist
+            && !self.collection_load_complete(&source.id);
+        self.play_queue(queue, Some(source), current, cx);
         if progressive {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
@@ -1791,10 +1785,10 @@ impl CortlandApp {
             .collection(id)
             .filter(|collection| !collection.tracks.is_empty() && self.collection_load_complete(id))
         {
-            let tracks = collection.tracks.clone();
+            let queue = collect_queue(&collection.tracks);
             let source = self.collection_source(collection);
             self.playback.shuffle = true;
-            self.play_tracks(&tracks, Some(source), None, cx);
+            self.play_collection_sequence(queue, source, None, cx);
         }
     }
 
@@ -1824,10 +1818,11 @@ impl CortlandApp {
         let Some(collection) = self.library.collection(collection_id) else {
             return;
         };
-        let source = Some(self.collection_source(collection));
+        let source = self.collection_source(collection);
         match self.app_settings().playback_behavior.track_click_behavior {
             TrackClickBehavior::ReplaceQueue => {
-                self.play_tracks(&collection.tracks.clone(), source, Some(index), cx);
+                let queue = collect_queue(&collection.tracks);
+                self.play_collection_sequence(queue, source, Some(index), cx);
             }
             TrackClickBehavior::PlaySongOnly => {
                 let track = QueuedTrack {
@@ -1835,7 +1830,7 @@ impl CortlandApp {
                     source_index: index,
                     placement: None,
                 };
-                self.play_queue(vec![track], source, Some(index), cx);
+                self.play_queue(vec![track], Some(source), Some(index), cx);
             }
         }
     }
@@ -1857,8 +1852,9 @@ impl CortlandApp {
             Some((collection.id.clone(), index))
         }) {
             self.play_collection_track(&collection, index, cx);
-        } else if let Some(track) = self.library_track(track_id).cloned() {
-            self.play_tracks(&[track], None, Some(0), cx);
+        } else if let Some(track) = self.library_track(track_id) {
+            let queue = collect_queue(std::iter::once(track));
+            self.play_queue(queue, None, Some(0), cx);
         }
     }
 

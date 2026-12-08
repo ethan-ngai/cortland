@@ -107,7 +107,7 @@ impl CortlandApp {
             }
         }
         let Some(current) = self.queue_index() else {
-            self.play_tracks(&tracks, None, None, cx);
+            self.play_queue(collect_queue(&tracks), None, None, cx);
             return;
         };
         let insert_at = match placement {
