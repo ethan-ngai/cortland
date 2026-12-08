@@ -845,10 +845,33 @@ impl CortlandApp {
 
     pub(crate) fn track_cover_art(&self, track: &Track) -> &CoverArt {
         self.cached_cover(&track.id)
-            .or_else(|| self.cached_cover(track.album_id.as_deref()?))
-            .or_else(|| self.cached_cover(&self.library.album_for_track(track)?.id))
-            .or_else(|| self.cached_cover(&self.canonical_album_for_track(track)?.id))
+            .or_else(|| {
+                self.track_album_cover_ids(track)
+                    .find_map(|id| self.cached_cover(id))
+            })
             .unwrap_or(&self.fallback_cover)
+    }
+
+    fn track_album_cover_ids<'a>(&'a self, track: &'a Track) -> impl Iterator<Item = &'a str> {
+        track
+            .album_id
+            .as_deref()
+            .into_iter()
+            .chain(
+                std::iter::once_with(|| {
+                    self.library
+                        .album_for_track(track)
+                        .map(|album| album.id.as_str())
+                })
+                .flatten(),
+            )
+            .chain(
+                std::iter::once_with(|| {
+                    self.canonical_album_for_track(track)
+                        .map(|album| album.id.as_str())
+                })
+                .flatten(),
+            )
     }
 
     pub(crate) fn song_cover_art(&self, id: &str, artwork_id: &str) -> &CoverArt {

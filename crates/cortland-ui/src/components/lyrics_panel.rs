@@ -1798,6 +1798,9 @@ impl QueueRowContext<'_> {
             drag_scroll: self.drag_scroll.cloned(),
             id: slot.id,
             cover: self.app.track_cover_art(track).clone(),
+            demand: self
+                .app
+                .demand_track_release_covers(track, self.entity.clone()),
             placeholder: self.app.placeholder_cover(),
             current: self.app.is_current_track(&track.id),
             playing: self.app.playback_state().is_playing,
@@ -2035,6 +2038,7 @@ struct SpringQueueRow {
     top: f32,
     reveal_alpha: f32,
     cover: CoverArt,
+    demand: Option<AnyElement>,
     placeholder: CoverImage,
     current: bool,
     playing: bool,
@@ -2221,6 +2225,7 @@ impl RenderOnce for SpringQueueRow {
             .left_0()
             .right_0()
             .top(px(self.top))
+            .children(self.demand)
             .opacity(self.reveal_alpha * (1. - source_t))
             .child(row)
     }

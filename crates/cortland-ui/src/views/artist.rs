@@ -218,6 +218,7 @@ pub fn render_artist_stage(
 
     let latest_section = artist.latest_release.clone().map(|latest| {
         let cover = app.cover_for(&latest.id);
+        let demand = app.demand_artist_release_cover(&latest.id, cx);
         let is_saved = app.is_collection_saved(&latest.id);
         let target_collection = latest.collection_id.clone();
         let save_id = latest.id.clone();
@@ -230,6 +231,8 @@ pub fn render_artist_stage(
             .flex()
             .flex_col()
             .gap_3p5()
+            .relative()
+            .children(demand)
             .child(section_heading("Latest Release", &theme))
             .child(SpringLatestReleaseCard::new(
                 latest,
@@ -1008,6 +1011,7 @@ fn render_top_song_row(
             })
             .flatten(),
         on_menu: menu_trigger(cx.weak_entity(), MenuTarget::artist_song(artist_id, &song)),
+        demand: app.demand_song_release_covers(song.playback_id(), &song.album_id, cx),
         song,
         cover,
         is_active,
@@ -1217,6 +1221,7 @@ struct SpringTopSongRow {
     swipe: Option<SongQueueSwipe>,
     song: ArtistTopSong,
     cover: crate::artwork::CoverArt,
+    demand: Option<AnyElement>,
     is_active: bool,
     is_playing: bool,
     show_divider: bool,
@@ -1264,6 +1269,8 @@ impl RenderOnce for SpringTopSongRow {
 
         let row = div()
             .id(SharedString::from(format!("top-song-{}", self.song.id)))
+            .relative()
+            .children(self.demand)
             .h(rems(SONG_ROW_HEIGHT))
             .px_2()
             .rounded(px(10.))
@@ -1337,6 +1344,7 @@ struct SpringAlbumCard {
     album: ArtistReleaseSummary,
     subtitle: Option<String>,
     cover: CoverImage,
+    demand: Option<AnyElement>,
     width: f32,
     theme: CortlandTheme,
     app: WeakEntity<CortlandApp>,
@@ -1364,6 +1372,7 @@ impl SpringAlbumCard {
                 .map(str::to_owned)
                 .or_else(|| (release.release_year > 0).then(|| release.release_year.to_string())),
             cover: app.cover_for(&release.id),
+            demand: app.demand_artist_release_cover(&release.id, cx),
             width,
             theme: app.theme(),
             app: cx.weak_entity(),
@@ -1416,6 +1425,8 @@ impl RenderOnce for SpringAlbumCard {
         div()
             .id(SharedString::from(format!("album-card-{}", self.album.id)))
             .w(px(self.width))
+            .relative()
+            .children(self.demand)
             .flex_none()
             .flex()
             .flex_col()

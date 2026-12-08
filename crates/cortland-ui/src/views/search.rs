@@ -177,6 +177,18 @@ impl<'a> SearchHit<'a> {
         }
     }
 
+    fn demand_release_covers(
+        self,
+        app: &CortlandApp,
+        cx: &Context<CortlandApp>,
+    ) -> Option<AnyElement> {
+        if let Some(id) = self.playback_id() {
+            app.demand_song_release_covers(id, self.artwork_id(), cx)
+        } else {
+            app.demand_artist_release_cover(self.artwork_id(), cx)
+        }
+    }
+
     fn artwork_url(self) -> Option<&'a str> {
         match self {
             Self::Artist(item) => item.artwork_url,
@@ -663,7 +675,8 @@ pub(crate) fn render_search_preview(
                             id.clone(),
                             hit_row(app, hit, px(34.), false, hovered, id, true)
                                 .h(PREVIEW_HIT_HEIGHT)
-                                .py_0(),
+                                .py_0()
+                                .children(hit.demand_release_covers(app, cx)),
                             window,
                             cx,
                         ))
@@ -915,17 +928,14 @@ fn search_result_item(
         SearchSection::Songs => hit_row(app, hit, px(38.), show_divider, hovered, id.clone(), true),
         _ => {
             let play = collection_play(hit, &id, hovered, app, cx);
-            return link.child(artwork_card(
-                app,
-                hit,
-                id,
-                width,
-                ArtworkCaption::Creator,
-                play,
-                hovered,
-            ));
+            return link.child(
+                artwork_card(app, hit, id, width, ArtworkCaption::Creator, play, hovered)
+                    .relative()
+                    .children(hit.demand_release_covers(app, cx)),
+            );
         }
     };
+    let row = row.children(hit.demand_release_covers(app, cx));
     if matches!(app.stage_view(), StageView::SearchSection(_)) {
         link.child(search_song_swipe(app, hit, id, row, window, cx))
     } else {
@@ -1038,7 +1048,8 @@ pub(crate) fn artwork_tile(
     link.w_full().child(
         artwork_card(app, hit, key, width, caption, play, hovered)
             .relative()
-            .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), width - px(16.), cx)),
+            .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), width - px(16.), cx))
+            .children(hit.demand_release_covers(app, cx)),
     )
 }
 
@@ -1351,12 +1362,9 @@ pub(crate) fn compact_song_result(
     let (link, hovered, id) = hit_link(group, hit, false, app.theme(), window, cx);
     let size = px(38.);
     link.flex_1().child(
-        hit_row(app, hit, size, false, hovered, id, false).children(app.demand_cover(
-            &track.id,
-            track.artwork_url.as_deref(),
-            size,
-            cx,
-        )),
+        hit_row(app, hit, size, false, hovered, id, false)
+            .children(app.demand_cover(&track.id, track.artwork_url.as_deref(), size, cx))
+            .children(hit.demand_release_covers(app, cx)),
     )
 }
 

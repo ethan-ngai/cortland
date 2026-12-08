@@ -1004,14 +1004,16 @@ impl TracklistRows {
             .children(
                 playlist
                     .then(|| {
-                        app.demand_cover(
-                            &track.id,
-                            track.artwork_url.as_deref(),
-                            rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET)
-                                .to_pixels(window.rem_size()),
-                            cx,
-                        )
+                        let size = rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET)
+                            .to_pixels(window.rem_size());
+                        [
+                            app.demand_cover(&track.id, track.artwork_url.as_deref(), size, cx),
+                            app.demand_track_release_covers(track, cx.weak_entity()),
+                        ]
+                        .into_iter()
+                        .flatten()
                     })
+                    .into_iter()
                     .flatten(),
             )
             .child(row)
