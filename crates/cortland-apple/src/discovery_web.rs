@@ -4,7 +4,7 @@ use cortland_core::{
     CoreError, DiscoveryFeature, DiscoveryItem, DiscoveryLayout, DiscoverySection,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, value::RawValue};
 use std::{collections::HashSet, time::Duration};
 use url::Url;
 
@@ -12,29 +12,32 @@ const PAGE_BODY_LIMIT: u64 = 6 * 1024 * 1024;
 const WEB_ORIGIN: &str = "https://music.apple.com";
 
 #[derive(Deserialize)]
-struct PageEnvelope {
-    data: Vec<PageEntry>,
+struct PageEnvelope<'a> {
+    #[serde(borrow)]
+    data: Vec<PageEntry<'a>>,
 }
 
 #[derive(Deserialize)]
-struct PageEntry {
-    data: WebPage,
+struct PageEntry<'a> {
+    #[serde(borrow)]
+    data: WebPage<'a>,
 }
 
 #[derive(Deserialize)]
-struct WebPage {
-    #[serde(default)]
-    sections: Vec<serde_json::Value>,
+struct WebPage<'a> {
+    #[serde(borrow, default)]
+    sections: Vec<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WebShelf {
+struct WebShelf<'a> {
     id: String,
     item_kind: String,
     header: Option<Header>,
-    #[serde(default)]
-    items: Vec<serde_json::Value>,
+    // Keep items independent so one bad entry does not discard its shelf.
+    #[serde(borrow, default)]
+    items: Vec<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -142,14 +145,14 @@ fn editorial_sections(html: &str) -> Sections {
         .and_then(|(_, script)| script.split_once('>'))
         .and_then(|(_, script)| script.split_once("</script>"))
         .map(|(json, _)| json);
-    let envelope: PageEnvelope = document
+    let envelope: PageEnvelope<'_> = document
         .and_then(|json| serde_json::from_str(json).ok())
         .ok_or_else(|| CoreError::Network("Couldn't read Apple Music editorial".into()))?;
     let sections: Vec<_> = envelope
         .data
         .into_iter()
         .flat_map(|entry| entry.data.sections)
-        .filter_map(|shelf| serde_json::from_value(shelf).ok())
+        .filter_map(|shelf| serde_json::from_str(shelf.get()).ok())
         .filter_map(web_section)
         .collect();
     if sections.is_empty() {
@@ -158,7 +161,7 @@ fn editorial_sections(html: &str) -> Sections {
     Ok(sections)
 }
 
-fn web_section(shelf: WebShelf) -> Option<DiscoverySection> {
+fn web_section(shelf: WebShelf<'_>) -> Option<DiscoverySection> {
     let layout = match shelf.item_kind.as_str() {
         "flowcaseLockup" => DiscoveryLayout::Feature,
         "liveRadioGridLockup" => DiscoveryLayout::Stations,
@@ -176,7 +179,7 @@ fn web_section(shelf: WebShelf) -> Option<DiscoverySection> {
     let items: Vec<_> = shelf
         .items
         .into_iter()
-        .filter_map(|item| serde_json::from_value::<WebItem>(item).ok())
+        .filter_map(|item| serde_json::from_str::<WebItem>(item.get()).ok())
         .filter(|item| {
             seen.insert(
                 item.content_descriptor
@@ -319,6 +322,7 @@ mod tests {
         let page = json!({
             "data": [{ "data": { "sections": [
                 { "id": "hero", "itemKind": "flowcaseLockup", "items": [
+                    { "id": 405, "title": "Malformed item" },
                     { "id": "hero-one", "title": "Featured Album",
                       "contentDescriptor": { "kind": "album", "identifiers": { "storeAdamID": "42" } },
                       "artwork": { "dictionary": { "url": "https://images.example/{w}x{h}{c}.{f}" }, "cropStyle": "sr" },
