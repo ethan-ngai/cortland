@@ -1401,7 +1401,7 @@ pub(crate) fn result_link(
                     .border_color(theme.row_divider),
             )
         })
-        .when(!card, |link| {
+        .when(!card && strength > 0., |link| {
             link.child(
                 div()
                     .absolute()
