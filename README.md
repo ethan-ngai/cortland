@@ -3,7 +3,7 @@ Cross-platform native Apple Music client.
 
 ## Apple Music development
 
-On macOS, run `./scripts/run-macos.sh` to open your saved Apple Music profile. On Windows and Linux, run `cargo run --release`. For offline demo data, add `--demo` to the macOS launcher or `-- --demo` to Cargo. Use a release build to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
+Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `cargo run --release` to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
 
 | Variable | Purpose |
 | --- | --- |
@@ -73,7 +73,7 @@ Open **Playback Settings** from the gear in the toolbar. Preferences are saved p
 
 **Custom** renders binaural stereo. Cortland prewarms the binaural renderer once a track resolves to Atmos and keeps one spare while playing. **Native** uses system spatial audio where available and initializes the binaural fallback on demand elsewhere:
 
-- **macOS 12 or later.** AVFoundation receives E-AC-3/JOC packets. Launch `Cortland.app` with the macOS launcher so Control Center can associate Off, Fixed, and Head Tracked with Cortland. macOS chooses the audio format label and reads the app icon from the bundle. The launcher picks up an icon at `apps/cortland-desktop/macos/Cortland.icns` when present.
+- **macOS 12 or later.** AVFoundation receives E-AC-3/JOC packets. Cargo launches `Cortland.app` in both debug and release builds so Control Center can associate Off, Fixed, and Head Tracked with Cortland. macOS chooses the audio format label and reads the app icon from the bundle. The runner picks up an icon at `apps/cortland-desktop/macos/Cortland.icns` when present.
 - **Windows 10 version 1703 or later.** Cortland renders Atmos to a 7.1.4 layout and sends it to Windows Spatial Sound. Enable a renderer such as Windows Sonic for Headphones or Dolby Atmos for Headphones in the output device’s Spatial sound settings. The device and renderer must expose all 12 speaker positions.
 - **Linux.** Cortland uses its binaural renderer. Linux audio servers can run configured spatial filters, but Cortland has no system head-tracking integration there.
 
