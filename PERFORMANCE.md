@@ -107,7 +107,7 @@ Measure paired runs from release builds on the same device, display, output, cat
 
 ## Next measurements and changes
 
-1. Isolate word sweeps from the player. In a scratch 240-slot native fixture with the waveform and word sweep active, a cached lyrics pane preserved both animations, reduced player renders from 240 to zero with playback position scripted, and cut summed draw wall time from 465 to 185 ms. Three changing full-window frame pairs matched. Integration depends on reconciling the current lyrics edits. Repeat viewport checks with a live screen reader and nested gestures.
+1. Isolate word sweeps from the player. Across three scratch native release pairs with a running simulated playhead and the waveform cache already active, player draws fell from 240 to 29 and summed draw wall time fell from 419–442 to 205–226 ms. Both animations drew all 240 frames. Scroll detachment, rejoin and seek passed on both the committed lyrics and a scratch copy of current lyrics edits. Integration depends on reconciling those edits. Repeat viewport checks with a live screen reader and nested gestures.
 2. Measure time spent in Metal glass blur, backing store and compositor passes, then in video decode, conversion and texture upload. Compare the same pixel regions at scroll edges, glass lenses, and animated artwork. Repeat GPU checks on Windows and Linux.
 3. Track decoded artwork and GPU atlas residency across repeated navigation. Set budgets from measured resident bytes and revisit rates.
 4. Trace stale search requests, repeated catalog and library loads, thumbnail rendition disk probes, and cold start contention. Use measured request lifetime and hit rates to choose cancellation, batching, cache bounds, and connection limits.
