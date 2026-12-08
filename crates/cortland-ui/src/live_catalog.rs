@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     artwork::{
-        ArtworkWithBleed, ColdCover, bake_remote_backdrops, bake_remote_card, bake_remote_cover,
-        bake_remote_portrait, cover_usage_stamp,
+        ArtworkWithBleed, ColdCover, ColdImage, bake_remote_backdrops, bake_remote_card,
+        bake_remote_cover, bake_remote_portrait, cover_usage_stamp,
     },
     components::{
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
@@ -41,7 +41,8 @@ const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 const PORTRAIT_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
 const WORDMARK_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
-const ARTIST_HERO_BUDGET: usize = 32 * 1024 * 1024;
+const ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
+const COLD_ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
 
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
@@ -53,6 +54,8 @@ pub(super) struct LiveCatalog {
     artists: HashMap<String, LoadState>,
     artist_hero_loads: HashMap<String, ArtistHeroLoad>,
     artist_wide_heroes: ResidentArtwork<ArtistHero, ARTIST_HERO_BUDGET>,
+    cold_artist_heroes: ResidentArtwork<Arc<ColdArtistHero>, COLD_ARTIST_HERO_BUDGET>,
+    compacting_artist_heroes: HashMap<Arc<str>, ArtistHero>,
     artist_presentations: HashMap<String, ArtistPresentation>,
     artist_concert_schedules: HashMap<String, Option<Vec<ArtistConcert>>>,
     artist_songs_incomplete: HashSet<String>,
@@ -94,10 +97,39 @@ pub(super) struct LiveCatalog {
     artwork_search_focus: (String, HashSet<String>),
 }
 
+#[derive(Clone)]
 pub(crate) struct ArtistHero {
     pub still: CoverImage,
     motion_url: Option<String>,
     backdrops: [BackdropAsset; 2],
+}
+
+struct ColdArtistHero {
+    still: ColdImage,
+    motion_url: Option<String>,
+    backdrops: [BackdropAsset; 2],
+}
+
+impl ColdArtistHero {
+    fn encode(hero: ArtistHero) -> Option<Self> {
+        Some(Self {
+            still: ColdImage::encode(&hero.still)?,
+            motion_url: hero.motion_url,
+            backdrops: hero.backdrops,
+        })
+    }
+
+    fn restore(&self) -> Option<ArtistHero> {
+        Some(ArtistHero {
+            still: self.still.restore()?,
+            motion_url: self.motion_url.clone(),
+            backdrops: self.backdrops.clone(),
+        })
+    }
+
+    fn pixel_bytes(&self) -> usize {
+        self.still.bytes() + backdrop_pixel_bytes(&self.backdrops)
+    }
 }
 
 enum ArtistHeroLoad {
@@ -465,6 +497,8 @@ impl LiveCatalog {
             artists: HashMap::new(),
             artist_hero_loads: HashMap::new(),
             artist_wide_heroes: ResidentArtwork::default(),
+            cold_artist_heroes: ResidentArtwork::default(),
+            compacting_artist_heroes: HashMap::new(),
             artist_presentations: HashMap::new(),
             artist_concert_schedules: HashMap::new(),
             artist_songs_incomplete: HashSet::new(),
@@ -945,11 +979,9 @@ impl CortlandApp {
         let portrait_source = self.active_artist_portrait_source();
         if let Some(live) = &mut self.live {
             live.artwork_cards.trim(self.navigation_epoch);
-            let active =
-                (self.stage_view == StageView::Artist).then_some(self.active_artist_id.as_str());
-            live.artist_wide_heroes.trim(active);
             live.artwork_wordmarks.trim(logo_source.as_deref());
             live.artwork_portraits.trim(portrait_source.as_deref());
+            self.trim_artist_heroes(cx);
         }
         match self.stage_view {
             StageView::Discovery(page) => self.load_discovery(page, cx),
@@ -1421,11 +1453,16 @@ impl CortlandApp {
         live.artist_hero_loads
             .insert(id.clone(), ArtistHeroLoad::Loading);
         let requested_at = live.artist_wide_heroes.stamp();
+        let cold = live.cold_artist_heroes.get(id.as_str()).cloned();
+        let compacting = live.compacting_artist_heroes.get(id.as_str()).cloned();
         let request = id.clone();
         self.catalog_request_progressively(
             cx,
             None,
             move |provider, preview| {
+                if let Some(hero) = compacting.or_else(|| cold.and_then(|hero| hero.restore())) {
+                    return Ok(Some(hero));
+                }
                 if let Some(presentation) = cached_presentation
                     && let Ok(hero) = load_artist_still(provider, &presentation)
                 {
@@ -1455,12 +1492,11 @@ impl CortlandApp {
                     Ok(Some(hero)) => {
                         let bytes = hero.pixel_bytes();
                         live.artist_hero_loads.remove(&id);
-                        live.artist_wide_heroes.insert(
+                        live.artist_wide_heroes.store(
                             id.as_str().into(),
                             hero,
                             bytes,
                             requested_at,
-                            active,
                         );
                     }
                     Ok(None) => {
@@ -1472,12 +1508,54 @@ impl CortlandApp {
                             .insert(id.clone(), ArtistHeroLoad::Failed);
                     }
                 }
-                if active == Some(id.as_str()) {
+                let selected = active == Some(id.as_str());
+                app.trim_artist_heroes(cx);
+                if selected {
                     app.enqueue_fallback_artist_portrait();
                     app.start_artwork(cx);
                 }
             },
         );
+    }
+
+    fn trim_artist_heroes(&mut self, cx: &mut Context<Self>) {
+        let live = self.live.as_mut().unwrap();
+        let active =
+            (self.stage_view == StageView::Artist).then_some(self.active_artist_id.as_str());
+        let mut jobs = Vec::new();
+        live.artist_wide_heroes.trim_where(
+            |source, entry| (Some(source) != active).then(|| entry.last_used.get()),
+            |source, hero| {
+                if live.compacting_artist_heroes.len() + live.compacting_covers.len()
+                    < COVER_COMPACTION_LIMIT
+                    && !live.compacting_artist_heroes.contains_key(&source)
+                    && live.cold_artist_heroes.get(&source).is_none()
+                {
+                    live.compacting_artist_heroes
+                        .insert(source.clone(), hero.clone());
+                    jobs.push((source, hero));
+                }
+            },
+        );
+        for (source, hero) in jobs {
+            cx.spawn(async move |this, cx| {
+                let cold = cx
+                    .background_executor()
+                    .spawn(async move { ColdArtistHero::encode(hero) })
+                    .await;
+                let _ = this.update(cx, |app, _| {
+                    let live = app.live.as_mut().unwrap();
+                    live.compacting_artist_heroes.remove(&source);
+                    if let Some(cold) = cold {
+                        let bytes = cold.pixel_bytes();
+                        let access = live.cold_artist_heroes.stamp();
+                        live.cold_artist_heroes
+                            .insert(source, Arc::new(cold), bytes, access, None);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn artist_presentation(&self, id: &str) -> Option<&ArtistPresentation> {
@@ -2557,7 +2635,8 @@ impl CortlandApp {
                 cover.image.mark_evicted();
                 let side = cover.image.size().width.0 as u32;
                 if side > 144
-                    && live.compacting_covers.len() < COVER_COMPACTION_LIMIT
+                    && live.compacting_covers.len() + live.compacting_artist_heroes.len()
+                        < COVER_COMPACTION_LIMIT
                     && !live.compacting_covers.contains_key(&source)
                     && !live
                         .cold_covers
