@@ -438,7 +438,8 @@ fn bake_fallback_cover(backdrop: &BackdropAsset, size: u32) -> CoverArt {
 }
 
 pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
-    Some(bake_squircle_cover(&decode_remote_artwork(bytes)?, side))
+    let decoded = resize_artwork_to_fill(decode_remote_artwork(bytes)?, side, side);
+    Some(bake_squircle_cover(&decoded, side))
 }
 
 pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Option<CoverArt> {
@@ -502,7 +503,7 @@ pub(crate) fn bake_remote_avatar(bytes: &[u8]) -> Option<ArtworkWithBleed> {
 }
 
 pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<ArtworkWithBleed> {
-    let logo = decode_remote_artwork(bytes)?.into_rgba8();
+    let logo = decode_remote_image(bytes)?.into_rgba8();
     if !logo.pixels().any(|pixel| pixel[3] != 0) {
         return None;
     }
@@ -578,13 +579,76 @@ fn resize_artwork_to_fill(
     } else if u64::from(source_width) * u64::from(height)
         == u64::from(source_height) * u64::from(width)
     {
-        decoded.resize_exact(width, height, FilterType::Lanczos3)
+        decoded.resize_exact(width, height, FilterType::Triangle)
     } else {
-        decoded.resize_to_fill(width, height, FilterType::Lanczos3)
+        decoded.resize_to_fill(width, height, FilterType::Triangle)
     }
 }
 
 fn decode_remote_artwork(bytes: &[u8]) -> Option<image::DynamicImage> {
+    decode_remote_image(bytes).map(trim_letterbox)
+}
+
+fn trim_letterbox(mut image: image::DynamicImage) -> image::DynamicImage {
+    let (top, bottom) = black_bands(&image, true);
+    if top != 0 {
+        image = image.crop_imm(0, top, image.width(), image.height() - top - bottom);
+    }
+    let (left, right) = black_bands(&image, false);
+    if left != 0 {
+        image = image.crop_imm(left, 0, image.width() - left - right, image.height());
+    }
+    image
+}
+
+fn black_bands(image: &image::DynamicImage, horizontal: bool) -> (u32, u32) {
+    use image::GenericImageView as _;
+
+    let (width, height) = image.dimensions();
+    let (along, across) = if horizontal {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    if along < 32 || across < 32 {
+        return (0, 0);
+    }
+    let dark_fraction = |line| {
+        let samples = across.min(96);
+        let dark = (0..samples)
+            .filter(|sample| {
+                let cross = sample * across / samples;
+                let [r, g, b, a] = if horizontal {
+                    image.get_pixel(cross, line).0
+                } else {
+                    image.get_pixel(line, cross).0
+                };
+                a >= 250 && r.max(g).max(b) <= 16
+            })
+            .count();
+        dark as f32 / samples as f32
+    };
+    let limit = along / 3;
+    let start = (0..limit)
+        .take_while(|&line| dark_fraction(line) >= 0.98)
+        .count() as u32;
+    let end = (0..limit)
+        .take_while(|&line| dark_fraction(along - 1 - line) >= 0.98)
+        .count() as u32;
+    // Paired band edges distinguish padding from a dark area in a photograph.
+    if start.min(end) >= (along / 50).max(2)
+        && start.max(end) < limit
+        && start.abs_diff(end) <= (along / 20).max(2)
+        && dark_fraction(start) <= 0.85
+        && dark_fraction(along - 1 - end) <= 0.85
+    {
+        (start, end)
+    } else {
+        (0, 0)
+    }
+}
+
+fn decode_remote_image(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -1111,6 +1175,29 @@ pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use gpui_kit::{Image, ImageFormat};
+
+    #[test]
+    fn artwork_removes_paired_black_bars_without_changing_dark_images() {
+        let content = image::Rgb([170, 61, 35]);
+        let horizontal = image::RgbImage::from_fn(120, 120, |_, y| {
+            if (26..94).contains(&y) {
+                content
+            } else {
+                image::Rgb([2, 2, 2])
+            }
+        });
+        let vertical = image::imageops::rotate90(&horizontal);
+        let trimmed = trim_letterbox(horizontal.into()).into_rgb8();
+        assert_eq!(trimmed.dimensions(), (120, 68));
+        assert!(trimmed.pixels().all(|pixel| *pixel == content));
+        assert_eq!(
+            trim_letterbox(vertical.into()).into_rgb8().dimensions(),
+            (68, 120)
+        );
+
+        let dark = image::RgbImage::from_pixel(120, 120, image::Rgb([4, 4, 4]));
+        assert_eq!(trim_letterbox(dark.clone().into()).into_rgb8(), dark);
+    }
 
     #[test]
     fn rolling_blur_repeats_edge_pixels_in_both_directions() {
