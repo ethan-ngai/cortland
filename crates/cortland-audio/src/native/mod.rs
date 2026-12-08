@@ -110,6 +110,7 @@ impl NativePlaybackEngine {
                     wake,
                     state: initial_state,
                     session: None,
+                    local_path: None,
                     opening: None,
                     switching: None,
                     play_when_ready: false,
@@ -282,6 +283,7 @@ struct Worker {
     source: Source,
     wake: WorkerWake,
     session: Option<Session>,
+    local_path: Option<PathBuf>,
     opening: Option<StreamReader>,
     switching: Option<StreamSwitch>,
     play_when_ready: bool,
@@ -330,17 +332,7 @@ impl Worker {
         loop {
             let before = notify.as_ref().map(|_| self.transport_status());
             if let Err(error) = self.pump() {
-                self.session = None;
-                self.opening = None;
-                self.switching = None;
-                if let Source::Streaming(config) = &self.source {
-                    config.discard_binaural_prewarm();
-                }
-                self.state.is_playing = false;
-                self.state.is_buffering = false;
-                self.state.active_quality = None;
-                self.state.pcm_rate = None;
-                self.fault = Some(error);
+                self.fail_playback(error);
             }
             if let Some(notify) = &notify
                 && before != Some(self.transport_status())
@@ -374,6 +366,23 @@ impl Worker {
                 break;
             }
         }
+    }
+
+    fn fail_playback(&mut self, error: CoreError) {
+        if let Some(session) = self.session.take() {
+            self.state.position = session.position();
+        }
+        self.opening = None;
+        self.switching = None;
+        if let Source::Streaming(config) = &self.source {
+            config.discard_binaural_prewarm();
+        }
+        self.play_when_ready = false;
+        self.state.is_playing = false;
+        self.state.is_buffering = false;
+        self.state.active_quality = None;
+        self.state.pcm_rate = None;
+        self.fault = Some(error);
     }
 
     fn transport_status(&self) -> TransportStatus {
@@ -430,11 +439,13 @@ impl Worker {
                     return Err(CoreError::Unavailable("Requested audio quality"));
                 }
                 let session =
-                    Session::open_local(path, decoder, position, self.state.volume, &self.wake)?;
+                    Session::open_local(decoder, position, self.state.volume, &self.wake)?;
                 self.install(id, session, playing)?;
+                self.local_path = Some(path);
             }
             Command::Stop => {
                 self.session = None;
+                self.local_path = None;
                 self.opening = None;
                 self.switching = None;
                 if let Source::Streaming(config) = &self.source {
@@ -498,17 +509,11 @@ impl Worker {
                     }
                     return Ok(());
                 }
-                if let (Some(id), Some(session)) = (&self.state.current_track_id, &self.session) {
-                    let path = session.path.as_ref().expect("local session has a path");
+                if let (Some(id), Some(path)) = (&self.state.current_track_id, &self.local_path) {
                     let decoder = Decoder::open(path)?;
-                    let replacement = Session::open_local(
-                        path.clone(),
-                        decoder,
-                        position,
-                        self.state.volume,
-                        &self.wake,
-                    )?;
-                    self.install(id.clone(), replacement, self.state.is_playing)?;
+                    let replacement =
+                        Session::open_local(decoder, position, self.state.volume, &self.wake)?;
+                    self.install(id.clone(), replacement, self.play_when_ready)?;
                 }
             }
             Command::Volume(volume) => {
@@ -712,6 +717,7 @@ impl Worker {
             output::Output::System(_) => None,
         };
         self.state.finished = false;
+        self.play_when_ready = playing;
         self.state.is_playing = playing;
         self.state.is_buffering = playing && session.waiting_for_audio;
         self.fault = None;
@@ -925,7 +931,6 @@ impl Decoder {
 }
 
 struct Session {
-    path: Option<PathBuf>,
     decoder: SessionDecoder,
     format: StreamFormat,
     output: output::Output,
@@ -1027,7 +1032,6 @@ impl Session {
     }
 
     fn open_local(
-        path: PathBuf,
         mut decoder: Decoder,
         position: Duration,
         volume: u8,
@@ -1043,7 +1047,6 @@ impl Session {
             decoder.seek(start)?;
         }
         Self::open(
-            Some(path),
             SessionDecoder::Local(decoder),
             format,
             start,
@@ -1066,7 +1069,6 @@ impl Session {
             ready.format.channels,
         )?;
         Ok(Self {
-            path: None,
             decoder: SessionDecoder::Streaming(reader),
             format: ready.format,
             sound_check_gain: ready.sound_check_gain,
@@ -1082,7 +1084,6 @@ impl Session {
     }
 
     fn open(
-        path: Option<PathBuf>,
         decoder: SessionDecoder,
         format: StreamFormat,
         start: Duration,
@@ -1097,7 +1098,6 @@ impl Session {
             format.channels,
         )?;
         Ok(Self {
-            path,
             decoder,
             format,
             output,

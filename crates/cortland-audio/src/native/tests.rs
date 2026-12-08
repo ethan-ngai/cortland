@@ -210,7 +210,6 @@ fn worker_in_handoff(drain: bool) -> Worker {
             ..PlaybackState::default()
         },
         session: Some(Session {
-            path: None,
             decoder: SessionDecoder::Handoff { drain },
             format,
             sound_check_gain: 1.0,
@@ -223,6 +222,7 @@ fn worker_in_handoff(drain: bool) -> Worker {
             offset: 0,
             converter: None,
         }),
+        local_path: None,
         opening: None,
         switching: None,
         play_when_ready: true,
@@ -281,6 +281,20 @@ fn pause_and_resume_update_buffering_while_a_stream_opens() {
 }
 
 #[test]
+fn playback_failure_saves_the_rendered_position_and_local_path() {
+    let mut worker = worker_in_handoff(true);
+    let path = alac_fixture().to_path_buf();
+    worker.local_path = Some(path.clone());
+    worker.fail_playback(CoreError::Playback("fixture device failure".into()));
+
+    assert_eq!(worker.state.position, Duration::from_millis(1_032));
+    assert_eq!(worker.local_path, Some(path));
+    assert!(worker.session.is_none());
+    assert!(!worker.state.is_playing);
+    assert!(!worker.play_when_ready);
+}
+
+#[test]
 fn streaming_output_waits_for_reserve_and_plays_a_short_final_packet() {
     let format = StreamFormat {
         sample_rate: 8_000,
@@ -290,7 +304,6 @@ fn streaming_output_waits_for_reserve_and_plays_a_short_final_packet() {
     };
     let (reader, packets) = StreamReader::test_packets();
     let mut session = Session {
-        path: None,
         decoder: SessionDecoder::Streaming(reader),
         format,
         output: output::output_with_played_frames(format, 0),
