@@ -10,6 +10,7 @@ use crate::{
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
+        viewport_visual::viewport_elements,
     },
     theme::{COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font, tabular_sans_font},
 };
@@ -1507,63 +1508,30 @@ fn render_queue_body(
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
-    let mut upcoming = app.upcoming_queue_entries().peekable();
-    let first = upcoming.next();
-    let can_reorder = first.is_some() && upcoming.peek().is_some();
-    let placeholder = app.placeholder_cover();
     let generation = app.queue_generation();
-    let playing = app.playback_state().is_playing;
-    let mut rows: Vec<SpringQueueRow> = first
-        .into_iter()
-        .chain(upcoming)
+    let mut rows: Vec<_> = app
+        .upcoming_queue_entries()
         .enumerate()
         .map(|(idx, (source_index, track))| {
             let id = queue_row_id(source_index, track);
-            let slot_y = spring(
-                ("queue-y", id.clone()),
-                idx as f32 * QUEUE_ROW_STRIDE,
-                QUEUE_REORDER_SPRING,
-                window,
-                cx,
-            );
-            let track_id = track.id.clone();
-            let entry = QueueDrag {
-                generation,
-                source_index,
-            };
-            let weak = cx.weak_entity();
-            let swipe = can_reorder.then(|| {
-                let weak = weak.clone();
-                SongQueueSwipe::reorder(move |placement, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        app.move_upcoming_track_to_edge(generation, source_index, placement, cx);
-                    });
-                })
-            });
-            SpringQueueRow {
-                swipe,
-                entry,
-                app: weak,
-                drag_scroll: can_reorder.then(|| scroll.clone()),
+            QueueRowSlot {
+                slot_y: spring(
+                    ("queue-y", id.clone()),
+                    idx as f32 * QUEUE_ROW_STRIDE,
+                    QUEUE_REORDER_SPRING,
+                    window,
+                    cx,
+                ),
                 id,
-                cover: app.track_cover_art(track).clone(),
-                placeholder: placeholder.clone(),
-                current: app.is_current_track(&track.id),
-                playing,
-                title: track.title.clone().into(),
-                artist: track.artist.clone(),
-                duration: track.duration.as_secs(),
-                slot_y,
+                track_id: track.id.clone(),
+                entry: QueueDrag {
+                    generation,
+                    source_index,
+                },
                 reveal_alpha: 1.,
-                theme,
-                on_menu: menu_trigger(cx.weak_entity(), MenuTarget::song(&track.id)),
-                on_play: Box::new(cx.listener(move |this, _, _, cx| {
-                    this.play_queue_entry(source_index, &track_id, cx);
-                })),
             }
         })
         .collect();
-
     let list_h = spring(
         "queue-list-height",
         rows.len() as f32 * QUEUE_ROW_STRIDE,
@@ -1572,7 +1540,7 @@ fn render_queue_body(
         cx,
     )
     .max(0.);
-    // Reveal a row as the nearest animated row below it opens space.
+    // Even a clipped row can travel across the viewport or constrain the reveal above it.
     let mut min_below = f32::INFINITY;
     for row in rows.iter_mut().rev() {
         if min_below.is_finite() {
@@ -1582,6 +1550,14 @@ fn render_queue_body(
         }
         min_below = min_below.min(row.slot_y);
     }
+    let pins = window
+        .use_keyed_state("queue-interaction-pins", cx, |_, _| {
+            Rc::new(QueueInteractionPins::default())
+        })
+        .read(cx)
+        .clone();
+    let app_entity = cx.entity();
+    let drag_scroll = (rows.len() > 1).then(|| scroll.clone());
 
     div()
         .id("queue-scroll")
@@ -1605,15 +1581,126 @@ fn render_queue_body(
                 .child("Playing Next"),
         )
         .child(queue_ending_status(app, theme, window, cx))
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .h(px(list_h))
-                .flex_none()
-                .children(rows),
-        )
+        .child(viewport_elements(
+            size(relative(1.).into(), px(list_h).into()),
+            move |bounds, window, cx| {
+                let mask = window.content_mask().bounds;
+                let clip = mask.dilate(px(QUEUE_ROW_STRIDE));
+                let eager = window.is_a11y_active();
+                let pinned = [pins.swipe.get(), pins.drag.get()];
+                let app = app_entity.read(cx);
+                let row_scroll = drag_scroll.as_ref();
+                let context = QueueRowContext {
+                    app,
+                    entity: app_entity.downgrade(),
+                    pins,
+                    drag_scroll: row_scroll,
+                    theme,
+                };
+                [Some(
+                    div()
+                        .relative()
+                        .size_full()
+                        .children(rows.into_iter().filter_map(|slot| {
+                            let top = bounds.top() + px(slot.top());
+                            (eager
+                                || pinned.contains(&Some(slot.entry))
+                                || mask.size.width > Pixels::ZERO
+                                    && mask.size.height > Pixels::ZERO
+                                    && bounds.left() < clip.right()
+                                    && bounds.right() > clip.left()
+                                    && top < clip.bottom()
+                                    && top + px(QUEUE_ROW_H) > clip.top())
+                            .then(|| context.build(slot))
+                            .flatten()
+                        }))
+                        .into_any_element(),
+                )]
+            },
+        ))
         .into_any_element()
+}
+
+struct QueueRowSlot {
+    id: SharedString,
+    track_id: String,
+    entry: QueueDrag,
+    slot_y: f32,
+    reveal_alpha: f32,
+}
+
+impl QueueRowSlot {
+    fn top(&self) -> f32 {
+        self.slot_y - (1. - self.reveal_alpha) * 6.
+    }
+}
+
+#[derive(Default)]
+struct QueueInteractionPins {
+    swipe: Cell<Option<QueueDrag>>,
+    drag: Cell<Option<QueueDrag>>,
+}
+
+struct QueueRowContext<'a> {
+    app: &'a CortlandApp,
+    entity: WeakEntity<CortlandApp>,
+    pins: Rc<QueueInteractionPins>,
+    drag_scroll: Option<&'a ScrollHandle>,
+    theme: CortlandTheme,
+}
+
+impl QueueRowContext<'_> {
+    fn build(&self, slot: QueueRowSlot) -> Option<SpringQueueRow> {
+        let track = self.app.library_track(&slot.track_id)?;
+        let entry = slot.entry;
+        let swipe = self.drag_scroll.map(|_| {
+            let app = self.entity.clone();
+            let pins = self.pins.clone();
+            SongQueueSwipe::reorder(move |placement, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    app.move_upcoming_track_to_edge(
+                        entry.generation,
+                        entry.source_index,
+                        placement,
+                        cx,
+                    );
+                });
+            })
+            .pin_while_swiping(move |active| {
+                if active {
+                    pins.swipe.set(Some(entry));
+                } else if pins.swipe.get() == Some(entry) {
+                    pins.swipe.set(None);
+                }
+            })
+        });
+        let app = self.entity.clone();
+        let top = slot.top();
+        Some(SpringQueueRow {
+            swipe,
+            entry,
+            app: self.entity.clone(),
+            pins: self.pins.clone(),
+            drag_scroll: self.drag_scroll.cloned(),
+            id: slot.id,
+            cover: self.app.track_cover_art(track).clone(),
+            placeholder: self.app.placeholder_cover(),
+            current: self.app.is_current_track(&track.id),
+            playing: self.app.playback_state().is_playing,
+            title: track.title.clone().into(),
+            artist: track.artist.clone(),
+            duration: track.duration.as_secs(),
+            top,
+            reveal_alpha: slot.reveal_alpha,
+            theme: self.theme,
+            on_menu: menu_trigger(self.entity.clone(), MenuTarget::song(&track.id)),
+            on_play: Box::new(move |_, _, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    app.play_queue_entry(entry.source_index, &slot.track_id, cx);
+                });
+            }),
+        })
+    }
 }
 
 fn queue_ending_status(
@@ -1773,10 +1860,12 @@ impl Render for QueueDragPreview {
 fn scroll_queue_during_drag(
     scroll: ScrollHandle,
     source: Entity<QueueRowInteract>,
+    pins: Rc<QueueInteractionPins>,
     window: &mut Window,
     cx: &mut App,
 ) {
     if !cx.has_active_drag() {
+        pins.drag.set(None);
         source.update(cx, |state, cx| {
             state.drag_source = false;
             cx.notify();
@@ -1797,7 +1886,9 @@ fn scroll_queue_during_drag(
             window.refresh();
         }
     }
-    window.on_next_frame(move |window, cx| scroll_queue_during_drag(scroll, source, window, cx));
+    window.on_next_frame(move |window, cx| {
+        scroll_queue_during_drag(scroll, source, pins, window, cx)
+    });
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1821,12 +1912,13 @@ struct SpringQueueRow {
     swipe: Option<SongQueueSwipe>,
     entry: QueueDrag,
     app: WeakEntity<CortlandApp>,
+    pins: Rc<QueueInteractionPins>,
     drag_scroll: Option<ScrollHandle>,
     id: SharedString,
     title: SharedString,
     artist: String,
     duration: u64,
-    slot_y: f32,
+    top: f32,
     reveal_alpha: f32,
     cover: CoverArt,
     placeholder: CoverImage,
@@ -1886,7 +1978,6 @@ impl RenderOnce for SpringQueueRow {
             .alpha(theme.row_hover.a * (hover_t * 0.85 + press_t * 0.35));
         let bg = hover.blend(theme.row_active.alpha(theme.row_active.a * drag_t));
         let nudge_x = hover_t * 2.0 - press_t * 1.0;
-        let reveal_y_offset = (1.0 - self.reveal_alpha) * -6.0;
 
         let hover_st = interact.clone();
         let down_st = interact.clone();
@@ -1993,10 +2084,12 @@ impl RenderOnce for SpringQueueRow {
                         state.pressed = false;
                         cx.notify();
                     });
+                    self.pins.drag.set(Some(self.entry));
+                    let pins = self.pins.clone();
                     let source = interact.clone();
                     let scroll = scroll.clone();
                     window.on_next_frame(move |window, cx| {
-                        scroll_queue_during_drag(scroll, source, window, cx)
+                        scroll_queue_during_drag(scroll, source, pins, window, cx)
                     });
                     let mut visual = visual.clone();
                     visual.id = format!("{}-drag", visual.id).into();
@@ -2013,7 +2106,7 @@ impl RenderOnce for SpringQueueRow {
             .absolute()
             .left_0()
             .right_0()
-            .top(px(self.slot_y + reveal_y_offset))
+            .top(px(self.top))
             .opacity(self.reveal_alpha * (1. - source_t))
             .child(row)
     }

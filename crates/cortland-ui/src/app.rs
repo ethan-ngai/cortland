@@ -1847,7 +1847,7 @@ impl CortlandApp {
         }
     }
 
-    fn library_track(&self, id: &str) -> Option<&Track> {
+    pub(crate) fn library_track(&self, id: &str) -> Option<&Track> {
         self.library
             .track(id)
             .or_else(|| self.live.as_ref()?.track(id))
