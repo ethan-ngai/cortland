@@ -17,7 +17,7 @@ use crate::{
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
         staggered_reveal::StaggeredReveal,
-        viewport_visual::viewport_elements,
+        viewport_visual::{viewport_elements, viewport_visual},
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
@@ -36,6 +36,9 @@ use gpui_kit::{
 };
 use std::{collections::HashMap, time::Duration};
 
+const CATALOG_TITLE_SIZE: Rems = rems(0.875);
+const CATALOG_SUBTITLE_SIZE: Rems = rems(0.75);
+const CATALOG_CAPTION_GAP: Rems = rems(0.125);
 const SONG_RESULT_ROW_PADDING: Rems = rems(0.375);
 const SEARCH_HEIGHT: Rems = rems(2.);
 const SEARCH_INSET: Rems = rems(0.625);
@@ -923,9 +926,17 @@ fn search_result_item(
         _ => {
             let play = collection_play(hit, &id, hovered, app, cx);
             return link.child(
-                artwork_card(app, hit, id, width, ArtworkCaption::Creator, play, hovered)
-                    .relative()
-                    .children(hit.demand_release_covers(app, cx)),
+                artwork_card(
+                    app,
+                    hit,
+                    id,
+                    ArtworkTileLayout::eager(width),
+                    ArtworkCaption::Creator,
+                    play,
+                    hovered,
+                )
+                .relative()
+                .children(hit.demand_release_covers(app, cx)),
             );
         }
     };
@@ -946,11 +957,25 @@ pub(crate) enum ArtworkCaption {
     },
 }
 
+struct ArtworkTileLayout {
+    width: Pixels,
+    clipped_caption_height: Option<Pixels>,
+}
+
+impl ArtworkTileLayout {
+    fn eager(width: Pixels) -> Self {
+        Self {
+            width,
+            clipped_caption_height: None,
+        }
+    }
+}
+
 fn artwork_card(
     app: &CortlandApp,
     hit: SearchHit<'_>,
     id: SharedString,
-    width: Pixels,
+    layout: ArtworkTileLayout,
     caption: ArtworkCaption,
     play: Option<CollectionPlay>,
     hovered: bool,
@@ -961,7 +986,7 @@ fn artwork_card(
     } else {
         px(9.)
     };
-    let size = (width - px(16.)).max(px(1.));
+    let size = (layout.width - px(16.)).max(px(1.));
     let placeholder = app.placeholder_cover();
     let artwork = if let Some(playback_id) = hit.playback_id() {
         SongArtwork {
@@ -989,6 +1014,35 @@ fn artwork_card(
         .release_evicted()
         .into_any_element()
     };
+    // Keep the tile and nested Play control in the native focus order. Only
+    // the two noninteractive slots can defer their contents.
+    let (artwork, caption) = if let Some(height) = layout.clipped_caption_height {
+        let title = hit.title().to_owned();
+        let subtitle = hit_subtitle(hit, matches!(caption, ArtworkCaption::KindAndCreator));
+        let artwork = viewport_visual(size, || artwork).into_any_element();
+        let caption = viewport_elements(
+            gpui_kit::size(relative(1.).into(), height.into()),
+            move |bounds, window, _| {
+                let nearby = window.content_mask().bounds.dilate(size);
+                [nearby.intersects(&bounds).then(|| {
+                    catalog_item_text(&title, subtitle, false, &theme)
+                        .w_full()
+                        .into_any_element()
+                })]
+            },
+        )
+        .into_any_element();
+        (artwork, caption)
+    } else {
+        let caption = match caption {
+            ArtworkCaption::Creator => hit_text(hit, &theme, false),
+            ArtworkCaption::KindAndCreator => hit_text(hit, &theme, true),
+            ArtworkCaption::Custom { subtitle, explicit } => {
+                catalog_item_text(hit.title(), subtitle, explicit, &theme)
+            }
+        };
+        (artwork, caption.into_any_element())
+    };
     div()
         .p_2()
         .min_w_0()
@@ -996,13 +1050,7 @@ fn artwork_card(
         .flex_col()
         .gap_2()
         .child(div().relative().child(artwork).children(play))
-        .child(match caption {
-            ArtworkCaption::Creator => hit_text(hit, &theme, false),
-            ArtworkCaption::KindAndCreator => hit_text(hit, &theme, true),
-            ArtworkCaption::Custom { subtitle, explicit } => {
-                catalog_item_text(hit.title(), subtitle, explicit, &theme)
-            }
-        })
+        .child(caption)
 }
 
 fn collection_play(
@@ -1034,14 +1082,35 @@ pub(crate) fn artwork_tile(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Link {
+    artwork_tile_with_layout(
+        app,
+        group,
+        hit,
+        ArtworkTileLayout::eager(width),
+        caption,
+        window,
+        cx,
+    )
+}
+
+fn artwork_tile_with_layout(
+    app: &CortlandApp,
+    group: &'static str,
+    hit: SearchHit<'_>,
+    layout: ArtworkTileLayout,
+    caption: ArtworkCaption,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Link {
     let (link, hovered, key) = hit_link(group, hit, false, app.theme(), window, cx);
     let play = collection_play(hit, &key, hovered, app, cx);
     let link = link.when(
         matches!(caption, ArtworkCaption::Custom { explicit: true, .. }),
         |link| link.accessibility_label(format!("{}, Explicit", hit.title())),
     );
+    let width = layout.width;
     link.w_full().child(
-        artwork_card(app, hit, key, width, caption, play, hovered)
+        artwork_card(app, hit, key, layout, caption, play, hovered)
             .relative()
             .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), width - px(16.), cx))
             .children(hit.demand_release_covers(app, cx)),
@@ -1057,6 +1126,19 @@ pub(crate) fn artwork_grid<'a>(
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let hits: Vec<_> = hits.into_iter().collect();
+    let defer = app.is_live()
+        && matches!(app.stage_view(), StageView::Library(_))
+        && !window.is_a11y_active();
+    let rem = window.rem_size();
+    // Fixed caption slots must reserve the same inherited line heights as
+    // the eager caption so wrapped rows keep their scroll positions.
+    let mut style = window.text_style();
+    style.font_size = CATALOG_TITLE_SIZE.into();
+    let title_height = style.line_height_in_pixels(rem);
+    style.font_size = CATALOG_SUBTITLE_SIZE.into();
+    let two_lines =
+        title_height + style.line_height_in_pixels(rem) + CATALOG_CAPTION_GAP.to_pixels(rem);
+    let viewport = window.viewport_size();
     artwork_tile_grid(
         app,
         id,
@@ -1069,7 +1151,30 @@ pub(crate) fn artwork_grid<'a>(
             } else {
                 ArtworkCaption::Creator
             };
-            artwork_tile(app, id, hits[index], width, caption, window, cx).into_any_element()
+            let hit = hits[index];
+            let side = (width - px(16.)).max(px(1.));
+            let min_columns = (f32::from(viewport.width) / f32::from(width))
+                .floor()
+                .max(1.);
+            let min_rows = (hits.len() as f32 / min_columns).ceil();
+            let clipped_caption_height = (defer
+                && hit.playback_id().is_none()
+                && min_rows * f32::from(side) > f32::from(viewport.height + side * 2.)
+                && width > rems(1.).to_pixels(rem)
+                && is_single_line(hit.title())
+                && hit.creator().is_none_or(is_single_line))
+            .then(|| {
+                if show_kind || hit.creator().is_some() {
+                    two_lines
+                } else {
+                    title_height
+                }
+            });
+            let layout = ArtworkTileLayout {
+                width,
+                clipped_caption_height,
+            };
+            artwork_tile_with_layout(app, id, hit, layout, caption, window, cx).into_any_element()
         },
     )
 }
@@ -1142,10 +1247,8 @@ pub(crate) fn library_song_rows(
                 && hit.playback_id().is_some()
                 && [hit.title(), hit.creator().unwrap_or_default()]
                     .iter()
-                    .all(|text| {
-                        !text.is_empty()
-                            && !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
-                    }) {
+                    .all(|text| is_single_line(text))
+            {
                 let entity = cx.weak_entity();
                 let track_id = SearchResultId::Song(hit.id().to_owned());
                 viewport_elements(
@@ -1413,12 +1516,20 @@ pub(crate) fn compact_song_result(
     )
 }
 
-fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
-    let subtitle = match (show_kind, hit.creator()) {
+fn is_single_line(text: &str) -> bool {
+    !text.is_empty() && !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+fn hit_subtitle(hit: SearchHit<'_>, show_kind: bool) -> Option<String> {
+    match (show_kind, hit.creator()) {
         (true, Some(creator)) => Some(format!("{} · {creator}", hit.kind())),
         (true, None) => Some(hit.kind().to_owned()),
         (false, creator) => creator.map(str::to_owned),
-    };
+    }
+}
+
+fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
+    let subtitle = hit_subtitle(hit, show_kind);
     if hit.playback_id().is_some() {
         return SongRowText {
             title: hit.title().to_owned().into(),
@@ -1444,7 +1555,7 @@ fn catalog_item_text(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_0p5()
+        .gap(CATALOG_CAPTION_GAP)
         .child(
             div()
                 .flex()
@@ -1453,7 +1564,7 @@ fn catalog_item_text(
                 .child(
                     div()
                         .min_w_0()
-                        .text_sm()
+                        .text_size(CATALOG_TITLE_SIZE)
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
                         .child(title.to_owned()),
@@ -1464,7 +1575,7 @@ fn catalog_item_text(
             row.child(
                 div()
                     .truncate()
-                    .text_xs()
+                    .text_size(CATALOG_SUBTITLE_SIZE)
                     .text_color(theme.text_secondary)
                     .child(subtitle),
             )
