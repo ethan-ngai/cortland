@@ -4,7 +4,6 @@ use cortland_core::{AudioQuality, CoreResult};
 use openjoc_api::{OpenJocPacket, OpenJocPcmFrame, OpenJocSession};
 use openjoc_eac3::parse_syncframe_header;
 use symphonia::core::{
-    audio::SampleBuffer,
     codecs::{CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CodecParameters, Decoder, DecoderOptions},
     formats::Packet,
 };
@@ -26,7 +25,7 @@ enum Backend {
     Standard {
         params: CodecParameters,
         codec: Box<dyn Decoder>,
-        samples: Option<SampleBuffer<f32>>,
+        samples: decode::Interleaved,
     },
     Atmos {
         session: Box<OpenJocSession>,
@@ -61,7 +60,7 @@ impl PacketDecoder {
                 Backend::Standard {
                     params,
                     codec,
-                    samples: None,
+                    samples: decode::Interleaved::default(),
                 }
             }
             Codec::Eac3 => Backend::Atmos {

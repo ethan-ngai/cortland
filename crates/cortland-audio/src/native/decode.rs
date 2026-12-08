@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use cortland_core::{AudioQuality, CoreError, CoreResult};
-use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
+use symphonia::core::audio::{AudioBufferRef, SampleBuffer, Signal};
 use symphonia::core::codecs::{
     CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CodecParameters, Decoder as CodecDecoder,
     DecoderOptions,
@@ -30,7 +30,7 @@ pub(super) struct Decoder {
     time_base: TimeBase,
     start_ts: u64,
     seek_target: Option<u128>,
-    samples: Option<SampleBuffer<f32>>,
+    samples: Interleaved,
 }
 
 impl Decoder {
@@ -101,7 +101,7 @@ impl Decoder {
             codec,
             time_base,
             seek_target: None,
-            samples: None,
+            samples: Interleaved::default(),
         })
     }
 
@@ -194,13 +194,36 @@ impl Decoder {
     }
 }
 
-pub(crate) fn interleave<'a>(
-    samples: &'a mut Option<SampleBuffer<f32>>,
-    audio: AudioBufferRef<'_>,
-) -> &'a [f32] {
+#[derive(Default)]
+pub(crate) struct Interleaved {
+    stereo: Vec<f32>,
+    fallback: Option<SampleBuffer<f32>>,
+}
+
+pub(crate) fn interleave<'a>(samples: &'a mut Interleaved, audio: AudioBufferRef<'_>) -> &'a [f32] {
     let spec = *audio.spec();
     let capacity = audio.capacity();
-    let buffer = samples.get_or_insert_with(|| SampleBuffer::new(capacity as u64, spec));
+    if spec.channels.count() == 2
+        && let AudioBufferRef::S32(audio) = &audio
+    {
+        samples.stereo.resize(audio.frames() * 2, 0.0);
+        for (pair, (&left, &right)) in samples
+            .stereo
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(audio.chan(0).iter().zip(audio.chan(1)))
+        {
+            // Scaling by 2^-31 preserves the i32-to-f32 rounding.
+            const SCALE: f32 = 1.0 / 2_147_483_648.0;
+            pair[0] = left as f32 * SCALE;
+            pair[1] = right as f32 * SCALE;
+        }
+        return &samples.stereo;
+    }
+    let buffer = samples
+        .fallback
+        .get_or_insert_with(|| SampleBuffer::new(capacity as u64, spec));
     if buffer.capacity() < capacity * spec.channels.count() {
         *buffer = SampleBuffer::new(capacity as u64, spec);
     }
@@ -263,4 +286,42 @@ pub(crate) fn quality(
 
 fn playback_error(action: &str, error: impl Display) -> CoreError {
     CoreError::Playback(format!("{action}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symphonia::core::audio::{AsAudioBufferRef, AudioBuffer, Channels, SignalSpec};
+
+    #[test]
+    fn stereo_i32_interleave_matches_reference_rounding() {
+        let values = [
+            i32::MIN,
+            -16_777_219,
+            -1,
+            0,
+            1,
+            16_777_217,
+            16_777_219,
+            i32::MAX,
+        ];
+        let spec = SignalSpec::new(96_000, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut input = AudioBuffer::<i32>::new(values.len() as u64, spec);
+        input.render_silence(None);
+        input.chan_mut(0).copy_from_slice(&values);
+        for (sample, value) in input.chan_mut(1).iter_mut().zip(values.into_iter().rev()) {
+            *sample = value;
+        }
+        let mut reference = SampleBuffer::<f32>::new(values.len() as u64, spec);
+        reference.copy_interleaved_ref(input.as_audio_buffer_ref());
+        let mut buffer = Interleaved::default();
+        let actual = interleave(&mut buffer, input.as_audio_buffer_ref());
+        assert_eq!(actual.len(), reference.samples().len());
+        assert!(
+            actual
+                .iter()
+                .zip(reference.samples())
+                .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+        );
+    }
 }
