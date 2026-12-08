@@ -326,140 +326,6 @@ impl RenderOnce for LiquidGlass {
         )
         .clamp(0.0, 1.0);
 
-        let win_w = f32::from(snap.window_size.width).max(1.0);
-        let win_h = f32::from(snap.window_size.height).max(1.0);
-        let uv_rect = if snap.bounds.size.width > px(0.) && snap.bounds.size.height > px(0.) {
-            [
-                f32::from(snap.bounds.origin.x) / win_w,
-                f32::from(snap.bounds.origin.y) / win_h,
-                f32::from(snap.bounds.size.width) / win_w,
-                f32::from(snap.bounds.size.height) / win_h,
-            ]
-        } else {
-            [0.3, 0.5, self.width / win_w, self.height / win_h]
-        };
-
-        let dark = self.theme.mode == AppearanceMode::Dark;
-        let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
-        let glass_tint = match self.clarity {
-            GlassClarity::Tinted => self.theme.glass_tinted,
-            GlassClarity::Frosted => self.theme.glass_frosted,
-            GlassClarity::Clear if self.active => self.theme.accent,
-            GlassClarity::Clear => self.theme.glass_dock,
-        };
-
-        // On macOS, our patched `gpui-fast-apple` Metal renderer executes a real-time
-        // GPU framebuffer snapshot + 13-tap separable Gaussian blur + Snell refraction
-        // pass directly on the GPU for any quad tagged with the Liquid Glass sentinel
-        // angles, blurring and refracting the live UI without baking textures.
-        #[cfg(target_os = "macos")]
-        let (lens_image, gpu_glass_bg) = {
-            let _ = (uv_rect, effective_radius);
-            let bg = if self.kind != GlassKind::PrimaryPill {
-                let sentinel_angle = match (self.clarity, dark) {
-                    (GlassClarity::Clear, true) => -7331.0,
-                    (GlassClarity::Clear, false) => -7332.0,
-                    (GlassClarity::Frosted, true) => -7333.0,
-                    (GlassClarity::Frosted, false) => -7334.0,
-                    (GlassClarity::Tinted, true) => -7339.0,
-                    (GlassClarity::Tinted, false) => -7340.0,
-                };
-                let tint_strength = if self.clarity == GlassClarity::Tinted {
-                    glass_tint.a
-                } else if self.clarity == GlassClarity::Frosted {
-                    if self.theme.reduce_transparency {
-                        0.94
-                    } else {
-                        0.78
-                    }
-                } else if self.theme.reduce_transparency {
-                    if dark { 0.80 } else { 0.84 }
-                } else if self.active {
-                    if dark { 0.26 } else { 0.22 }
-                } else if dark {
-                    0.055
-                } else {
-                    0.22
-                };
-                let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
-                Some(linear_gradient(
-                    sentinel_angle,
-                    // Keep material density separate from element opacity in Metal.
-                    linear_color_stop(glass_tint.alpha(1.0), tint_strength),
-                    linear_color_stop(self.theme.accent, active_flag),
-                ))
-            } else {
-                None
-            };
-            (None::<std::sync::Arc<Image>>, bg)
-        };
-
-        #[cfg(not(target_os = "macos"))]
-        let (lens_image, gpu_glass_bg) = {
-            let lens = if opacity > 0. && self.kind != GlassKind::PrimaryPill {
-                // Stretch the target lens during resize instead of baking a texture per frame.
-                let mut lens_uv = uv_rect;
-                let mut lens_radius = effective_radius;
-                if self.height_motion.is_some() {
-                    lens_uv[3] = lens_height / win_h;
-                    lens_radius = f32::from(self.radius).min(self.width.min(lens_height) * 0.5);
-                }
-                Some(cached_glass_lens(
-                    GlassLensParams {
-                        width: self.width.round() as u32,
-                        height: lens_height.round() as u32,
-                        radius: lens_radius,
-                        dark,
-                        active: self.active,
-                        clarity: self.clarity,
-                        reduce_transparency: self.theme.reduce_transparency,
-                        tint: glass_tint,
-                        uv_rect: lens_uv,
-                        backdrop_id: self.backdrop_id,
-                    },
-                    self.backdrop.as_ref(),
-                ))
-            } else {
-                None
-            };
-            (lens, None::<Background>)
-        };
-
-        let sx = (scale * gel_x).clamp(0.96, 1.08);
-        let sy = (scale * gel_y).clamp(0.96, 1.08);
-        let grow_x = self.width * (sx - 1.0) * 0.5;
-        let grow_y = self.height * (sy - 1.0) * 0.5;
-
-        let white = hsla(0., 0., 1., 1.);
-        // A menu shadow painted here would be captured by its own backdrop.
-        let drop_shadow = match self.kind {
-            GlassKind::Menu => None,
-            GlassKind::Dock => Some(
-                BoxShadow::new(
-                    px(-shift_x * 0.35),
-                    px(18.0 + shift_y * 0.35 + (scale - 1.0) * 60.0),
-                    self.theme.dock_shadow_color.alpha(0.42),
-                )
-                .blur_radius(px(40.0 + (scale - 1.0) * 90.0)),
-            ),
-            GlassKind::PrimaryPill => Some(
-                BoxShadow::new(
-                    px(-shift_x * 0.25),
-                    px(8.0 + (scale - 1.0) * 35.0),
-                    self.theme.dock_shadow_color.alpha(0.28),
-                )
-                .blur_radius(px(20.0)),
-            ),
-            GlassKind::Pill => Some(
-                BoxShadow::new(
-                    px(-shift_x * 0.25),
-                    px(4.0 + (scale - 1.0) * 26.0),
-                    self.theme.dock_shadow_color.alpha(0.22),
-                )
-                .blur_radius(px(14.0)),
-            ),
-        };
-
         let tracker = state.clone();
         let tracker_canvas = canvas(
             {
@@ -572,6 +438,171 @@ impl RenderOnce for LiquidGlass {
         .absolute()
         .inset_0();
 
+        let standalone = self.embedded_button.is_none();
+        let button = div()
+            .id(self.id)
+            .relative()
+            .flex_none()
+            .w(px(self.width))
+            .h(px(self.height))
+            .when(standalone, |el| el.occlude())
+            .when_some(self.embedded_button, |el, button| {
+                let focus = button.focus.tab_stop(true);
+                el.rounded(self.radius)
+                    .track_focus(&focus)
+                    .role(Role::Button)
+                    .aria_label(button.label)
+                    .focus_visible(|style| style.border_1().border_color(self.theme.text_primary))
+                    // Keep a pull that ends on the card from activating its link.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        focus.focus(window, cx);
+                        cx.stop_propagation();
+                    })
+            })
+            .when_some(self.on_hover, |el, handler| el.on_hover(handler))
+            .when_some(self.on_click, |el, handler| {
+                el.cursor_pointer().on_click(handler)
+            })
+            .child(tracker_canvas);
+
+        if opacity <= 0. {
+            return button;
+        }
+
+        let win_w = f32::from(snap.window_size.width).max(1.0);
+        let win_h = f32::from(snap.window_size.height).max(1.0);
+        let uv_rect = if snap.bounds.size.width > px(0.) && snap.bounds.size.height > px(0.) {
+            [
+                f32::from(snap.bounds.origin.x) / win_w,
+                f32::from(snap.bounds.origin.y) / win_h,
+                f32::from(snap.bounds.size.width) / win_w,
+                f32::from(snap.bounds.size.height) / win_h,
+            ]
+        } else {
+            [0.3, 0.5, self.width / win_w, self.height / win_h]
+        };
+
+        let dark = self.theme.mode == AppearanceMode::Dark;
+        let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
+        let glass_tint = match self.clarity {
+            GlassClarity::Tinted => self.theme.glass_tinted,
+            GlassClarity::Frosted => self.theme.glass_frosted,
+            GlassClarity::Clear if self.active => self.theme.accent,
+            GlassClarity::Clear => self.theme.glass_dock,
+        };
+
+        // On macOS, our patched `gpui-fast-apple` Metal renderer executes a real-time
+        // GPU framebuffer snapshot + 13-tap separable Gaussian blur + Snell refraction
+        // pass directly on the GPU for any quad tagged with the Liquid Glass sentinel
+        // angles, blurring and refracting the live UI without baking textures.
+        #[cfg(target_os = "macos")]
+        let (lens_image, gpu_glass_bg) = {
+            let _ = (uv_rect, effective_radius);
+            let bg = if self.kind != GlassKind::PrimaryPill {
+                let sentinel_angle = match (self.clarity, dark) {
+                    (GlassClarity::Clear, true) => -7331.0,
+                    (GlassClarity::Clear, false) => -7332.0,
+                    (GlassClarity::Frosted, true) => -7333.0,
+                    (GlassClarity::Frosted, false) => -7334.0,
+                    (GlassClarity::Tinted, true) => -7339.0,
+                    (GlassClarity::Tinted, false) => -7340.0,
+                };
+                let tint_strength = if self.clarity == GlassClarity::Tinted {
+                    glass_tint.a
+                } else if self.clarity == GlassClarity::Frosted {
+                    if self.theme.reduce_transparency {
+                        0.94
+                    } else {
+                        0.78
+                    }
+                } else if self.theme.reduce_transparency {
+                    if dark { 0.80 } else { 0.84 }
+                } else if self.active {
+                    if dark { 0.26 } else { 0.22 }
+                } else if dark {
+                    0.055
+                } else {
+                    0.22
+                };
+                let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
+                Some(linear_gradient(
+                    sentinel_angle,
+                    // Keep material density separate from element opacity in Metal.
+                    linear_color_stop(glass_tint.alpha(1.0), tint_strength),
+                    linear_color_stop(self.theme.accent, active_flag),
+                ))
+            } else {
+                None
+            };
+            (None::<std::sync::Arc<Image>>, bg)
+        };
+
+        #[cfg(not(target_os = "macos"))]
+        let (lens_image, gpu_glass_bg) = {
+            let lens = if self.kind != GlassKind::PrimaryPill {
+                // Stretch the target lens during resize instead of baking a texture per frame.
+                let mut lens_uv = uv_rect;
+                let mut lens_radius = effective_radius;
+                if self.height_motion.is_some() {
+                    lens_uv[3] = lens_height / win_h;
+                    lens_radius = f32::from(self.radius).min(self.width.min(lens_height) * 0.5);
+                }
+                Some(cached_glass_lens(
+                    GlassLensParams {
+                        width: self.width.round() as u32,
+                        height: lens_height.round() as u32,
+                        radius: lens_radius,
+                        dark,
+                        active: self.active,
+                        clarity: self.clarity,
+                        reduce_transparency: self.theme.reduce_transparency,
+                        tint: glass_tint,
+                        uv_rect: lens_uv,
+                        backdrop_id: self.backdrop_id,
+                    },
+                    self.backdrop.as_ref(),
+                ))
+            } else {
+                None
+            };
+            (lens, None::<Background>)
+        };
+
+        let sx = (scale * gel_x).clamp(0.96, 1.08);
+        let sy = (scale * gel_y).clamp(0.96, 1.08);
+        let grow_x = self.width * (sx - 1.0) * 0.5;
+        let grow_y = self.height * (sy - 1.0) * 0.5;
+
+        let white = hsla(0., 0., 1., 1.);
+        // A menu shadow painted here would be captured by its own backdrop.
+        let drop_shadow = match self.kind {
+            GlassKind::Menu => None,
+            GlassKind::Dock => Some(
+                BoxShadow::new(
+                    px(-shift_x * 0.35),
+                    px(18.0 + shift_y * 0.35 + (scale - 1.0) * 60.0),
+                    self.theme.dock_shadow_color.alpha(0.42),
+                )
+                .blur_radius(px(40.0 + (scale - 1.0) * 90.0)),
+            ),
+            GlassKind::PrimaryPill => Some(
+                BoxShadow::new(
+                    px(-shift_x * 0.25),
+                    px(8.0 + (scale - 1.0) * 35.0),
+                    self.theme.dock_shadow_color.alpha(0.28),
+                )
+                .blur_radius(px(20.0)),
+            ),
+            GlassKind::Pill => Some(
+                BoxShadow::new(
+                    px(-shift_x * 0.25),
+                    px(4.0 + (scale - 1.0) * 26.0),
+                    self.theme.dock_shadow_color.alpha(0.22),
+                )
+                .blur_radius(px(14.0)),
+            ),
+        };
+
         let sigma = self.width.min(self.height);
         let glow_diameter = px(sigma * 2.0);
         let glow_alpha = if dark {
@@ -644,35 +675,8 @@ impl RenderOnce for LiquidGlass {
         content.style().refine(&self.style);
         content = content.children(self.children);
 
-        let standalone = self.embedded_button.is_none();
-        div()
-            .id(self.id)
-            .relative()
-            .flex_none()
-            .w(px(self.width))
-            .h(px(self.height))
-            .when(standalone, |el| el.occlude())
-            .when_some(self.embedded_button, |el, button| {
-                let focus = button.focus.tab_stop(true);
-                el.rounded(self.radius)
-                    .track_focus(&focus)
-                    .role(Role::Button)
-                    .aria_label(button.label)
-                    .focus_visible(|style| style.border_1().border_color(self.theme.text_primary))
-                    // Keep a pull that ends on the card from activating its link.
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        focus.focus(window, cx);
-                        cx.stop_propagation();
-                    })
-            })
-            .when_some(self.on_hover, |el, handler| el.on_hover(handler))
-            .when_some(self.on_click, |el, handler| {
-                el.cursor_pointer().on_click(handler)
-            })
-            .child(tracker_canvas)
-            .when(opacity > 0., |el| {
-                el.child(visual_surface.when(!standalone, |el| el.opacity(opacity)))
-                    .child(content.when(!standalone, |el| el.opacity(opacity)))
-            })
+        button
+            .child(visual_surface.when(!standalone, |el| el.opacity(opacity)))
+            .child(content.when(!standalone, |el| el.opacity(opacity)))
     }
 }

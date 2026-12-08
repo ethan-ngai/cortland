@@ -4,6 +4,7 @@ use crate::{
     components::{
         glass::icon,
         liquid_glass::{GlassKind, LiquidGlass},
+        viewport_visual::viewport_elements,
     },
     theme::CortlandTheme,
 };
@@ -53,42 +54,67 @@ impl RenderOnce for CollectionPlay {
             .use_keyed_state(key.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        #[cfg(not(target_os = "macos"))]
-        let artwork_visible = self.hovered || focus.is_focused(window);
+        let revealed = self.hovered || focus.is_focused(window);
         let rem = window.rem_size();
-        let glass = LiquidGlass::new("surface", GlassKind::Pill, self.theme)
-            .embedded_button(focus, format!("Play {}", self.title), self.hovered)
-            .glass_circle(f32::from(rems(2.25).to_pixels(rem)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(
-                CortlandIcon::Play,
-                rems(1.).to_pixels(rem),
-                self.theme.text_primary,
-            ))
-            .on_click({
-                let app = self.app.clone();
-                move |_, _, cx| {
+        let side = rems(2.25).to_pixels(rem);
+        let build = move |focus: FocusHandle, _cx: &App| {
+            #[cfg(not(target_os = "macos"))]
+            let backdrop = revealed
+                .then(|| {
+                    self.app
+                        .upgrade()
+                        .map(|app| app.read(_cx).active_backdrop())
+                })
+                .flatten();
+            let glass = LiquidGlass::new("surface", GlassKind::Pill, self.theme)
+                .embedded_button(focus, format!("Play {}", self.title), self.hovered)
+                .glass_circle(f32::from(side))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(
+                    CortlandIcon::Play,
+                    rems(1.).to_pixels(rem),
+                    self.theme.text_primary,
+                ))
+                .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    let _ = app.update(cx, |app, cx| {
+                    let _ = self.app.update(cx, |app, cx| {
                         app.play_collection_from_card(&self.collection, cx);
                     });
-                }
-            });
-        #[cfg(not(target_os = "macos"))]
-        let glass = if artwork_visible && let Some(app) = self.app.upgrade() {
-            let (backdrop, id) = app.read(cx).active_backdrop();
-            glass.backdrop(backdrop, id)
-        } else {
+                });
+            #[cfg(not(target_os = "macos"))]
+            let glass = match backdrop {
+                Some((image, id)) => glass.backdrop(image, id),
+                None => glass,
+            };
             glass
         };
-
-        div()
+        let slot = div()
             .id(key)
             .absolute()
             .right(rems(0.625))
-            .bottom(self.bottom)
-            .child(glass)
+            .bottom(self.bottom);
+        if window.is_a11y_active() {
+            return slot.child(build(focus, cx));
+        }
+        slot.child(viewport_elements(
+            size(side.into(), side.into()),
+            move |bounds, window, cx| {
+                // Include the drop shadow and retain live hover and focus through scrolls.
+                let nearby = window.content_mask().bounds.dilate(side * 2.);
+                let button = if revealed || nearby.intersects(&bounds) {
+                    build(focus, cx).into_any_element()
+                } else {
+                    // A focus change redraws the real button before the next key dispatch.
+                    div()
+                        .id("surface")
+                        .size_full()
+                        .track_focus(&focus.tab_stop(true))
+                        .into_any_element()
+                };
+                [Some(button)]
+            },
+        ))
     }
 }
