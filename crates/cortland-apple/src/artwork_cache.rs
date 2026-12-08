@@ -66,13 +66,19 @@ pub(super) struct ArtworkCache {
 struct RecentDownloads {
     downloads: HashMap<String, RecentDownload>,
     order: VecDeque<String>,
+    buffers: HashMap<usize, RecentBuffer>,
     bytes: usize,
 }
 
 #[derive(Default)]
 struct RecentDownload {
     download: Download,
-    bytes: Option<usize>,
+    buffer: Option<usize>,
+}
+
+struct RecentBuffer {
+    capacity: usize,
+    entries: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -309,11 +315,10 @@ impl ArtworkCache {
     }
 
     fn finish(&self, url: &str, download: &Download, result: &DownloadResult) -> DownloadResult {
-        self.recent.lock().unwrap().complete(
-            url,
-            download,
-            result.as_ref().ok().map(|bytes| bytes.len()),
-        );
+        self.recent
+            .lock()
+            .unwrap()
+            .complete(url, download, result.as_ref().ok());
         result.as_ref().cloned().map_err(|error| match error {
             CoreError::Network(message) => CoreError::Network(message.clone()),
             CoreError::NotFound(message) => CoreError::NotFound(message.clone()),
@@ -386,7 +391,7 @@ impl RecentDownloads {
         download
     }
 
-    fn complete(&mut self, url: &str, download: &Download, bytes: Option<usize>) {
+    fn complete(&mut self, url: &str, download: &Download, bytes: Option<&Arc<Vec<u8>>>) {
         let Some(entry) = self
             .downloads
             .get_mut(url)
@@ -396,9 +401,19 @@ impl RecentDownloads {
         };
         if let Some(bytes) = bytes {
             // Concurrent waiters may report the same completion.
-            if entry.bytes.is_none() {
-                entry.bytes = Some(bytes);
-                self.bytes += bytes;
+            if entry.buffer.is_none() {
+                // Cached renditions can share an Arc. Entries keep the pointer live.
+                let id = Arc::as_ptr(bytes).addr();
+                entry.buffer = Some(id);
+                let buffer = self.buffers.entry(id).or_insert_with(|| {
+                    let capacity = bytes.capacity();
+                    self.bytes += capacity;
+                    RecentBuffer {
+                        capacity,
+                        entries: 0,
+                    }
+                });
+                buffer.entries += 1;
                 self.prune();
             }
         } else {
@@ -413,13 +428,19 @@ impl RecentDownloads {
             let Some(index) = self
                 .order
                 .iter()
-                .position(|key| self.downloads[key].bytes.is_some())
+                .position(|key| self.downloads[key].buffer.is_some())
             else {
                 break;
             };
             let key = self.order.remove(index).unwrap();
             let entry = self.downloads.remove(&key).unwrap();
-            self.bytes -= entry.bytes.unwrap();
+            let id = entry.buffer.unwrap();
+            let buffer = self.buffers.get_mut(&id).unwrap();
+            buffer.entries -= 1;
+            if buffer.entries == 0 {
+                self.bytes -= buffer.capacity;
+                self.buffers.remove(&id);
+            }
         }
     }
 }
@@ -526,14 +547,21 @@ mod tests {
         let mut recent = RecentDownloads::default();
         let pending = recent.touch("pending");
         let large = recent.touch("large");
-        recent.complete("large", &large, Some(MAX_RECENT_BYTES));
-        recent.complete("large", &large, Some(MAX_RECENT_BYTES));
+        let large_bytes = Arc::new(Vec::with_capacity(MAX_RECENT_BYTES));
+        recent.complete("large", &large, Some(&large_bytes));
+        recent.complete("large", &large, Some(&large_bytes));
         assert_eq!(recent.bytes, MAX_RECENT_BYTES);
 
+        let alias = recent.touch("alias");
+        recent.complete("alias", &alias, Some(&large_bytes));
+        assert_eq!(recent.bytes, MAX_RECENT_BYTES);
+        assert!(recent.downloads.contains_key("large"));
+
         let newest = recent.touch("newest");
-        recent.complete("newest", &newest, Some(1));
+        recent.complete("newest", &newest, Some(&Arc::new(vec![1])));
         assert_eq!(recent.bytes, 1);
         assert!(!recent.downloads.contains_key("large"));
+        assert!(!recent.downloads.contains_key("alias"));
         assert!(Arc::ptr_eq(&recent.touch("pending"), &pending));
 
         recent.complete("pending", &pending, None);
