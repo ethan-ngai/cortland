@@ -173,6 +173,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - The hollow dock heart appears beside the title on dock hover. A favorited song keeps its filled heart visible. Apply feedback to the glyph on a clear background. A compact badge before the utility controls identifies active Dolby Atmos or Lossless playback.
 
 ## Animation
+- **Lyrics:** Timed words and syllables carry their lift through release, with higher crests for sustained sounds. Instrumental dots spring open in the lyric flow and collapse completely as vocals return. Reduce Motion removes lift and layout travel.
 - **Album and playlist loading:** Wait 180 ms before showing the spinner. Fade newly loaded songs in quickly from top to bottom, preserving the positions of rows already visible. With Reduce Motion, show songs immediately.
 - **Dock track details:** Cover, title, and artist crossfade independently when their displayed values change. Reduce Motion displays the current details immediately.
 - **Dock controls:** Previous sends its glyph left and Next sends its glyph right, with a fresh copy arriving from behind in the same direction. Reduce Motion suppresses the swap. Use a compact gap between pause bars. Swiping up on sliders moves the thumb right and swiping down moves it left. Keep scroll momentum restrained and reset scrub momentum on track changes.

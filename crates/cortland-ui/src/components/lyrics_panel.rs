@@ -1,3 +1,5 @@
+mod vocal_lift;
+
 use crate::{
     app::{CortlandApp, QueueEnding},
     artwork::{CoverArt, CoverImage},
@@ -32,6 +34,7 @@ use std::{
 };
 
 const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
+const LYRIC_BREAK_SPRING: Spring = Spring::new(Duration::from_millis(380)).with_epsilon(0.001);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
 const TAB_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.92);
 const QUEUE_REORDER_SPRING: Spring = Spring::new(Duration::from_millis(280)).with_damping(0.82);
@@ -62,8 +65,6 @@ struct LyricsTrackTransition {
     last_track_id: Option<String>,
     started_at: Option<Instant>,
     content_ready: bool,
-    follow_target: Option<LyricsFollowTarget>,
-    scroll_target: f32,
     applied_scroll: Option<f32>,
     smooth_playhead: Option<Duration>,
     user_detached: bool,
@@ -376,39 +377,42 @@ fn render_lyrics_body(
             TextAlign::Left
         };
 
-        if let Some((break_start, break_end)) = instrumental_break_before(lyrics, idx) {
-            let is_break_active = playhead >= break_start && playhead < break_end;
-            let break_open = spring(
-                SharedString::from(format!("lyric-break-open-{idx}")),
-                if is_break_active { 1.0_f32 } else { 0.0 },
-                LYRIC_SPRING.with_travel(!reduce_motion),
-                window,
-                cx,
-            )
-            .clamp(0.0, 1.0);
-            if break_open > 0.01 {
+        let break_row =
+            instrumental_break_before(lyrics, idx).and_then(|(break_start, break_end)| {
+                let is_break_active = (break_start..break_end).contains(&playhead);
+                let break_open = spring(
+                    (idx, "lyric-break-open"),
+                    if is_break_active { 1.0_f32 } else { 0.0 },
+                    LYRIC_BREAK_SPRING.with_travel(!reduce_motion && !changed_track),
+                    window,
+                    cx,
+                )
+                .clamp(0.0, 1.0);
                 let break_h = INSTRUMENTAL_SLOT_H * break_open;
                 if follow_target == Some(LyricsFollowTarget::Break(idx)) {
                     follow_top = line_top;
                     follow_h = break_h;
                 }
-                line_top += break_h + gap;
-                let break_transition = transition_state.clone();
-                rendered_items.push(render_instrumental_break(
-                    idx,
-                    break_start,
-                    break_end,
-                    playhead,
-                    break_open,
-                    break_h,
-                    line_align,
-                    &theme,
-                    reduce_motion,
-                    break_transition,
-                    cx,
-                ));
-            }
-        }
+                // Collapse the extra gap with the dots so the surrounding rows never jump.
+                line_top += (INSTRUMENTAL_SLOT_H + gap) * break_open;
+                (break_open > 0.0).then(|| {
+                    div()
+                        .pb(px(gap * break_open))
+                        .child(render_instrumental_break(
+                            idx,
+                            break_start,
+                            break_end,
+                            playhead,
+                            break_open,
+                            break_h,
+                            line_align,
+                            &theme,
+                            reduce_motion,
+                            transition_state.clone(),
+                            cx,
+                        ))
+                })
+            });
 
         let started = line.start <= playhead;
         let is_active = started
@@ -481,7 +485,12 @@ fn render_lyrics_body(
         // Taffy adds individually snapped text rows and gaps in device pixels.
         let scale_factor = window.scale_factor();
         let device_height = |logical| f32::from(window.pixel_snap(px(logical))) * scale_factor;
-        let use_sweep = word_by_word && (is_active || focus_t > 0.02);
+        let lift_t = if started && word_by_word && !reduce_motion {
+            vocal_lift::line_envelope(line, playhead)
+        } else {
+            0.0
+        };
+        let use_sweep = word_by_word && (is_active || focus_t > 0.02 || lift_t > 0.0);
         let mut min_height = 0.0_f32;
         let mut slot_h = 0.0_f32;
         let mut reserve = |text: &str,
@@ -618,7 +627,7 @@ fn render_lyrics_body(
                             theme.lyrics_active,
                             sweep_dim,
                             sweep_bright,
-                            focus_t,
+                            lift_t,
                             1.0,
                             reduce_motion,
                         ));
@@ -675,7 +684,7 @@ fn render_lyrics_body(
                             theme.lyrics_active,
                             bg_dim,
                             bg_bright,
-                            focus_t,
+                            lift_t,
                             0.65,
                             reduce_motion,
                         ));
@@ -727,7 +736,7 @@ fn render_lyrics_body(
                             theme.lyrics_active,
                             rom_dim,
                             rom_bright,
-                            focus_t,
+                            lift_t,
                             0.0,
                             reduce_motion,
                         ));
@@ -826,11 +835,21 @@ fn render_lyrics_body(
             )
             .into_any_element()
         };
-        rendered_items.push(row);
+        rendered_items.push(if let Some(break_row) = break_row {
+            div()
+                .flex()
+                .flex_col()
+                .child(break_row)
+                .child(row)
+                .into_any_element()
+        } else {
+            row
+        });
     }
 
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
-    let actual_scroll = (-f32::from(lyrics_scroll.offset().y)).max(0.0);
+    let max_scroll = f32::from(lyrics_scroll.max_offset().y).max(0.0);
+    let actual_scroll = (-f32::from(lyrics_scroll.offset().y)).clamp(0.0, max_scroll);
     if viewport > 0.0 || follow_target.is_some() {
         let now = Instant::now();
         let snap = transition_state.read(cx).clone();
@@ -839,7 +858,7 @@ fn render_lyrics_body(
         // Detect manual scrollbar drags even without wheel events.
         if !user_detached
             && let Some(applied) = snap.applied_scroll
-            && (actual_scroll - applied).abs() > 6.0
+            && (actual_scroll - applied.min(max_scroll)).abs() > 6.0
         {
             user_detached = true;
             transition_state.update(cx, |st, _| {
@@ -865,9 +884,6 @@ fn render_lyrics_body(
                     transition_state.update(cx, |st, _| {
                         st.user_detached = false;
                         st.in_viewport_since = None;
-                        st.follow_target = follow_target;
-                        st.scroll_target =
-                            follow_target.map_or(0.0, |_| (follow_top - viewport * 0.35).max(0.0));
                     });
                 } else {
                     if snap.in_viewport_since.is_none() {
@@ -894,32 +910,24 @@ fn render_lyrics_body(
             );
             transition_state.update(cx, |st, _| {
                 st.applied_scroll = Some(actual_scroll);
-                st.scroll_target = actual_scroll;
             });
         } else {
-            let transition = transition_state.read(cx);
-            if viewport > 0.0 && transition.follow_target != follow_target {
-                transition_state.update(cx, |st, _| {
-                    st.follow_target = follow_target;
-                    st.scroll_target =
-                        follow_target.map_or(0.0, |_| (follow_top - viewport * 0.35).max(0.0));
-                });
-            } else if viewport <= 0.0 {
+            if viewport <= 0.0 {
                 window.request_animation_frame();
             }
+            // Keep following the animated row geometry as instrumental space collapses.
+            let target = follow_target.map_or(0.0, |_| (follow_top - viewport * 0.35).max(0.0));
             let scroll = spring(
                 "lyrics-follow",
-                transition_state.read(cx).scroll_target,
+                target.min(max_scroll),
                 LYRIC_SPRING.with_travel(!reduce_motion),
                 window,
                 cx,
-            );
-            if transition_state.read(cx).applied_scroll != Some(scroll) {
+            )
+            .clamp(0.0, max_scroll);
+            if transition_state.read(cx).applied_scroll != Some(scroll) || actual_scroll != scroll {
                 transition_state.update(cx, |st, _| st.applied_scroll = Some(scroll));
-                lyrics_scroll.set_offset(point(
-                    px(0.),
-                    -px(scroll.clamp(0.0, f32::from(lyrics_scroll.max_offset().y))),
-                ));
+                lyrics_scroll.set_offset(point(px(0.), -px(scroll)));
             }
         }
     }
@@ -1154,8 +1162,6 @@ fn render_instrumental_break(
     justify
         .id(SharedString::from(format!("lyric-break-{idx}")))
         .h(px(slot_h))
-        .opacity(open_t)
-        .overflow_hidden()
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1321,38 +1327,30 @@ fn stabilize_lyrics_playhead(previous: Option<Duration>, raw: Duration) -> Durat
     }
 }
 
-fn smootherstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-}
-
-/// Computes a smooth, syllable-aware vertical lift for an individual glyph
-/// riding the word's piecewise-linear syllable sweep wave.
-#[allow(clippy::too_many_arguments)]
-fn glyph_wave_lift_px(
-    glyph_center_x: f32,
-    wave_x: f32,
-    wave_w: f32,
-    font_size: f32,
-    lift_scale: f32,
-    focus_t: f32,
-    held_syllable_progress: Option<(f32, f32)>,
-) -> f32 {
-    if lift_scale <= 0.0 || focus_t <= 0.0 || wave_w <= 0.0 {
-        return 0.0;
+impl WordGroup {
+    fn glyph_lift_em(
+        &self,
+        shaped: &LineLayout,
+        playhead: Duration,
+        glyph_index: usize,
+        glyph_center_x: f32,
+        font_size: f32,
+    ) -> f32 {
+        // Untimed punctuation rides with the closest preceding syllable, or the first.
+        let span_index = self
+            .spans
+            .partition_point(|span| span.range.start <= glyph_index);
+        let span = &self.spans[span_index.saturating_sub(1)];
+        let left = f32::from(shaped.x_for_index(span.range.start));
+        let width = f32::from(shaped.x_for_index(span.range.end)) - left;
+        vocal_lift::lift_em(
+            playhead,
+            span.start,
+            span.end,
+            width.abs() / font_size,
+            (glyph_center_x - left) / if width == 0.0 { 1.0 } else { width },
+        )
     }
-    let wave_half = wave_w * 0.5;
-    let progress = smootherstep((wave_x - (glyph_center_x - wave_half)) / wave_w);
-    let base_lift = font_size * 0.088 * lift_scale;
-    let swell = match held_syllable_progress {
-        Some((dur, p)) if dur >= 0.75 => {
-            let strength = ((dur - 0.75) / 0.85).clamp(0.0, 1.0);
-            let bell = (std::f32::consts::PI * p.clamp(0.0, 1.0)).sin().powi(2);
-            font_size * 0.025 * lift_scale * strength * bell
-        }
-        _ => 0.0,
-    };
-    (base_lift * progress + swell) * focus_t
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1368,7 +1366,7 @@ fn render_swept_segment(
     base_color: Hsla,
     dim_alpha: f32,
     bright_alpha: f32,
-    focus_t: f32,
+    lift_t: f32,
     lift_scale: f32,
     reduce_motion: bool,
 ) -> AnyElement {
@@ -1408,16 +1406,11 @@ fn render_swept_segment(
             let snap = |v: f32| (v * scale).round() / scale;
             let clip_top = bounds.origin.y - px(8.0);
             let clip_h = bounds.size.height + px(16.0);
-            let wave_w = (font_size * 1.15).max(26.0);
-            let wave_half = wave_w * 0.5;
 
             struct WordSweepState {
-                wx0: f32,
-                wx1: f32,
                 feather: f32,
                 grad_l: f32,
                 grad_r: f32,
-                wave_x: f32,
                 unsung: bool,
                 fully_sung: bool,
             }
@@ -1445,24 +1438,10 @@ fn render_swept_segment(
                         let sweep_x = (wx0 - half_f) + (word_w + feather) * u;
                         (text_left + sweep_x - half_f, text_left + sweep_x + half_f)
                     };
-                    let wave_x = if unsung {
-                        wx0 - wave_w
-                    } else if playhead < word.end {
-                        word_raw_sweep_x(word, &shaped, playhead, wx0, wx1)
-                    } else {
-                        // Glide the wave smoothly past the final letter after word.end
-                        // so trailing glyphs finish rising without stopping short.
-                        let tail_t = (playhead.saturating_sub(word.end).as_secs_f32() / 0.22)
-                            .clamp(0.0, 1.0);
-                        wx1 + (wave_half + 4.0) * tail_t
-                    };
                     WordSweepState {
-                        wx0,
-                        wx1,
                         feather,
                         grad_l,
                         grad_r,
-                        wave_x,
                         unsung,
                         fully_sung,
                     }
@@ -1497,28 +1476,10 @@ fn render_swept_segment(
                     let lift = if reduce_motion {
                         0.0
                     } else {
-                        let held = word
-                            .spans
-                            .iter()
-                            .find(|s| s.range.contains(&glyph.index))
-                            .and_then(|s| {
-                                if playhead > s.start && playhead < s.end {
-                                    let dur = s.end.saturating_sub(s.start).as_secs_f32();
-                                    let p = playhead.saturating_sub(s.start).as_secs_f32() / dur;
-                                    Some((dur, p))
-                                } else {
-                                    None
-                                }
-                            });
-                        glyph_wave_lift_px(
-                            gx_center.clamp(st.wx0, st.wx1),
-                            st.wave_x,
-                            wave_w,
-                            font_size,
-                            lift_scale,
-                            focus_t,
-                            held,
-                        )
+                        word.glyph_lift_em(&shaped, playhead, glyph.index, gx_center, font_size)
+                            * font_size
+                            * lift_scale
+                            * lift_t
                     };
                     if st.unsung {
                         (None, 0.0)
@@ -2235,9 +2196,8 @@ impl RenderOnce for SpringQueueRow {
 #[cfg(test)]
 mod tests {
     use super::{
-        LyricLine, active_instrumental_break, glyph_wave_lift_px, group_segment_words,
-        instrumental_break_before, instrumental_dot_alphas, is_active_in_viewport,
-        stabilize_lyrics_playhead,
+        LyricLine, active_instrumental_break, group_segment_words, instrumental_break_before,
+        instrumental_dot_alphas, is_active_in_viewport, stabilize_lyrics_playhead,
     };
     use cortland_core::{LyricSpan, LyricVocalist};
     use std::time::Duration;
@@ -2306,21 +2266,6 @@ mod tests {
             stabilize_lyrics_playhead(prev, Duration::from_millis(4_200)),
             Duration::from_millis(4_200)
         );
-    }
-
-    #[test]
-    fn glyph_wave_lift_ripples_smoothly_across_letters_and_swells_on_held_notes() {
-        let wave_w = 32.0;
-        let left_glyph = glyph_wave_lift_px(10.0, 26.0, wave_w, 27.0, 1.0, 1.0, None);
-        let mid_glyph = glyph_wave_lift_px(26.0, 26.0, wave_w, 27.0, 1.0, 1.0, None);
-        let right_glyph = glyph_wave_lift_px(42.0, 26.0, wave_w, 27.0, 1.0, 1.0, None);
-        assert!(left_glyph > mid_glyph);
-        assert!(mid_glyph > right_glyph);
-        assert_eq!(right_glyph, 0.0);
-
-        let held_peak = glyph_wave_lift_px(10.0, 60.0, wave_w, 27.0, 1.0, 1.0, Some((1.4, 0.5)));
-        let resting = glyph_wave_lift_px(10.0, 60.0, wave_w, 27.0, 1.0, 1.0, None);
-        assert!(held_peak > resting);
     }
 
     #[test]
