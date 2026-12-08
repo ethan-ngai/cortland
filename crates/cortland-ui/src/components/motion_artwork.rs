@@ -388,9 +388,7 @@ fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) {
     let (width, height) = frame.dimensions();
     if width.is_multiple_of(8) || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         frame.write_rgba8(target);
-        for [red, _, blue, _] in target.as_chunks_mut::<4>().0 {
-            std::mem::swap(red, blue);
-        }
+        swap_red_blue(target);
         return;
     }
 
@@ -430,6 +428,22 @@ fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) {
                 ];
             }
         }
+    }
+}
+
+fn swap_red_blue(target: &mut [u8]) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let target = {
+        use wide::u8x16;
+        let order = u8x16::new([2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15]);
+        let (blocks, remainder) = target.as_chunks_mut::<16>();
+        for block in blocks {
+            *block = u8x16::new(*block).shuffle(order).to_array();
+        }
+        remainder
+    };
+    for [red, _, blue, _] in target.as_chunks_mut::<4>().0 {
+        std::mem::swap(red, blue);
     }
 }
 

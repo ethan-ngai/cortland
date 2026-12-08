@@ -1262,6 +1262,7 @@ dependencies = [
  "serde",
  "shiguredo_mp4",
  "unicode-segmentation",
+ "wide",
 ]
 
 [[package]]
