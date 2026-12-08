@@ -74,6 +74,15 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Music discovery"))
     }
 
+    /// May publish one stable prefix of the final discovery sections while loading.
+    fn discovery_progressively(
+        &self,
+        page: crate::DiscoveryPage,
+        _preview: &mut dyn FnMut(Vec<crate::DiscoverySection>),
+    ) -> CoreResult<crate::DiscoveryFeed> {
+        self.discovery(page)
+    }
+
     fn fetch_collection(&self, id: &str) -> CoreResult<Collection>;
     fn fetch_lyrics(&self, _track_id: &str) -> CoreResult<Vec<LyricLine>> {
         Err(CoreError::Unavailable("Synced lyrics"))

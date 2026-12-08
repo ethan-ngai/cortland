@@ -19,8 +19,23 @@ mod web;
 type Sections = CoreResult<Vec<DiscoverySection>>;
 const RECENTLY_PLAYED_SECTION: &str = "recent";
 
+fn order_home(sections: &mut Vec<DiscoverySection>) {
+    if let Some(index) = sections
+        .iter()
+        .position(|section| section.id == RECENTLY_PLAYED_SECTION)
+        && index > 1
+    {
+        let recent = sections.remove(index);
+        sections.insert(1, recent);
+    }
+}
+
 impl AppleCatalog {
-    pub(crate) fn discovery_feed(&self, page: DiscoveryPage) -> CoreResult<DiscoveryFeed> {
+    pub(crate) fn discovery_feed(
+        &self,
+        page: DiscoveryPage,
+        preview: Option<&mut dyn FnMut(Vec<DiscoverySection>)>,
+    ) -> CoreResult<DiscoveryFeed> {
         let mut account_required = false;
         let token = if page == DiscoveryPage::New {
             None
@@ -35,18 +50,6 @@ impl AppleCatalog {
                     return vec![popular.join().unwrap()];
                 };
                 let recommendations = scope.spawn(|| self.recommendations(token, false));
-                let recent = scope.spawn(|| {
-                    self.history_shelf(
-                        token,
-                        &["recent", "played"],
-                        &[
-                            // Apple rejects the documented curators type on this endpoint.
-                            ("types", "albums,library-albums,playlists,library-playlists,artists,stations"),
-                            ("include[library-albums]", "catalog"),
-                        ],
-                        (RECENTLY_PLAYED_SECTION, "Recently Played", DiscoveryLayout::Covers),
-                    )
-                });
                 let songs = scope.spawn(|| {
                     self.history_shelf(
                         token,
@@ -66,17 +69,52 @@ impl AppleCatalog {
                         ),
                     )
                 });
-                let heavy = self.history_shelf(
+                let heavy = scope.spawn(|| {
+                    self.history_shelf(
+                        token,
+                        &["history", "heavy-rotation"],
+                        &[],
+                        ("rotation", "Heavy Rotation", DiscoveryLayout::Covers),
+                    )
+                });
+                let recent = self.history_shelf(
                     token,
-                    &["history", "heavy-rotation"],
-                    &[],
-                    ("rotation", "Heavy Rotation", DiscoveryLayout::Covers),
+                    &["recent", "played"],
+                    &[
+                        // Apple rejects the documented curators type on this endpoint.
+                        (
+                            "types",
+                            "albums,library-albums,playlists,library-playlists,artists,stations",
+                        ),
+                        ("include[library-albums]", "catalog"),
+                    ],
+                    (
+                        RECENTLY_PLAYED_SECTION,
+                        "Recently Played",
+                        DiscoveryLayout::Covers,
+                    ),
                 );
+                let recommendations = recommendations.join().unwrap();
+                if let Some(preview) = preview
+                    && !(songs.is_finished() && heavy.is_finished() && popular.is_finished())
+                {
+                    // Later shelves cannot precede either of these responses.
+                    let mut sections = [&recommendations, &recent]
+                        .into_iter()
+                        .filter_map(|result| result.as_ref().ok())
+                        .flatten()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    order_home(&mut sections);
+                    if !sections.is_empty() {
+                        preview(sections);
+                    }
+                }
                 vec![
-                    recommendations.join().unwrap(),
-                    recent.join().unwrap(),
+                    recommendations,
+                    recent,
                     songs.join().unwrap(),
-                    heavy,
+                    heavy.join().unwrap(),
                     popular.join().unwrap(),
                 ]
             }
@@ -151,35 +189,14 @@ impl AppleCatalog {
                 }
             };
         }
-        if page == DiscoveryPage::Home
-            && let Some(lead) = feed
-                .sections
-                .iter()
-                .position(|section| section.layout == DiscoveryLayout::Portrait)
-            && let Some(recent) = feed
-                .sections
-                .iter()
-                .position(|section| section.id == "recent")
-            && recent > lead + 1
-        {
-            let section = feed.sections.remove(recent);
-            feed.sections.insert(lead + 1, section);
-        }
         if feed.sections.is_empty()
             && let Some(error) = failure
         {
             return Err(error);
         }
         feed.incomplete = failure.is_some();
-        if page == DiscoveryPage::Home
-            && let Some(index) = feed
-                .sections
-                .iter()
-                .position(|section| section.id == RECENTLY_PLAYED_SECTION)
-            && index > 1
-        {
-            let recent = feed.sections.remove(index);
-            feed.sections.insert(1, recent);
+        if page == DiscoveryPage::Home {
+            order_home(&mut feed.sections);
         }
         Ok(feed)
     }

@@ -37,7 +37,12 @@ pub(super) struct DiscoveryState {
 
 enum DiscoveryLoad {
     Loading,
-    Ready { feed: DiscoveryFeed, retrying: bool },
+    Preview(DiscoveryFeed),
+    Ready {
+        feed: DiscoveryFeed,
+        retrying: bool,
+        preview_sections: usize,
+    },
     Failed(CoreError),
 }
 
@@ -51,16 +56,47 @@ impl CortlandApp {
     }
 
     fn request_discovery(&self, page: DiscoveryPage, cx: &mut Context<Self>) {
-        self.catalog_request(
+        self.catalog_request_progressively(
             cx,
-            move |provider| provider.discovery(page),
+            None,
+            move |provider, publish| provider.discovery_progressively(page, publish),
+            move |app, sections, _| {
+                if !matches!(app.discovery.pages.get(&page), Some(DiscoveryLoad::Loading)) {
+                    return;
+                }
+                app.cache_discovery(&sections);
+                app.discovery.pages.insert(
+                    page,
+                    DiscoveryLoad::Preview(DiscoveryFeed {
+                        sections,
+                        ..DiscoveryFeed::default()
+                    }),
+                );
+            },
             move |app, result, _| {
                 let load = match result {
                     Ok(feed) => {
-                        app.cache_discovery(&feed);
+                        let published = match app.discovery.pages.get(&page) {
+                            Some(DiscoveryLoad::Preview(preview)) => {
+                                let previous = preview.sections.iter().map(|section| &section.id);
+                                let next = feed
+                                    .sections
+                                    .iter()
+                                    .take(previous.len())
+                                    .map(|section| &section.id);
+                                if next.eq(previous) {
+                                    preview.sections.len()
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => 0,
+                        };
+                        app.cache_discovery(&feed.sections[published..]);
                         DiscoveryLoad::Ready {
                             feed,
                             retrying: false,
+                            preview_sections: published,
                         }
                     }
                     Err(error) => {
@@ -84,7 +120,11 @@ impl CortlandApp {
             return;
         }
         match self.discovery.pages.get_mut(&page) {
-            Some(DiscoveryLoad::Loading | DiscoveryLoad::Ready { retrying: true, .. }) => return,
+            Some(
+                DiscoveryLoad::Loading
+                | DiscoveryLoad::Preview(_)
+                | DiscoveryLoad::Ready { retrying: true, .. },
+            ) => return,
             Some(DiscoveryLoad::Ready { retrying, .. }) => *retrying = true,
             _ => {
                 self.discovery.pages.insert(page, DiscoveryLoad::Loading);
@@ -94,12 +134,12 @@ impl CortlandApp {
         cx.notify();
     }
 
-    fn cache_discovery(&mut self, feed: &DiscoveryFeed) {
+    fn cache_discovery(&mut self, sections: &[DiscoverySection]) {
         if self.live.is_none() {
             return;
         }
         let mut results = CatalogResults::default();
-        for section in &feed.sections {
+        for section in sections {
             for item in &section.items {
                 match item {
                     DiscoveryItem::Collection {
@@ -140,7 +180,9 @@ impl CortlandApp {
         let load = self.discovery.pages.get(&page);
         let settled = matches!(
             load,
-            Some(DiscoveryLoad::Ready { .. } | DiscoveryLoad::Failed(_))
+            Some(
+                DiscoveryLoad::Preview(_) | DiscoveryLoad::Ready { .. } | DiscoveryLoad::Failed(_)
+            )
         );
         let reveal = spring(
             (title, "discovery-feed"),
@@ -151,6 +193,26 @@ impl CortlandApp {
             cx,
         )
         .clamp(0., 1.);
+        let (preview_sections, previewing) = match load {
+            Some(DiscoveryLoad::Preview(feed)) => (feed.sections.len(), true),
+            Some(DiscoveryLoad::Ready {
+                preview_sections, ..
+            }) => (*preview_sections, false),
+            _ => (0, false),
+        };
+        let append_reveal = if preview_sections > 0 {
+            spring(
+                (title, "discovery-remaining-shelves"),
+                f32::from(!previewing),
+                Spring::new(Duration::from_millis(220))
+                    .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+                window,
+                cx,
+            )
+            .clamp(0., 1.)
+        } else {
+            1.
+        };
         let stage = self.viewport_metrics(window).stage_w;
         let inset = browse_page_inset(stage).to_pixels(window.rem_size());
         let content = match load {
@@ -182,7 +244,8 @@ impl CortlandApp {
                 .px(inset)
                 .opacity(reveal)
                 .into_any_element(),
-            Some(DiscoveryLoad::Ready { feed, retrying }) => {
+            Some(DiscoveryLoad::Preview(feed) | DiscoveryLoad::Ready { feed, .. }) => {
+                let retrying = matches!(load, Some(DiscoveryLoad::Ready { retrying: true, .. }));
                 let mut content = div()
                     .w_full()
                     .min_w_0()
@@ -193,13 +256,18 @@ impl CortlandApp {
                     .opacity(reveal);
                 for (index, section) in feed.sections.iter().enumerate() {
                     let id = format!("discovery-section:{title}:{index}:{}", section.id);
-                    content = content
-                        .child(self.render_discovery_section(id, section, stage, window, cx));
+                    let shelf = self.render_discovery_section(id, section, stage, window, cx);
+                    content = content.child(
+                        shelf.when(preview_sections > 0 && index >= preview_sections, |shelf| {
+                            shelf.opacity(append_reveal)
+                        }),
+                    );
                 }
                 if feed.account_required {
                     content = content.child(
                         discovery_message("Connect Apple Music for personalized listening.", theme)
-                            .px(inset),
+                            .px(inset)
+                            .opacity(append_reveal),
                     );
                 } else if feed.sections.is_empty() {
                     content = content.child(discovery_message(
@@ -212,16 +280,17 @@ impl CortlandApp {
                         theme,
                     ).px(inset));
                 }
-                if feed.incomplete || *retrying {
+                if feed.incomplete || retrying {
                     content = content.child(
                         self.discovery_retry_status(
                             page,
                             "Some sections couldn’t load.",
-                            *retrying,
+                            retrying,
                             window,
                             cx,
                         )
-                        .px(inset),
+                        .px(inset)
+                        .opacity(append_reveal),
                     );
                 }
                 content.into_any_element()

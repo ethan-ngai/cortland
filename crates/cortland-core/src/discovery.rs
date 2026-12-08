@@ -18,7 +18,7 @@ pub enum DiscoveryLayout {
     Rows,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DiscoverySection {
     pub id: String,
     pub title: String,
@@ -35,7 +35,7 @@ pub enum RecommendationKind {
     Artist,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RecommendationSubject {
     pub kind: RecommendationKind,
     pub artwork_id: String,
@@ -65,7 +65,7 @@ impl From<&Artist> for RecommendationSubject {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum DiscoveryItem {
     Collection {
         collection: Collection,
@@ -79,14 +79,14 @@ pub enum DiscoveryItem {
     External(DiscoveryLink),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DiscoveryFeature {
     pub heading: Option<String>,
     pub description: Option<String>,
     pub artwork_url: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DiscoveryMix {
     pub description: Option<String>,
     pub artwork_url: Option<String>,

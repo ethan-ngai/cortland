@@ -592,7 +592,15 @@ impl CatalogProvider for AppleCatalog {
         &self,
         page: cortland_core::DiscoveryPage,
     ) -> CoreResult<cortland_core::DiscoveryFeed> {
-        self.discovery_feed(page)
+        self.discovery_feed(page, None)
+    }
+
+    fn discovery_progressively(
+        &self,
+        page: cortland_core::DiscoveryPage,
+        preview: &mut dyn FnMut(Vec<cortland_core::DiscoverySection>),
+    ) -> CoreResult<cortland_core::DiscoveryFeed> {
+        self.discovery_feed(page, Some(preview))
     }
 
     fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {

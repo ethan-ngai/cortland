@@ -871,7 +871,7 @@ impl CortlandApp {
         .detach();
     }
 
-    fn catalog_request_progressively<T: Send + 'static, U: Send + 'static>(
+    pub(super) fn catalog_request_progressively<T: Send + 'static, U: Send + 'static>(
         &self,
         cx: &mut Context<Self>,
         active: Option<Weak<()>>,
