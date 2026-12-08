@@ -147,7 +147,8 @@ The production stage uses the existing scroll `Div`, exact-height row slots driv
 
 ## Related issues found
 
-- System Now Playing artwork still crosses the Playwire URL boundary separately from the app's image cache. Sharing source bytes requires native byte-backed artwork on macOS and Windows and a lifetime-owned local art URL for MPRIS. The desktop observer must also guard asynchronous results against track and artwork changes.
+- System Now Playing artwork still crosses the Playwire URL boundary separately from the app's image cache. A byte-backed prototype passed macOS metadata readback and Windows and Linux cross-checks. A matching native and UI rendition shared one cold HTTPS GET and replayed from disk without another GET. The native path still needs exact-rendition lookup because the UI may reuse larger cached WebP for JPEG URLs, plus readback from Windows and Linux clients before rollout.
+- Memoizing warm viewport URL preparation saved about 0.4 µs per public cover and 1.8 µs per signed cover in a release microbenchmark. A 1,024-locator scan rose from 44.3 to 52.0 ms. The memo stayed experimental.
 
 - A held 64 MiB cover-cache prototype cut live decoded pixels from 135.5 to 66.4 MB in a 290-album fixture after updating the eager card reveal to release evicted owners. Five frame pairs matched. Revisiting the old top cost nine reads and raised fixture settle time from 77 to 123 ms. Exact Apple source-byte replay after eviction remains unverified.
 - A scratch lossless tier processed 11 bundled covers at the actual baked 480 × 480 BGRA size. Vertical byte prediction plus Zstandard level 1 retained 22.5–48.1% of the original bytes and took median 1.52 ms to encode and 0.57 ms to restore. Predicted LZ4 retained 36.1–73.2% and restored in 0.24 ms median. All restored pixels matched. Verify atlas reupload, ownership during transitions, cold-tier bounds, and revisit latency before integrating.
