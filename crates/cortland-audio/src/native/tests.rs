@@ -94,6 +94,25 @@ fn mismatched_rendition_is_rejected_before_opening_audio_output() {
 }
 
 #[test]
+fn worker_exit_unblocks_the_shared_reply_receiver() {
+    struct PanickingSource;
+    impl MediaSource for PanickingSource {
+        fn resolve(&self, _: &str, _: PlaybackPreference) -> CoreResult<PathBuf> {
+            panic!("fixture worker stopped");
+        }
+    }
+
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || {
+        let mut engine = NativePlaybackEngine::new(PanickingSource).unwrap();
+        assert!(engine.play_track("fixture").is_err());
+        assert!(engine.refresh().is_err());
+        done.send(()).unwrap();
+    });
+    result.recv_timeout(Duration::from_secs(1)).unwrap();
+}
+
+#[test]
 fn stream_open_wakes_after_publishing_result_and_closing_channel() {
     let (wake_sender, work) = mpsc::channel();
     let wake_sender = Arc::new(wake_sender);

@@ -23,8 +23,8 @@ use std::{
     borrow::Cow,
     path::{Path, PathBuf},
     sync::{
-        Arc, Weak,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        Arc, Mutex, Weak,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
     },
     thread,
     time::Duration,
@@ -67,6 +67,8 @@ pub(crate) struct StreamFormat {
 
 pub struct NativePlaybackEngine {
     requests: Arc<Sender<Wake>>,
+    // Commands borrow the engine mutably, so a single reply slot can serve every command.
+    replies: Mutex<Receiver<Reply>>,
     state: PlaybackState,
 }
 
@@ -81,6 +83,7 @@ impl NativePlaybackEngine {
 
     fn spawn(source: Source) -> CoreResult<Self> {
         let (requests, work) = mpsc::channel();
+        let (reply, replies) = mpsc::sync_channel(1);
         let requests = Arc::new(requests);
         let wake = WorkerWake(Arc::downgrade(&requests));
         let state = PlaybackState {
@@ -105,12 +108,16 @@ impl NativePlaybackEngine {
                     active_selection: None,
                     fault: None,
                 }
-                .run(work)
+                .run(work, reply)
             })
             .map_err(|error| {
                 CoreError::Playback(format!("Couldn't start audio worker: {error}"))
             })?;
-        Ok(Self { requests, state })
+        Ok(Self {
+            requests,
+            replies: Mutex::new(replies),
+            state,
+        })
     }
 
     pub fn play_at(&mut self, track_id: &str, position: Duration) -> CoreResult<()> {
@@ -136,11 +143,15 @@ impl NativePlaybackEngine {
     }
 
     fn request(&mut self, command: Command) -> CoreResult<()> {
-        let (reply, result) = mpsc::channel();
         self.requests
-            .send(Wake::Command(Request { command, reply }))
+            .send(Wake::Command(command))
             .map_err(|_| disconnected())?;
-        let reply = result.recv().map_err(|_| disconnected())?;
+        let reply = self
+            .replies
+            .get_mut()
+            .map_err(|_| disconnected())?
+            .recv()
+            .map_err(|_| disconnected())?;
         self.state = reply.state;
         reply.result
     }
@@ -224,11 +235,6 @@ enum Command {
     Refresh,
 }
 
-struct Request {
-    command: Command,
-    reply: Sender<Reply>,
-}
-
 // Background notifications must not keep the worker alive after the engine is dropped.
 #[derive(Clone, Default)]
 pub(crate) struct WorkerWake(Weak<Sender<Wake>>);
@@ -246,7 +252,7 @@ impl WorkerWake {
 }
 
 enum Wake {
-    Command(Request),
+    Command(Command),
     Subscribe(Box<dyn Fn() + Send>),
     OutputFailed,
     StreamOpened,
@@ -307,7 +313,7 @@ impl StreamSwitch {
 }
 
 impl Worker {
-    fn run(mut self, work: Receiver<Wake>) {
+    fn run(mut self, work: Receiver<Wake>, reply: SyncSender<Reply>) {
         if let Source::Streaming(config) = &self.source {
             config.prewarm_runtime();
         }
@@ -337,8 +343,8 @@ impl Worker {
             } else {
                 work.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
-            let request = match next {
-                Ok(Wake::Command(request)) => request,
+            let command = match next {
+                Ok(Wake::Command(command)) => command,
                 Ok(Wake::Subscribe(callback)) => {
                     notify = Some(callback);
                     continue;
@@ -348,9 +354,8 @@ impl Worker {
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            let result = self.handle(request.command);
-            if request
-                .reply
+            let result = self.handle(command);
+            if reply
                 .send(Reply {
                     state: self.state.clone(),
                     result,
