@@ -12,6 +12,7 @@
 //! entirely, and misspells `HasTrackList`.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,10 +45,7 @@ fn repeat_to_loop_status(mode: Repeat) -> &'static str {
     }
 }
 
-/// MPRIS track ids are object paths, so every character outside the D-Bus path
-/// alphabet is substituted. Clients key their metadata cache on this, so a
-/// player that reuses one id for every track has its art and title cached
-/// against the first track forever.
+/// Encode the track ID without collisions in the D-Bus path alphabet.
 fn track_object_path(state: &PlaybackState, prefix: &str) -> ObjectPath<'static> {
     let Some(track) = &state.track else {
         return ObjectPath::try_from(NO_TRACK_PATH).unwrap();
@@ -57,14 +55,15 @@ fn track_object_path(state: &PlaybackState, prefix: &str) -> ObjectPath<'static>
         return ObjectPath::try_from(NO_TRACK_PATH).unwrap();
     }
 
-    let sanitized: String = track
-        .id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-
-    ObjectPath::try_from(format!("{prefix}/{sanitized}"))
-        .unwrap_or_else(|_| ObjectPath::try_from(NO_TRACK_PATH).unwrap())
+    let mut path = format!("{prefix}/");
+    for byte in track.id.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            path.push(char::from(byte));
+        } else {
+            let _ = write!(path, "_{byte:02x}");
+        }
+    }
+    ObjectPath::try_from(path).unwrap_or_else(|_| ObjectPath::try_from(NO_TRACK_PATH).unwrap())
 }
 
 fn metadata_map(state: &PlaybackState, prefix: &str) -> HashMap<String, OwnedValue> {
@@ -220,10 +219,10 @@ impl PlayerInterface {
     }
 
     fn seek(&self, offset: i64) {
-        self.shared
-            .lock()
-            .unwrap()
-            .send(Event::SeekBy(offset as f64 / 1_000_000.0));
+        let shared = self.shared.lock().unwrap();
+        if shared.state.has_track() && shared.state.capabilities.can_seek {
+            shared.send(Event::SeekBy(offset as f64 / 1_000_000.0));
+        }
     }
 
     fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
@@ -232,7 +231,11 @@ impl PlayerInterface {
         // Per spec, a SetPosition naming a track that is no longer current must
         // be ignored -- otherwise a click landing just as the track changes
         // seeks the new track to the old one's offset.
-        if track_id != track_object_path(&shared.state, &shared.track_id_prefix) {
+        if !shared.state.has_track()
+            || !shared.state.capabilities.can_seek
+            || track_id.as_str() == NO_TRACK_PATH
+            || track_id != track_object_path(&shared.state, &shared.track_id_prefix)
+        {
             return;
         }
 
@@ -760,6 +763,55 @@ fn futures_lite_block<T>(future: impl std::future::Future<Output = T>) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_paths_distinguish_punctuation_and_unicode() {
+        let path = |id: &str| {
+            let state = PlaybackState {
+                track: Some(crate::Track {
+                    id: id.into(),
+                    ..crate::Track::default()
+                }),
+                ..PlaybackState::default()
+            };
+            track_object_path(&state, "/player/track")
+        };
+        assert_ne!(path("album-1"), path("album_1"));
+        assert_ne!(path("album-1"), path("album_2d1"));
+        assert_ne!(path("é"), path("è"));
+        assert_eq!(path("123").as_str(), "/player/track/123");
+    }
+
+    #[test]
+    fn seek_signals_require_a_seekable_current_track() {
+        let (emit, events) = std::sync::mpsc::channel();
+        let player = PlayerInterface {
+            shared: Arc::new(Mutex::new(Shared {
+                state: PlaybackState::default(),
+                emit: Arc::new(move |event| emit.send(event).unwrap()),
+                track_id_prefix: "/player/track".into(),
+                tracklist: None,
+            })),
+        };
+        player.set_position(ObjectPath::try_from(NO_TRACK_PATH).unwrap(), 0);
+        player.seek(1_000_000);
+        assert!(events.try_recv().is_err());
+        let current = {
+            let mut shared = player.shared.lock().unwrap();
+            shared.state.track = Some(crate::Track {
+                id: "a".into(),
+                ..crate::Track::default()
+            });
+            shared.state.capabilities.can_seek = true;
+            track_object_path(&shared.state, &shared.track_id_prefix)
+        };
+        player.set_position(current, 500_000);
+        player.seek(-1_000_000);
+        assert!(
+            matches!(events.try_recv(), Ok(Event::SeekTo(t)) if t == Duration::from_millis(500))
+        );
+        assert!(matches!(events.try_recv(), Ok(Event::SeekBy(-1.0))));
+    }
 
     #[test]
     fn failed_tracklist_publication_is_retried_even_after_reverting() {

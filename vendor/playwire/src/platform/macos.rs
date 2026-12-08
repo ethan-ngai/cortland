@@ -117,7 +117,10 @@ impl NowPlayingBackend {
                     &*(event as *const MPRemoteCommandEvent as *const _);
                 event.positionTime()
             };
-            position_emit(Event::SeekTo(Duration::from_secs_f64(seconds)));
+            let Ok(position) = Duration::try_from_secs_f64(seconds) else {
+                return MPRemoteCommandHandlerStatus::CommandFailed;
+            };
+            position_emit(Event::SeekTo(position));
             MPRemoteCommandHandlerStatus::Success
         });
         unsafe {

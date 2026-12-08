@@ -39,7 +39,34 @@ fn duration_from_secs(seconds: f64) -> TimeSpan {
     if !seconds.is_finite() || seconds <= 0.0 {
         return TimeSpan::default();
     }
-    TimeSpan::from(Duration::from_secs_f64(seconds))
+    TimeSpan {
+        Duration: (seconds * 10_000_000.0) as i64,
+    }
+}
+
+fn seek_position(ticks: i64) -> Option<Duration> {
+    let ticks = u64::try_from(ticks).ok()?;
+    // WinRT uses 100 ns units. Splitting first prevents overflow on large positions.
+    Some(Duration::new(
+        ticks / 10_000_000,
+        ((ticks % 10_000_000) * 100) as u32,
+    ))
+}
+
+#[cfg(test)]
+mod seek_tests {
+    use super::*;
+
+    #[test]
+    fn seek_positions_validate_signed_ticks_without_overflow() {
+        assert_eq!(seek_position(-1), None);
+        assert_eq!(seek_position(1), Some(Duration::from_nanos(100)));
+        assert_eq!(
+            seek_position(i64::MAX).unwrap().as_nanos(),
+            i64::MAX as u128 * 100
+        );
+        assert_eq!(duration_from_secs(f64::MAX).Duration, i64::MAX);
+    }
 }
 
 fn repeat_to_winrt(mode: Repeat) -> MediaPlaybackAutoRepeatMode {
@@ -187,8 +214,9 @@ impl SmtcBackend {
             let Some(args) = args.as_ref() else {
                 return Ok(());
             };
-            let requested = Duration::from(args.RequestedPlaybackPosition()?);
-            position_emit(Event::SeekTo(requested));
+            if let Some(requested) = seek_position(args.RequestedPlaybackPosition()?.Duration) {
+                position_emit(Event::SeekTo(requested));
+            }
             Ok(())
         });
 
