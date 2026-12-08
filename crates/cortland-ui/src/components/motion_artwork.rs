@@ -376,25 +376,102 @@ async fn send_frame(
     } else {
         images.pixels.resize(width * height * 4, 0);
     }
-    frame.write_rgba8(&mut images.pixels);
-    for [red, _, blue, _] in images.pixels.as_chunks_mut::<4>().0 {
-        std::mem::swap(red, blue); // GPUI uploads BGRA.
-    }
+    write_bgra(frame, &mut images.pixels);
     frames
         .frames
         .try_send((images.image(width as u32, height as u32)?, duration))
         .ok()
 }
 
+fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) {
+    let (width, height) = frame.dimensions();
+    if width.is_multiple_of(8) || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        frame.write_rgba8(target);
+        for [red, _, blue, _] in target.as_chunks_mut::<4>().0 {
+            std::mem::swap(red, blue);
+        }
+        return;
+    }
+
+    // OpenH264 uses scalar BT.601 for widths outside its eight-pixel SIMD lanes.
+    // Traverse each plane by row so the compiler can eliminate per-pixel bounds checks.
+    const Y_MUL: f32 = 255.0 / 219.0;
+    const RV_MUL: f32 = 255.0 / 224.0 * 1.402;
+    const GV_MUL: f32 = -255.0 / 224.0 * 1.402 * 0.299 / 0.587;
+    const GU_MUL: f32 = -255.0 / 224.0 * 1.772 * 0.114 / 0.587;
+    const BU_MUL: f32 = 255.0 / 224.0 * 1.772;
+
+    let (y_stride, u_stride, v_stride) = frame.strides();
+    for (row, target) in target.chunks_exact_mut(width * 4).enumerate() {
+        let y = &frame.y()[row * y_stride..][..width];
+        let u = &frame.u()[row / 2 * u_stride..][..width / 2];
+        let v = &frame.v()[row / 2 * v_stride..][..width / 2];
+        for (((luma, &u), &v), out) in y
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(u)
+            .zip(v)
+            .zip(target.as_chunks_mut::<8>().0)
+        {
+            let u = f32::from(u) - 128.0;
+            let v = f32::from(v) - 128.0;
+            for (&y, pixel) in luma.iter().zip(out.as_chunks_mut::<4>().0) {
+                let y = Y_MUL * (f32::from(y) - 16.0);
+                let red = RV_MUL.mul_add(v, y);
+                let green = GV_MUL.mul_add(v, GU_MUL.mul_add(u, y));
+                let blue = BU_MUL.mul_add(u, y);
+                *pixel = [
+                    blue.clamp(0.0, 255.0) as u8,
+                    green.clamp(0.0, 255.0) as u8,
+                    red.clamp(0.0, 255.0) as u8,
+                    255,
+                ];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FrameImages, MotionBytes, MotionVideo, wait_until_visible};
+    use super::{
+        Decoder, FrameImages, MotionBytes, MotionVideo, YUVSource, wait_until_visible, write_bgra,
+    };
     use std::{
         cell::Cell,
         pin::pin,
         sync::Arc,
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn motion_bgra_matches_openh264_with_padded_strides() {
+        use openh264::{encoder::Encoder, formats::YUVBuffer};
+
+        for width in [18, 24] {
+            let height = 20;
+            let yuv = (0..width * height * 3 / 2)
+                .map(|index| ((index * 37 + index / width * 11) % 256) as u8)
+                .collect();
+            let source = YUVBuffer::from_vec(yuv, width, height);
+            let mut encoder = Encoder::new().unwrap();
+            let packet = encoder.encode(&source).unwrap().to_vec();
+            let mut decoder = Decoder::new().unwrap();
+            let frame = decoder.decode(&packet).unwrap().unwrap();
+            assert_eq!(frame.dimensions(), (width, height));
+            let (y_stride, u_stride, v_stride) = frame.strides();
+            assert!(y_stride > width && u_stride > width / 2 && v_stride > width / 2);
+
+            let mut expected = vec![0; frame.rgba8_len()];
+            frame.write_rgba8(&mut expected);
+            for [red, _, blue, _] in expected.as_chunks_mut::<4>().0 {
+                std::mem::swap(red, blue);
+            }
+            let mut actual = vec![0; frame.rgba8_len()];
+            write_bgra(&frame, &mut actual);
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn consecutive_frames_reuse_an_image_only_when_size_and_pixels_match() {
