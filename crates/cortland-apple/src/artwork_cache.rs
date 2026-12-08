@@ -186,8 +186,17 @@ impl RecentDownloads {
 }
 
 fn cache_path(directory: &Path, url: &str) -> PathBuf {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(url.as_bytes());
-    directory.join(format!("{digest:x}"))
+    let mut filename = [0; 64];
+    for (pair, byte) in filename.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+        pair[0] = HEX[(byte >> 4) as usize];
+        pair[1] = HEX[(byte & 0x0f) as usize];
+    }
+    let mut path = PathBuf::with_capacity(directory.as_os_str().len() + filename.len() + 1);
+    path.push(directory);
+    path.push(std::str::from_utf8(&filename).expect("hex digest is ASCII"));
+    path
 }
 
 fn looks_like_image(bytes: &[u8]) -> bool {
@@ -197,12 +206,16 @@ fn looks_like_image(bytes: &[u8]) -> bool {
 }
 
 fn read_image(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let file = File::open(path).ok()?;
+    let capacity = file
+        .metadata()
+        .ok()
+        .filter(|metadata| metadata.len() <= limit)
+        .and_then(|metadata| usize::try_from(metadata.len()).ok())
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    // Metadata only sizes the buffer. The reader still checks a file that grows.
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= limit && looks_like_image(&bytes)).then_some(bytes)
 }
 
@@ -306,6 +319,22 @@ mod tests {
             .unwrap();
         assert_eq!(*result, jpeg);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn cache_filenames_and_read_limits_match_existing_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join(format!("{:x}", Sha256::digest(b"cached")));
+        assert_eq!(cache_path(directory.path(), "cached"), path);
+
+        let jpeg = [0xff, 0xd8, 0xff, 42];
+        std::fs::write(&path, jpeg).unwrap();
+        assert_eq!(read_image(&path, 4).unwrap(), jpeg);
+        assert!(read_image(&path, 3).is_none());
+        std::fs::write(&path, [0xff, 0xd8]).unwrap();
+        assert!(read_image(&path, 4).is_none());
     }
 
     #[test]
