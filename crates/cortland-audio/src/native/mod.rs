@@ -646,9 +646,11 @@ impl Worker {
         } else {
             None
         };
+        // Preparation can overlap, but decoding starts after the old readers are cancelled.
         self.session = None;
-        self.opening = Some(opening);
         self.switching = None;
+        self.opening = Some(opening);
+        self.opening.as_mut().expect("stream is opening").activate();
         self.play_when_ready = playing;
         self.active_selection = Some(selection);
         self.fault = None;

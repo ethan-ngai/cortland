@@ -311,6 +311,7 @@ pub(crate) enum StreamStartMode {
 }
 
 pub(crate) struct StreamReader {
+    activation: Option<SyncSender<()>>,
     events: Receiver<CoreResult<StreamEvent>>,
     packets: Receiver<CoreResult<Packet>>,
     cancelled: Arc<AtomicBool>,
@@ -319,6 +320,12 @@ pub(crate) struct StreamReader {
 }
 
 impl StreamReader {
+    pub(crate) fn activate(&mut self) {
+        if let Some(activation) = self.activation.take() {
+            let _ = activation.send(());
+        }
+    }
+
     pub(crate) fn event(&self) -> CoreResult<Option<StreamEvent>> {
         poll(&self.events)
     }
@@ -366,6 +373,7 @@ pub(crate) fn open(
         StreamStartMode::Immediate(position) => (position, false),
         StreamStartMode::Handoff(position) => (position, true),
     };
+    let (activation, wait_for_activation) = (!handoff).then(|| mpsc::sync_channel(1)).unzip();
     let prepared = Arc::new(OnceLock::new());
     let publish_prepared = prepared.clone();
     let (notify, events) = mpsc::sync_channel(1);
@@ -387,8 +395,12 @@ pub(crate) fn open(
                     let start = if handoff {
                         producer.stage_custom_decoder(&config, selection, &media)?;
                         let position = producer.await_handoff()?;
-                        media.fetch_start(&config, position, Some(start))?
+                        media.fetch_start(&config, position, Some(start), &producer.cancelled)?
                     } else {
+                        wait_for_activation
+                            .expect("immediate stream has an activation gate")
+                            .recv()
+                            .map_err(|_| stopped())?;
                         start
                     };
                     producer.run(&config, &id, selection, &media, &producer_track, start)
@@ -408,6 +420,7 @@ pub(crate) fn open(
         })
         .map_err(|_| failure("Couldn't start Apple Music stream worker"))?;
     Ok(StreamReader {
+        activation,
         events,
         packets,
         cancelled,
@@ -444,12 +457,13 @@ impl PreparedStream {
         config: &StreamConfig,
         position: Duration,
         prefetched: Option<StreamStart>,
+        cancelled: &AtomicBool,
     ) -> CoreResult<StreamStart> {
         let (position, decode_from, index) =
             start_segment(config, &self.playlist, self.duration, position);
         let bytes = match prefetched {
             Some(prefetched) if index == prefetched.index => prefetched.bytes,
-            _ => self.fetch_segment(config, index)?,
+            _ => self.fetch_segment(config, index, cancelled)?,
         };
         Ok(StreamStart {
             position,
@@ -459,7 +473,12 @@ impl PreparedStream {
         })
     }
 
-    fn fetch_segment(&self, config: &StreamConfig, index: usize) -> CoreResult<Vec<u8>> {
+    fn fetch_segment(
+        &self,
+        config: &StreamConfig,
+        index: usize,
+        cancelled: &AtomicBool,
+    ) -> CoreResult<Vec<u8>> {
         if let Ok(recent) = self.recent_segments.lock()
             && let Some((_, bytes)) = recent.iter().find(|(cached, _)| *cached == index)
         {
@@ -468,21 +487,30 @@ impl PreparedStream {
         let bytes = config
             .source
             .fetch(&self.playlist.segments[index].resource)?;
-        self.remember_segment(index, &bytes);
+        self.remember_segment(index, &bytes, cancelled)?;
         Ok(bytes)
     }
 
-    fn remember_segment(&self, index: usize, bytes: &[u8]) {
+    fn remember_segment(
+        &self,
+        index: usize,
+        bytes: &[u8],
+        cancelled: &AtomicBool,
+    ) -> CoreResult<()> {
         // Keep only the original CDN bytes. Sample decryption mutates a separate buffer.
         if bytes.len() <= MAX_CACHED_SEGMENT_BYTES
             && let Ok(mut recent) = self.recent_segments.lock()
         {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
             recent.retain(|(cached, _)| *cached != index);
             if recent.len() == RECENT_SEGMENTS {
                 recent.pop_front();
             }
             recent.push_back((index, bytes.to_vec()));
         }
+        Ok(())
     }
 }
 
@@ -602,7 +630,10 @@ impl Producer {
             if needs_decoder {
                 config.prewarm_atmos(selection, media.playlist.quality, Some(&self.cancelled));
             }
-            return Ok((media.clone(), media.fetch_start(config, position, None)?));
+            return Ok((
+                media.clone(),
+                media.fetch_start(config, position, None, &self.cancelled)?,
+            ));
         }
         let playlist = config.source.playlist(rendition)?;
         self.check_cancelled()?;
@@ -654,7 +685,7 @@ impl Producer {
             decoder: Mutex::default(),
             recent_segments: Mutex::default(),
         });
-        media.remember_segment(index, &bytes);
+        media.remember_segment(index, &bytes, &self.cancelled)?;
         let start = StreamStart {
             position,
             decode_from,
@@ -704,10 +735,6 @@ impl Producer {
         track: &TrackMedia,
         start: StreamStart,
     ) -> CoreResult<()> {
-        let mut binary = config
-            .runtime
-            .lock()
-            .map_err(|_| failure("Apple Music runtime worker failed"))?;
         self.check_cancelled()?;
         let PreparedStream {
             playlist,
@@ -716,12 +743,6 @@ impl Producer {
             decoder,
             ..
         } = media;
-        // Keep one licensed helper per track and transfer it only after the old producer exits.
-        let mut license = track
-            .license
-            .lock()
-            .map_err(|_| failure("Apple Music track worker failed"))?;
-        license.rebind(self.cancelled.clone());
         let duration = *duration;
         let StreamStart {
             position: start,
@@ -734,30 +755,6 @@ impl Producer {
         let speaker_bed = system_spatial && cfg!(target_os = "windows");
         let segments = &playlist.segments[index..];
         let first_start = secs(segments[0].start_seconds)?;
-        let mut decoder = if apple_bitstream {
-            None
-        } else {
-            let mut decoder = decoder
-                .lock()
-                .map_err(|_| failure("Apple Music decoder worker failed"))?;
-            if let Some((_, decoder)) = decoder.as_mut().filter(|(bed, _)| *bed == speaker_bed) {
-                // Reset packet history while retaining the prepared headphone filters.
-                decoder.reset()?;
-            } else {
-                let replacement = match self.staged_decoder.take() {
-                    Some(decoder) => decoder,
-                    None => PacketDecoder::new(init, duration, speaker_bed, || {
-                        config.binaural(selection, playlist.quality, &self.cancelled)
-                    })?,
-                };
-                *decoder = Some((speaker_bed, replacement));
-            }
-            Some(decoder)
-        };
-        let mut decoder = decoder
-            .as_deref_mut()
-            .and_then(Option::as_mut)
-            .map(|(_, decoder)| decoder);
         let mut emission = Emission::new(start, first_start);
         emission.sound_check_gain = init.sound_check_gain();
         #[cfg(target_os = "macos")]
@@ -777,8 +774,9 @@ impl Producer {
             let first = first_bytes.is_some();
             let mut bytes = match first_bytes.take() {
                 Some(bytes) => bytes,
-                None => media.fetch_segment(config, index + relative_index)?,
+                None => media.fetch_segment(config, index + relative_index, &self.cancelled)?,
             };
+            self.check_cancelled()?;
             let offset = segment
                 .resource
                 .byte_range
@@ -796,14 +794,61 @@ impl Producer {
             } else {
                 0
             };
-            if let Some(key) = segment
+            let key = segment
                 .key_uri
                 .split(',')
                 .next()
-                .filter(|key| !key.is_empty())
-            {
+                .filter(|key| !key.is_empty());
+            let binary = key
+                .map(|key| {
+                    config
+                        .runtime
+                        .lock()
+                        .map(|runtime| (key, runtime))
+                        .map_err(|_| failure("Apple Music runtime worker failed"))
+                })
+                .transpose()?;
+            // Preserve helper and decoder history without holding locks across media I/O.
+            let mut license = track
+                .license
+                .lock()
+                .map_err(|_| failure("Apple Music track worker failed"))?;
+            self.check_cancelled()?;
+            if first {
+                license.rebind(self.cancelled.clone());
+            }
+            if let Some((key, mut binary)) = binary {
                 license.open_key(&mut binary, &self.cancelled, id, key)?;
             }
+            let mut decoder = if apple_bitstream {
+                None
+            } else {
+                let mut decoder = decoder
+                    .lock()
+                    .map_err(|_| failure("Apple Music decoder worker failed"))?;
+                self.check_cancelled()?;
+                if first {
+                    if let Some((_, decoder)) =
+                        decoder.as_mut().filter(|(bed, _)| *bed == speaker_bed)
+                    {
+                        // Reset packet history while retaining the prepared headphone filters.
+                        decoder.reset()?;
+                    } else {
+                        let replacement = match self.staged_decoder.take() {
+                            Some(decoder) => decoder,
+                            None => PacketDecoder::new(init, duration, speaker_bed, || {
+                                config.binaural(selection, playlist.quality, &self.cancelled)
+                            })?,
+                        };
+                        *decoder = Some((speaker_bed, replacement));
+                    }
+                }
+                Some(decoder)
+            };
+            let mut decoder = decoder
+                .as_deref_mut()
+                .and_then(Option::as_mut)
+                .map(|(_, decoder)| decoder);
             for sample in samples.into_iter().skip(skip) {
                 self.check_cancelled()?;
                 let data = bytes
@@ -829,10 +874,14 @@ impl Producer {
                     self.emit_spatial(&mut emission, init, duration, sample.duration, data)?;
                 }
             }
-        }
-        if let Some(decoder) = decoder {
-            decoder
-                .finish(|format, pcm| self.emit(&mut emission, format, selection.rendition, pcm))?;
+            if relative_index + 1 == segments.len()
+                && let Some(decoder) = decoder
+            {
+                self.check_cancelled()?;
+                decoder.finish(|format, pcm| {
+                    self.emit(&mut emission, format, selection.rendition, pcm)
+                })?;
+            }
         }
         if self.notify.is_some() {
             if let Some(format) = emission.format.filter(|_| start == duration) {
