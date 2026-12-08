@@ -16,7 +16,11 @@ const CORTLAND_UI_MEDIUM: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Med
 const CORTLAND_UI_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-SemiBold.ttf");
 const CORTLAND_UI_BOLD: &[u8] = include_bytes!("../assets/fonts/CortlandUI-Bold.ttf");
 
-/// Registers the static Cortland Sans Display and UI faces specified in DESIGN.md.
+pub(crate) const INLINE_BADGE_FONT: &str = "Cortland Inline Badge";
+const CORTLAND_INLINE_BADGE: &[u8] =
+    include_bytes!("../assets/fonts/CortlandInlineBadge-Regular.ttf");
+
+/// Registers the bundled Cortland typefaces and inline badge glyph.
 pub fn register_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(vec![
@@ -28,6 +32,7 @@ pub fn register_fonts(cx: &App) {
             Cow::Borrowed(CORTLAND_UI_MEDIUM),
             Cow::Borrowed(CORTLAND_UI_SEMIBOLD),
             Cow::Borrowed(CORTLAND_UI_BOLD),
+            Cow::Borrowed(CORTLAND_INLINE_BADGE),
         ])
         .expect("failed to register bundled Cortland Sans fonts");
 }

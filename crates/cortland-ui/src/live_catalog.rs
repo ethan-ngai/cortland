@@ -1204,7 +1204,7 @@ impl CortlandApp {
                         .other_versions
                         .iter()
                         .chain(&discovery.related_albums);
-                    for collection in albums.map(|album| &album.album).chain(&discovery.playlists) {
+                    for collection in albums.chain(&discovery.playlists) {
                         app.cache_collection_summary(collection.clone());
                     }
                     app.live

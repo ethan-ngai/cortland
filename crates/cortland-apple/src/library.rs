@@ -205,7 +205,7 @@ mod tests {
                 {"id":"i.saved","type":"library-songs","attributes":{"name":"Song","playParams":{"catalogId":"123"}}},
                 {"id":"l.saved","type":"library-albums","attributes":{"name":"Album"},"relationships":{
                     "catalog":{"data":[{"id":"456","type":"albums","attributes":{
-                        "releaseDate":"2024-10-28","recordLabel":"Example Records"
+                        "releaseDate":"2024-10-28","recordLabel":"Example Records","contentRating":"explicit"
                     }}]}
                 }},
                 {"id":"i.imported","type":"library-songs","attributes":{"name":"Imported song"}}
@@ -223,6 +223,7 @@ mod tests {
             ] if playlist.kind == CollectionKind::Playlist
                 && song.id == "123"
                 && album.id == "l.saved"
+                && album.is_explicit()
                 && album.release_year == Some(2024)
                 && album.album_details.as_deref().and_then(|details| details.record_label.as_deref())
                     == Some("Example Records")

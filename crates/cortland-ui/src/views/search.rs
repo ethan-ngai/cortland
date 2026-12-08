@@ -4,7 +4,7 @@ use crate::{
     components::{
         artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
-        explicit_badge::explicit_badge,
+        explicit_badge::title_with_explicit_badge,
         glass::{ArtworkReveal, SpringIconButton, icon},
         item_menu::MenuTarget,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
@@ -158,6 +158,15 @@ impl<'a> SearchHit<'a> {
             Self::Collection(collection) => &collection.title,
             Self::Song(track, _) => &track.title,
             Self::ArtistSong(_, song) => &song.title,
+        }
+    }
+
+    fn is_explicit(self) -> bool {
+        match self {
+            Self::Collection(collection) => collection.is_explicit(),
+            Self::Song(track, _) => track.explicit,
+            Self::ArtistSong(_, song) => song.explicit,
+            Self::Artist(_) => false,
         }
     }
 
@@ -956,10 +965,7 @@ fn search_result_item(
 pub(crate) enum ArtworkCaption {
     Creator,
     KindAndCreator,
-    Custom {
-        subtitle: Option<String>,
-        explicit: bool,
-    },
+    Custom(Option<String>),
 }
 
 struct ArtworkTileLayout {
@@ -1023,6 +1029,7 @@ fn artwork_card(
     // the two noninteractive slots can defer their contents.
     let (artwork, caption) = if let Some(height) = layout.clipped_caption_height {
         let title = hit.title().to_owned();
+        let explicit = hit.is_explicit();
         let subtitle = hit_subtitle(hit, matches!(caption, ArtworkCaption::KindAndCreator));
         let artwork = viewport_visual(size, || artwork).into_any_element();
         let caption = viewport_elements(
@@ -1030,7 +1037,7 @@ fn artwork_card(
             move |bounds, window, _| {
                 let nearby = window.content_mask().bounds.dilate(size);
                 [nearby.intersects(&bounds).then(|| {
-                    catalog_item_text(&title, subtitle, false, &theme)
+                    catalog_item_text(&title, subtitle, explicit, &theme)
                         .w_full()
                         .into_any_element()
                 })]
@@ -1042,8 +1049,8 @@ fn artwork_card(
         let caption = match caption {
             ArtworkCaption::Creator => hit_text(hit, &theme, false),
             ArtworkCaption::KindAndCreator => hit_text(hit, &theme, true),
-            ArtworkCaption::Custom { subtitle, explicit } => {
-                catalog_item_text(hit.title(), subtitle, explicit, &theme)
+            ArtworkCaption::Custom(subtitle) => {
+                catalog_item_text(hit.title(), subtitle, hit.is_explicit(), &theme)
             }
         };
         (artwork, caption.into_any_element())
@@ -1109,10 +1116,6 @@ fn artwork_tile_with_layout(
 ) -> Link {
     let (link, hovered, key) = hit_link(group, hit, false, app.theme(), window, cx);
     let play = collection_play(hit, &key, hovered, app, cx);
-    let link = link.when(
-        matches!(caption, ArtworkCaption::Custom { explicit: true, .. }),
-        |link| link.accessibility_label(format!("{}, Explicit", hit.title())),
-    );
     let width = layout.width;
     link.w_full().child(
         artwork_card(app, hit, key, layout, caption, play, hovered)
@@ -1395,9 +1398,13 @@ fn hit_link(
     };
     let available = hit.playback_id().is_some() || !matches!(hit, SearchHit::Song(..));
     (
-        link.accessibility_label(hit.title().to_owned())
-            .disabled(!available)
-            .when(available, |link| target.bind(link, cx.weak_entity())),
+        link.accessibility_label(if hit.is_explicit() {
+            format!("{}, Explicit", hit.title())
+        } else {
+            hit.title().to_owned()
+        })
+        .disabled(!available)
+        .when(available, |link| target.bind(link, cx.weak_entity())),
         hovered,
         key,
     )
@@ -1593,11 +1600,10 @@ fn hit_subtitle(hit: SearchHit<'_>, show_kind: bool) -> Option<String> {
 
 fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
     let subtitle = hit_subtitle(hit, show_kind);
-    let explicit = match hit {
-        SearchHit::Song(track, _) => track.explicit,
-        SearchHit::ArtistSong(_, song) => song.explicit,
-        _ => return catalog_item_text(hit.title(), subtitle, false, theme),
-    };
+    let explicit = hit.is_explicit();
+    if !matches!(hit, SearchHit::Song(..) | SearchHit::ArtistSong(..)) {
+        return catalog_item_text(hit.title(), subtitle, explicit, theme);
+    }
     SongRowText {
         title: hit.title().to_owned().into(),
         title_weight: FontWeight::MEDIUM,
@@ -1620,21 +1626,15 @@ fn catalog_item_text(
         .flex()
         .flex_col()
         .gap(CATALOG_CAPTION_GAP)
-        .child(
+        .child(title_with_explicit_badge(
             div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(CATALOG_TITLE_SIZE)
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(title.to_owned()),
-                )
-                .when(explicit, |row| row.child(explicit_badge(*theme))),
-        )
+                .text_size(CATALOG_TITLE_SIZE)
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .child(title.to_owned()),
+            explicit,
+            *theme,
+        ))
         .when_some(subtitle, |row, subtitle| {
             row.child(
                 div()

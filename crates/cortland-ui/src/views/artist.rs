@@ -5,7 +5,7 @@ use crate::{
     components::{
         artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
-        explicit_badge::explicit_badge,
+        explicit_badge::{title_with_explicit_badge, wrapped_title_with_explicit_badge},
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
         image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
@@ -1177,7 +1177,7 @@ impl RenderOnce for SpringLatestReleaseCard {
                             .text_color(theme.text_muted)
                             .child(date_label),
                     )
-                    .child(
+                    .child(wrapped_title_with_explicit_badge(
                         div()
                             .font(display_font())
                             .text_size(px(15.5))
@@ -1185,9 +1185,11 @@ impl RenderOnce for SpringLatestReleaseCard {
                             .line_clamp(3)
                             .text_ellipsis()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .child(self.release.title),
-                    )
+                            .text_color(theme.text_primary),
+                        self.release.title,
+                        self.release.explicit,
+                        theme,
+                    ))
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -1482,25 +1484,16 @@ impl RenderOnce for SpringAlbumCard {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(
+                    .child(title_with_explicit_badge(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_primary)
-                                    .child(self.album.title),
-                            )
-                            .when(self.album.explicit, |el| el.child(explicit_badge(theme))),
-                    )
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child(self.album.title),
+                        self.album.explicit,
+                        theme,
+                    ))
                     .child(
                         div()
                             .min_w_0()

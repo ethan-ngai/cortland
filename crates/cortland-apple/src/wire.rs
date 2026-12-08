@@ -1,8 +1,8 @@
 use crate::artwork_motion::Motion;
 use cortland_core::{
-    AlbumDetails, AlbumListing, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary,
-    ArtistTopSong, ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink,
-    PlaylistFolder, PlaylistPage, SearchResultId, Track,
+    AlbumDetails, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
+    ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink, PlaylistFolder,
+    PlaylistPage, SearchResultId, Track,
 };
 use serde::Deserialize;
 use std::{
@@ -224,7 +224,7 @@ impl Resource {
             .map(|album| album.collection(Vec::new()))
     }
 
-    pub fn album_listings(id: &str, resources: Vec<Self>) -> Vec<AlbumListing> {
+    pub fn album_listings(id: &str, resources: Vec<Self>) -> Vec<Collection> {
         let mut seen = HashSet::from([id]);
         resources
             .iter()
@@ -234,10 +234,7 @@ impl Resource {
                     && !album.attributes.name.trim().is_empty()
                     && seen.insert(&album.id)
             })
-            .map(|album| AlbumListing {
-                album: album.collection(Vec::new()),
-                explicit: album.attributes.content_rating == "explicit",
-            })
+            .map(|album| album.collection(Vec::new()))
             .collect()
     }
 
@@ -290,6 +287,18 @@ impl Resource {
         })
     }
 
+    fn explicit_album_rating(&self) -> Option<bool> {
+        match self.attributes.content_rating.as_str() {
+            "explicit" => Some(true),
+            "clean" => Some(false),
+            _ if self.kind == "library-albums" => self
+                .related("catalog")
+                .find(|album| album.kind == "albums")?
+                .explicit_album_rating(),
+            _ => None,
+        }
+    }
+
     pub fn collection(&self, tracks: Vec<Track>) -> Collection {
         let a = &self.attributes;
         let playlist = matches!(self.kind.as_str(), "playlists" | "library-playlists");
@@ -300,6 +309,11 @@ impl Resource {
                 CollectionKind::Playlist
             } else {
                 CollectionKind::Album
+            },
+            explicit_rating: if playlist {
+                None
+            } else {
+                self.explicit_album_rating()
             },
             title: a.name.clone(),
             subtitle: if playlist {
@@ -539,7 +553,7 @@ impl Resource {
             release_year: a.release_year().unwrap_or_default(),
             release_date: a.release_date.clone(),
             track_count: a.track_count,
-            explicit: a.content_rating == "explicit",
+            explicit: self.explicit_album_rating() == Some(true),
             collection_id: Some(self.id.clone()),
         }
     }
@@ -684,7 +698,7 @@ mod tests {
         assert_eq!(
             versions
                 .iter()
-                .map(|version| (version.album.id.as_str(), version.explicit))
+                .map(|version| (version.id.as_str(), version.is_explicit()))
                 .collect::<Vec<_>>(),
             [("clean", false), ("explicit", true), ("deluxe", false)],
         );

@@ -12,12 +12,12 @@ use crate::{
         search::{ArtworkCaption, SearchHit, artwork_tile},
     },
 };
-use cortland_core::{AlbumDetails, AlbumListing, Collection, DiscoveryLink};
+use cortland_core::{AlbumDetails, Collection, DiscoveryLink};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 enum AlbumShelf<'a> {
-    OtherVersions(&'a [AlbumListing]),
-    RelatedAlbums(&'a [AlbumListing]),
+    OtherVersions(&'a [Collection]),
+    RelatedAlbums(&'a [Collection]),
     AppearsOn(&'a [Collection]),
     MusicVideos(&'a [DiscoveryLink]),
 }
@@ -117,24 +117,21 @@ pub(super) fn render(
                     let versions = matches!(section, AlbumShelf::OtherVersions(_));
                     albums
                         .iter()
-                        .map(|item| {
+                        .map(|album| {
                             let subtitle = if versions {
                                 release_date_label(
-                                    item.album.release_date.as_deref(),
-                                    item.album.release_year,
+                                    album.release_date.as_deref(),
+                                    album.release_year,
                                 )
                             } else {
-                                Some(item.album.subtitle.clone()).filter(|name| !name.is_empty())
+                                Some(album.subtitle.clone()).filter(|name| !name.is_empty())
                             };
                             artwork_tile(
                                 app,
                                 key,
-                                SearchHit::Collection(&item.album),
+                                SearchHit::Collection(album),
                                 px(layout.column_width),
-                                ArtworkCaption::Custom {
-                                    subtitle,
-                                    explicit: item.explicit,
-                                },
+                                ArtworkCaption::Custom(subtitle),
                                 window,
                                 cx,
                             )

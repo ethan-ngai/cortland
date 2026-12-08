@@ -5,6 +5,7 @@ use crate::{
     components::{
         artwork_intent::ArtworkIntentTarget,
         destination_link::{DestinationLinkAction, destination_link_with_focus},
+        explicit_badge::wrapped_title_with_explicit_badge,
         glass::{
             ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, icon_wh,
             opaque_sheet, sheet_progress,
@@ -255,15 +256,17 @@ pub fn render_collection_stage(
                         .flex_col()
                         .justify_end()
                         .gap_1p5()
-                        .child(
+                        .child(wrapped_title_with_explicit_badge(
                             div()
                                 .font(display_font())
                                 .text_size(px(title_size))
                                 .line_height(relative(1.12))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_primary)
-                                .child(collection.title.clone()),
-                        )
+                                .text_color(theme.text_primary),
+                            collection.title.clone(),
+                            collection.is_explicit(),
+                            theme,
+                        ))
                         .children(collection_credit(
                             "hero-collection-credit",
                             div()
@@ -1171,15 +1174,17 @@ pub fn render_editorial_sheet(
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .child(
+                                .child(wrapped_title_with_explicit_badge(
                                     div()
                                         .font(display_font())
                                         .text_size(px(20.))
                                         .line_height(relative(1.15))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text_primary)
-                                        .child(collection.title.clone()),
-                                )
+                                        .text_color(theme.text_primary),
+                                    collection.title.clone(),
+                                    collection.is_explicit(),
+                                    theme,
+                                ))
                                 .children(collection_credit(
                                     "editorial-collection-credit",
                                     div().text_size(rems(0.875)),

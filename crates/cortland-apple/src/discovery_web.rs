@@ -363,7 +363,7 @@ mod tests {
             "data": [{ "data": { "sections": [
                 { "id": "hero", "itemKind": "flowcaseLockup", "items": [
                     { "id": 405, "title": "Malformed item" },
-                    { "id": "hero-one", "title": "Featured Album",
+                    { "id": "hero-one", "title": "Featured Album", "showExplicitBadge": true,
                       "contentDescriptor": { "kind": "album", "identifiers": { "storeAdamID": "42" } },
                       "artwork": { "dictionary": { "url": "https://images.example/{w}x{h}{c}.{f}" }, "cropStyle": "sr" },
                       "description": "An editorial note" },
@@ -395,6 +395,7 @@ mod tests {
             panic!("expected an editorial album");
         };
         assert_eq!(collection.id, "42");
+        assert!(collection.is_explicit());
         assert_eq!(feature.description.as_deref(), Some("An editorial note"));
         assert_eq!(
             feature.artwork_url.as_deref(),

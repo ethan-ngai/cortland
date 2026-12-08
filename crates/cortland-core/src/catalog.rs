@@ -9,16 +9,10 @@ pub struct AccountProfile {
     pub avatar: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone)]
-pub struct AlbumListing {
-    pub album: Collection,
-    pub explicit: bool,
-}
-
 #[derive(Debug, Default)]
 pub struct AlbumDiscovery {
-    pub other_versions: Vec<AlbumListing>,
-    pub related_albums: Vec<AlbumListing>,
+    pub other_versions: Vec<Collection>,
+    pub related_albums: Vec<Collection>,
     pub playlists: Vec<Collection>,
     pub music_videos: Vec<DiscoveryLink>,
 }
@@ -201,7 +195,7 @@ impl CatalogCache {
             .map(|position| &self.collections[position])
     }
 
-    pub fn upsert_collection(&mut self, collection: Collection, replace: bool) {
+    pub fn upsert_collection(&mut self, mut collection: Collection, replace: bool) {
         let position = self.collection_indices.get(&collection.id).copied();
         if self.album_tracks.get().is_some() || self.track_indices.get().is_some() {
             match position.map(|position| &self.collections[position]) {
@@ -238,11 +232,20 @@ impl CatalogCache {
             }
         }
         match position {
-            Some(position) if replace => {
-                self.collection_track_revisions[position] += 1;
-                self.collections[position] = collection;
+            Some(position) => {
+                let previous = &mut self.collections[position];
+                if previous.kind == CollectionKind::Album
+                    && collection.kind == CollectionKind::Album
+                {
+                    let rating = collection.explicit_rating.or(previous.explicit_rating);
+                    collection.explicit_rating = rating;
+                    previous.explicit_rating = rating;
+                }
+                if replace {
+                    self.collection_track_revisions[position] += 1;
+                    *previous = collection;
+                }
             }
-            Some(_) => {}
             None => {
                 self.collection_indices
                     .insert(collection.id.clone(), self.collections.len());
@@ -425,6 +428,29 @@ mod tests {
             &cache.collections()[1].tracks[0]
         ));
         assert!(cache.track("missing track").is_none());
+    }
+
+    #[test]
+    fn catalog_keeps_known_album_ratings_and_accepts_clean_ratings() {
+        let mut album = crate::sample_library().default_collection().clone();
+        let id = album.id.clone();
+        album.explicit_rating = None;
+        let mut cache = CatalogCache::new(vec![album.clone()], Vec::new(), HashMap::new());
+
+        let mut summary = album.clone();
+        summary.tracks.clear();
+        summary.explicit_rating = Some(true);
+        cache.upsert_collection(summary.clone(), false);
+        let cached = cache.collection(&id).unwrap();
+        assert!(cached.is_explicit());
+        assert_eq!(cached.tracks, album.tracks);
+
+        cache.upsert_collection(album, true);
+        assert!(cache.collection(&id).unwrap().is_explicit());
+
+        summary.explicit_rating = Some(false);
+        cache.upsert_collection(summary, false);
+        assert_eq!(cache.collection(&id).unwrap().explicit_rating, Some(false));
     }
 
     #[test]

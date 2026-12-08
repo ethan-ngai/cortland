@@ -6,6 +6,7 @@ use crate::{
         artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
+        explicit_badge::title_with_explicit_badge,
         glass::{SpringIconButton, icon},
         item_menu::MenuTarget,
         loading_indicator::loading_indicator,
@@ -684,12 +685,17 @@ impl CortlandApp {
         };
         let glyph_size =
             playback_glyph_size(image_size.width.min(image_size.height), window.rem_size());
-        let label = if let DiscoveryItem::Song(track) = item {
+        let explicit = match item {
+            DiscoveryItem::Collection { collection, .. } => collection.is_explicit(),
+            DiscoveryItem::Song(track) => track.explicit,
+            _ => false,
+        };
+        let label = if matches!(item, DiscoveryItem::Song(_)) {
             SongRowText {
                 title: title.to_owned().into(),
                 title_weight: FontWeight::MEDIUM,
                 title_color: theme.text_primary,
-                explicit: track.explicit,
+                explicit,
                 title_accessory: None,
                 subtitle: (!subtitle.is_empty())
                     .then(|| song_row_subtitle(subtitle.to_owned(), &theme).into_any_element()),
@@ -715,7 +721,7 @@ impl CortlandApp {
                         )
                     },
                 )
-                .child(
+                .child(title_with_explicit_badge(
                     div()
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
@@ -724,7 +730,9 @@ impl CortlandApp {
                             discovery_layout == Some(DiscoveryLayout::Feature),
                             |label| label.font(display_font()).text_size(rems(1.25)),
                         ),
-                )
+                    explicit,
+                    theme,
+                ))
                 .when(mix.is_none() && !subtitle.is_empty(), |label| {
                     label.child(
                         div()
@@ -783,6 +791,11 @@ impl CortlandApp {
             format!("Open {title} in Apple Music")
         } else {
             title.to_owned()
+        };
+        let accessible_label = if explicit {
+            format!("{accessible_label}, Explicit")
+        } else {
+            accessible_label
         };
         let collection = match item {
             DiscoveryItem::Collection { collection, .. }

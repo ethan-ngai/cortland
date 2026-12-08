@@ -148,6 +148,8 @@ pub struct Collection {
     #[serde(default)]
     pub playlist_editable: bool,
     pub kind: CollectionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_rating: Option<bool>,
     pub title: String,
     pub subtitle: String,
     #[serde(default)]
@@ -182,6 +184,10 @@ pub struct AlbumDetails {
 }
 
 impl Collection {
+    pub fn is_explicit(&self) -> bool {
+        self.kind == CollectionKind::Album && self.explicit_rating == Some(true)
+    }
+
     pub fn sort_album_tracks(&mut self) {
         if self.kind == CollectionKind::Album {
             self.tracks.sort_by_key(|track| {

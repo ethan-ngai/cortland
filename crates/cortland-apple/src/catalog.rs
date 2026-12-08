@@ -1234,7 +1234,7 @@ impl CatalogProvider for AppleCatalog {
             ),
             (
                 "fields[albums]",
-                "artistName,artwork,audioVariants,editorialNotes,genreNames,name,releaseDate",
+                "artistName,artwork,audioVariants,contentRating,editorialNotes,genreNames,name,releaseDate",
             ),
             (
                 "fields[playlists]",
