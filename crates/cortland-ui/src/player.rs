@@ -21,6 +21,7 @@ pub(super) enum PlayerCommand {
     },
     Pause,
     Resume,
+    Stop,
     Seek(Duration),
     Volume(u8),
     Settings {
@@ -29,6 +30,12 @@ pub(super) enum PlayerCommand {
     },
     Refresh,
     StateChanged,
+}
+
+impl PlayerCommand {
+    fn is_transport(&self) -> bool {
+        matches!(self, Self::Pause | Self::Resume | Self::Stop)
+    }
 }
 
 pub(super) struct LivePlayer {
@@ -85,6 +92,9 @@ impl LivePlayer {
                     }
                     PlayerCommand::Pause => engine.pause(),
                     PlayerCommand::Resume => engine.resume(),
+                    PlayerCommand::Stop => {
+                        engine.pause().and_then(|()| engine.seek(Duration::ZERO))
+                    }
                     PlayerCommand::Seek(position) => engine.seek(*position),
                     PlayerCommand::Volume(volume) => engine.set_volume(*volume),
                     PlayerCommand::Settings { previous, next } => {
@@ -320,10 +330,25 @@ impl CortlandApp {
             MediaCommand::Play if !self.playback.is_playing && !self.waiting_on_playlist() => {
                 self.toggle_play_pause(cx)
             }
+            MediaCommand::Pause if self.live_play_is_pending() => {
+                self.send_player(PlayerCommand::Pause, cx);
+                cx.notify();
+            }
             MediaCommand::Pause if self.playback.is_playing || self.waiting_on_playlist() => {
                 self.toggle_transport(cx)
             }
             MediaCommand::Toggle => self.toggle_play_pause(cx),
+            MediaCommand::Stop
+                if self.live_player.is_some()
+                    && (self.playback.current_track_id.is_some()
+                        || self.live_play_is_pending()) =>
+            {
+                if self.waiting_on_playlist() {
+                    self.toggle_transport(cx);
+                }
+                self.send_player(PlayerCommand::Stop, cx);
+                cx.notify();
+            }
             MediaCommand::Stop if !self.playback_pending() => {
                 if self.playback.is_playing || self.waiting_on_playlist() {
                     self.toggle_transport(cx);
@@ -399,7 +424,7 @@ impl CortlandApp {
             PlayerCommand::Play { .. } | PlayerCommand::Restore { .. }
         );
         let seeking = matches!(command, PlayerCommand::Seek(_));
-        let transport = matches!(command, PlayerCommand::Pause | PlayerCommand::Resume);
+        let transport = command.is_transport();
         if player.commands.send(command).is_err() {
             self.player_disconnected();
         } else if playing {
@@ -438,7 +463,7 @@ impl CortlandApp {
         if matches!(command, PlayerCommand::Refresh) {
             player.refresh_pending = false;
         }
-        if matches!(command, PlayerCommand::Pause | PlayerCommand::Resume) {
+        if command.is_transport() {
             player.transport_pending -= 1;
             cx.notify();
         }
@@ -453,7 +478,7 @@ impl CortlandApp {
             match command {
                 PlayerCommand::Play { .. } | PlayerCommand::Resume => player.play_when_ready = true,
                 PlayerCommand::Restore { playing, .. } => player.play_when_ready = playing,
-                PlayerCommand::Pause => player.play_when_ready = false,
+                PlayerCommand::Pause | PlayerCommand::Stop => player.play_when_ready = false,
                 _ => {}
             }
         }
@@ -480,7 +505,10 @@ impl CortlandApp {
                 let changed_track = state.current_track_id != self.playback.current_track_id;
                 let finished = state.finished && !self.playback.finished && !player.seek_pending;
                 if changed_track
-                    || matches!(command, PlayerCommand::Play { .. } | PlayerCommand::Seek(_))
+                    || matches!(
+                        command,
+                        PlayerCommand::Play { .. } | PlayerCommand::Seek(_) | PlayerCommand::Stop
+                    )
                 {
                     self.scrub_epoch.set(self.scrub_epoch.get().wrapping_add(1));
                     self.scrub_active = false;
@@ -609,11 +637,19 @@ impl CortlandApp {
     }
 
     pub(crate) fn playback_pending(&self) -> bool {
+        self.live_play_is_pending()
+            || self
+                .live_player
+                .as_ref()
+                .is_some_and(|player| player.seek_pending)
+    }
+
+    fn live_play_is_pending(&self) -> bool {
         self.playback.is_buffering
             || self
                 .live_player
                 .as_ref()
-                .is_some_and(|player| player.play_pending > 0 || player.seek_pending)
+                .is_some_and(|player| player.play_pending > 0)
     }
 
     pub(super) fn can_seek(&self) -> bool {
