@@ -20,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const BUFFERED_FRAMES: usize = 2;
+
 pub(crate) struct MotionArtwork {
     frame: Option<Arc<RenderImage>>,
     playing: bool,
@@ -50,7 +52,12 @@ impl MotionArtwork {
         });
         let playback = cx.spawn_in(window, async move |this, cx| {
             wait_until_visible(&visible, &resumed).await;
-            let (frames, incoming) = async_channel::bounded(2);
+            let (frames, incoming) = async_channel::bounded(BUFFERED_FRAMES);
+            let (return_slot, slots) = async_channel::bounded(BUFFERED_FRAMES);
+            for _ in 0..BUFFERED_FRAMES {
+                return_slot.try_send(()).unwrap();
+            }
+            let frames = Frames { frames, slots };
             let _download = cx.background_executor().spawn(async move {
                 let Ok(bytes) = provider.artwork_video(&url) else {
                     return;
@@ -67,6 +74,7 @@ impl MotionArtwork {
                 let Ok((frame, duration)) = incoming.recv().await else {
                     break;
                 };
+                let _ = return_slot.try_send(());
                 let executor = cx.background_executor();
                 let wait = next_frame.saturating_duration_since(Instant::now());
                 if !wait.is_zero() {
@@ -189,7 +197,10 @@ impl Render for MotionArtwork {
     }
 }
 
-type Frames = async_channel::Sender<(Arc<RenderImage>, Duration)>;
+struct Frames {
+    frames: async_channel::Sender<(Arc<RenderImage>, Duration)>,
+    slots: async_channel::Receiver<()>,
+}
 
 #[derive(Default)]
 struct FrameImages {
@@ -292,6 +303,8 @@ async fn send_frame(
     if width.min(height) == 0 || width.max(height) > 864 || width.min(height) > 486 {
         return None;
     }
+    // Wait before converting so a full queue does not retain another BGRA frame.
+    frames.slots.recv().await.ok()?;
     if images.pixels.is_empty() {
         images.pixels = vec![0; width * height * 4];
     } else {
@@ -302,8 +315,8 @@ async fn send_frame(
         std::mem::swap(red, blue); // GPUI uploads BGRA.
     }
     frames
-        .send((images.image(width as u32, height as u32)?, duration))
-        .await
+        .frames
+        .try_send((images.image(width as u32, height as u32)?, duration))
         .ok()
 }
 
