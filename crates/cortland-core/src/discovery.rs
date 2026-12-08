@@ -23,9 +23,46 @@ pub struct DiscoverySection {
     pub id: String,
     pub title: String,
     pub detail: Option<String>,
+    pub recommendation: Option<RecommendationSubject>,
     pub layout: DiscoveryLayout,
     pub url: Option<String>,
     pub items: Vec<DiscoveryItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecommendationKind {
+    Album,
+    Artist,
+}
+
+#[derive(Debug)]
+pub struct RecommendationSubject {
+    pub kind: RecommendationKind,
+    pub artwork_id: String,
+    pub name: String,
+    pub artwork_url: Option<String>,
+}
+
+impl From<&Collection> for RecommendationSubject {
+    fn from(album: &Collection) -> Self {
+        Self {
+            kind: RecommendationKind::Album,
+            artwork_id: album.id.clone(),
+            name: album.title.clone(),
+            artwork_url: album.artwork_url.clone(),
+        }
+    }
+}
+
+impl From<&Artist> for RecommendationSubject {
+    fn from(artist: &Artist) -> Self {
+        Self {
+            kind: RecommendationKind::Artist,
+            artwork_id: artist.portrait_id.clone(),
+            name: artist.name.clone(),
+            artwork_url: artist.artwork_url.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]

@@ -105,6 +105,8 @@ pub(crate) struct Attributes {
 pub(crate) struct LocalizedText {
     #[serde(rename = "stringForDisplay", alias = "string", default)]
     pub(crate) string: String,
+    #[serde(rename = "contentIds", default)]
+    pub(crate) content_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]

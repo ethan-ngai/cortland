@@ -5,10 +5,10 @@ use crate::{
 };
 use cortland_core::{
     CoreError, CoreResult, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryMix,
-    DiscoveryPage, DiscoverySection,
+    DiscoveryPage, DiscoverySection, RecommendationKind, RecommendationSubject,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     time::Duration,
 };
 use url::Url;
@@ -212,7 +212,12 @@ impl AppleCatalog {
 
     fn recommendations(&self, token: &str, mixes_only: bool) -> Sections {
         let page = self.discovery_account(&["recommendations"], &[], token)?;
-        let mut sections = recommendation_sections(page, mixes_only);
+        let subjects = if mixes_only {
+            HashMap::new()
+        } else {
+            self.recommendation_subjects(&page)
+        };
+        let mut sections = recommendation_sections(page, mixes_only, &subjects);
         let mixes: HashSet<_> = sections
             .iter()
             .flat_map(|section| &section.items)
@@ -232,6 +237,38 @@ impl AppleCatalog {
             }
         }
         Ok(sections)
+    }
+
+    fn recommendation_subjects(&self, page: &Page) -> HashMap<String, Resource> {
+        let ids: Vec<_> = page
+            .data
+            .iter()
+            .filter_map(recommendation_subject_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut subjects = HashMap::new();
+        let Ok(catalog) = self.catalog_url(&[]) else {
+            return subjects;
+        };
+        for batch in ids.chunks(10) {
+            let ids = batch.join(",");
+            // Titles provide a catalog ID without its resource type.
+            let mut url = catalog.clone();
+            url.query_pairs_mut()
+                .extend_pairs([("ids[albums]", &ids), ("ids[artists]", &ids)]);
+            if let Ok(page) =
+                self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
+            {
+                subjects.extend(
+                    page.resolve_resources()
+                        .data
+                        .into_iter()
+                        .map(|resource| (resource.id.clone(), resource)),
+                );
+            }
+        }
+        subjects
     }
 
     fn mix_card_resources(&self, token: &str, ids: &str) -> CoreResult<Page> {
@@ -428,7 +465,39 @@ fn featured_artist_caption(page: Page) -> Option<String> {
     }
 }
 
-fn recommendation_sections(page: Page, mixes_only: bool) -> Vec<DiscoverySection> {
+fn recommendation_subject_id(recommendation: &Resource) -> Option<&str> {
+    let [id] = recommendation
+        .attributes
+        .title
+        .as_ref()?
+        .content_ids
+        .as_slice()
+    else {
+        return None;
+    };
+    (recommendation.attributes.kind != "recently-played" && !id.is_empty()).then_some(id.as_str())
+}
+
+fn recommendation_subject(resource: &Resource) -> Option<RecommendationSubject> {
+    let kind = match resource.kind.as_str() {
+        "albums" => RecommendationKind::Album,
+        "artists" => RecommendationKind::Artist,
+        _ => return None,
+    };
+    let name = resource.attributes.name.trim();
+    (!name.is_empty()).then(|| RecommendationSubject {
+        kind,
+        artwork_id: resource.id.clone(),
+        name: name.into(),
+        artwork_url: resource.attributes.artwork_url(480),
+    })
+}
+
+fn recommendation_sections(
+    page: Page,
+    mixes_only: bool,
+    subjects: &HashMap<String, Resource>,
+) -> Vec<DiscoverySection> {
     let mut sections = Vec::new();
     let mut mixes = Vec::new();
     let mut portrait = true;
@@ -448,7 +517,7 @@ fn recommendation_sections(page: Page, mixes_only: bool) -> Vec<DiscoverySection
                     || "Recommended for You".into(),
                     |title| title.string.clone(),
                 );
-            if let Some(section) = section(
+            if let Some(mut section) = section(
                 format!("recommendation-{}", recommendation.id),
                 title,
                 attributes
@@ -462,6 +531,9 @@ fn recommendation_sections(page: Page, mixes_only: bool) -> Vec<DiscoverySection
                 },
                 contents,
             ) {
+                section.recommendation = recommendation_subject_id(recommendation)
+                    .and_then(|id| subjects.get(id))
+                    .and_then(recommendation_subject);
                 portrait = false;
                 sections.push(section);
             }
@@ -496,6 +568,7 @@ fn section<'a>(
         id: id.into(),
         title: title.into(),
         detail: detail.filter(|text| !text.trim().is_empty()),
+        recommendation: None,
         layout,
         url: None,
         items,
@@ -577,6 +650,51 @@ mod tests {
     }
 
     #[test]
+    fn recommendations_use_the_title_subject_instead_of_the_first_shelf_item() {
+        let page = || {
+            serde_json::from_value(serde_json::json!({
+                "data": [{
+                    "id": "recommendation",
+                    "type": "personal-recommendation",
+                    "attributes": {
+                        "title": {
+                            "contentIds": ["42"],
+                            "stringForDisplay": "More Like The Seed"
+                        }
+                    },
+                    "relationships": { "contents": { "data": [
+                        { "id": "43", "type": "albums", "attributes": { "name": "Related Album" } }
+                    ] } }
+                }]
+            }))
+            .unwrap()
+        };
+        let catalog = serde_json::from_value(serde_json::json!({
+            "id": "42",
+            "type": "albums",
+            "attributes": {
+                "name": "The Seed",
+                "artwork": { "url": "https://images.example/{w}x{h}bb.jpg" }
+            }
+        }))
+        .unwrap();
+        let sections =
+            recommendation_sections(page(), false, &HashMap::from([("42".into(), catalog)]));
+        let subject = sections[0].recommendation.as_ref().unwrap();
+        assert_eq!(subject.kind, RecommendationKind::Album);
+        assert_eq!(subject.name, "The Seed");
+        assert_eq!(subject.artwork_id, "42");
+        assert!(subject.artwork_url.is_some());
+        assert!(
+            matches!(&sections[0].items[0], DiscoveryItem::Collection { collection, .. }
+            if collection.id == "43")
+        );
+        let fallback = recommendation_sections(page(), false, &HashMap::new());
+        assert_eq!(fallback[0].title, "More Like The Seed");
+        assert!(fallback[0].recommendation.is_none());
+    }
+
+    #[test]
     fn recommendations_keep_localized_titles_and_catalog_mix_identity() {
         let page = || {
             serde_json::from_value(serde_json::json!({
@@ -598,10 +716,10 @@ mod tests {
             }]
         })).unwrap()
         };
-        let home = recommendation_sections(page(), false);
+        let home = recommendation_sections(page(), false, &HashMap::new());
         assert_eq!(home[0].title, "Made for You");
         assert_eq!(home[0].items.len(), 2);
-        let personal = recommendation_sections(page(), true);
+        let personal = recommendation_sections(page(), true, &HashMap::new());
         assert_eq!(personal[0].items.len(), 1);
         assert!(matches!(&personal[0].items[0], DiscoveryItem::Collection {
             personal: false, collection, mix: Some(_), ..

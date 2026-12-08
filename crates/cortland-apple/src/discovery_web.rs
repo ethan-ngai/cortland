@@ -197,6 +197,7 @@ fn web_section(shelf: WebShelf) -> Option<DiscoverySection> {
         title,
         url,
         detail: None,
+        recommendation: None,
         layout,
         items,
     })
