@@ -55,7 +55,8 @@ impl MotionArtwork {
                 let Ok(bytes) = provider.artwork_video(&url) else {
                     return;
                 };
-                while decode_loop(&bytes, &frames).await.is_some() {}
+                let mut images = FrameImages::default();
+                while decode_loop(&bytes, &frames, &mut images).await.is_some() {}
             });
             let mut next_frame = Instant::now();
             loop {
@@ -76,6 +77,13 @@ impl MotionArtwork {
                 }
                 if this
                     .update_in(cx, |motion, window, cx| {
+                        if motion
+                            .frame
+                            .as_ref()
+                            .is_some_and(|old| Arc::ptr_eq(old, &frame))
+                        {
+                            return;
+                        }
                         if let Some(old) = motion.frame.replace(frame) {
                             cx.drop_image(old, Some(window));
                         }
@@ -183,7 +191,29 @@ impl Render for MotionArtwork {
 
 type Frames = async_channel::Sender<(Arc<RenderImage>, Duration)>;
 
-async fn decode_loop(bytes: &[u8], frames: &Frames) -> Option<()> {
+#[derive(Default)]
+struct FrameImages {
+    pixels: Vec<u8>,
+    previous: Option<Arc<RenderImage>>,
+}
+
+impl FrameImages {
+    fn image(&mut self, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+        // Reuse the image ID so a repeated frame keeps its atlas entry.
+        if let Some(previous) = &self.previous
+            && previous.size(0) == size(width.into(), height.into())
+            && previous.as_bytes(0) == Some(self.pixels.as_slice())
+        {
+            return Some(previous.clone());
+        }
+        let image = RgbaImage::from_raw(width, height, std::mem::take(&mut self.pixels))?;
+        let next = Arc::new(RenderImage::new([Frame::new(image)]));
+        self.previous = Some(next.clone());
+        Some(next)
+    }
+}
+
+async fn decode_loop(bytes: &[u8], frames: &Frames, images: &mut FrameImages) -> Option<()> {
     let mut demux = Fmp4FileDemuxer::new();
     let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
     let mut decoder = Decoder::with_api_config(OpenH264API::from_source(), config).ok()?;
@@ -227,12 +257,12 @@ async fn decode_loop(bytes: &[u8], frames: &Frames) -> Option<()> {
         )
         .clamp(Duration::from_millis(16), Duration::from_millis(100));
         if let Some(frame) = decoder.decode(&packet).ok()? {
-            send_frame(&frame, duration, frames).await?;
+            send_frame(&frame, duration, frames, images).await?;
             decoded = true;
         }
     }
     for frame in decoder.flush_remaining().ok()? {
-        send_frame(&frame, duration, frames).await?;
+        send_frame(&frame, duration, frames, images).await?;
         decoded = true;
     }
     decoded.then_some(())
@@ -252,31 +282,56 @@ fn append_annex_b(mut data: &[u8], length_size: usize, packet: &mut Vec<u8>) -> 
     Some(())
 }
 
-async fn send_frame(frame: &DecodedYUV<'_>, duration: Duration, frames: &Frames) -> Option<()> {
+async fn send_frame(
+    frame: &DecodedYUV<'_>,
+    duration: Duration,
+    frames: &Frames,
+    images: &mut FrameImages,
+) -> Option<()> {
     let (width, height) = frame.dimensions();
     if width.min(height) == 0 || width.max(height) > 864 || width.min(height) > 486 {
         return None;
     }
-    let mut pixels = vec![0; width * height * 4];
-    frame.write_rgba8(&mut pixels);
-    for [red, _, blue, _] in pixels.as_chunks_mut::<4>().0 {
+    if images.pixels.is_empty() {
+        images.pixels = vec![0; width * height * 4];
+    } else {
+        images.pixels.resize(width * height * 4, 0);
+    }
+    frame.write_rgba8(&mut images.pixels);
+    for [red, _, blue, _] in images.pixels.as_chunks_mut::<4>().0 {
         std::mem::swap(red, blue); // GPUI uploads BGRA.
     }
-    let image = RgbaImage::from_raw(width as u32, height as u32, pixels)?;
     frames
-        .send((Arc::new(RenderImage::new([Frame::new(image)])), duration))
+        .send((images.image(width as u32, height as u32)?, duration))
         .await
         .ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::wait_until_visible;
+    use super::{FrameImages, wait_until_visible};
     use std::{
         cell::Cell,
         pin::pin,
+        sync::Arc,
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn consecutive_frames_reuse_an_image_only_when_size_and_pixels_match() {
+        let mut images = FrameImages::default();
+        images.pixels.extend([0; 16]);
+        let first = images.image(2, 2).unwrap();
+
+        images.pixels.extend([0; 16]);
+        assert!(Arc::ptr_eq(&first, &images.image(2, 2).unwrap()));
+        assert!(!Arc::ptr_eq(&first, &images.image(1, 4).unwrap()));
+
+        images.pixels.extend([1; 16]);
+        let second = images.image(2, 2).unwrap();
+        images.pixels.extend([0; 16]);
+        assert!(!Arc::ptr_eq(&second, &images.image(2, 2).unwrap()));
+    }
 
     #[test]
     fn playback_waits_for_visibility_even_after_a_stale_resume_signal() {
