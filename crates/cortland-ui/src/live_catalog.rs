@@ -1308,6 +1308,17 @@ impl CortlandApp {
         result: CoreResult<Collection>,
         cx: &mut Context<Self>,
     ) {
+        // A queued refresh means this snapshot may predate a confirmed favorite write.
+        if self.favorite_playlist_id() == Some(id.as_str())
+            && !self.live.as_ref().unwrap().playlist_refresh.contains(&id)
+            && let Ok(collection) = &result
+        {
+            self.favorite_tracks = collection
+                .tracks
+                .iter()
+                .map(|track| track.id.clone())
+                .collect();
+        }
         let status = result.map(|collection| self.apply_collection_page(collection, true, cx));
         if status.is_err() {
             self.extend_playlist_queue(&id, true, cx);

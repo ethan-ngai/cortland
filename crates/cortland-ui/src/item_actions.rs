@@ -185,8 +185,20 @@ impl CortlandApp {
         if target.music_video.is_some() {
             return rows;
         }
+        if let SearchResultId::Song(id) = item {
+            let label = if self.is_track_favorited(id) {
+                "Remove from Favorites"
+            } else {
+                "Favorite"
+            };
+            rows.push(MenuRow::action(
+                label,
+                Favorite,
+                !self.favorite_write_pending(id),
+            ));
+            return rows;
+        }
         let favorite = match item {
-            SearchResultId::Song(id) => self.is_track_favorited(id),
             SearchResultId::Artist(id) => self.is_artist_favorited(id),
             _ => self.favorite_collections.contains(item),
         };
@@ -259,6 +271,9 @@ impl CortlandApp {
                     let tracks = self.menu_tracks(target);
                     self.enqueue_item_tracks(tracks, placement, cx);
                 }
+            }
+            Favorite if let SearchResultId::Song(id) = &target.item => {
+                self.toggle_favorite_track(id, cx);
             }
             action => {
                 if self.is_live() {
@@ -477,14 +492,6 @@ impl CortlandApp {
                 }
             }
             MenuAction::Favorite => match &target.item {
-                SearchResultId::Song(id) => {
-                    if self.is_live() {
-                        self.favorite_tracks.insert(id.clone());
-                        self.refresh_favorite_songs(cx);
-                    } else {
-                        self.toggle_favorite_track(id, cx);
-                    }
-                }
                 SearchResultId::Artist(id) => {
                     if self.is_live() || !self.favorite_artists.remove(id) {
                         self.favorite_artists.insert(id.clone());

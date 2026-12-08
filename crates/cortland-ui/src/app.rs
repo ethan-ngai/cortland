@@ -1633,6 +1633,12 @@ impl CortlandApp {
         if nav == SidebarNav::FavoriteSongs && self.active_nav == nav {
             return;
         }
+        if nav == SidebarNav::FavoriteSongs
+            && let Some(id) = self.favorite_playlist_id()
+            && !self.collection_loading(id)
+        {
+            self.refresh_edited_playlist(id.to_owned(), cx);
+        }
         self.navigate(
             Destination {
                 stage: StageView::from_sidebar(nav),
@@ -1685,13 +1691,6 @@ impl CortlandApp {
         let id = self.active_collection_id.clone();
         if !self.saved_collections.remove(&id) {
             self.saved_collections.insert(id);
-        }
-        cx.notify();
-    }
-
-    pub fn toggle_favorite_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        if !self.favorite_tracks.remove(track_id) {
-            self.favorite_tracks.insert(track_id.to_owned());
         }
         cx.notify();
     }

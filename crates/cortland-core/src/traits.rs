@@ -46,6 +46,7 @@ pub const ARTWORK_RENDITION_SIDES: &[u32] = &[
 pub enum LibraryUpdate {
     Add(SearchResultId),
     Favorite(SearchResultId),
+    UnfavoriteSong(String),
     SuggestLess(SearchResultId, bool),
     SetPlaylistPin {
         id: String,

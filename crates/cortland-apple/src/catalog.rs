@@ -905,6 +905,12 @@ impl CatalogProvider for AppleCatalog {
                     LibraryWrite::Post,
                 )
             }
+            LibraryUpdate::UnfavoriteSong(id) => self.write_library(
+                &["ratings", "songs", &id],
+                None,
+                None::<()>,
+                LibraryWrite::Delete,
+            ),
             LibraryUpdate::SuggestLess(item, personal) => {
                 let (kind, id) = resource_parts(&item);
                 let kind = if personal { "library-playlists" } else { kind };

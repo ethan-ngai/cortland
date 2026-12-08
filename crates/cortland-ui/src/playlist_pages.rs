@@ -8,7 +8,7 @@ use crate::{
     theme::ARTWORK_CORNER_FRACTION,
     views::search::{SearchHit, artwork_grid, artwork_tile_grid, result_link},
 };
-use cortland_core::{CatalogResults, CoreError, PlaylistFolder, PlaylistPage};
+use cortland_core::{CatalogResults, CoreError, LibraryUpdate, PlaylistFolder, PlaylistPage};
 
 struct FolderContents {
     title: Option<String>,
@@ -26,6 +26,7 @@ pub(super) struct PlaylistPages {
     folders: HashMap<String, FolderLoad>,
     next_request: u64,
     favorites: Option<Result<Option<String>, String>>,
+    favorite_writes: HashSet<String>,
     pinned: Vec<String>,
     pin_changes_during_load: Option<Vec<(String, bool)>>,
     pins_failed: bool,
@@ -49,9 +50,26 @@ impl CortlandApp {
         favorite: Result<Option<String>, String>,
         cx: &mut Context<Self>,
     ) {
+        let previously_loaded = favorite
+            .as_ref()
+            .ok()
+            .and_then(Option::as_deref)
+            .filter(|id| self.favorite_playlist_id() != Some(*id))
+            .filter(|id| self.collection_load_complete(id))
+            .and_then(|id| self.library.collection(id));
+        if let Some(collection) = previously_loaded {
+            self.favorite_tracks = collection
+                .tracks
+                .iter()
+                .map(|track| track.id.clone())
+                .collect();
+        }
         self.playlist_pages.favorites = Some(favorite);
         if self.stage_view == StageView::FavoriteSongs {
             self.load_playlist_page(cx);
+        }
+        if let Some(id) = self.favorite_playlist_id() {
+            self.load_collection(id.to_owned(), cx);
         }
     }
 
@@ -138,12 +156,66 @@ impl CortlandApp {
         }
     }
 
-    pub(super) fn refresh_favorite_songs(&mut self, cx: &mut Context<Self>) {
-        match self.playlist_pages.favorites.clone() {
-            Some(Ok(Some(id))) => self.refresh_edited_playlist(id, cx),
-            Some(Ok(None)) => self.load_personal_playlists(cx),
-            _ => {}
+    pub(crate) fn favorite_write_pending(&self, id: &str) -> bool {
+        self.playlist_pages.favorite_writes.contains(id)
+    }
+
+    pub(crate) fn toggle_favorite_track(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.is_live() {
+            if !self.favorite_tracks.remove(id) {
+                self.favorite_tracks.insert(id.to_owned());
+            }
+            cx.notify();
+            return;
         }
+        let id = id.to_owned();
+        if !self.playlist_pages.favorite_writes.insert(id.clone()) {
+            return;
+        }
+        let favorite = !self.is_track_favorited(&id);
+        let song = SearchResultId::Song(id.clone());
+        let auto_add = favorite && self.app_settings().library.auto_add_favorites_to_library;
+        let update = if favorite {
+            LibraryUpdate::Favorite(song.clone())
+        } else {
+            LibraryUpdate::UnfavoriteSong(id.clone())
+        };
+        self.request_library_update(cx, update, move |app, result, cx| {
+            app.playlist_pages.favorite_writes.remove(&id);
+            if let Err(error) = result {
+                app.playback_error = Some(error.to_string());
+                return;
+            }
+            if favorite {
+                app.favorite_tracks.insert(id);
+            } else {
+                app.favorite_tracks.remove(&id);
+            }
+            if let Some(playlist) = app.favorite_playlist_id() {
+                app.refresh_edited_playlist(playlist.to_owned(), cx);
+            } else {
+                app.load_personal_playlists(cx);
+            }
+            app.invalidate_library_sections(cx);
+            if auto_add && !app.added_items.contains(&song) && !app.known_library_item(&song) {
+                app.request_library_update(
+                    cx,
+                    LibraryUpdate::Add(song.clone()),
+                    move |app, result, cx| match result {
+                        Ok(()) => {
+                            app.added_items.insert(song);
+                            app.invalidate_library_sections(cx);
+                        }
+                        Err(error) => {
+                            app.playback_error = Some(format!(
+                                "Favorited song, but couldn’t add it to your library. {error}"
+                            ));
+                        }
+                    },
+                );
+            }
+        });
+        cx.notify();
     }
 
     pub(crate) fn load_playlist_pins(&mut self, cx: &mut Context<Self>) {

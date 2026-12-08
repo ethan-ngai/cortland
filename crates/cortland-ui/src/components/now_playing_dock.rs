@@ -108,7 +108,7 @@ fn render_track_details(
             } else {
                 "Add to favorites"
             })
-            .disabled(!show_heart),
+            .disabled(!show_heart || app.favorite_write_pending(&track.id)),
         )
     });
 

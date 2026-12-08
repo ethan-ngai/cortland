@@ -16,7 +16,7 @@ Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo`
 - **Catalog.** `CatalogProvider` supplies storefront data, artwork, and personal playlists. GPUI loads them in the background. API response shapes stay in `cortland-apple`. `TokenProvider` supplies credentials for Apple Music REST requests.
 - **Playback.** `PlaybackEngine` owns transport and reports the active stream format. Album and song badges describe catalog availability. The dock reports the active variant separately. Backend preferences express formats a player can select per app.
 - **Lyrics.** Signed-in Apple Music subscribers can follow synced lyrics. The highlight sweeps through Apple’s timed syllables or words and falls back to line highlighting when only line timing is available.
-- **Current limits.** Save and favorite controls are local session state. Personal playlists show tracks that resolve to the Apple Music catalog.
+- **Song favorites.** The dock, song rows, and song menus sync with Apple Music's Favorite Songs playlist. Personal playlists show tracks that resolve to the Apple Music catalog.
 
 ## Native Rust playback
 
