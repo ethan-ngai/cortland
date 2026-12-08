@@ -3,10 +3,7 @@ use crate::{
     theme::{ARTWORK_CORNER_FRACTION, AppearanceMode},
 };
 use cortland_core::ArtworkPalette;
-use gpui_kit::{
-    AppContext, DevicePixels, Entity, Hsla, Image, ImageFormat, ImageSource, RenderImage, Rgba,
-    Size,
-};
+use gpui_kit::{AppContext, DevicePixels, Entity, Hsla, ImageSource, RenderImage, Rgba, Size};
 use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder},
@@ -233,7 +230,7 @@ impl From<CoverImage> for ImageSource {
 #[derive(Clone)]
 pub(crate) struct CoverArt {
     pub(crate) image: CoverImage,
-    pub(crate) shade: Arc<Image>,
+    pub(crate) shade: Arc<RenderImage>,
     pub(crate) waveform_gradient: [(Hsla, Hsla); 6],
 }
 
@@ -385,7 +382,7 @@ const COVER_SIZE: u32 = 480;
 
 struct SquircleMask {
     alpha: Vec<u8>,
-    shade: Arc<Image>,
+    shade: Arc<RenderImage>,
 }
 
 fn squircle_coverage(width: u32, height: u32) -> impl Iterator<Item = f32> {
@@ -424,12 +421,12 @@ fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
                 alpha.push(pixel[3]);
             }
 
+            // Black is identical in RGBA and GPUI's BGRA layout.
+            let shade = image::RgbaImage::from_raw(width, height, shade)
+                .expect("shade buffer matches mask dimensions");
             Arc::new(SquircleMask {
                 alpha,
-                shade: Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    encode_rgba_png(width, height, &shade),
-                )),
+                shade: Arc::new(RenderImage::new([image::Frame::new(shade)])),
             })
         })
         .clone()
@@ -880,6 +877,7 @@ pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{Image, ImageFormat};
 
     #[test]
     fn rolling_blur_repeats_edge_pixels_in_both_directions() {
@@ -991,16 +989,19 @@ mod tests {
         let dimensions = (64, 36);
         let art = bake_remote_card(LATE_NIGHT_DRIVE_COVER, dimensions).unwrap();
         let image = cover_rgba(&art.image, dimensions.0, dimensions.1);
-        let shade = image::load_from_memory(art.shade.bytes())
-            .unwrap()
-            .to_rgba8();
+        let mask = squircle_mask(dimensions);
+        assert!(Arc::ptr_eq(&art.shade, &mask.shade));
+        let shade = art.shade.as_bytes(0).unwrap();
         assert_eq!(image.dimensions(), dimensions);
-        assert_eq!(shade.dimensions(), dimensions);
+        assert_eq!(
+            art.shade.size(0),
+            Size::new(dimensions.0.into(), dimensions.1.into())
+        );
         assert!(
             image
                 .pixels()
-                .zip(shade.pixels())
-                .all(|(image, shade)| { shade.0 == [0, 0, 0, image[3]] })
+                .zip(shade.as_chunks::<4>().0)
+                .all(|(image, shade)| { *shade == [0, 0, 0, image[3]] })
         );
     }
 
@@ -1010,15 +1011,16 @@ mod tests {
         let art = load_cover_image("angel", palette);
         let backdrop = generate_ambient_backdrop("angel", palette, true);
         let decoded = cover_rgba(&art.image, COVER_SIZE, COVER_SIZE);
-        let shade = image::load_from_memory(art.shade.bytes())
-            .expect("squircle shade PNG decodes")
-            .to_rgba8();
-        assert_eq!(decoded.dimensions(), shade.dimensions());
+        let shade = art.shade.as_bytes(0).unwrap();
+        assert_eq!(
+            art.shade.size(0),
+            Size::new(COVER_SIZE.into(), COVER_SIZE.into())
+        );
         assert!(
             decoded
                 .pixels()
-                .zip(shade.pixels())
-                .all(|(cover, shade)| { shade.0 == [0, 0, 0, cover[3]] })
+                .zip(shade.as_chunks::<4>().0)
+                .all(|(cover, shade)| { *shade == [0, 0, 0, cover[3]] })
         );
         assert_eq!(
             decoded.get_pixel(0, 0)[3],
