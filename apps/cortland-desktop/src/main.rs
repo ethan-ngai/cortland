@@ -147,10 +147,9 @@ impl AppleSetup {
             storefront_override().or_else(|| self.storefront.clone()),
         )?;
         let tokens = config.tokens();
-        let mut engine = NativePlaybackEngine::stream(config)?;
         let legacy_playback_path = Some(self.profile.join("cortland-playback.json"));
         let (settings, settings_path) = load_settings(legacy_playback_path)?;
-        engine.set_playback_settings(settings.playback)?;
+        let engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
         let connection = preferences::connection_path()?;
         if preferences::load::<Self>(&connection)
             .ok()

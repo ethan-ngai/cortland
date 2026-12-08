@@ -75,14 +75,23 @@ pub struct NativePlaybackEngine {
 
 impl NativePlaybackEngine {
     pub fn new(source: impl MediaSource) -> CoreResult<Self> {
-        Self::spawn(Source::Local(Box::new(source)))
+        Self::spawn(Source::Local(Box::new(source)), None)
     }
 
     pub fn stream(config: StreamConfig) -> CoreResult<Self> {
-        Self::spawn(Source::Streaming(Box::new(config)))
+        Self::spawn(Source::Streaming(Box::new(config)), None)
     }
 
-    fn spawn(source: Source) -> CoreResult<Self> {
+    /// Starts the streaming worker with the initial playback settings.
+    pub fn stream_with_settings(
+        config: StreamConfig,
+        settings: PlaybackSettings,
+    ) -> CoreResult<Self> {
+        config.set_binaural_prewarm(Some(settings));
+        Self::spawn(Source::Streaming(Box::new(config)), Some(settings))
+    }
+
+    fn spawn(source: Source, settings: Option<PlaybackSettings>) -> CoreResult<Self> {
         let (requests, work) = mpsc::channel();
         let (reply, replies) = mpsc::sync_channel(1);
         let requests = Arc::new(requests);
@@ -105,7 +114,7 @@ impl NativePlaybackEngine {
                     switching: None,
                     play_when_ready: false,
                     preference: PlaybackPreference::Automatic,
-                    settings: None,
+                    settings,
                     active_selection: None,
                     fault: None,
                 }
