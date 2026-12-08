@@ -222,17 +222,26 @@ pub(crate) fn editorial_credit_queries(album: &Collection) -> Vec<String> {
     queries
 }
 
-pub(crate) fn resolve_artist_credit(name: &str, artists: &[Artist]) -> Option<ArtistCredit> {
+pub(crate) fn resolve_artist_credit(
+    name: &str,
+    artists: &[Artist],
+) -> Option<(Artist, ArtistCredit)> {
     let (id, name) = unique_title(
         name,
         artists
             .iter()
             .map(|artist| (artist.id.as_str(), artist.name.as_str())),
     )?;
-    Some(ArtistCredit {
-        id: id.to_owned(),
-        name: name.to_owned(),
-    })
+    let artist = artists
+        .iter()
+        .find(|artist| artist.id == id && artist.name == name)?;
+    Some((
+        artist.clone(),
+        ArtistCredit {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -403,8 +412,12 @@ mod tests {
         let prose = Prose::parse(album.editorial_notes.as_deref().unwrap());
         let mut writer = library.artists()[0].clone();
         writer.name = "Writer One".into();
-        let writer_credit =
+        writer.artwork_url = Some("https://example.test/portrait".into());
+        writer.web_url = Some("https://example.test/artist".into());
+        let (matched, writer_credit) =
             resolve_artist_credit("Writer One", std::slice::from_ref(&writer)).unwrap();
+        assert_eq!(matched.artwork_url, writer.artwork_url);
+        assert_eq!(matched.web_url, writer.web_url);
         let artists = album
             .artist_credits
             .iter()
@@ -421,10 +434,7 @@ mod tests {
         );
         let mut namesake = writer.clone();
         namesake.id = "other-writer".into();
-        assert_eq!(
-            resolve_artist_credit("Writer One", &[writer, namesake]),
-            None
-        );
+        assert!(resolve_artist_credit("Writer One", &[writer, namesake]).is_none());
     }
 
     #[test]
@@ -463,7 +473,8 @@ mod tests {
 
         let mut artist = library.artists()[0].clone();
         artist.name = "Other Guest".into();
-        let credit = resolve_artist_credit("Other Guest", std::slice::from_ref(&artist)).unwrap();
+        let (_, credit) =
+            resolve_artist_credit("Other Guest", std::slice::from_ref(&artist)).unwrap();
         assert_eq!(
             bold_mention(
                 "Other Guest",

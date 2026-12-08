@@ -253,13 +253,24 @@ impl CatalogCache {
     }
 
     pub fn upsert_artist(&mut self, artist: Artist, replace: bool) {
-        upsert(
-            &mut self.artists,
-            &mut self.artist_indices,
-            artist,
-            |item| &item.id,
-            replace,
-        );
+        match self.artist_indices.get(&artist.id).copied() {
+            Some(index) if replace => self.artists[index] = artist,
+            Some(index) => {
+                let stored = &mut self.artists[index];
+                if stored.artwork_url.is_none() && artist.artwork_url.is_some() {
+                    stored.portrait_id = artist.portrait_id;
+                    stored.artwork_url = artist.artwork_url;
+                }
+                if stored.web_url.is_none() {
+                    stored.web_url = artist.web_url;
+                }
+            }
+            None => {
+                self.artist_indices
+                    .insert(artist.id.clone(), self.artists.len());
+                self.artists.push(artist);
+            }
+        }
     }
 
     pub fn collection_tracks_mut(&mut self, id: &str) -> Option<&mut Vec<Track>> {
@@ -349,26 +360,30 @@ fn first_indices<T>(items: &[T], id: impl Fn(&T) -> &String) -> HashMap<String, 
     indices
 }
 
-fn upsert<T>(
-    items: &mut Vec<T>,
-    indices: &mut HashMap<String, usize>,
-    item: T,
-    id: impl Fn(&T) -> &String,
-    replace: bool,
-) {
-    if let Some(&index) = indices.get(id(&item)) {
-        if replace {
-            items[index] = item;
-        }
-    } else {
-        indices.insert(id(&item).clone(), items.len());
-        items.push(item);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artist_summary_fills_missing_artwork_and_page_urls() {
+        let sample = crate::sample_library();
+        let mut artist = sample.default_artist().clone();
+        artist.artwork_url = None;
+        artist.web_url = None;
+        let mut summary = artist.clone();
+        summary.name = "Search result".into();
+        summary.portrait_id = "catalog-portrait".into();
+        summary.artwork_url = Some("https://example.test/portrait".into());
+        summary.web_url = Some("https://example.test/artist".into());
+        let mut cache = CatalogCache::new(vec![], vec![artist.clone()], HashMap::new());
+        cache.upsert_artist(summary.clone(), false);
+        cache.upsert_artist(artist.clone(), false);
+        let stored = cache.artist(&artist.id).unwrap();
+        assert_eq!(stored.name, artist.name);
+        assert_eq!(stored.portrait_id, summary.portrait_id);
+        assert_eq!(stored.artwork_url, summary.artwork_url);
+        assert_eq!(stored.web_url, summary.web_url);
+    }
 
     #[test]
     fn track_index_preserves_first_occurrences_across_collection_updates() {

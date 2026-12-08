@@ -1323,12 +1323,13 @@ impl CortlandApp {
             cx,
             move |provider| {
                 provider.search_artists(&name).map(|artists| {
-                    resolve_artist_credit(&name, &artists).map(|credit| (name, credit))
+                    resolve_artist_credit(&name, &artists).map(|matched| (name, matched))
                 })
             },
             move |app, result, cx| {
-                if let Ok(Some((name, credit))) = result {
+                if let Ok(Some((name, (artist, credit)))) = result {
                     let id = credit.id.clone();
+                    app.cache_artist(artist, false);
                     app.live
                         .as_mut()
                         .unwrap()
@@ -1381,11 +1382,22 @@ impl CortlandApp {
                     .collect::<Vec<_>>())
             },
             |app, result, _| {
-                let live = app.live.as_mut().unwrap();
-                for (name, credit) in result.unwrap_or_default() {
-                    live.pending_editorial_artist_credits.remove(&name);
-                    if let Ok(credit) = credit {
-                        live.editorial_artist_credits.insert(name, credit);
+                for (name, matched) in result.unwrap_or_default() {
+                    app.live
+                        .as_mut()
+                        .unwrap()
+                        .pending_editorial_artist_credits
+                        .remove(&name);
+                    if let Ok(matched) = matched {
+                        let credit = matched.map(|(artist, credit)| {
+                            app.cache_artist(artist, false);
+                            credit
+                        });
+                        app.live
+                            .as_mut()
+                            .unwrap()
+                            .editorial_artist_credits
+                            .insert(name, credit);
                     }
                 }
             },
