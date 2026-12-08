@@ -75,6 +75,7 @@ pub struct CatalogCache {
     collections: Vec<Collection>,
     artists: Vec<Artist>,
     collection_indices: HashMap<String, usize>,
+    collection_track_revisions: Vec<u64>,
     artist_indices: HashMap<String, usize>,
     track_indices: OnceLock<TrackIndices>,
     album_tracks: OnceLock<AlbumTrackIndex>,
@@ -119,6 +120,7 @@ impl CatalogCache {
     ) -> Self {
         Self {
             collection_indices: first_indices(&collections, |item| &item.id),
+            collection_track_revisions: vec![0; collections.len()],
             artist_indices: first_indices(&artists, |item| &item.id),
             track_indices: OnceLock::new(),
             album_tracks: OnceLock::new(),
@@ -140,6 +142,12 @@ impl CatalogCache {
         self.collection_indices
             .get(id)
             .map(|&index| &self.collections[index])
+    }
+
+    /// Changes when the collection's tracks can have changed.
+    pub fn collection_track_revision(&self, id: &str) -> Option<u64> {
+        let &position = self.collection_indices.get(id)?;
+        Some(self.collection_track_revisions[position])
     }
 
     pub fn artist(&self, id: &str) -> Option<&Artist> {
@@ -194,8 +202,9 @@ impl CatalogCache {
     }
 
     pub fn upsert_collection(&mut self, collection: Collection, replace: bool) {
+        let position = self.collection_indices.get(&collection.id).copied();
         if self.album_tracks.get().is_some() || self.track_indices.get().is_some() {
-            match self.collection(&collection.id) {
+            match position.map(|position| &self.collections[position]) {
                 Some(previous) if replace => {
                     let changes_tracks = self.track_indices.get().is_some()
                         && !previous
@@ -228,13 +237,19 @@ impl CatalogCache {
                 }
             }
         }
-        upsert(
-            &mut self.collections,
-            &mut self.collection_indices,
-            collection,
-            |item| &item.id,
-            replace,
-        );
+        match position {
+            Some(position) if replace => {
+                self.collection_track_revisions[position] += 1;
+                self.collections[position] = collection;
+            }
+            Some(_) => {}
+            None => {
+                self.collection_indices
+                    .insert(collection.id.clone(), self.collections.len());
+                self.collections.push(collection);
+                self.collection_track_revisions.push(0);
+            }
+        }
     }
 
     pub fn upsert_artist(&mut self, artist: Artist, replace: bool) {
@@ -260,6 +275,7 @@ impl CatalogCache {
         let position = *self.collection_indices.get(id)?;
         let collection = &mut self.collections[position];
         if !tracks.is_empty() {
+            self.collection_track_revisions[position] += 1;
             if let Some(indices) = self.track_indices.get_mut() {
                 index_tracks(indices, position, collection.tracks.len(), &tracks);
             }
@@ -281,6 +297,7 @@ impl CatalogCache {
     }
 
     fn tracks_mut(&mut self, index: usize) -> &mut Vec<Track> {
+        self.collection_track_revisions[index] += 1;
         self.track_indices.take();
         let collection = &mut self.collections[index];
         if collection.kind == CollectionKind::Album {

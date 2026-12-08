@@ -12,6 +12,7 @@ use crate::{
 };
 use cortland_core::{CatalogResults, CoreResult, LibraryUpdate};
 use gpui_kit::base::Placement;
+use std::cell::RefCell;
 
 const CONTROL_SIZE: f32 = 32.;
 
@@ -25,10 +26,17 @@ pub(super) struct PlaylistFooter {
     generation: u64,
     featured: Vec<String>,
     songs: Option<CoreResult<Vec<Track>>>,
+    availability: RefCell<SongAvailability>,
     page: usize,
     adding: Option<String>,
     confirmed_additions: Vec<Track>,
     add_failed: bool,
+}
+
+#[derive(Default)]
+struct SongAvailability {
+    revision: Option<u64>,
+    indices: Vec<usize>,
 }
 
 impl CortlandApp {
@@ -61,12 +69,16 @@ impl CortlandApp {
             .map(|(artist, _)| artist.to_owned())
             .collect();
         let footer = self.playlist_footers.entry(id.clone()).or_default();
+        let confirmed_count = footer.confirmed_additions.len();
         footer.confirmed_additions.retain(|song| {
             playlist
                 .tracks
                 .iter()
                 .all(|track| !track.same_recording(song))
         });
+        if footer.confirmed_additions.len() != confirmed_count {
+            footer.availability.get_mut().revision = None;
+        }
         if footer.generation > 0 && footer.seeds == seeds && footer.editable == editable {
             return;
         }
@@ -85,7 +97,7 @@ impl CortlandApp {
                 .cloned()
                 .collect();
             let footer = self.playlist_footers.get_mut(&id).unwrap();
-            footer.songs = editable.then_some(Ok(songs));
+            footer.replace_songs(editable.then_some(Ok(songs)));
             return;
         }
         let catalog_id = (!self.is_personal_playlist(&id)).then(|| id.clone());
@@ -116,7 +128,7 @@ impl CortlandApp {
 
     fn load_playlist_suggestions(&mut self, id: String, cx: &mut Context<Self>) {
         let footer = self.playlist_footers.get_mut(&id).unwrap();
-        footer.songs = None;
+        footer.replace_songs(None);
         footer.page = 0;
         let generation = footer.generation;
         let seeds = footer.seeds.clone();
@@ -133,7 +145,10 @@ impl CortlandApp {
                         ..Default::default()
                     });
                 }
-                app.playlist_footers.get_mut(&id).unwrap().songs = Some(result);
+                app.playlist_footers
+                    .get_mut(&id)
+                    .unwrap()
+                    .replace_songs(Some(result));
             },
         );
     }
@@ -155,7 +170,7 @@ impl CortlandApp {
             return;
         };
         if !self.playlist_footers[&id]
-            .available_songs(playlist)
+            .available_songs(playlist, self.library.collection_track_revision(&id))
             .iter()
             .any(|candidate| candidate.id == song.id)
         {
@@ -181,6 +196,7 @@ impl CortlandApp {
                     footer.add_failed = result.is_err();
                     if result.is_ok() {
                         footer.confirmed_additions.push(song);
+                        footer.availability.get_mut().revision = None;
                         app.apply_item_update(MenuAction::AppendTo(id), &target, cx);
                     } else {
                         // A failed response can follow an accepted write.
@@ -289,7 +305,10 @@ impl CortlandApp {
         let theme = self.theme();
         let pending = footer.songs.is_none();
         let failed = matches!(footer.songs, Some(Err(_)));
-        let mut songs = footer.available_songs(playlist);
+        let mut songs = footer.available_songs(
+            playlist,
+            self.library.collection_track_revision(&playlist.id),
+        );
         let can_refresh = !self.playlist_writes.contains(&playlist.id)
             && (failed || songs.len() > SONGS_PER_PAGE);
         let offset = if songs.is_empty() {
@@ -459,19 +478,37 @@ impl CortlandApp {
 }
 
 impl PlaylistFooter {
-    fn available_songs(&self, playlist: &Collection) -> Vec<&Track> {
+    fn replace_songs(&mut self, songs: Option<CoreResult<Vec<Track>>>) {
+        self.songs = songs;
+        self.availability.get_mut().revision = None;
+    }
+
+    fn available_songs(&self, playlist: &Collection, revision: Option<u64>) -> Vec<&Track> {
         let Some(Ok(songs)) = &self.songs else {
             return Vec::new();
         };
-        let existing = playlist.tracks.iter().chain(&self.confirmed_additions);
-        let mut ids: HashSet<_> = existing.clone().map(|track| track.id.as_str()).collect();
-        let mut recordings: HashSet<_> = existing.filter_map(recording_code).collect();
-        songs
+        let mut availability = self.availability.borrow_mut();
+        if revision.is_none() || availability.revision != revision {
+            let existing = playlist.tracks.iter().chain(&self.confirmed_additions);
+            let mut ids: HashSet<_> = existing.clone().map(|track| track.id.as_str()).collect();
+            let mut recordings: HashSet<_> = existing.filter_map(recording_code).collect();
+            availability.indices.clear();
+            availability.indices.extend(
+                songs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, song)| {
+                        ids.insert(&song.id)
+                            && recording_code(song).is_none_or(|code| recordings.insert(code))
+                    })
+                    .map(|(index, _)| index),
+            );
+            availability.revision = revision;
+        }
+        availability
+            .indices
             .iter()
-            .filter(|song| {
-                ids.insert(&song.id)
-                    && recording_code(song).is_none_or(|code| recordings.insert(code))
-            })
+            .map(|&index| &songs[index])
             .collect()
     }
 }
@@ -521,6 +558,37 @@ mod tests {
             confirmed_additions: vec![confirmed],
             ..Default::default()
         };
-        assert_eq!(footer.available_songs(&playlist), vec![fresh]);
+        assert_eq!(footer.available_songs(&playlist, Some(0)), vec![fresh]);
+    }
+
+    #[test]
+    fn cached_suggestions_follow_playlist_edits_and_replacement_results() {
+        let mut library = cortland_core::sample_library();
+        let mut playlist = library.collections().last().unwrap().clone();
+        let candidate = playlist.tracks[0].clone();
+        let replacement = playlist.tracks[1].clone();
+        let id = playlist.id.clone();
+        playlist.tracks.clear();
+        library.upsert_collection(playlist, true);
+        let mut footer = PlaylistFooter::default();
+        let available = |footer: &PlaylistFooter, library: &cortland_core::CatalogCache| {
+            footer
+                .available_songs(
+                    library.collection(&id).unwrap(),
+                    library.collection_track_revision(&id),
+                )
+                .into_iter()
+                .map(|song| song.id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        footer.replace_songs(Some(Ok(vec![candidate.clone()])));
+        assert_eq!(available(&footer, &library), [candidate.id.as_str()]);
+        library.append_collection_tracks(&id, vec![candidate.clone()]);
+        assert!(available(&footer, &library).is_empty());
+        library.collection_tracks_mut(&id).unwrap().clear();
+        assert_eq!(available(&footer, &library), [candidate.id]);
+        footer.replace_songs(Some(Ok(vec![replacement.clone()])));
+        assert_eq!(available(&footer, &library), [replacement.id]);
     }
 }
