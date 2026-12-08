@@ -30,8 +30,15 @@ pub(super) struct ArtworkCache {
 
 #[derive(Default)]
 struct RecentDownloads {
-    downloads: HashMap<String, Download>,
+    downloads: HashMap<String, RecentDownload>,
     order: VecDeque<String>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct RecentDownload {
+    download: Download,
+    bytes: Option<usize>,
 }
 
 impl ArtworkCache {
@@ -70,7 +77,7 @@ impl ArtworkCache {
                     .unwrap()
                     .downloads
                     .get(&candidate)
-                    .and_then(|entry| entry.get()?.as_ref().ok())
+                    .and_then(|entry| entry.download.get()?.as_ref().ok())
                     .cloned();
                 if let Some(bytes) = ready.or_else(|| {
                     let directory = read_directory?;
@@ -92,18 +99,11 @@ impl ArtworkCache {
             }
             Ok(Arc::new(bytes))
         });
-        let mut recent = self.recent.lock().unwrap();
-        if result.is_err()
-            && recent
-                .downloads
-                .get(url)
-                .is_some_and(|current| Arc::ptr_eq(current, &download))
-        {
-            recent.downloads.remove(url);
-            recent.order.retain(|key| key != url);
-        }
-        recent.prune();
-        drop(recent);
+        self.recent.lock().unwrap().complete(
+            url,
+            &download,
+            result.as_ref().ok().map(|bytes| bytes.len()),
+        );
         result.as_ref().cloned().map_err(|error| match error {
             CoreError::Network(message) => CoreError::Network(message.clone()),
             CoreError::NotFound(message) => CoreError::NotFound(message.clone()),
@@ -144,43 +144,57 @@ impl ArtworkCache {
 
 impl RecentDownloads {
     fn touch(&mut self, url: &str) -> Download {
-        if let Some(download) = self.downloads.get(url).cloned() {
+        if let Some(entry) = self.downloads.get(url) {
             if self.order.back().is_some_and(|key| key != url)
                 && let Some(index) = self.order.iter().position(|key| key == url)
                 && let Some(key) = self.order.remove(index)
             {
                 self.order.push_back(key);
             }
-            return download;
+            return entry.download.clone();
         }
         let key = url.to_owned();
-        let download = Download::default();
+        let entry = RecentDownload::default();
+        let download = entry.download.clone();
         self.order.push_back(key.clone());
-        self.downloads.insert(key, download.clone());
+        self.downloads.insert(key, entry);
         download
     }
 
-    fn prune(&mut self) {
-        let mut bytes: usize = self
+    fn complete(&mut self, url: &str, download: &Download, bytes: Option<usize>) {
+        let Some(entry) = self
             .downloads
-            .values()
-            .filter_map(|entry| entry.get()?.as_ref().ok().map(|bytes| bytes.len()))
-            .sum();
-        while self.downloads.len() > MAX_RECENT || bytes > MAX_RECENT_BYTES {
+            .get_mut(url)
+            .filter(|entry| Arc::ptr_eq(&entry.download, download))
+        else {
+            return;
+        };
+        if let Some(bytes) = bytes {
+            // Concurrent waiters may report the same completion.
+            if entry.bytes.is_none() {
+                entry.bytes = Some(bytes);
+                self.bytes += bytes;
+                self.prune();
+            }
+        } else {
+            self.downloads.remove(url);
+            self.order.retain(|key| key != url);
+        }
+    }
+
+    fn prune(&mut self) {
+        while self.downloads.len() > MAX_RECENT || self.bytes > MAX_RECENT_BYTES {
             // Keep entries being filled so concurrent callers keep joining the same fetch.
             let Some(index) = self
                 .order
                 .iter()
-                .position(|key| self.downloads[key].get().is_some())
+                .position(|key| self.downloads[key].bytes.is_some())
             else {
                 break;
             };
             let key = self.order.remove(index).unwrap();
             let entry = self.downloads.remove(&key).unwrap();
-            bytes -= entry
-                .get()
-                .and_then(|result| result.as_ref().ok())
-                .map_or(0, |bytes| bytes.len());
+            self.bytes -= entry.bytes.unwrap();
         }
     }
 }
@@ -281,6 +295,28 @@ impl DiskIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_downloads_count_once_and_pending_downloads_survive_eviction() {
+        let mut recent = RecentDownloads::default();
+        let pending = recent.touch("pending");
+        let large = recent.touch("large");
+        recent.complete("large", &large, Some(MAX_RECENT_BYTES));
+        recent.complete("large", &large, Some(MAX_RECENT_BYTES));
+        assert_eq!(recent.bytes, MAX_RECENT_BYTES);
+
+        let newest = recent.touch("newest");
+        recent.complete("newest", &newest, Some(1));
+        assert_eq!(recent.bytes, 1);
+        assert!(!recent.downloads.contains_key("large"));
+        assert!(Arc::ptr_eq(&recent.touch("pending"), &pending));
+
+        recent.complete("pending", &pending, None);
+        let retry = recent.touch("pending");
+        recent.complete("pending", &pending, None);
+        assert!(!Arc::ptr_eq(&retry, &pending));
+        assert!(Arc::ptr_eq(&recent.touch("pending"), &retry));
+    }
 
     #[test]
     fn ready_hits_preserve_recent_order_without_refetching() {

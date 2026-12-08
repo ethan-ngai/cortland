@@ -32,6 +32,7 @@ pub(crate) const API: &str = "https://api.music.apple.com";
 pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
 // JPEG decodes faster and stays smaller at icon sizes on Apple's CDN.
 const WEBP_MIN_SIDE: u32 = 144;
+const MAX_INITIAL_ARTWORK_CAPACITY: u64 = 2 * 1024 * 1024;
 const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber";
 const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber";
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
@@ -128,15 +129,25 @@ impl AppleCatalog {
 
     pub(crate) fn download_artwork(&self, url: &Url, limit: u64) -> CoreResult<Vec<u8>> {
         // Artwork requests never carry Apple Music credentials.
-        self.agent
+        let body = self
+            .agent
             .get(url.as_str())
             .call()
             .map_err(map_http_error)?
-            .into_body()
-            .into_with_config()
+            .into_body();
+        let capacity = body
+            .content_length()
+            .filter(|&length| length <= limit.min(MAX_INITIAL_ARTWORK_CAPACITY))
+            .and_then(|length| usize::try_from(length).ok())
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(capacity);
+        // The declared length sizes the buffer. The reader still enforces the limit.
+        body.into_with_config()
             .limit(limit)
-            .read_to_vec()
-            .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
+            .reader()
+            .read_to_end(&mut bytes)
+            .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))?;
+        Ok(bytes)
     }
 
     pub(crate) fn storefront(&self) -> CoreResult<String> {
