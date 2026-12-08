@@ -799,8 +799,8 @@ impl Producer {
                 }
             };
             self.check_cancelled()?;
-            // Fill ahead only once output has started. The speculative slot survives seeks.
-            if self.notify.is_none()
+            // Waiting for output readiness leaves the first segment boundary exposed.
+            if start < duration
                 && let Some(next) = playlist.segments.get(current_index + 1)
                 && media.cached_segment(current_index + 1, |_| ()).is_none()
             {
