@@ -236,6 +236,8 @@ pub struct Artist {
     pub portrait_id: String,
     #[serde(default)]
     pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub web_url: Option<String>,
     pub palette: ArtworkPalette,
     pub latest_release: Option<ArtistReleaseSummary>,
     pub top_songs: Vec<ArtistTopSong>,

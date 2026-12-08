@@ -87,6 +87,7 @@ fn lizzy_mcalpine() -> Artist {
         ),
         artwork_url: None,
         portrait_id: "lizzy-mcalpine-portrait".into(),
+        web_url: None,
         palette: ArtworkPalette {
             dominant_rgb: [122, 86, 68],
             secondary_rgb: [64, 46, 38],

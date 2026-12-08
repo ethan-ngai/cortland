@@ -15,13 +15,17 @@ const CONCERTS_UNAVAILABLE: CoreError = CoreError::Unavailable("Artist concerts"
 const PAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl AppleCatalog {
-    pub(super) fn fetch_artist_presentation(&self, id: &str) -> CoreResult<ArtistPresentation> {
+    pub(super) fn fetch_artist_presentation(
+        &self,
+        id: &str,
+        web_url: Option<&str>,
+    ) -> CoreResult<ArtistPresentation> {
         if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
             return Ok(ArtistPresentation::default());
         }
 
         // The public artist page carries the wide artwork, concert preview, and biography.
-        let html = self.artist_web_page(id, &["artist"], ARTIST_PAGE_UNAVAILABLE)?;
+        let html = self.artist_web_page(id, &["artist"], web_url, ARTIST_PAGE_UNAVAILABLE)?;
         artist_from_page(&html, id).ok_or(ARTIST_PAGE_UNAVAILABLE)
     }
 
@@ -30,7 +34,7 @@ impl AppleCatalog {
             return Ok(Vec::new());
         }
 
-        let html = self.artist_web_page(id, &["concerts", "artist"], CONCERTS_UNAVAILABLE)?;
+        let html = self.artist_web_page(id, &["concerts", "artist"], None, CONCERTS_UNAVAILABLE)?;
         concerts_from_page(&html, id).ok_or(CONCERTS_UNAVAILABLE)
     }
 
@@ -38,6 +42,7 @@ impl AppleCatalog {
         &self,
         id: &str,
         page: &[&str],
+        web_url: Option<&str>,
         unavailable: CoreError,
     ) -> CoreResult<String> {
         let mut url = Url::parse("https://music.apple.com").unwrap();
@@ -47,6 +52,9 @@ impl AppleCatalog {
             .push(&storefront)
             .extend(page)
             .push(id);
+        // Catalog summaries carry a canonical slug and can skip Apple's ID-only redirect.
+        let canonical =
+            web_url.and_then(|web_url| canonical_artist_url(web_url, &url, &storefront, id));
         let deadline = Instant::now() + PAGE_TIMEOUT;
         let get = |url: &Url| {
             self.agent
@@ -57,7 +65,14 @@ impl AppleCatalog {
                 .call()
                 .map_err(map_http_error)
         };
-        let mut response = get(&url)?;
+        let (mut response, url) = match canonical {
+            Some(canonical) => match get(&canonical) {
+                Ok(response) => (response, canonical),
+                Err(CoreError::NotFound(_)) => (get(&url)?, url),
+                Err(error) => return Err(error),
+            },
+            None => (get(&url)?, url),
+        };
         if response.status().is_redirection() {
             let location = response
                 .headers()
@@ -78,6 +93,25 @@ impl AppleCatalog {
             .read_to_string()
             .map_err(|_| unavailable)
     }
+}
+
+fn canonical_artist_url(raw: &str, base: &Url, storefront: &str, id: &str) -> Option<Url> {
+    let mut url = Url::parse(raw).ok()?;
+    if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    if path.next() != Some(storefront)
+        || path.next() != Some("artist")
+        || path.next().is_none_or(str::is_empty)
+        || path.next() != Some(id)
+        || path.next().is_some()
+    {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
 }
 
 #[derive(Deserialize)]
@@ -234,6 +268,28 @@ fn artist_concerts(sections: Vec<Section<'_>>) -> Vec<ArtistConcert> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn canonical_artist_url_requires_the_active_storefront_and_artist() {
+        let base = Url::parse("https://music.apple.com/us/artist/17").unwrap();
+        let canonical = "https://music.apple.com/us/artist/some-artist/17";
+        assert_eq!(
+            canonical_artist_url(&format!("{canonical}?uo=4#artist"), &base, "us", "17")
+                .unwrap()
+                .as_str(),
+            canonical
+        );
+        for invalid in [
+            "http://music.apple.com/us/artist/some-artist/17",
+            "https://example.com/us/artist/some-artist/17",
+            "https://music.apple.com/ca/artist/some-artist/17",
+            "https://music.apple.com/us/album/some-artist/17",
+            "https://music.apple.com/us/artist/17",
+            "https://music.apple.com/us/artist/some-artist/18",
+        ] {
+            assert!(canonical_artist_url(invalid, &base, "us", "17").is_none());
+        }
+    }
 
     fn hero_for(fields: serde_json::Value) -> ArtistPresentation {
         let mut header = json!({ "id": "123" });

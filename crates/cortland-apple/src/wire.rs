@@ -437,6 +437,7 @@ impl Resource {
                 .clone()
                 .or_else(|| a.editorial_notes.as_ref().and_then(Notes::text)),
             artwork_url,
+            web_url: (!a.url.is_empty()).then(|| a.url.clone()),
             palette,
             latest_release: None,
             top_songs: Vec::new(),

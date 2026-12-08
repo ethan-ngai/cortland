@@ -1401,6 +1401,9 @@ impl CortlandApp {
 
     fn load_artist_hero(&mut self, cx: &mut Context<Self>) {
         let id = self.active_artist_id.clone();
+        let web_url = self
+            .active_artist()
+            .and_then(|artist| artist.web_url.clone());
         let live = self.live.as_mut().unwrap();
         let state = live.artist_hero_loads.get(&id);
         if matches!(
@@ -1429,7 +1432,7 @@ impl CortlandApp {
                     return Ok(hero);
                 }
                 // A cached URL may have expired while the still was out of the decoded cache.
-                let artwork = provider.artist_presentation(&request)?;
+                let artwork = provider.artist_presentation_at(&request, web_url.as_deref())?;
                 preview((request, artwork.clone()));
                 load_artist_still(provider, &artwork)
             },

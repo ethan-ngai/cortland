@@ -927,7 +927,15 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn artist_presentation(&self, id: &str) -> CoreResult<ArtistPresentation> {
-        self.fetch_artist_presentation(id)
+        self.fetch_artist_presentation(id, None)
+    }
+
+    fn artist_presentation_at(
+        &self,
+        id: &str,
+        web_url: Option<&str>,
+    ) -> CoreResult<ArtistPresentation> {
+        self.fetch_artist_presentation(id, web_url)
     }
 
     fn artwork_video(&self, url: &str) -> CoreResult<Arc<Vec<u8>>> {

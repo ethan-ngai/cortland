@@ -176,6 +176,15 @@ pub trait CatalogProvider: Send + Sync {
         Ok(ArtistPresentation::default())
     }
 
+    /// Allows a provider to use the artist URL already returned by its catalog.
+    fn artist_presentation_at(
+        &self,
+        id: &str,
+        _web_url: Option<&str>,
+    ) -> CoreResult<ArtistPresentation> {
+        self.artist_presentation(id)
+    }
+
     /// Returns the silent motion artwork as a fragmented MP4.
     fn artwork_video(&self, _url: &str) -> CoreResult<Arc<Vec<u8>>> {
         Err(CoreError::Unavailable("Motion artwork"))
