@@ -149,7 +149,7 @@ fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Value,
                 "liveRadio": false
             }));
         }
-        ("state", None, None, None, None) => {}
+        ("state", None, None, None, None) => return Ok(state_json(engine.refresh()?)),
         ("play", Some(track_id), position, quality, None) if !track_id.trim().is_empty() => {
             let preference = parse_preference(quality.as_deref().unwrap_or("automatic"))
                 .map_err(|_| Failure::INVALID)?;
@@ -174,7 +174,8 @@ fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Value,
         _ => return Err(Failure::UNSUPPORTED),
     }
 
-    Ok(state_json(engine.refresh()?))
+    // Each command already updates the engine snapshot. State polls report asynchronous failures.
+    Ok(state_json(engine.state()))
 }
 
 fn state_json(state: PlaybackState) -> Value {
