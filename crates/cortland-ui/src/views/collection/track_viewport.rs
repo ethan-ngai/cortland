@@ -1,6 +1,6 @@
 use super::{COLLECTION_BOTTOM_INSET, COLLECTION_TOP_INSET, TRACK_JUMP_SPRING};
 use crate::{app::CortlandApp, components::viewport_visual::viewport_elements};
-use cortland_core::Collection;
+use cortland_core::{Collection, CollectionKind};
 use gpui_kit::{base::spring, *};
 use std::{cell::RefCell, rc::Rc};
 
@@ -22,7 +22,7 @@ struct TrackOccurrenceFocus {
 }
 
 #[derive(Default)]
-struct PlaylistTrackFocus {
+struct TrackViewportFocus {
     rows: Vec<TrackOccurrenceFocus>,
     previous: Option<FocusHandle>,
     focused_row: Option<usize>,
@@ -38,6 +38,8 @@ struct FocusReveal {
 
 impl FocusReveal {
     fn for_row(index: usize, scroll: &ScrollHandle) -> Option<Self> {
+        // Only playlists have destination links in their track rows. The hero
+        // is their sole item preceding the first track.
         let row = scroll.bounds_for_item(index + 1)?;
         let viewport = scroll.bounds();
         let top = viewport.top() + px(COLLECTION_TOP_INSET);
@@ -97,7 +99,7 @@ impl FocusReveal {
 #[derive(Clone)]
 pub(super) struct TrackInteractionPin {
     index: usize,
-    focus: Rc<RefCell<PlaylistTrackFocus>>,
+    focus: Rc<RefCell<TrackViewportFocus>>,
 }
 
 impl TrackInteractionPin {
@@ -109,7 +111,7 @@ impl TrackInteractionPin {
         self.set(active, |state| &mut state.queue_swipe);
     }
 
-    fn set(&self, active: bool, slot: impl FnOnce(&mut PlaylistTrackFocus) -> &mut Option<usize>) {
+    fn set(&self, active: bool, slot: impl FnOnce(&mut TrackViewportFocus) -> &mut Option<usize>) {
         let mut state = self.focus.borrow_mut();
         let row = slot(&mut state);
         if active {
@@ -123,8 +125,8 @@ impl TrackInteractionPin {
 pub(super) type DeferredTrackRenderer = dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>;
 
 #[derive(Clone)]
-pub(super) struct PlaylistRows {
-    focus: Rc<RefCell<PlaylistTrackFocus>>,
+pub(super) struct TrackViewport {
+    focus: Rc<RefCell<TrackViewportFocus>>,
     gap: Rc<RefCell<OffscreenGap>>,
 }
 
@@ -154,7 +156,7 @@ impl OffscreenGap {
     }
 }
 
-impl PlaylistTrackFocus {
+impl TrackViewportFocus {
     fn focus_proxy(&self, index: usize) -> Option<AnyElement> {
         let row = &self.rows[index / 2];
         let handle = if index.is_multiple_of(2) {
@@ -172,7 +174,7 @@ impl PlaylistTrackFocus {
     }
 }
 
-impl PlaylistRows {
+impl TrackViewport {
     pub(super) fn prepare(
         collection: &Collection,
         app: &CortlandApp,
@@ -186,11 +188,12 @@ impl PlaylistRows {
         );
         let focus = window
             .use_keyed_state(key, cx, |_, _| {
-                Rc::new(RefCell::new(PlaylistTrackFocus::default()))
+                Rc::new(RefCell::new(TrackViewportFocus::default()))
             })
             .read(cx)
             .clone();
         {
+            let playlist = collection.kind == CollectionKind::Playlist;
             let mut state = focus.borrow_mut();
             state.rows.truncate(collection.tracks.len());
             for (index, track) in collection.tracks.iter().enumerate() {
@@ -205,7 +208,7 @@ impl PlaylistRows {
                     row.id.clone_from(&track.id);
                     row.links = TrackLinkFocus::default();
                 }
-                if !track.artist.trim().is_empty() && app.can_open_track_artist(track) {
+                if playlist && !track.artist.trim().is_empty() && app.can_open_track_artist(track) {
                     row.links
                         .artist
                         .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
@@ -229,7 +232,7 @@ impl PlaylistRows {
                 state.previous = current;
                 state.reveal = state
                     .focused_row
-                    .filter(|_| window.last_input_was_keyboard())
+                    .filter(|_| playlist && window.last_input_was_keyboard())
                     .and_then(|index| FocusReveal::for_row(index, app.stage_scroll()));
             }
             FocusReveal::advance(

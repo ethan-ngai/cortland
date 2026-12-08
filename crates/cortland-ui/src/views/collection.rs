@@ -37,9 +37,9 @@ use gpui_kit::{
 use std::{rc::Rc, time::Duration};
 
 mod album_details;
-mod playlist_rows;
+mod track_viewport;
 
-use playlist_rows::{DeferredTrackRenderer, PlaylistRows, TrackInteractionPin, TrackLinkFocus};
+use track_viewport::{DeferredTrackRenderer, TrackInteractionPin, TrackLinkFocus, TrackViewport};
 
 const COLLECTION_TOP_INSET: f32 = 62.;
 const COLLECTION_BOTTOM_INSET: f32 = 110.;
@@ -397,17 +397,18 @@ pub fn render_collection_stage(
             cx,
         )
     });
-    let playlist_rows = (collection.kind == CollectionKind::Playlist)
-        .then(|| PlaylistRows::prepare(collection, app, album_column_width > 1., window, cx));
+    let track_viewport = rows
+        .as_ref()
+        .map(|_| TrackViewport::prepare(collection, app, album_column_width > 1., window, cx));
     let lazy_rows = rows
         .as_ref()
-        .zip(playlist_rows.as_ref())
+        .zip(track_viewport.as_ref())
         .filter(|_| !window.is_a11y_active())
-        .map(|(rows, playlist_rows)| {
+        .map(|(rows, track_viewport)| {
             let app = cx.weak_entity();
             let rows = rows.clone();
             let collection_id = collection.id.clone();
-            let playlist_rows = playlist_rows.clone();
+            let track_viewport = track_viewport.clone();
             Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
                 app.update(cx, |app, cx| {
                     app.active_collection()
@@ -415,7 +416,7 @@ pub fn render_collection_stage(
                             collection.id == collection_id && index < collection.tracks.len()
                         })
                         .map(|collection| {
-                            rows.render(app, collection, index, Some(&playlist_rows), window, cx)
+                            rows.render(app, collection, index, Some(&track_viewport), window, cx)
                         })
                 })
                 .ok()
@@ -435,10 +436,10 @@ pub fn render_collection_stage(
             .into_any_element(),
         CollectionStageItem::Track(index) => {
             let rows = rows.as_ref().unwrap();
-            if let Some((build, playlist_rows)) = lazy_rows.as_ref().zip(playlist_rows.as_ref()) {
-                playlist_rows.reserve(index, rows.row_height, build.clone())
+            if let Some((build, track_viewport)) = lazy_rows.as_ref().zip(track_viewport.as_ref()) {
+                track_viewport.reserve(index, rows.row_height, build.clone())
             } else {
-                rows.render(app, collection, index, playlist_rows.as_ref(), window, cx)
+                rows.render(app, collection, index, track_viewport.as_ref(), window, cx)
             }
         }
         CollectionStageItem::Empty => div()
@@ -892,7 +893,7 @@ impl TracklistRows {
         app: &CortlandApp,
         collection: &Collection,
         idx: usize,
-        playlist_rows: Option<&PlaylistRows>,
+        track_viewport: Option<&TrackViewport>,
         window: &mut Window,
         cx: &mut Context<CortlandApp>,
     ) -> AnyElement {
@@ -905,8 +906,8 @@ impl TracklistRows {
             row_height,
             can_play,
         } = *self;
-        let pin = playlist_rows.map(|rows| rows.pin(idx));
-        let link_focus = playlist_rows
+        let pin = track_viewport.map(|rows| rows.pin(idx));
+        let link_focus = track_viewport
             .map(|rows| rows.link_focus(idx))
             .unwrap_or_default();
         let tracks = &collection.tracks;
