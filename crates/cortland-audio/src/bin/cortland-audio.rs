@@ -178,10 +178,10 @@ fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Value,
 }
 
 fn state_json(state: PlaybackState) -> Value {
-    let status = if state.is_playing {
-        "playing"
-    } else if state.is_buffering {
+    let status = if state.is_buffering {
         "buffering"
+    } else if state.is_playing {
+        "playing"
     } else if state.finished {
         "ended"
     } else if state.current_track_id.is_some() {
@@ -302,6 +302,16 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::io::{BufReader, Cursor};
+
+    #[test]
+    fn reports_buffering_while_playback_is_waiting_for_audio() {
+        let state = PlaybackState {
+            is_playing: true,
+            is_buffering: true,
+            ..PlaybackState::default()
+        };
+        assert_eq!(state_json(state)["status"], "buffering");
+    }
 
     #[test]
     fn rejects_invalid_envelopes_and_recovers_valid_ids() {

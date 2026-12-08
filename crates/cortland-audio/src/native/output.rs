@@ -154,6 +154,16 @@ impl Output {
             Self::System(output) => output.check_error(),
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn render_pcm(&self, samples: &mut [f32]) {
+        let output = match self {
+            Self::Pcm(output) => output,
+            #[cfg(target_os = "macos")]
+            Self::System(_) => panic!("PCM fixture requires PCM output"),
+        };
+        output.queue.render(samples, output.queue.channels);
+    }
 }
 
 pub(super) struct PcmOutput {

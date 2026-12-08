@@ -219,6 +219,7 @@ fn refresh_samples_playing_pcm_between_refill_iterations() {
             start: Duration::from_secs(1),
             submitted_frames: 1_536,
             eof: false,
+            waiting_for_audio: false,
             pending: Vec::new(),
             offset: 0,
             converter: None,
@@ -234,4 +235,56 @@ fn refresh_samples_playing_pcm_between_refill_iterations() {
 
     worker.handle(Command::Refresh).unwrap();
     assert_eq!(worker.state.position, Duration::from_millis(1_032));
+}
+
+#[test]
+fn streaming_output_waits_for_reserve_and_plays_a_short_final_packet() {
+    let format = StreamFormat {
+        sample_rate: 8_000,
+        channels: 1,
+        duration: Duration::from_secs(1),
+        quality: None,
+    };
+    let (reader, packets) = StreamReader::test_packets();
+    let mut session = Session {
+        path: None,
+        decoder: SessionDecoder::Streaming(reader),
+        format,
+        output: output::output_with_played_frames(format, 0),
+        sound_check_gain: 1.0,
+        start: Duration::ZERO,
+        submitted_frames: 0,
+        eof: false,
+        waiting_for_audio: true,
+        pending: Vec::new(),
+        offset: 0,
+        converter: None,
+    };
+    session.output.set_gain(1.0);
+    let packet = |frames| Ok(streaming::Packet::Audio(vec![0.5; frames]));
+    let mut samples = [1.0; 2_000];
+
+    packets.send(packet(250)).unwrap();
+    session.refill_playing().unwrap();
+    session.output.render_pcm(&mut samples);
+    assert!(session.waiting_for_audio);
+    assert_eq!(samples, [0.0; 2_000]);
+
+    packets.send(packet(1_750)).unwrap();
+    session.refill_playing().unwrap();
+    session.output.render_pcm(&mut samples);
+    assert!(!session.waiting_for_audio);
+    assert_eq!(samples, [0.5; 2_000]);
+
+    packets.send(packet(250)).unwrap();
+    session.refill_playing().unwrap();
+    session.output.render_pcm(&mut samples);
+    assert!(session.waiting_for_audio);
+    assert_eq!(samples, [0.0; 2_000]);
+
+    packets.send(Ok(streaming::Packet::End)).unwrap();
+    session.refill_playing().unwrap();
+    session.output.render_pcm(&mut samples[..250]);
+    assert!(!session.waiting_for_audio);
+    assert_eq!(samples[..250], [0.5; 250]);
 }

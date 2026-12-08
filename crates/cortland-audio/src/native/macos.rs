@@ -104,8 +104,14 @@ impl SpatialOutput {
     }
 
     pub(super) fn pause(&mut self) -> CoreResult<()> {
+        let position = if self.playing && self.queued_frames() == 0 {
+            // Keep the next packet on the clock after an underrun.
+            self.enqueued
+        } else {
+            -1
+        };
         self.playing = false;
-        self.set_rate(0., -1);
+        self.set_rate(0., position);
         self.check_error()
     }
 

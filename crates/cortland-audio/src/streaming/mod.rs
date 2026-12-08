@@ -324,6 +324,23 @@ pub(crate) struct StreamReader {
 }
 
 impl StreamReader {
+    #[cfg(test)]
+    pub(crate) fn test_packets() -> (Self, SyncSender<CoreResult<Packet>>) {
+        let (send, packets) = mpsc::sync_channel(8);
+        let (_, events) = mpsc::sync_channel(1);
+        (
+            Self {
+                activation: None,
+                events,
+                packets,
+                cancelled: Arc::default(),
+                prepared: Arc::default(),
+                track: Arc::default(),
+            },
+            send,
+        )
+    }
+
     pub(crate) fn activate(&mut self) {
         if let Some(activation) = self.activation.take() {
             let _ = activation.send(());

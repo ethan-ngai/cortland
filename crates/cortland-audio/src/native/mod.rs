@@ -395,7 +395,7 @@ impl Worker {
         if !self.state.is_playing {
             return session.output.polls_for_errors().then_some(REFILL_INTERVAL);
         }
-        if session.eof || session.is_draining() {
+        if session.eof || session.is_draining() || session.waiting_for_audio {
             return Some(REFILL_INTERVAL);
         }
         let interval = session.output.refill_interval();
@@ -472,8 +472,9 @@ impl Worker {
                     self.handle(Command::Seek(self.state.position))?;
                 }
                 if let Some(session) = &mut self.session {
-                    session.output.resume()?;
+                    session.resume()?;
                     self.state.is_playing = true;
+                    self.state.is_buffering = session.waiting_for_audio;
                 }
             }
             Command::Seek(position) => {
@@ -689,11 +690,11 @@ impl Worker {
         if playing && let Some(previous) = &mut self.session {
             previous.output.pause()?;
         }
-        if playing && let Err(error) = session.output.resume() {
+        if playing && let Err(error) = session.resume() {
             if self.state.is_playing
                 && let Some(previous) = &mut self.session
             {
-                let _ = previous.output.resume();
+                let _ = previous.resume();
             }
             return Err(error);
         }
@@ -712,7 +713,7 @@ impl Worker {
         };
         self.state.finished = false;
         self.state.is_playing = playing;
-        self.state.is_buffering = false;
+        self.state.is_buffering = playing && session.waiting_for_audio;
         self.fault = None;
         self.session = Some(session);
         if let (Source::Streaming(config), Some(selection)) = (&self.source, self.active_selection)
@@ -785,6 +786,9 @@ impl Worker {
                     };
                     // Release the licensed producer, then play out audio already queued to the device.
                     current.decoder = SessionDecoder::Draining;
+                    if switching.drain && current.waiting_for_audio {
+                        current.resume()?;
+                    }
                     start.send(position).map_err(|_| disconnected())?;
                 }
                 StreamEvent::Ready(ready) => {
@@ -825,10 +829,9 @@ impl Worker {
         if !self.state.is_playing {
             return Ok(());
         }
-        session.fill()?;
-        self.state.is_buffering = (session.is_draining()
-            || matches!(session.decoder, SessionDecoder::Streaming(_)) && !session.eof)
-            && session.output.queued_frames() == 0;
+        session.refill_playing()?;
+        self.state.is_buffering = session.waiting_for_audio
+            || session.is_draining() && session.output.queued_frames() == 0;
         self.state.position = session.position();
         if !session.is_draining()
             && session.eof
@@ -924,6 +927,7 @@ struct Session {
     start: Duration,
     submitted_frames: u64,
     eof: bool,
+    waiting_for_audio: bool,
     pending: Vec<f32>,
     offset: usize,
     converter: Option<resample::RateConverter>,
@@ -936,6 +940,36 @@ enum SessionDecoder {
 }
 
 impl Session {
+    fn resume(&mut self) -> CoreResult<()> {
+        // Short streams must play their tail even when it cannot fill the reserve.
+        let reserve = output::refill_frames(self.output.sample_rate());
+        if !self.waiting_for_audio
+            || self.eof
+            || self.is_draining()
+            || self.output.queued_frames() >= reserve
+        {
+            self.output.resume()?;
+            self.waiting_for_audio = false;
+        }
+        Ok(())
+    }
+
+    fn refill_playing(&mut self) -> CoreResult<()> {
+        if !self.waiting_for_audio
+            && !self.eof
+            && self.reader().is_some()
+            && self.output.queued_frames() == 0
+        {
+            self.output.pause()?;
+            self.waiting_for_audio = true;
+        }
+        self.fill()?;
+        if self.waiting_for_audio && !self.is_draining() {
+            self.resume()?;
+        }
+        Ok(())
+    }
+
     fn reader(&self) -> Option<&StreamReader> {
         match &self.decoder {
             SessionDecoder::Streaming(reader) => Some(reader),
@@ -1022,6 +1056,7 @@ impl Session {
             start: ready.start,
             submitted_frames: 0,
             eof: false,
+            waiting_for_audio: true,
             pending: Vec::new(),
             offset: 0,
             converter,
@@ -1052,6 +1087,7 @@ impl Session {
             start,
             submitted_frames: 0,
             eof,
+            waiting_for_audio: false,
             pending: Vec::new(),
             offset: 0,
             converter,
