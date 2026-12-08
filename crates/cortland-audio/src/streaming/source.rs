@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 const API: &str = "https://amp-api.music.apple.com";
 const PLAYLIST_LIMIT: u64 = 3 * 1024 * 1024;
 const RESOURCE_LIMIT: u64 = 32 * 1024 * 1024;
+const MAX_BODY_RESERVATION: u64 = 1024 * 1024;
 const TOKEN_LIMIT: u64 = 64 * 1024;
 const MAX_REDIRECTS: u8 = 5;
 const TOKEN_EXPIRY_SKEW_SECS: u64 = 60;
@@ -455,16 +456,25 @@ fn media_url(base: &Url, reference: &str) -> CoreResult<Url> {
 }
 
 fn limited_body(response: &mut Response<ureq::Body>, limit: u64) -> CoreResult<Vec<u8>> {
+    // Bound the allocation before reading, even if a fixed-length response stalls.
+    let capacity = response
+        .body()
+        .content_length()
+        .filter(|&length| length <= limit && length <= MAX_BODY_RESERVATION)
+        .unwrap_or_default();
+    let mut bytes = Vec::with_capacity(capacity as usize);
     response
         .body_mut()
         .with_config()
         .limit(limit)
-        .read_to_vec()
+        .reader()
+        .read_to_end(&mut bytes)
         .map_err(|_| {
             CoreError::Network(
                 "Apple Music response could not be read within its size limit".into(),
             )
-        })
+        })?;
+    Ok(bytes)
 }
 
 fn matches_content_range(header: &str, range: ByteRange) -> bool {
@@ -1050,6 +1060,26 @@ clear.mp4
         assert!(parse_range("33554433@1", None).is_err());
         assert!(parse_range("2@18446744073709551615", None).is_err());
         assert!(parse_range("0@1", None).is_err());
+    }
+
+    #[test]
+    fn applies_the_same_limit_to_fixed_and_unknown_body_lengths() {
+        let data = b"segment";
+        for body in [
+            ureq::Body::builder().data(data.to_vec()),
+            ureq::Body::builder().reader(&data[..]),
+        ] {
+            assert_eq!(
+                limited_body(&mut Response::new(body), data.len() as u64).unwrap(),
+                data
+            );
+        }
+        for body in [
+            ureq::Body::builder().data(data.to_vec()),
+            ureq::Body::builder().reader(&data[..]),
+        ] {
+            assert!(limited_body(&mut Response::new(body), data.len() as u64 - 1).is_err());
+        }
     }
 
     #[test]
