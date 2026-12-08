@@ -43,6 +43,11 @@ impl SpatialOutput {
         self.rate as u32
     }
 
+    pub(super) fn refill_target(&self) -> usize {
+        // AVFoundation needs about 500 ms of EC-3 preroll on the tested AirPods route.
+        (self.sample_rate() as usize / 2).max(1)
+    }
+
     pub(super) fn open(description: &[u8], sample_rate: u32, volume: u8) -> CoreResult<Self> {
         let rate = i32::try_from(sample_rate).map_err(|_| error("invalid sample rate"))?;
         // SAFETY: The bridge copies the description during this call and returns

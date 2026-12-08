@@ -1058,7 +1058,7 @@ impl Session {
             return Ok(());
         }
         // Short streams must play their tail even when it cannot fill the reserve.
-        let reserve = output::refill_frames(self.output.sample_rate());
+        let reserve = self.output.refill_target();
         if !self.waiting_for_audio
             || self.eof
             || self.drains_handoff()
@@ -1218,7 +1218,7 @@ impl Session {
             return Ok(());
         }
         let format = self.format;
-        let target = output::refill_frames(self.output.sample_rate());
+        let target = self.output.refill_target();
         let channels = usize::from(format.channels);
         // Yield between blocks even if a slow decoder cannot fill the queue.
         for _ in 0..32 {

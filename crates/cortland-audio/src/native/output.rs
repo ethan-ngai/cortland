@@ -17,7 +17,7 @@ use std::{
 const PCM_REFILL_RESERVE: Duration = Duration::from_millis(160);
 const MAX_ADAPTIVE_CALLBACK: Duration = Duration::from_millis(20);
 
-pub(super) fn refill_frames(sample_rate: u32) -> usize {
+fn pcm_refill_frames(sample_rate: u32) -> usize {
     (sample_rate as usize / 4).max(1)
 }
 
@@ -104,6 +104,14 @@ impl Output {
             Self::Pcm(output) => output.rate,
             #[cfg(target_os = "macos")]
             Self::System(output) => output.sample_rate(),
+        }
+    }
+
+    pub(super) fn refill_target(&self) -> usize {
+        match self {
+            Self::Pcm(output) => pcm_refill_frames(output.rate),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.refill_target(),
         }
     }
 
@@ -407,7 +415,7 @@ pub(super) struct PcmQueue {
 impl PcmQueue {
     fn new(format: StreamFormat, volume: u8, wake: WorkerWake) -> CoreResult<Self> {
         let channels = usize::from(format.channels);
-        let slots = refill_frames(format.sample_rate) + 1;
+        let slots = pcm_refill_frames(format.sample_rate) + 1;
         let samples = slots.checked_mul(channels).ok_or_else(|| {
             CoreError::Playback("The PCM format exceeds audio buffer limits".into())
         })?;
