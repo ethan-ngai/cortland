@@ -87,9 +87,20 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
         });
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         media_session::attach(&app, _window, cx);
-        app
+        cx.new(|_| PlayerWindowContent(app))
     })?;
     Ok(())
+}
+
+struct PlayerWindowContent(Entity<CortlandApp>);
+
+impl Render for PlayerWindowContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // A fixed viewport lets GPUI repaint independently animated cached children.
+        self.0
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+    }
 }
 
 enum Startup {

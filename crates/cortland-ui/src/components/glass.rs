@@ -717,9 +717,16 @@ impl RenderOnce for AnimatedWaveform {
         if appearance.replace(self.appearance) != self.appearance {
             view.update(cx, |_, cx| cx.notify());
         }
-        view
+        view.cached(
+            StyleRefinement::default()
+                .w(WAVEFORM_WIDTH)
+                .h(WAVEFORM_HEIGHT),
+        )
     }
 }
+
+const WAVEFORM_WIDTH: Pixels = px(19.);
+const WAVEFORM_HEIGHT: Pixels = px(17.);
 
 struct WaveformView {
     epoch: Instant,
@@ -813,8 +820,8 @@ impl Render for WaveformView {
                 }
             },
         )
-        .w(px(19.))
-        .h(px(17.))
+        .w(WAVEFORM_WIDTH)
+        .h(WAVEFORM_HEIGHT)
     }
 }
 
