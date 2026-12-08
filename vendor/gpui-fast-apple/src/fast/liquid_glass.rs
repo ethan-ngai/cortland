@@ -152,6 +152,39 @@ fn glass_blur_scissors(
     Some((horizontal, vertical))
 }
 
+type BlurScissors = (MTLScissorRect, MTLScissorRect);
+
+fn glass_blur_regions(
+    quads: &[Quad],
+    viewport: Size<DevicePixels>,
+    width: usize,
+    height: usize,
+    union: BlurScissors,
+) -> Option<([BlurScissors; 8], usize)> {
+    if !(2..=8).contains(&quads.len()) {
+        return None;
+    }
+    // Each pane keeps its original kernel padding and viewport UVs. Overlap writes identical texels.
+    let area = |rect: MTLScissorRect| rect.width * rect.height;
+    let mut regions = [union; 8];
+    let mut count = 0;
+    let mut covered = 0;
+    for quad in quads {
+        if let Some((horizontal, vertical)) =
+            glass_blur_scissors(std::slice::from_ref(quad), viewport, width, height)
+        {
+            regions[count] = (horizontal, vertical);
+            count += 1;
+            covered += area(horizontal) + area(vertical);
+        }
+    }
+    let total = area(union.0) + area(union.1);
+    let saved = total.saturating_sub(covered);
+    // Each extra draw should skip enough blur texels to pay for its setup.
+    (count > 1 && saved >= total.div_ceil(4) && saved >= (count - 1) * 65_536)
+        .then_some((regions, count))
+}
+
 /// The blur kernel reaches 5.54 source texels along its axis. Include
 /// bilinear support and retain the original UV mapping through downsampling.
 fn blur_source_scissor(
@@ -372,7 +405,7 @@ fn encode_blur_pass(
     pipeline: &ProtocolObject<dyn MTLRenderPipelineState>,
     src: &ProtocolObject<dyn MTLTexture>,
     dst: &ProtocolObject<dyn MTLTexture>,
-    scissor: Option<MTLScissorRect>,
+    mut scissors: impl Iterator<Item = MTLScissorRect>,
 ) -> Result<()> {
     let desc = MTLRenderPassDescriptor::new();
     // SAFETY: Index zero is within the render pass color attachment array.
@@ -392,14 +425,17 @@ fn encode_blur_pass(
         znear: 0.0,
         zfar: 1.0,
     });
-    if let Some(scissor) = scissor {
-        enc.setScissorRect(scissor);
-    }
     enc.setRenderPipelineState(pipeline);
     // SAFETY: Texture slot 0 matches `src_tex [[texture(0)]]` in the blur shader.
     unsafe {
         enc.setFragmentTexture_atIndex(Some(src), 0);
-        enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+    }
+    for scissor in std::iter::once(scissors.next()).chain(scissors.map(Some)) {
+        if let Some(scissor) = scissor {
+            enc.setScissorRect(scissor);
+        }
+        // SAFETY: The vertex shader creates the triangle from its vertex index.
+        unsafe { enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3) };
     }
     enc.endEncoding();
     Ok(())
@@ -594,6 +630,17 @@ pub(crate) fn draw_quads_or_glass(
             } else {
                 glass_blur_scissors(quads, viewport_size, blur_b.width(), blur_b.height())
             };
+            let regions = if needs_diffuse_blur {
+                None
+            } else {
+                scissors.and_then(|union| {
+                    glass_blur_regions(quads, viewport_size, blur_b.width(), blur_b.height(), union)
+                })
+            };
+            let regions = match &regions {
+                Some((regions, count)) => &regions[..*count],
+                None => scissors.as_slice(),
+            };
             encode_blur_pass(
                 command_buffer,
                 &renderer.liquid_glass.blur_h_pipeline,
@@ -603,14 +650,14 @@ pub(crate) fn draw_quads_or_glass(
                     snap.as_deref().expect("render-only target uses a snapshot")
                 },
                 &blur_a,
-                scissors.map(|(horizontal, _)| horizontal),
+                regions.iter().map(|&(horizontal, _)| horizontal),
             )?;
             encode_blur_pass(
                 command_buffer,
                 &renderer.liquid_glass.blur_v_pipeline,
                 &blur_a,
                 &blur_b,
-                scissors.map(|(_, vertical)| vertical),
+                regions.iter().map(|&(_, vertical)| vertical),
             )?;
 
             let glass = &renderer.liquid_glass;
@@ -624,7 +671,9 @@ pub(crate) fn draw_quads_or_glass(
                         axis,
                         textures[0],
                         textures[1],
-                        diffuse_scissors.map(|(_, scissors)| scissors[index]),
+                        diffuse_scissors
+                            .map(|(_, scissors)| scissors[index])
+                            .into_iter(),
                     )?;
                 }
                 chain[8]
