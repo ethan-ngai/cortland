@@ -11,7 +11,7 @@ use crate::{
     },
     views::{
         editorial::{editorial_credit_queries, resolve_artist_credit},
-        search::search_artwork,
+        search::{RankedCatalogResults, search_artwork},
     },
 };
 use cortland_core::{
@@ -113,7 +113,7 @@ struct SearchLoad {
     pending: u8,
     last_used: u64,
     catalog_failed: bool,
-    catalog: Option<CoreResult<CatalogResults>>,
+    catalog: Option<CoreResult<RankedCatalogResults>>,
     library: Option<CatalogResults>,
 }
 
@@ -1576,7 +1576,8 @@ impl CortlandApp {
                 if let Some(library) = state.library.take() {
                     result = combine_search_results(result, library);
                 }
-                state.catalog = Some(result);
+                state.catalog =
+                    Some(result.map(|results| RankedCatalogResults::new(results, &catalog_query)));
                 app.search_updated(&catalog_query, cx);
             },
         );
@@ -1599,7 +1600,10 @@ impl CortlandApp {
                     return;
                 }
                 if let Some(catalog) = state.catalog.take() {
-                    state.catalog = Some(combine_search_results(catalog, library));
+                    state.catalog = Some(
+                        combine_search_results(catalog.map(|ranked| ranked.results), library)
+                            .map(|results| RankedCatalogResults::new(results, &query)),
+                    );
                 } else {
                     state.library = Some(library);
                     return;
@@ -1617,6 +1621,7 @@ impl CortlandApp {
             .as_ref()
             .and_then(|result| result.as_ref().ok());
         if let Some(results) = results {
+            let results = &results.results;
             live.known_personal_playlists
                 .extend(results.library_playlist_ids.iter().cloned());
             live.known_library_items
@@ -1644,7 +1649,7 @@ impl CortlandApp {
         if !submitted && live.preview_query != query {
             return;
         }
-        let requests: Vec<_> = search_artwork(results, query, submitted)
+        let requests: Vec<_> = search_artwork(results, submitted)
             .into_iter()
             .map(|(id, url, priority)| (id.to_owned(), url.to_owned(), priority))
             .collect();
@@ -1682,7 +1687,7 @@ impl CortlandApp {
     pub(crate) fn live_search(
         &self,
         query: &str,
-    ) -> Option<Result<&CatalogResults, Option<&CoreError>>> {
+    ) -> Option<Result<&RankedCatalogResults, Option<&CoreError>>> {
         let live = self.live.as_ref()?;
         Some(
             live.searches

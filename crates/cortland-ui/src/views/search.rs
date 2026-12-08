@@ -262,9 +262,53 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
 
 fn search_hits<'a>(app: &'a CortlandApp, query: &str) -> Vec<SearchHit<'a>> {
     match app.live_search(query) {
-        Some(Ok(results)) => ranked_catalog_hits(results, query),
+        Some(Ok(results)) => results.hits_for(query),
         Some(Err(_)) => Vec::new(),
         None => search(app.library(), query),
+    }
+}
+
+pub(crate) struct RankedCatalogResults {
+    pub(crate) results: CatalogResults,
+    order: Vec<usize>,
+}
+
+impl RankedCatalogResults {
+    pub(crate) fn new(results: CatalogResults, query: &str) -> Self {
+        let order = catalog_rank(&results, query);
+        Self { results, order }
+    }
+
+    fn hits(&self) -> Vec<SearchHit<'_>> {
+        self.project(&self.order)
+    }
+
+    fn hits_for(&self, query: &str) -> Vec<SearchHit<'_>> {
+        // A restored search can retain padding even though its live cache key is trimmed.
+        if query.trim() == query {
+            self.hits()
+        } else {
+            self.project(&catalog_rank(&self.results, query))
+        }
+    }
+
+    fn project(&self, order: &[usize]) -> Vec<SearchHit<'_>> {
+        // Interpret offsets in the same category order as catalog_hits.
+        let artists = self.results.artists.len();
+        let collections = self.results.collections.len();
+        order
+            .iter()
+            .map(|&index| {
+                if index < artists {
+                    SearchHit::artist(&self.results.artists[index])
+                } else if index < artists + collections {
+                    SearchHit::Collection(&self.results.collections[index - artists])
+                } else {
+                    let track = &self.results.tracks[index - artists - collections];
+                    SearchHit::Song(track, &track.id)
+                }
+            })
+            .collect()
     }
 }
 
@@ -282,8 +326,8 @@ fn catalog_hits(results: &CatalogResults) -> impl Iterator<Item = SearchHit<'_>>
         )
 }
 
-fn ranked_catalog_hits<'a>(results: &'a CatalogResults, query: &str) -> Vec<SearchHit<'a>> {
-    let mut hits = catalog_hits(results).collect::<Vec<_>>();
+fn catalog_rank(results: &CatalogResults, query: &str) -> Vec<usize> {
+    let mut hits = catalog_hits(results).enumerate().collect::<Vec<_>>();
     let query = query.to_lowercase();
     let terms: Vec<_> = query.split_whitespace().collect();
     let top_order: HashMap<_, _> = results
@@ -292,7 +336,7 @@ fn ranked_catalog_hits<'a>(results: &'a CatalogResults, query: &str) -> Vec<Sear
         .enumerate()
         .map(|(index, id)| (id, index))
         .collect();
-    hits.sort_by_cached_key(|hit| {
+    hits.sort_by_cached_key(|(_, hit)| {
         let id = match hit {
             SearchHit::Artist(item) => SearchResultId::Artist(item.id.to_owned()),
             SearchHit::Collection(item) => SearchResultId::collection(item),
@@ -304,17 +348,16 @@ fn ranked_catalog_hits<'a>(results: &'a CatalogResults, query: &str) -> Vec<Sear
         let preferred = results.library_matches.contains(&id) && hit.matches(&terms);
         (rank, !exact, !preferred)
     });
-    hits
+    hits.into_iter().map(|(index, _)| index).collect()
 }
 
-pub(crate) fn search_artwork<'a>(
-    results: &'a CatalogResults,
-    query: &str,
+pub(crate) fn search_artwork(
+    results: &RankedCatalogResults,
     submitted: bool,
-) -> Vec<(&'a str, &'a str, bool)> {
-    let hits = ranked_catalog_hits(results, query);
+) -> Vec<(&str, &str, bool)> {
+    let hits = results.hits();
     let priority: std::collections::HashSet<_> = if submitted {
-        let category_order = catalog_hits(results).collect::<Vec<_>>();
+        let category_order = catalog_hits(&results.results).collect::<Vec<_>>();
         SearchSection::ALL
             .into_iter()
             .flat_map(|section| section.hits(&hits, &category_order).into_iter().take(6))
@@ -665,7 +708,7 @@ pub fn render_search_results(
     let query = app.search_query();
     let hits = search_hits(app, query);
     let category_order = match app.live_search(query) {
-        Some(Ok(results)) => catalog_hits(results).collect::<Vec<_>>(),
+        Some(Ok(results)) => catalog_hits(&results.results).collect::<Vec<_>>(),
         _ => hits.clone(),
     };
     let results_ready = !matches!(app.live_search(query), Some(Err(None)));
@@ -1377,7 +1420,7 @@ fn catalog_item_text(
 
 #[cfg(test)]
 mod tests {
-    use super::ranked_catalog_hits;
+    use super::RankedCatalogResults;
     use cortland_core::{CatalogResults, SearchResultId, sample_library};
 
     #[test]
@@ -1399,13 +1442,15 @@ mod tests {
             artists: vec![artist.clone()],
             ..CatalogResults::default()
         };
-        assert_eq!(ranked_catalog_hits(&results, "angel")[0].id(), album.id);
+        let ranked = RankedCatalogResults::new(results.clone(), "angel");
+        assert_eq!(ranked.hits()[0].id(), album.id);
         results.apply_library_prior(CatalogResults {
             collections: vec![unrelated],
             artists: vec![artist.clone()],
             ..CatalogResults::default()
         });
-        let hits = ranked_catalog_hits(&results, "angel");
+        let ranked = RankedCatalogResults::new(results, "angel");
+        let hits = ranked.hits();
         assert_eq!(
             hits.iter().map(|hit| hit.id()).collect::<Vec<_>>(),
             [album.id.as_str(), artist.id.as_str()]
