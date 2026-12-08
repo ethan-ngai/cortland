@@ -35,8 +35,8 @@ use std::{
 };
 
 const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
-const LYRIC_FOCUS_SPRING: Spring = Spring::new(Duration::from_millis(390)).with_epsilon(0.002);
-const LYRIC_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(660)).with_epsilon(0.15);
+const LYRIC_FOCUS_SPRING: Spring = Spring::new(Duration::from_millis(230)).with_epsilon(0.002);
+const LYRIC_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(460)).with_epsilon(0.15);
 const LYRIC_BREAK_SPRING: Spring = Spring::new(Duration::from_millis(380)).with_epsilon(0.001);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
 const TAB_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.92);
