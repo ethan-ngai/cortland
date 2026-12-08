@@ -1405,9 +1405,11 @@ pub(crate) fn compact_song_result(
     let (link, hovered, id) = hit_link(group, hit, false, app.theme(), window, cx);
     let size = px(38.);
     link.flex_1().child(
-        hit_row(app, hit, size, false, hovered, id, false)
-            .children(app.demand_cover(&track.id, track.artwork_url.as_deref(), size, cx))
-            .children(hit.demand_release_covers(app, cx)),
+        hit_row(app, hit, size, false, hovered, id, false).children(app.demand_track_cover(
+            track,
+            size,
+            cx.weak_entity(),
+        )),
     )
 }
 

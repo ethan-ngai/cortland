@@ -670,6 +670,11 @@ impl LiveCatalog {
         (ArtworkRequest { source, kind }, location)
     }
 
+    fn cover_request(&self, url: &str, width: Pixels) -> (ArtworkRequest, String) {
+        let side = rendition_side(f32::from(width) * self.artwork_scale);
+        self.artwork_request(url, ArtworkKind::Cover(side))
+    }
+
     fn artwork_prefetch_intent(&self) -> Option<&ArtworkIntent> {
         // Queued demand goes first, and speculation uses only background capacity.
         if self.artwork_prefetch_in_flight
@@ -2302,9 +2307,8 @@ impl CortlandApp {
         width: Pixels,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let scale = self.live.as_ref()?.artwork_scale;
-        let side = rendition_side(f32::from(width) * scale);
-        self.demand_artwork(id, url?, ArtworkKind::Cover(side), cx)
+        let (request, location) = self.live.as_ref()?.cover_request(url?, width);
+        self.demand_artwork_request(id, request, location, cx.weak_entity())
     }
 
     pub(super) fn demand_browse_card(
@@ -2314,18 +2318,8 @@ impl CortlandApp {
         size: (u32, u32),
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        self.demand_artwork(id, url, ArtworkKind::Card(size), cx)
-    }
-
-    fn demand_artwork(
-        &self,
-        id: &str,
-        url: &str,
-        kind: ArtworkKind,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
         let live = self.live.as_ref()?;
-        let (request, location) = live.artwork_request(url, kind);
+        let (request, location) = live.artwork_request(url, ArtworkKind::Card(size));
         self.demand_artwork_request(id, request, location, cx.weak_entity())
     }
 
@@ -2389,7 +2383,25 @@ impl CortlandApp {
             })
     }
 
-    pub(crate) fn demand_track_release_covers(
+    pub(crate) fn demand_track_cover(
+        &self,
+        track: &Track,
+        width: Pixels,
+        app: WeakEntity<Self>,
+    ) -> Option<AnyElement> {
+        let live = self.live.as_ref()?;
+        // Queue tracks may become visible before any catalog surface registers their covers.
+        track
+            .artwork_url
+            .as_deref()
+            .and_then(|url| {
+                let (request, location) = live.cover_request(url, width);
+                self.demand_artwork_request(&track.id, request, location, app.clone())
+            })
+            .or_else(|| self.demand_track_release_covers(track, app))
+    }
+
+    fn demand_track_release_covers(
         &self,
         track: &Track,
         app: WeakEntity<Self>,

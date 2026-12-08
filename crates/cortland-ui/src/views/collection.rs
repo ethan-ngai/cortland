@@ -1023,21 +1023,11 @@ impl TracklistRows {
             .flex_none()
             .opacity(reveal.read(cx).opacity(idx))
             .relative()
-            .children(
-                playlist
-                    .then(|| {
-                        let size = rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET)
-                            .to_pixels(window.rem_size());
-                        [
-                            app.demand_cover(&track.id, track.artwork_url.as_deref(), size, cx),
-                            app.demand_track_release_covers(track, cx.weak_entity()),
-                        ]
-                        .into_iter()
-                        .flatten()
-                    })
-                    .into_iter()
-                    .flatten(),
-            )
+            .when(playlist, |row| {
+                let size =
+                    rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET).to_pixels(window.rem_size());
+                row.children(app.demand_track_cover(track, size, cx.weak_entity()))
+            })
             .child(row)
             .into_any_element()
     }

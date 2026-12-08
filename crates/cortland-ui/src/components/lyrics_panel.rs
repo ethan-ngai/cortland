@@ -40,6 +40,7 @@ const QUEUE_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_
 
 const QUEUE_ROW_H: f32 = 50.0;
 const QUEUE_ROW_STRIDE: f32 = 54.0;
+const QUEUE_ARTWORK_SIZE: Pixels = px(36.);
 const LYRICS_STAGGER_STEP_SECS: f32 = 0.032;
 const LYRICS_LINE_ENTER_SECS: f32 = 0.30;
 const LYRICS_TOTAL_ENTER_SECS: f32 = 0.62;
@@ -1800,7 +1801,7 @@ impl QueueRowContext<'_> {
             cover: self.app.track_cover_art(track).clone(),
             demand: self
                 .app
-                .demand_track_release_covers(track, self.entity.clone()),
+                .demand_track_cover(track, QUEUE_ARTWORK_SIZE, self.entity.clone()),
             placeholder: self.app.placeholder_cover(),
             current: self.app.is_current_track(&track.id),
             playing: self.app.playback_state().is_playing,
@@ -1910,7 +1911,7 @@ impl QueueRowVisual {
                 SongArtwork {
                     id: self.id.clone(),
                     cover: self.cover.clone(),
-                    size: px(36.),
+                    size: QUEUE_ARTWORK_SIZE,
                     theme,
                     glyph: self.glyph,
                 }
