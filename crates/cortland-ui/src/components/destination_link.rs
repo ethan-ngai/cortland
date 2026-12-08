@@ -1,4 +1,4 @@
-use crate::theme::CortlandTheme;
+use crate::{app::CortlandApp, theme::CortlandTheme};
 use gpui_kit::{
     base::{Link, Spring, spring},
     *,
@@ -37,10 +37,10 @@ pub(crate) fn destination_link_with_focus(
                 .aria_label(label)
                 .track_focus(focus)
                 .on_click(activate_destination(activate));
-            present_link(link, id, |_| content, theme, window, cx).into_any_element()
+            present_link(link, id, |_| content, None, theme, window, cx).into_any_element()
         }
         (Some(target), None) => {
-            destination_link_with_hover(id, |_| content, target, theme, window, cx)
+            destination_link_with_hover(id, |_| content, target, None, theme, window, cx)
                 .into_any_element()
         }
         (None, _) => content.min_w_0().max_w_full().into_any_element(),
@@ -51,6 +51,7 @@ pub(crate) fn destination_link_with_hover(
     id: impl Into<ElementId>,
     content: impl FnOnce(bool) -> Div,
     target: (DestinationLinkAction, String),
+    artwork_target: Option<(WeakEntity<CortlandApp>, String)>,
     theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut App,
@@ -60,7 +61,7 @@ pub(crate) fn destination_link_with_hover(
     let link = Link::new(id.clone())
         .accessibility_label(label)
         .on_activate(activate_destination(activate));
-    present_link(link, id, content, theme, window, cx)
+    present_link(link, id, content, artwork_target, theme, window, cx)
 }
 
 fn activate_destination(
@@ -76,6 +77,7 @@ fn present_link<T: StatefulInteractiveElement + Styled + ParentElement>(
     link: T,
     id: ElementId,
     content: impl FnOnce(bool) -> Div,
+    artwork_target: Option<(WeakEntity<CortlandApp>, String)>,
     theme: &CortlandTheme,
     window: &mut Window,
     cx: &mut App,
@@ -96,6 +98,11 @@ fn present_link<T: StatefulInteractiveElement + Styled + ParentElement>(
         .focus_visible(|style| style.opacity(0.72))
         .on_hover(move |entered, _, cx| {
             if hovered.read(cx) != entered {
+                if let Some((app, id)) = &artwork_target {
+                    let _ = app.update(cx, |app, cx| {
+                        app.collection_artwork_intent(id, *entered, cx);
+                    });
+                }
                 hovered.update(cx, |hovered, cx| {
                     *hovered = *entered;
                     cx.notify();

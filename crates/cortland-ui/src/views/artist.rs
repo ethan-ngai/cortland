@@ -264,7 +264,6 @@ pub fn render_artist_stage(
         id: format!("artist-{}-top-songs", artist.id).into(),
         title: "Top Songs".into(),
         layout: songs_layout,
-        collection_targets: Vec::new(),
         columns: artist
             .top_songs
             .chunks(3)
@@ -304,10 +303,6 @@ pub fn render_artist_stage(
                     id: id.into(),
                     title: title.into(),
                     layout,
-                    collection_targets: releases
-                        .iter()
-                        .map(|release| release.collection_id.clone())
-                        .collect(),
                     columns: releases
                         .iter()
                         .map(|release| {
@@ -636,7 +631,6 @@ fn render_concerts(
         title: UPCOMING_CONCERTS.into(),
         layout,
         columns,
-        collection_targets: Vec::new(),
     }
     .render(
         theme,

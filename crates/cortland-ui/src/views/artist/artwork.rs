@@ -88,13 +88,6 @@ impl ArtworkSection {
                 title: self.title().into(),
                 layout,
                 columns,
-                collection_targets: hits
-                    .iter()
-                    .map(|hit| match hit {
-                        SearchHit::Collection(collection) => Some(collection.id.clone()),
-                        _ => None,
-                    })
-                    .collect(),
             }
             .render(
                 theme,

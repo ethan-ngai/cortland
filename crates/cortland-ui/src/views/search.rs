@@ -875,15 +875,6 @@ pub fn render_search_results(
                     id: format!("search-{group:?}-{query}").into(),
                     title: group.title().into(),
                     layout,
-                    collection_targets: matching
-                        .chunks(rows_per_column)
-                        .map(|hits| {
-                            hits.iter().find_map(|hit| match hit {
-                                SearchHit::Collection(collection) => Some(collection.id.clone()),
-                                _ => None,
-                            })
-                        })
-                        .collect(),
                     columns,
                 }
                 .render(

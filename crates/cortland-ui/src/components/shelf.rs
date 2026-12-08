@@ -15,7 +15,6 @@ use gpui_kit::{
 };
 use std::{
     cell::RefCell,
-    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -139,7 +138,6 @@ pub(crate) struct Shelf {
     pub(crate) title: SharedString,
     pub(crate) layout: ShelfLayout,
     pub(crate) columns: Vec<AnyElement>,
-    pub(crate) collection_targets: Vec<Option<String>>,
 }
 
 impl Shelf {
@@ -167,18 +165,13 @@ impl Shelf {
             title,
             layout,
             columns,
-            collection_targets,
         } = self;
         let viewport = layout.width - layout.left_inset - layout.right_inset;
-        let mut next_start = 0.;
-        let column_starts: Vec<_> = (0..columns.len())
-            .map(|index| {
-                let start = next_start;
-                next_start += layout.width_for_column(index) + layout.gap;
-                start
-            })
-            .collect();
-        let content = (next_start - layout.gap).max(0.);
+        let content = (0..columns.len())
+            .map(|index| layout.width_for_column(index) + layout.gap)
+            .sum::<f32>()
+            - layout.gap;
+        let content = content.max(0.);
         let scroll = window
             .use_keyed_state((ElementId::from(id.clone()), "handle"), cx, |_, _| {
                 ScrollHandle::new()
@@ -274,16 +267,6 @@ impl Shelf {
         };
 
         let step = (layout.column_width + layout.gap) * layout.columns_per_step;
-        let app = cx.weak_entity();
-        let prefetch_edge = Rc::new(move |offset: f32, moving_right: bool, cx: &mut App| {
-            let edge = if moving_right { viewport } else { 0. };
-            let column = column_starts
-                .partition_point(|&start| start <= edge - offset)
-                .saturating_sub(1);
-            if let Some(Some(id)) = collection_targets.get(column) {
-                let _ = app.update(cx, |app, cx| app.collection_artwork_intent(id, true, cx));
-            }
-        });
         let buttons = [
             ("previous", CortlandIcon::ChevronLeft, can_prev, -step),
             ("next", CortlandIcon::ChevronRight, can_next, step),
@@ -291,7 +274,6 @@ impl Shelf {
         .map(|(direction, glyph, enabled, delta)| {
             let handle = scroll.clone();
             let page_target = page_target.clone();
-            let prefetch_edge = prefetch_edge.clone();
             SpringIconButton::new(
                 format!("{id}-{direction}"),
                 glyph,
@@ -313,7 +295,6 @@ impl Shelf {
                         *target = Some(next);
                         cx.notify();
                     });
-                    prefetch_edge(next, delta > 0., cx);
                 },
             )
             .accessibility_label(format!("Scroll {title} {direction}"))
@@ -321,6 +302,7 @@ impl Shelf {
         });
 
         let edge_scroll = scroll.clone();
+        let app = cx.weak_entity();
         div()
             .w_full()
             .min_w_0()
@@ -377,7 +359,7 @@ impl Shelf {
                                     (current.x + dx).clamp(-scroll.max_offset().x, Pixels::ZERO);
                                 if next != current.x {
                                     scroll.set_offset(point(next, current.y));
-                                    prefetch_edge(f32::from(next), next < current.x, cx);
+                                    let _ = app.update(cx, |app, _| app.cancel_artwork_intent());
                                     cx.notify(view);
                                 }
                             })

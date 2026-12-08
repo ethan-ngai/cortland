@@ -2633,6 +2633,7 @@ impl Render for CortlandApp {
             .font(ui_font())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_scroll(cx.listener(|app, _, _, _| app.cancel_artwork_intent()))
             .relative()
             .size_full()
             .overflow_hidden()

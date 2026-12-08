@@ -56,7 +56,6 @@ pub(super) fn render_music_video_shelf(
             title: music_video_title(stage).into(),
             layout,
             columns,
-            collection_targets: Vec::new(),
         }
         .render(
             theme,

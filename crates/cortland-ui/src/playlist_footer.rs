@@ -270,7 +270,6 @@ impl CortlandApp {
                         .into(),
                         layout,
                         columns,
-                        collection_targets: Vec::new(),
                     }
                     .render_optional(
                         theme,

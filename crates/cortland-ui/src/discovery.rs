@@ -235,12 +235,7 @@ impl CortlandApp {
             1
         };
         let mut columns = Vec::new();
-        let mut collection_targets = Vec::new();
         for (column_index, chunk) in section.items.chunks(rows).enumerate() {
-            collection_targets.push(chunk.iter().find_map(|item| match item {
-                DiscoveryItem::Collection { collection, .. } => Some(collection.id.clone()),
-                _ => None,
-            }));
             let column = div()
                 .flex()
                 .flex_col()
@@ -270,7 +265,6 @@ impl CortlandApp {
             title: section.title.clone().into(),
             layout,
             columns,
-            collection_targets,
         }
         .render_optional(self.theme, self.displayed_ambient_stops(), url, window, cx);
         div()
@@ -668,6 +662,8 @@ impl CortlandApp {
                     .child(label)
             },
             (action, accessible_label),
+            matches!(item, DiscoveryItem::Collection { .. })
+                .then(|| (cx.weak_entity(), id.to_owned())),
             &theme,
             window,
             cx,

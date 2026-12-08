@@ -85,40 +85,34 @@ pub(super) fn render(
             } else {
                 ShelfLayout::cards(width, 0., compact)
             };
-            let (columns, collection_targets) = match section {
+            let columns = match section {
                 AlbumShelf::AppearsOn(playlists) => playlists
                     .iter()
                     .map(|playlist| {
-                        (
-                            artwork_tile(
-                                app,
-                                key,
-                                SearchHit::Collection(playlist),
-                                px(layout.column_width),
-                                ArtworkCaption::Creator,
-                                window,
-                                cx,
-                            )
-                            .into_any_element(),
-                            Some(playlist.id.clone()),
+                        artwork_tile(
+                            app,
+                            key,
+                            SearchHit::Collection(playlist),
+                            px(layout.column_width),
+                            ArtworkCaption::Creator,
+                            window,
+                            cx,
                         )
+                        .into_any_element()
                     })
-                    .unzip(),
+                    .collect(),
                 AlbumShelf::MusicVideos(videos) => videos
                     .iter()
                     .map(|video| {
-                        (
-                            app.render_music_video_card(
-                                format!("album-{}-video-{}", album.id, video.id),
-                                video,
-                                layout.column_width,
-                                window,
-                                cx,
-                            ),
-                            None,
+                        app.render_music_video_card(
+                            format!("album-{}-video-{}", album.id, video.id),
+                            video,
+                            layout.column_width,
+                            window,
+                            cx,
                         )
                     })
-                    .unzip(),
+                    .collect(),
                 AlbumShelf::OtherVersions(albums) | AlbumShelf::RelatedAlbums(albums) => {
                     let versions = matches!(section, AlbumShelf::OtherVersions(_));
                     albums
@@ -132,24 +126,21 @@ pub(super) fn render(
                             } else {
                                 Some(item.album.subtitle.clone()).filter(|name| !name.is_empty())
                             };
-                            (
-                                artwork_tile(
-                                    app,
-                                    key,
-                                    SearchHit::Collection(&item.album),
-                                    px(layout.column_width),
-                                    ArtworkCaption::Custom {
-                                        subtitle,
-                                        explicit: item.explicit,
-                                    },
-                                    window,
-                                    cx,
-                                )
-                                .into_any_element(),
-                                Some(item.album.id.clone()),
+                            artwork_tile(
+                                app,
+                                key,
+                                SearchHit::Collection(&item.album),
+                                px(layout.column_width),
+                                ArtworkCaption::Custom {
+                                    subtitle,
+                                    explicit: item.explicit,
+                                },
+                                window,
+                                cx,
                             )
+                            .into_any_element()
                         })
-                        .unzip()
+                        .collect()
                 }
             };
             let shelf = Shelf {
@@ -157,7 +148,6 @@ pub(super) fn render(
                 title: title.into(),
                 layout,
                 columns,
-                collection_targets,
             }
             .render_optional(
                 theme,
