@@ -512,10 +512,7 @@ fn blurred_backdrop_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
     for (i, px) in small.pixels().enumerate() {
         rgb[i] = [f32::from(px[0]), f32::from(px[1]), f32::from(px[2])];
     }
-    for _ in 0..6 {
-        rgb = box_blur_h(&rgb, blur_w, blur_h, 24);
-        rgb = box_blur_v(&rgb, blur_w, blur_h, 16);
-    }
+    blur_field(&mut rgb, (blur_w, blur_h), (24, 16), 6);
     rgb
 }
 
@@ -616,10 +613,7 @@ fn waveform_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
     }
     // Smooth cover blur (3 passes of r=5 on 24x15): dissolves dark silhouettes
     // cleanly while preserving each cover's real 2D spatial gradient.
-    for _ in 0..3 {
-        grid = box_blur_h(&grid, gw, gh, 5);
-        grid = box_blur_v(&grid, gw, gh, 5);
-    }
+    blur_field(&mut grid, (gw, gh), (5, 5), 3);
 
     grid
 }
@@ -815,23 +809,36 @@ fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
         + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
 }
 
-fn box_blur_h(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
-    box_blur_lines(src, h, w, w, 1, radius)
-}
-
-fn box_blur_v(src: &[[f32; 3]], w: usize, h: usize, radius: usize) -> Vec<[f32; 3]> {
-    box_blur_lines(src, w, h, 1, w, radius)
+fn blur_field(
+    field: &mut [[f32; 3]],
+    (width, height): (usize, usize),
+    (horizontal_radius, vertical_radius): (usize, usize),
+    passes: usize,
+) {
+    let mut scratch = vec![[0.; 3]; field.len()];
+    for _ in 0..passes {
+        box_blur_lines(
+            field,
+            &mut scratch,
+            height,
+            width,
+            width,
+            1,
+            horizontal_radius,
+        );
+        box_blur_lines(&scratch, field, width, height, 1, width, vertical_radius);
+    }
 }
 
 fn box_blur_lines(
     src: &[[f32; 3]],
+    dst: &mut [[f32; 3]],
     lines: usize,
     length: usize,
     line_stride: usize,
     pixel_stride: usize,
     radius: usize,
-) -> Vec<[f32; 3]> {
-    let mut dst = vec![[0.; 3]; src.len()];
+) {
     let inv = 1. / (2 * radius + 1) as f64;
     for line in 0..lines {
         let offset = line * line_stride;
@@ -854,7 +861,6 @@ fn box_blur_lines(
             }
         }
     }
-    dst
 }
 
 fn smooth_falloff(distance: f32, radius: f32) -> f32 {
@@ -882,9 +888,12 @@ mod tests {
     #[test]
     fn rolling_blur_repeats_edge_pixels_in_both_directions() {
         let input = [[0.; 3], [3.; 3]];
-        let expected = vec![[1.; 3], [2.; 3]];
-        assert_eq!(box_blur_h(&input, 2, 1, 1), expected);
-        assert_eq!(box_blur_v(&input, 1, 2, 1), expected);
+        let expected = [[1.; 3], [2.; 3]];
+        let mut output = [[0.; 3]; 2];
+        box_blur_lines(&input, &mut output, 1, 2, 2, 1, 1);
+        assert_eq!(output, expected);
+        box_blur_lines(&input, &mut output, 1, 2, 1, 1, 1);
+        assert_eq!(output, expected);
     }
 
     #[test]
