@@ -2,7 +2,7 @@ use super::{COLLECTION_BOTTOM_INSET, COLLECTION_TOP_INSET, TRACK_JUMP_SPRING};
 use crate::{app::CortlandApp, components::viewport_visual::viewport_elements};
 use cortland_core::{Collection, CollectionKind};
 use gpui_kit::{base::spring, *};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Default)]
 pub(super) struct TrackLinkFocus {
@@ -18,12 +18,15 @@ impl TrackLinkFocus {
 
 struct TrackOccurrenceFocus {
     id: String,
-    links: TrackLinkFocus,
+    artist_enabled: bool,
+    album_enabled: bool,
 }
 
 #[derive(Default)]
 struct TrackViewportFocus {
     rows: Vec<TrackOccurrenceFocus>,
+    // Only visible rows and clipped-run boundaries need native focus handles.
+    links: HashMap<usize, TrackLinkFocus>,
     previous: Option<FocusHandle>,
     focused_row: Option<usize>,
     pressed_heart: Option<usize>,
@@ -157,18 +160,32 @@ impl OffscreenGap {
 }
 
 impl TrackViewportFocus {
-    fn focus_proxy(&self, index: usize) -> Option<AnyElement> {
-        let row = &self.rows[index / 2];
-        let handle = if index.is_multiple_of(2) {
-            &row.links.artist
+    fn link(&mut self, index: usize, album: bool, cx: &mut App) -> Option<&FocusHandle> {
+        let row = &self.rows[index];
+        let enabled = if album {
+            row.album_enabled
         } else {
-            &row.links.album
+            row.artist_enabled
         };
+        if !enabled {
+            return None;
+        }
+        let links = self.links.entry(index).or_default();
+        let slot = if album {
+            &mut links.album
+        } else {
+            &mut links.artist
+        };
+        Some(slot.get_or_insert_with(|| cx.focus_handle().tab_stop(true)))
+    }
+
+    fn focus_proxy(&mut self, index: usize, cx: &mut App) -> Option<AnyElement> {
+        let handle = self.link(index / 2, !index.is_multiple_of(2), cx)?;
         Some(
             div()
                 .id(("offscreen-track-link", index))
                 .size_0()
-                .track_focus(handle.as_ref()?)
+                .track_focus(handle)
                 .into_any_element(),
         )
     }
@@ -194,40 +211,51 @@ impl TrackViewport {
             .clone();
         {
             let playlist = collection.kind == CollectionKind::Playlist;
-            let mut state = focus.borrow_mut();
-            state.rows.truncate(collection.tracks.len());
+            let mut focus_state = focus.borrow_mut();
+            let state = &mut *focus_state;
+            if state.rows.len() > collection.tracks.len() {
+                state
+                    .links
+                    .retain(|&index, _| index < collection.tracks.len());
+                state.rows.truncate(collection.tracks.len());
+            }
             for (index, track) in collection.tracks.iter().enumerate() {
                 if index == state.rows.len() {
                     state.rows.push(TrackOccurrenceFocus {
                         id: track.id.clone(),
-                        links: TrackLinkFocus::default(),
+                        artist_enabled: false,
+                        album_enabled: false,
                     });
                 }
                 let row = &mut state.rows[index];
                 if row.id != track.id {
                     row.id.clone_from(&track.id);
-                    row.links = TrackLinkFocus::default();
+                    state.links.remove(&index);
                 }
-                if playlist && !track.artist.trim().is_empty() && app.can_open_track_artist(track) {
-                    row.links
-                        .artist
-                        .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
-                } else {
-                    row.links.artist = None;
+                let artist_enabled =
+                    playlist && !track.artist.trim().is_empty() && app.can_open_track_artist(track);
+                let album_enabled = show_album && app.track_album_id(track).is_some();
+                if (row.artist_enabled && !artist_enabled || row.album_enabled && !album_enabled)
+                    && let Some(links) = state.links.get_mut(&index)
+                {
+                    if !artist_enabled {
+                        links.artist = None;
+                    }
+                    if !album_enabled {
+                        links.album = None;
+                    }
                 }
-                if show_album && app.track_album_id(track).is_some() {
-                    row.links
-                        .album
-                        .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
-                } else {
-                    row.links.album = None;
-                }
+                row.artist_enabled = artist_enabled;
+                row.album_enabled = album_enabled;
             }
 
             let current = window.focused(cx);
             if current != state.previous {
                 state.focused_row = current.as_ref().and_then(|handle| {
-                    state.rows.iter().position(|row| row.links.contains(handle))
+                    state
+                        .links
+                        .iter()
+                        .find_map(|(&index, links)| links.contains(handle).then_some(index))
                 });
                 state.previous = current;
                 state.reveal = state
@@ -249,8 +277,12 @@ impl TrackViewport {
         }
     }
 
-    pub(super) fn link_focus(&self, index: usize) -> TrackLinkFocus {
-        self.focus.borrow().rows[index].links.clone()
+    pub(super) fn link_focus(&self, index: usize, cx: &mut App) -> TrackLinkFocus {
+        let mut state = self.focus.borrow_mut();
+        TrackLinkFocus {
+            artist: state.link(index, false, cx).cloned(),
+            album: state.link(index, true, cx).cloned(),
+        }
     }
 
     pub(super) fn pin(&self, index: usize) -> TrackInteractionPin {
@@ -280,26 +312,27 @@ impl TrackViewport {
                 let pinned = [state.focused_row, state.pressed_heart, state.queue_swipe]
                     .contains(&Some(index));
                 if pinned || clip.intersects(&bounds) {
+                    drop(state);
                     let prior = gap
                         .borrow_mut()
                         .close()
-                        .and_then(|stop| state.focus_proxy(stop));
-                    drop(state);
+                        .and_then(|stop| focus.borrow_mut().focus_proxy(stop, cx));
                     return [prior, build(index, window, cx)];
                 }
                 // A dirty focus change is redrawn before GPUI dispatches the next key.
                 // Keep both entrances to each clipped run in native tab order.
-                let links = &state.rows[index].links;
+                let row = &state.rows[index];
                 let mut gap = gap.borrow_mut();
-                let first = gap.visit(index, links.artist.is_some(), links.album.is_some());
+                let first = gap.visit(index, row.artist_enabled, row.album_enabled);
                 let last = if index + 1 == state.rows.len() {
                     gap.close()
                 } else {
                     None
                 };
+                drop(state);
                 [
-                    first.and_then(|stop| state.focus_proxy(stop)),
-                    last.and_then(|stop| state.focus_proxy(stop)),
+                    first.and_then(|stop| focus.borrow_mut().focus_proxy(stop, cx)),
+                    last.and_then(|stop| focus.borrow_mut().focus_proxy(stop, cx)),
                 ]
             },
         )

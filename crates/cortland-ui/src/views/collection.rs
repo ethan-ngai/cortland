@@ -908,7 +908,7 @@ impl TracklistRows {
         } = *self;
         let pin = track_viewport.map(|rows| rows.pin(idx));
         let link_focus = track_viewport
-            .map(|rows| rows.link_focus(idx))
+            .map(|rows| rows.link_focus(idx, cx))
             .unwrap_or_default();
         let tracks = &collection.tracks;
         let playlist = collection.kind == CollectionKind::Playlist;
