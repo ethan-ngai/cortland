@@ -662,8 +662,7 @@ impl CortlandApp {
                     .child(label)
             },
             (action, accessible_label),
-            matches!(item, DiscoveryItem::Collection { .. })
-                .then(|| (cx.weak_entity(), id.to_owned())),
+            matches!(item, DiscoveryItem::Collection { .. }).then(|| (cx.weak_entity(), id.into())),
             &theme,
             window,
             cx,
