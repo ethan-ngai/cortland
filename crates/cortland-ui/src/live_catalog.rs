@@ -8,7 +8,7 @@ use crate::{
         artwork_intent::ArtworkDestination,
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
         motion_artwork::MotionArtwork,
-        viewport_intent::{observe_viewport, viewport_intent},
+        viewport_intent::{observe_viewport, prioritized_viewport_intent},
     },
     views::{
         editorial::{editorial_credit_queries, resolve_artist_credit},
@@ -2412,7 +2412,7 @@ impl CortlandApp {
         let draw = self.live.as_ref()?.artwork_draw;
         let epoch = self.navigation_epoch;
         Some(
-            viewport_intent(rems(4.), move |cx| {
+            prioritized_viewport_intent(rems(4.), move |cx| {
                 let _ = app.update(cx, |app, cx| {
                     let live = app.live.as_ref().unwrap();
                     if app.navigation_epoch != epoch
@@ -2504,7 +2504,7 @@ impl CortlandApp {
         let draw = live.artwork_draw;
         let epoch = self.navigation_epoch;
         Some(
-            viewport_intent(rems(4.), move |cx| {
+            prioritized_viewport_intent(rems(4.), move |cx| {
                 let _ = app.update(cx, |app, cx| {
                     let live = app.live.as_mut().unwrap();
                     if app.navigation_epoch != epoch
