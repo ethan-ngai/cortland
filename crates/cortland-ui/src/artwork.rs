@@ -203,8 +203,15 @@ pub(crate) fn cover_usage_stamp() -> u64 {
 }
 
 impl CoverImage {
-    pub(crate) fn from_rgba(rgba: image::RgbaImage) -> Self {
-        Self::from_render_image(render_artwork(rgba))
+    pub(crate) fn from_rgba(mut rgba: image::RgbaImage) -> Self {
+        for pixel in rgba.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Self::from_bgra(rgba)
+    }
+
+    fn from_bgra(bgra: image::RgbaImage) -> Self {
+        Self::from_render_image(Arc::new(RenderImage::new([image::Frame::new(bgra)])))
     }
 
     fn from_render_image(image: Arc<RenderImage>) -> Self {
@@ -299,10 +306,8 @@ impl ColdImage {
 
     pub(crate) fn restore(&self) -> Option<CoverImage> {
         let (_, pixels) = qoi::decode_to_vec(&*self.bgra).ok()?;
-        let frame = image::Frame::new(image::RgbaImage::from_raw(self.width, self.height, pixels)?);
-        Some(CoverImage::from_render_image(Arc::new(RenderImage::new([
-            frame,
-        ]))))
+        let bgra = image::RgbaImage::from_raw(self.width, self.height, pixels)?;
+        Some(CoverImage::from_bgra(bgra))
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -439,13 +444,14 @@ pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
 pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Option<CoverArt> {
     let decoded = resize_artwork_to_fill(decode_remote_artwork(bytes)?, width, height);
     let waveform_gradient = extract_waveform_gradient(&decoded, true);
-    let mut rgba = decoded.into_rgba8();
+    let mut bgra = decoded.into_rgba8();
     let mask = squircle_mask((width, height));
-    for (pixel, &alpha) in rgba.pixels_mut().zip(&mask.alpha) {
+    for (pixel, &alpha) in bgra.pixels_mut().zip(&mask.alpha) {
+        pixel.0.swap(0, 2);
         pixel[3] = ((u16::from(pixel[3]) * u16::from(alpha) + 127) / 255) as u8;
     }
     Some(CoverArt {
-        image: CoverImage::from_rgba(rgba),
+        image: CoverImage::from_bgra(bgra),
         shade: mask.shade.clone(),
         waveform_gradient,
     })
@@ -522,13 +528,6 @@ pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<ArtworkWithBleed> {
         image: CoverImage::from_rgba(result),
         bleed: inset - layout_padding,
     })
-}
-
-fn render_artwork(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([image::Frame::new(rgba)]))
 }
 
 // Sample native channels without allocating a copy of the crop.
@@ -664,17 +663,17 @@ fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
         ),
     };
     let mask = squircle_mask((size, size));
-    let mut rgba = image::RgbaImage::new(size, size);
-    for ((source, pixel), &alpha) in rgb.pixels().zip(rgba.pixels_mut()).zip(&mask.alpha) {
+    let mut bgra = image::RgbaImage::new(size, size);
+    for ((source, pixel), &alpha) in rgb.pixels().zip(bgra.pixels_mut()).zip(&mask.alpha) {
         if alpha == 0 {
             continue;
         }
-        pixel.0[..3].copy_from_slice(&source.0);
-        pixel[3] = alpha;
+        let [r, g, b] = source.0;
+        pixel.0 = [b, g, r, alpha];
     }
 
     CoverArt {
-        image: CoverImage::from_rgba(rgba),
+        image: CoverImage::from_bgra(bgra),
         shade: mask.shade.clone(),
         waveform_gradient: extract_waveform_gradient(decoded, true),
     }
