@@ -17,6 +17,7 @@ use crate::{
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
         staggered_reveal::StaggeredReveal,
+        viewport_visual::viewport_elements,
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
@@ -35,6 +36,7 @@ use gpui_kit::{
 };
 use std::{collections::HashMap, time::Duration};
 
+const SONG_RESULT_ROW_PADDING: Rems = rems(0.375);
 const SEARCH_HEIGHT: Rems = rems(2.);
 const SEARCH_INSET: Rems = rems(0.625);
 const SEARCH_SPRING: Spring = Spring::new(Duration::from_millis(175));
@@ -1115,24 +1117,67 @@ pub(crate) fn library_song_rows(
         window,
         cx,
     );
+    let side = px(38.);
+    let rem = window.rem_size();
+    let row_height = side + SONG_RESULT_ROW_PADDING.to_pixels(rem) * 2.;
+    let nearby = rems(4.).to_pixels(rem);
+    let defer = app.is_live()
+        && !window.is_a11y_active()
+        // The unwrapped text fits within the artwork, so the padding fixes the row height.
+        && SongRowText::two_line_height(window) <= side
+        && row_height * hits.len() as f32 > window.viewport_size().height + 2. * nearby;
     div()
         .flex()
         .flex_col()
         .children(hits.iter().copied().enumerate().map(|(index, hit)| {
-            let row = search_result_item(
-                app,
-                hit,
-                SearchSection::Songs,
-                Pixels::ZERO,
-                index + 1 < hits.len(),
-                window,
-                cx,
-            );
+            let show_divider = index + 1 < hits.len();
+            let (link, hovered, id) =
+                hit_link(SearchSection::Songs.title(), hit, false, theme, window, cx);
+            let build =
+                move |app: &CortlandApp, hit: SearchHit<'_>, cx: &mut Context<CortlandApp>| {
+                    hit_row(app, hit, side, show_divider, hovered, id, true)
+                        .children(hit.demand_release_covers(app, cx))
+                };
+            let content = if defer
+                && hit.playback_id().is_some()
+                && [hit.title(), hit.creator().unwrap_or_default()]
+                    .iter()
+                    .all(|text| {
+                        !text.is_empty()
+                            && !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+                    }) {
+                let entity = cx.weak_entity();
+                let track_id = SearchResultId::Song(hit.id().to_owned());
+                viewport_elements(
+                    size(relative(1.).into(), row_height.into()),
+                    move |bounds, window, cx| {
+                        if !window
+                            .content_mask()
+                            .bounds
+                            .dilate(nearby)
+                            .intersects(&bounds)
+                        {
+                            return [None];
+                        }
+                        [entity
+                            .update(cx, |app, cx| {
+                                let hit = app.library_hit(&track_id)?;
+                                // The detached layout root needs the full width for the divider.
+                                Some(build(app, hit, cx).size_full().into_any_element())
+                            })
+                            .ok()
+                            .flatten()]
+                    },
+                )
+                .into_any_element()
+            } else {
+                build(app, hit, cx).into_any_element()
+            };
             div()
                 .relative()
                 .opacity(reveal.read(cx).opacity(index))
-                .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), px(38.), cx))
-                .child(row)
+                .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), side, cx))
+                .child(link.w_full().child(content))
         }))
 }
 
@@ -1327,7 +1372,7 @@ fn hit_row(
     div()
         .relative()
         .px_2()
-        .py_1p5()
+        .py(SONG_RESULT_ROW_PADDING)
         .flex()
         .items_center()
         .gap_2p5()

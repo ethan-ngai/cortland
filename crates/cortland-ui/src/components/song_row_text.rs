@@ -17,6 +17,15 @@ pub(crate) struct SongRowText {
 }
 
 impl SongRowText {
+    pub(crate) fn two_line_height(window: &Window) -> Pixels {
+        let rem = window.rem_size();
+        let line_height =
+            |size| window.pixel_snap(rems(size * SONG_ROW_TEXT_LINE_HEIGHT).to_pixels(rem));
+        rems(SONG_ROW_TEXT_TOP_PADDING).to_pixels(rem)
+            + line_height(SONG_ROW_TITLE_SIZE)
+            + line_height(SONG_ROW_SUBTITLE_SIZE)
+    }
+
     pub fn into_div(self, theme: &CortlandTheme) -> Div {
         let has_subtitle = self.subtitle.is_some();
         div()

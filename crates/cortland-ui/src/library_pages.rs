@@ -127,7 +127,7 @@ impl CortlandApp {
         self.cache_browse_results(cache);
     }
 
-    fn library_hit<'a>(&'a self, id: &SearchResultId) -> Option<SearchHit<'a>> {
+    pub(crate) fn library_hit<'a>(&'a self, id: &SearchResultId) -> Option<SearchHit<'a>> {
         match id {
             SearchResultId::Artist(id) => self.library.artist(id).map(SearchHit::artist),
             SearchResultId::Album(id) | SearchResultId::Playlist(id) => {
