@@ -15,10 +15,35 @@ pub(crate) fn destination_link(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    match target {
-        Some(target) => destination_link_with_hover(id, |_| content, target, theme, window, cx)
-            .into_any_element(),
-        None => content.min_w_0().max_w_full().into_any_element(),
+    destination_link_with_focus(id, content, target, None, theme, window, cx)
+}
+
+pub(crate) fn destination_link_with_focus(
+    id: impl Into<ElementId>,
+    content: Div,
+    target: Option<(DestinationLinkAction, String)>,
+    focus: Option<&FocusHandle>,
+    theme: &CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    match (target, focus) {
+        (Some((activate, label)), Some(focus)) => {
+            let id = id.into();
+            // Use the stage's focus handle even while this link is outside the viewport.
+            let link = div()
+                .id(id.clone())
+                .role(Role::Link)
+                .aria_label(label)
+                .track_focus(focus)
+                .on_click(activate_destination(activate));
+            present_link(link, id, |_| content, theme, window, cx).into_any_element()
+        }
+        (Some(target), None) => {
+            destination_link_with_hover(id, |_| content, target, theme, window, cx)
+                .into_any_element()
+        }
+        (None, _) => content.min_w_0().max_w_full().into_any_element(),
     }
 }
 
@@ -32,6 +57,29 @@ pub(crate) fn destination_link_with_hover(
 ) -> Link {
     let (activate, label) = target;
     let id = id.into();
+    let link = Link::new(id.clone())
+        .accessibility_label(label)
+        .on_activate(activate_destination(activate));
+    present_link(link, id, content, theme, window, cx)
+}
+
+fn activate_destination(
+    activate: DestinationLinkAction,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    move |event, window, cx| {
+        cx.stop_propagation();
+        activate(event, window, cx);
+    }
+}
+
+fn present_link<T: StatefulInteractiveElement + Styled + ParentElement>(
+    link: T,
+    id: ElementId,
+    content: impl FnOnce(bool) -> Div,
+    theme: &CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> T {
     let hovered = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
     let is_hovered = *hovered.read(cx);
     let hover_t = spring(
@@ -42,11 +90,9 @@ pub(crate) fn destination_link_with_hover(
         window,
         cx,
     );
-    Link::new(id)
-        .max_w_full()
+    link.max_w_full()
         .min_w_0()
         .cursor_pointer()
-        .accessibility_label(label)
         .focus_visible(|style| style.opacity(0.72))
         .on_hover(move |entered, _, cx| {
             if hovered.read(cx) != entered {
@@ -55,10 +101,6 @@ pub(crate) fn destination_link_with_hover(
                     cx.notify();
                 });
             }
-        })
-        .on_activate(move |event, window, cx| {
-            cx.stop_propagation();
-            activate(event, window, cx);
         })
         .child(
             content(is_hovered)

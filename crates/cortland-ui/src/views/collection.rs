@@ -3,7 +3,7 @@ use crate::{
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
     components::{
-        destination_link::{DestinationLinkAction, destination_link},
+        destination_link::{DestinationLinkAction, destination_link_with_focus},
         glass::{
             ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, icon_wh,
             opaque_sheet, sheet_progress,
@@ -37,6 +37,12 @@ use gpui_kit::{
 use std::{rc::Rc, time::Duration};
 
 mod album_details;
+mod playlist_rows;
+
+use playlist_rows::{DeferredTrackRenderer, PlaylistRows, TrackInteractionPin, TrackLinkFocus};
+
+const COLLECTION_TOP_INSET: f32 = 62.;
+const COLLECTION_BOTTOM_INSET: f32 = 110.;
 
 const TRACK_JUMP_SPRING: Spring = Spring::new(Duration::from_millis(260))
     .with_damping(0.95)
@@ -391,6 +397,31 @@ pub fn render_collection_stage(
             cx,
         )
     });
+    let playlist_rows = (collection.kind == CollectionKind::Playlist)
+        .then(|| PlaylistRows::prepare(collection, app, album_column_width > 1., window, cx));
+    let lazy_rows = rows
+        .as_ref()
+        .zip(playlist_rows.as_ref())
+        .filter(|_| !window.is_a11y_active())
+        .map(|(rows, playlist_rows)| {
+            let app = cx.weak_entity();
+            let rows = rows.clone();
+            let collection_id = collection.id.clone();
+            let playlist_rows = playlist_rows.clone();
+            Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
+                app.update(cx, |app, cx| {
+                    app.active_collection()
+                        .filter(|collection| {
+                            collection.id == collection_id && index < collection.tracks.len()
+                        })
+                        .map(|collection| {
+                            rows.render(app, collection, index, Some(&playlist_rows), window, cx)
+                        })
+                })
+                .ok()
+                .flatten()
+            }) as Rc<DeferredTrackRenderer>
+        });
     let children = items.iter().map(|item| match item {
         CollectionStageItem::Hero => hero.take().unwrap().into_any_element(),
         CollectionStageItem::Disc {
@@ -402,7 +433,14 @@ pub fn render_collection_stage(
             .when(first_track != 0, |heading| heading.pt_4())
             .opacity(reveal.read(cx).opacity(first_track))
             .into_any_element(),
-        CollectionStageItem::Track(index) => rows.as_ref().unwrap().render(index, window, cx),
+        CollectionStageItem::Track(index) => {
+            let rows = rows.as_ref().unwrap();
+            if let Some((build, playlist_rows)) = lazy_rows.as_ref().zip(playlist_rows.as_ref()) {
+                playlist_rows.reserve(index, rows.row_height, build.clone())
+            } else {
+                rows.render(app, collection, index, playlist_rows.as_ref(), window, cx)
+            }
+        }
         CollectionStageItem::Empty => div()
             .flex_none()
             .py_12()
@@ -430,8 +468,8 @@ pub fn render_collection_stage(
                 .track_scroll(app.stage_scroll())
                 .restrict_scroll_to_axis()
                 .px(px(stage_px))
-                .pt(px(62.))
-                .pb(px(110.))
+                .pt(px(COLLECTION_TOP_INSET))
+                .pb(px(COLLECTION_BOTTOM_INSET))
                 .flex()
                 .flex_col()
                 .children(children),
@@ -798,25 +836,24 @@ mod tracklist_tests {
     }
 }
 
-struct TracklistRows<'a> {
-    collection: &'a Collection,
-    app: &'a CortlandApp,
+#[derive(Clone)]
+struct TracklistRows {
     theme: CortlandTheme,
     album_column_width: f32,
-    reveal: &'a Entity<StaggeredReveal>,
+    reveal: Entity<StaggeredReveal>,
     waveform_gradient: Option<[(Hsla, Hsla); 6]>,
     placeholder: CoverImage,
     row_height: f32,
     can_play: bool,
 }
 
-impl<'a> TracklistRows<'a> {
+impl TracklistRows {
     fn new(
-        collection: &'a Collection,
-        app: &'a CortlandApp,
+        collection: &Collection,
+        app: &CortlandApp,
         theme: CortlandTheme,
         album_column_width: f32,
-        reveal: &'a Entity<StaggeredReveal>,
+        reveal: &Entity<StaggeredReveal>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -840,11 +877,9 @@ impl<'a> TracklistRows<'a> {
             cx,
         );
         Self {
-            collection,
-            app,
             theme,
             album_column_width,
-            reveal,
+            reveal: reveal.clone(),
             waveform_gradient,
             placeholder,
             row_height,
@@ -852,18 +887,28 @@ impl<'a> TracklistRows<'a> {
         }
     }
 
-    fn render(&self, idx: usize, window: &mut Window, cx: &mut Context<CortlandApp>) -> AnyElement {
+    fn render(
+        &self,
+        app: &CortlandApp,
+        collection: &Collection,
+        idx: usize,
+        playlist_rows: Option<&PlaylistRows>,
+        window: &mut Window,
+        cx: &mut Context<CortlandApp>,
+    ) -> AnyElement {
         let Self {
-            collection,
-            app,
             theme,
             album_column_width,
-            reveal,
+            ref reveal,
             waveform_gradient,
             ref placeholder,
             row_height,
             can_play,
         } = *self;
+        let pin = playlist_rows.map(|rows| rows.pin(idx));
+        let link_focus = playlist_rows
+            .map(|rows| rows.link_focus(idx))
+            .unwrap_or_default();
         let tracks = &collection.tracks;
         let playlist = collection.kind == CollectionKind::Playlist;
         let show_album = album_column_width > 1.;
@@ -903,7 +948,14 @@ impl<'a> TracklistRows<'a> {
             menu_target.playlist_row = Some((collection.id.clone(), idx));
         }
         let row = SpringTrackRow {
-            swipe: SongQueueSwipe::for_song(app, &track.id, None, cx),
+            swipe: SongQueueSwipe::for_song(app, &track.id, None, cx).map(|swipe| {
+                if let Some(pin) = pin.clone() {
+                    swipe.pin_while_swiping(move |active| pin.set_swipe(active))
+                } else {
+                    swipe
+                }
+            }),
+            pin,
             on_menu: menu_trigger(cx.weak_entity(), menu_target),
             row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
             title: track.title.clone().into(),
@@ -925,6 +977,7 @@ impl<'a> TracklistRows<'a> {
             album_column_width,
             artist_link,
             album_link,
+            focus: link_focus,
             is_current,
             is_playing,
             is_fav,
@@ -1201,6 +1254,7 @@ struct TrackRowInteract {
 #[derive(IntoElement)]
 struct SpringTrackRow {
     swipe: Option<SongQueueSwipe>,
+    pin: Option<TrackInteractionPin>,
     row_key: SharedString,
     title: SharedString,
     artist: Option<String>,
@@ -1211,6 +1265,7 @@ struct SpringTrackRow {
     album_column_width: f32,
     artist_link: Option<(DestinationLinkAction, String)>,
     album_link: Option<(DestinationLinkAction, String)>,
+    focus: TrackLinkFocus,
     is_current: bool,
     is_playing: bool,
     is_fav: bool,
@@ -1338,6 +1393,9 @@ impl RenderOnce for SpringTrackRow {
         let heart_down_st = interact.clone();
         let heart_up_st = interact.clone();
         let heart_up_out_st = interact;
+        let heart_down_pin = self.pin.clone();
+        let heart_up_pin = self.pin.clone();
+        let heart_up_out_pin = self.pin;
 
         let height = self.row_height;
         let popularity = spring(
@@ -1479,10 +1537,11 @@ impl RenderOnce for SpringTrackRow {
                             explicit: self.explicit,
                             title_accessory: (playlist && popularity > 0.).then(popularity_dot),
                             subtitle: self.artist.map(|artist| {
-                                destination_link(
+                                destination_link_with_focus(
                                     SharedString::from(format!("artist-{track_key}")),
                                     song_row_subtitle(artist, &theme),
                                     self.artist_link,
+                                    self.focus.artist.as_ref(),
                                     &theme,
                                     window,
                                     cx,
@@ -1499,7 +1558,7 @@ impl RenderOnce for SpringTrackRow {
                                 .flex_none()
                                 .flex()
                                 .opacity((self.album_column_width / 100.).clamp(0., 1.))
-                                .child(destination_link(
+                                .child(destination_link_with_focus(
                                     ElementId::from(SharedString::from(format!("album-{track_key}"))),
                                     div()
                                         .truncate()
@@ -1507,6 +1566,7 @@ impl RenderOnce for SpringTrackRow {
                                         .text_color(theme.text_secondary)
                                         .child(album),
                                     self.album_link,
+                                    self.focus.album.as_ref(),
                                     &theme,
                                     window,
                                     cx,
@@ -1535,18 +1595,27 @@ impl RenderOnce for SpringTrackRow {
                                 });
                             })
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                if let Some(pin) = &heart_down_pin {
+                                    pin.set_heart(true);
+                                }
                                 heart_down_st.update(cx, |s, cx| {
                                     s.heart_pressed = true;
                                     cx.notify();
                                 });
                             })
                             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                                if let Some(pin) = &heart_up_pin {
+                                    pin.set_heart(false);
+                                }
                                 heart_up_st.update(cx, |s, cx| {
                                     s.heart_pressed = false;
                                     cx.notify();
                                 });
                             })
                             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                                if let Some(pin) = &heart_up_out_pin {
+                                    pin.set_heart(false);
+                                }
                                 heart_up_out_st.update(cx, |s, cx| {
                                     s.heart_pressed = false;
                                     cx.notify();

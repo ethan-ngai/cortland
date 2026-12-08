@@ -890,8 +890,8 @@ impl CortlandApp {
     }
 
     pub(crate) fn can_open_track_artist(&self, track: &Track) -> bool {
-        self.track_artist_id(track).is_some()
-            || (self.live.is_some() && !track.artist.trim().is_empty())
+        (self.live.is_some() && !track.artist.trim().is_empty())
+            || self.track_artist_id(track).is_some()
     }
 
     pub(crate) fn track_album_id<'a>(&'a self, track: &'a Track) -> Option<&'a str> {

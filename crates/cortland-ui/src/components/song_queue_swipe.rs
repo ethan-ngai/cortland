@@ -72,6 +72,7 @@ struct SwipeState {
     stop: SwipeStop,
     shown: Option<QueuePlacement>,
     timer: Option<Task<()>>,
+    pin: Option<SwipePin>,
 }
 
 impl SwipeState {
@@ -86,11 +87,20 @@ impl SwipeState {
     }
 }
 
+struct SwipePin(Rc<dyn Fn(bool)>);
+
+impl Drop for SwipePin {
+    fn drop(&mut self) {
+        (self.0)(false);
+    }
+}
+
 type SwipeCommit = dyn Fn(QueuePlacement, &mut App);
 
 pub(crate) struct SongQueueSwipe {
     two_stops: bool,
     commit: Rc<SwipeCommit>,
+    pin: Option<Rc<dyn Fn(bool)>>,
 }
 
 impl SongQueueSwipe {
@@ -108,6 +118,7 @@ impl SongQueueSwipe {
         let id = id.to_owned();
         Some(Self {
             two_stops,
+            pin: None,
             commit: Rc::new(move |placement, cx| {
                 let _ = entity.update(cx, |app, cx| {
                     app.enqueue_song(&id, artist_song.as_ref(), placement, cx)
@@ -120,7 +131,13 @@ impl SongQueueSwipe {
         Self {
             two_stops: true,
             commit: Rc::new(commit),
+            pin: None,
         }
+    }
+
+    pub(crate) fn pin_while_swiping(mut self, pin: impl Fn(bool) + 'static) -> Self {
+        self.pin = Some(Rc::new(pin));
+        self
     }
 
     pub(crate) fn wrap(
@@ -242,6 +259,12 @@ impl SongQueueSwipe {
                                 .map(|axis| axis == Axis::Horizontal && swipe.travel.x > px(0.));
                         }
                         if swipe.claimed == Some(true) {
+                            if swipe.pin.is_none()
+                                && let Some(pin) = &self.pin
+                            {
+                                pin(true);
+                                swipe.pin = Some(SwipePin(pin.clone()));
+                            }
                             let distance = f32::from(swipe.travel.x);
                             swipe.stop = swipe.stop.at(distance, swipe.two_stops);
                             swipe.shown =

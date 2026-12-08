@@ -2,21 +2,36 @@ use gpui_kit::*;
 
 /// A fixed-size, noninteractive subtree built only near the current paint clip.
 pub(crate) fn viewport_visual(
-    size: Pixels,
+    side: Pixels,
     build: impl FnOnce() -> AnyElement + 'static,
 ) -> impl IntoElement {
-    ViewportVisual {
+    viewport_element(size(side.into(), side.into()), move |bounds, window, _| {
+        // Keep one artwork height beyond the clip to warm incoming scroll content.
+        let nearby = window.content_mask().bounds.dilate(side);
+        nearby.intersects(&bounds).then(build)
+    })
+}
+
+/// Reserves a layout slot before deciding whether to build its child at prepaint.
+pub(crate) fn viewport_element(
+    size: Size<Length>,
+    build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+) -> impl IntoElement {
+    ViewportElement {
         size,
         build: Some(build),
     }
 }
 
-struct ViewportVisual<F> {
-    size: Pixels,
+struct ViewportElement<F> {
+    size: Size<Length>,
     build: Option<F>,
 }
 
-impl<F: FnOnce() -> AnyElement + 'static> Element for ViewportVisual<F> {
+impl<F> Element for ViewportElement<F>
+where
+    F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+{
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;
 
@@ -36,7 +51,7 @@ impl<F: FnOnce() -> AnyElement + 'static> Element for ViewportVisual<F> {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let style = Style {
-            size: size(self.size.into(), self.size.into()),
+            size: self.size,
             flex_shrink: 0.,
             ..Default::default()
         };
@@ -52,13 +67,8 @@ impl<F: FnOnce() -> AnyElement + 'static> Element for ViewportVisual<F> {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        // Keep one artwork height beyond the clip to warm incoming scroll content.
-        let nearby = window.content_mask().bounds.dilate(self.size);
-        if !nearby.intersects(&bounds) {
-            return None;
-        }
         let build = self.build.take()?;
-        let mut child = build();
+        let mut child = build(bounds, window, cx)?;
         child.prepaint_as_root(
             bounds.origin,
             bounds.size.map(AvailableSpace::Definite),
