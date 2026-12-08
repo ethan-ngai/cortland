@@ -5,7 +5,7 @@ use crate::{
 use cortland_core::ArtworkPalette;
 use gpui_kit::{AppContext, DevicePixels, Entity, Hsla, ImageSource, RenderImage, Rgba, Size};
 use image::{
-    ExtendedColorType, ImageEncoder,
+    ExtendedColorType, ImageEncoder, Pixel as _,
     codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder},
     imageops::FilterType,
 };
@@ -512,20 +512,27 @@ pub(crate) fn bake_remote_wordmark(bytes: &[u8]) -> Option<ArtworkWithBleed> {
     // Leave room for the Gaussian tail without counting it toward the fitted logo size.
     let inset = (3. * sigma).ceil() as u32;
     let (width, height) = (logo.width() + 2 * inset, logo.height() + 2 * inset);
-    let offset = i64::from(inset);
-    let alpha = image::GrayImage::from_fn(logo.width(), logo.height(), |x, y| {
-        image::Luma([logo.get_pixel(x, y)[3]])
-    });
+    let offset = inset as usize;
     let mut mask = image::GrayImage::new(width, height);
-    image::imageops::replace(&mut mask, &alpha, offset, offset);
+    for (mask_row, logo_row) in mask.rows_mut().skip(offset).zip(logo.rows()) {
+        for (dest, source) in mask_row.skip(offset).zip(logo_row) {
+            dest.0[0] = source.0[3];
+        }
+    }
     let shadow = image::imageops::blur(&mask, sigma);
     let mut result = image::RgbaImage::from_fn(width, height, |x, y| {
         let alpha = shadow.get_pixel(x, y)[0];
         image::Rgba([0, 0, 0, alpha.saturating_mul(2).saturating_add(alpha / 2)])
     });
-    image::imageops::overlay(&mut result, &logo, offset, offset);
+    // The black shadow is already BGRA. Only the composited logo needs a swizzle.
+    for (result_row, logo_row) in result.rows_mut().skip(offset).zip(logo.rows()) {
+        for (dest, source) in result_row.skip(offset).zip(logo_row) {
+            dest.blend(source);
+            dest.0.swap(0, 2);
+        }
+    }
     Some(ArtworkWithBleed {
-        image: CoverImage::from_rgba(result),
+        image: CoverImage::from_bgra(result),
         bleed: inset - layout_padding,
     })
 }
