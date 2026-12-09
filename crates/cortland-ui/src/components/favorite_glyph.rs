@@ -16,10 +16,22 @@ pub(crate) fn favorite_glyph(
     theme: CortlandTheme,
     window: &mut Window,
     cx: &mut App,
-) -> Div {
+) -> Stateful<Div> {
+    let id = id.into();
     let motion = FAVORITE_GLYPH_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion());
-    let (heart, fill) = window.with_id(id.into(), |window| {
+    let (hovered, tint, heart, fill) = window.with_id(id.clone(), |window| {
+        let hovered = window.use_keyed_state("favorite-hover", cx, |_, _| false);
+        let tint = spring(
+            "favorite-tint",
+            f32::from(*hovered.read(cx)),
+            motion,
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
         (
+            hovered,
+            tint,
             spring(
                 "favorite-shape",
                 f32::from(theme.favorite_icon == FavoriteIconStyle::Heart),
@@ -32,12 +44,25 @@ pub(crate) fn favorite_glyph(
         )
     });
 
-    let mut glyph = div().relative().flex_none().size(size);
+    let mut glyph =
+        div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .size(size)
+            .on_hover(move |entered, _, cx| {
+                hovered.update(cx, |hover, cx| {
+                    *hover = *entered;
+                    cx.notify();
+                });
+            });
     for (style, shape_opacity) in [
         (FavoriteIconStyle::Star, 1. - heart),
         (FavoriteIconStyle::Heart, heart),
     ] {
-        let color = theme.favorite_icon_color(style);
+        let color = theme
+            .text_primary
+            .blend(theme.favorite_icon_color(style).alpha(tint));
         for (filled, fill_opacity) in [(false, 1. - fill), (true, fill)] {
             let opacity = shape_opacity * fill_opacity;
             if opacity > 0. {

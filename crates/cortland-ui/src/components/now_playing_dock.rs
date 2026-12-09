@@ -220,7 +220,14 @@ pub(crate) fn favorite_button(
             SpringIconButton::new(
                 "dock-favorite",
                 SpringButtonGlyph::Custom(Box::new(move |size, window, cx| {
-                    favorite_glyph("dock-favorite-glyph", favorite, size, theme, window, cx)
+                    div().child(favorite_glyph(
+                        "dock-favorite-glyph",
+                        favorite,
+                        size,
+                        theme,
+                        window,
+                        cx,
+                    ))
                 })),
                 22.,
                 14.,
