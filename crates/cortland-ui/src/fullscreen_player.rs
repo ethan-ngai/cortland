@@ -587,7 +587,7 @@ impl CortlandApp {
                 div()
                     .flex()
                     .flex_col()
-                    .child(scrub_slider(self, &theme, px(16.), cx))
+                    .child(scrub_slider("fullscreen-scrub", px(16.), window, cx))
                     .child(
                         div()
                             .flex()

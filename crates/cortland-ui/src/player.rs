@@ -554,10 +554,16 @@ impl CortlandApp {
         };
         match result {
             Ok(mut state) => {
-                if !player.seek_pending {
+                let changed_track = state.current_track_id != self.playback.current_track_id;
+                if !player.seek_pending
+                    && (changed_track
+                        || state.position != self.playback.position
+                        || state.is_playing != self.playback.is_playing
+                        || state.is_buffering != self.playback.is_buffering
+                        || matches!(command, PlayerCommand::Seek(_)))
+                {
                     self.playback_sampled_at = sampled_at;
                 }
-                let changed_track = state.current_track_id != self.playback.current_track_id;
                 let finished = state.finished && !self.playback.finished && !player.seek_pending;
                 if changed_track
                     || matches!(
@@ -687,7 +693,7 @@ impl CortlandApp {
                 .is_some_and(|player| player.supports_volume)
     }
 
-    pub(super) fn lyrics_transport_pending(&self) -> bool {
+    pub(super) fn transport_pending(&self) -> bool {
         self.live_player
             .as_ref()
             .is_some_and(|player| player.transport_pending > 0)
@@ -750,7 +756,11 @@ impl CortlandApp {
             if self.playback.finished {
                 self.restart_track_position();
             }
+            if self.playback.is_playing {
+                self.playback.position = self.playback_playhead().0;
+            }
             self.playback.is_playing = !self.playback.is_playing;
+            self.playback_sampled_at = std::time::Instant::now();
         }
         cx.notify();
     }

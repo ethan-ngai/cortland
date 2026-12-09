@@ -774,7 +774,10 @@ impl CortlandApp {
                         if app.live_player.is_some() {
                             app.refresh_player(cx);
                         } else {
-                            app.advance_playback(DEMO_PLAYBACK_TICK, cx);
+                            let now = std::time::Instant::now();
+                            let elapsed = now.saturating_duration_since(app.playback_sampled_at);
+                            app.playback_sampled_at = now;
+                            app.advance_playback(elapsed, cx);
                             cx.notify();
                         }
                     }
@@ -1138,20 +1141,44 @@ impl CortlandApp {
     }
 
     pub(crate) fn lyrics_playhead(&self) -> Duration {
-        if self.live_player.is_none()
-            || !self.playback.is_playing
-            || self.playback_pending()
-            || self.lyrics_transport_pending()
-            || self.scrub_active
-        {
-            return self.playback.position;
+        self.playback_playhead().0
+    }
+
+    pub(crate) fn scrub_playhead(&self) -> Option<(f32, bool)> {
+        if self.scrub_active || self.seek_task.is_some() || self.playback.duration.is_zero() {
+            return None;
         }
-        // Stay on the audio clock, bridging only the interval between engine samples.
-        let elapsed = self
-            .playback_sampled_at
-            .elapsed()
-            .min(Duration::from_millis(LIVE_PLAYBACK_TICK_MS + 20));
-        (self.playback.position + elapsed).min(self.playback.duration)
+        let (position, advancing) = self.playback_playhead();
+        Some((
+            position.as_secs_f32() / self.playback.duration.as_secs_f32(),
+            advancing,
+        ))
+    }
+
+    fn playback_playhead(&self) -> (Duration, bool) {
+        let position = self.playback.position;
+        if !self.playback.is_playing
+            || self.playback_pending()
+            || self.transport_pending()
+            || self.scrub_active
+            || self.seek_task.is_some()
+        {
+            return (position, false);
+        }
+        let interval = if self.live_player.is_some() {
+            Duration::from_millis(LIVE_PLAYBACK_TICK_MS + 20)
+        } else if self.live.is_none() {
+            DEMO_PLAYBACK_TICK
+        } else {
+            return (position, false);
+        };
+        // Bound projection so a delayed or stalled engine cannot run the UI clock ahead.
+        let elapsed = self.playback_sampled_at.elapsed();
+        let projected = (position + elapsed.min(interval)).min(self.playback.duration);
+        (
+            projected,
+            elapsed < interval && projected < self.playback.duration,
+        )
     }
 
     pub fn upcoming_queue(&self) -> Vec<Track> {
@@ -2090,6 +2117,7 @@ impl CortlandApp {
             }
         } else {
             self.playback.position = position;
+            self.playback_sampled_at = std::time::Instant::now();
             self.playback_position_epoch = self.playback_position_epoch.wrapping_add(1);
         }
         cx.notify();
@@ -2392,6 +2420,7 @@ impl CortlandApp {
         self.autoplay = Autoplay::Ready;
         self.playback.finished = false;
         self.playback.position = Duration::ZERO;
+        self.playback_sampled_at = std::time::Instant::now();
         self.playback_position_epoch = self.playback_position_epoch.wrapping_add(1);
         self.scrub_epoch.set(self.scrub_epoch.get().wrapping_add(1));
     }
@@ -2423,10 +2452,7 @@ impl CortlandApp {
             SliderValue::Range(_, end) => end,
         };
         // Slider release reads the current value, so let user input own it until commit.
-        if !self.scrub_active
-            && self.seek_task.is_none()
-            && (current_ratio - target_ratio).abs() > 0.002
-        {
+        if !self.scrub_active && self.seek_task.is_none() && current_ratio != target_ratio {
             self.scrub_slider
                 .update(cx, |state, cx| state.set_value(target_ratio, window, cx));
         }

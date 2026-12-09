@@ -1020,6 +1020,7 @@ pub struct HairlineSlider {
     hit_height: Pixels,
     scroll_epoch: Option<Rc<Cell<u64>>>,
     on_scroll_change: Option<Box<SliderScrollChange>>,
+    display_ratio: Option<f32>,
 }
 
 type SliderScrollChange = dyn Fn(&f32, &mut Window, &mut App);
@@ -1045,6 +1046,7 @@ impl HairlineSlider {
             hit_height,
             scroll_epoch: None,
             on_scroll_change: None,
+            display_ratio: None,
         }
     }
 
@@ -1055,6 +1057,11 @@ impl HairlineSlider {
 
     pub(crate) fn scroll_epoch(mut self, epoch: Rc<Cell<u64>>) -> Self {
         self.scroll_epoch = Some(epoch);
+        self
+    }
+
+    pub(crate) fn display_ratio(mut self, ratio: Option<f32>) -> Self {
+        self.display_ratio = ratio;
         self
     }
 
@@ -1145,8 +1152,12 @@ impl RenderOnce for HairlineSlider {
         // lyric to seek, or skipping tracks glides crisply without overshoot.
         let ratio = spring(
             ("sl-val", self.id.clone()),
-            target_ratio,
-            SLIDER_VALUE_SPRING,
+            self.display_ratio.unwrap_or(target_ratio),
+            if self.display_ratio.is_some() {
+                SLIDER_VALUE_SPRING.with_epsilon(0.000_001)
+            } else {
+                SLIDER_VALUE_SPRING
+            },
             window,
             cx,
         )

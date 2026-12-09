@@ -445,7 +445,7 @@ pub fn render_now_playing_dock(
                                         .child(format_duration(playback.position.as_secs())),
                                 )
                                 .child(div().flex_1().min_w_0().child(
-                                    scrub_slider(app, &theme, px(10.), cx),
+                                    scrub_slider("dock-scrub", px(10.), window, cx),
                                 ))
                                 .child(
                                     div()
@@ -671,23 +671,58 @@ pub(crate) fn transport_controls(
 }
 
 pub(crate) fn scrub_slider(
-    app: &CortlandApp,
-    theme: &CortlandTheme,
+    id: &'static str,
     height: Pixels,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
-) -> HairlineSlider {
-    HairlineSlider::new(
-        "playback-scrub-slider",
-        app.scrub_slider(),
-        theme.scrubber_fill,
-        theme.scrubber_track,
-        theme.text_primary,
-        3.,
-        height,
-    )
-    .accessibility_label("Playback Position")
-    .scroll_epoch(app.scrub_epoch())
-    .on_scroll_change(cx.listener(|app, ratio, _, cx| app.scroll_seek(*ratio, cx)))
+) -> impl IntoElement {
+    let app = cx.weak_entity();
+    let state = window.use_keyed_state(id, cx, |_, cx| {
+        // Keep frame-rate updates in the slider view while playback samples refresh the app.
+        cx.new(|_| PlaybackScrubber { app, height })
+    });
+    state
+        .read(cx)
+        .clone()
+        .cached(StyleRefinement::default().w_full().h(height))
+}
+
+struct PlaybackScrubber {
+    app: WeakEntity<CortlandApp>,
+    height: Pixels,
+}
+
+impl Render for PlaybackScrubber {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(app) = self.app.upgrade() else {
+            return div();
+        };
+        let app_state = app.read(cx);
+        let theme = app_state.theme();
+        let playhead = (!theme.reduce_motion && !cx.reduce_motion())
+            .then(|| app_state.scrub_playhead())
+            .flatten();
+        if playhead.is_some_and(|(_, advancing)| advancing) && window.is_visible() {
+            window.request_animation_frame();
+        }
+        div().size_full().child(
+            HairlineSlider::new(
+                "playback-scrub-slider",
+                app_state.scrub_slider(),
+                theme.scrubber_fill,
+                theme.scrubber_track,
+                theme.text_primary,
+                3.,
+                self.height,
+            )
+            .display_ratio(playhead.map(|(ratio, _)| ratio))
+            .accessibility_label("Playback Position")
+            .scroll_epoch(app_state.scrub_epoch())
+            .on_scroll_change(window.listener_for(&app, |app, ratio, _, cx| {
+                app.scroll_seek(*ratio, cx);
+            })),
+        )
+    }
 }
 
 pub(crate) fn volume_controls(
