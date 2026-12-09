@@ -172,7 +172,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Song Cards:** Use the compact song-row typography for artwork captions. Place the artist directly below the title and show the shared explicit badge alongside explicit titles.
 - **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.
 - **Primary Play Pill & Toolbar Controls:** `rounded.full`.
-- **Global Search:** Use a Liquid Glass pill for the field. Round the preview with up to `5rem` corners and a `1rem` content inset. Indicate focus with the field’s icon and caret. Center the icon on the collapsed rail.
+- **Global Search:** Use a Liquid Glass pill for the field. Give the preview straight sides, `1.25rem` rounded corners, and a `1rem` content inset. Indicate focus with the field’s icon and caret. Center the icon on the collapsed rail.
 
 ## Navigation & Playback
 
