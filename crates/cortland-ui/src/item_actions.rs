@@ -839,7 +839,7 @@ impl CortlandApp {
             .filter(|collection| self.playlist_can_edit(collection))
     }
 
-    pub(crate) fn playlist_can_edit(&self, collection: &Collection) -> bool {
+    pub(super) fn playlist_can_edit(&self, collection: &Collection) -> bool {
         collection.kind == CollectionKind::Playlist
             && collection.playlist_editable
             && (!self.is_live() || self.is_personal_playlist(&collection.id))
