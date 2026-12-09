@@ -2,10 +2,16 @@ use super::*;
 use crate::components::item_menu::MenuTarget;
 use cortland_core::{LibraryUpdate, SearchResultId, traits::LibraryRating};
 
+#[derive(PartialEq, Eq)]
+enum FeedbackRead {
+    Current,
+    Superseded,
+}
+
 #[derive(Default)]
 pub(super) struct ItemLibrary {
     feedback_writes: HashSet<SearchResultId>,
-    feedback_reads: HashSet<SearchResultId>,
+    feedback_reads: HashMap<SearchResultId, FeedbackRead>,
     add_writes: HashSet<SearchResultId>,
     membership_reads: HashSet<SearchResultId>,
 }
@@ -33,7 +39,6 @@ impl CortlandApp {
 
     pub(super) fn item_feedback_pending(&self, item: &SearchResultId) -> bool {
         self.item_library.feedback_writes.contains(item)
-            || self.item_library.feedback_reads.contains(item)
     }
 
     pub(crate) fn can_favorite_artist(&self, id: &str) -> bool {
@@ -75,9 +80,12 @@ impl CortlandApp {
         if !matches!(item, SearchResultId::Artist(_))
             && !self.is_broadcast_item(item)
             && !self.item_feedback_pending(item)
+            && !self.item_library.feedback_reads.contains_key(item)
         {
             let item = item.clone();
-            self.item_library.feedback_reads.insert(item.clone());
+            self.item_library
+                .feedback_reads
+                .insert(item.clone(), FeedbackRead::Current);
             self.catalog_request(
                 cx,
                 {
@@ -85,8 +93,9 @@ impl CortlandApp {
                     move |provider| provider.library_rating(&item)
                 },
                 move |app, result, _| {
-                    app.item_library.feedback_reads.remove(&item);
-                    if let Ok(rating) = result {
+                    if app.item_library.feedback_reads.remove(&item) == Some(FeedbackRead::Current)
+                        && let Ok(rating) = result
+                    {
                         app.apply_item_feedback(&item, rating);
                     }
                 },
@@ -167,6 +176,10 @@ impl CortlandApp {
         } else {
             LibraryUpdate::SetRating(item.clone(), rating)
         };
+        // Keep the read deduplicated until it completes, but discard its pre-write value.
+        if let Some(read) = self.item_library.feedback_reads.get_mut(item) {
+            *read = FeedbackRead::Superseded;
+        }
         self.item_library.feedback_writes.insert(item.clone());
         let item = item.clone();
         self.request_library_update(cx, update, move |app, result, cx| {
