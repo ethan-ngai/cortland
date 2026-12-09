@@ -208,130 +208,37 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    finish_fullscreen_cover(pixels)
+    finish_fullscreen_cover(pixels, SIDE / 4, 144, FilterType::Triangle)
 }
 
 pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage) -> FullscreenCover {
     const BLUR_SIDE: u32 = 96;
     let (width, height) = source.dimensions();
     let side = width.min(height);
-    let mut sharp = if width == height {
+    let pixels = if width == height {
         source
     } else {
         image::imageops::crop_imm(&source, (width - side) / 2, (height - side) / 2, side, side)
             .to_image()
     };
-    let blur_side = BLUR_SIDE.min(side);
+    let blur_side = BLUR_SIDE.min(side).max(2);
+    finish_fullscreen_cover(pixels, blur_side, blur_side, FilterType::Nearest)
+}
+
+fn finish_fullscreen_cover(
+    pixels: image::RgbaImage,
+    blur_side: u32,
+    spill_side: u32,
+    filter: FilterType,
+) -> FullscreenCover {
     let sigma = blur_side as f32 / 256.;
-    let reduced = image::imageops::resize(&sharp, blur_side, blur_side, FilterType::Nearest);
+    let reduced = image::imageops::resize(&pixels, blur_side, blur_side, filter);
     let soft = image::imageops::blur(&reduced, 4. * sigma);
     let diffuse = image::imageops::blur(&soft, 14. * sigma);
-    let atmosphere = fullscreen_atmosphere(&diffuse, sigma, blur_side);
-    // Composite the feather before fading so the sharp and blurred pixels share one opacity.
-    feather_fullscreen_cover(&mut sharp, &soft, &diffuse);
-    FullscreenCover {
-        image: CoverImage::from_bgra(sharp),
-        atmosphere,
-    }
-}
-
-fn fullscreen_horizontal_weights(u: f32) -> [f32; 3] {
-    [
-        smootherstep(0.77, 0.94, u),
-        smootherstep(0.82, 0.99, u),
-        smootherstep(0.80, 1., u),
-    ]
-}
-
-fn fullscreen_vertical_weights(v: f32) -> [f32; 3] {
-    [
-        smootherstep(0.70, 0.94, v),
-        smootherstep(0.77, 0.99, v),
-        1. - smootherstep(0.70, 1., v),
-    ]
-}
-
-fn finish_fullscreen_cover(mut pixels: image::RgbaImage) -> FullscreenCover {
-    let side = pixels.width();
-    let blur_side = (side / 4).max(1);
-    let sigma = blur_side as f32 / 256.;
-    let reduced = image::imageops::resize(&pixels, blur_side, blur_side, FilterType::Triangle);
-    let soft = image::imageops::blur(&reduced, 4. * sigma);
-    let diffuse = image::imageops::blur(&soft, 14. * sigma);
-    let atmosphere = fullscreen_atmosphere(&diffuse, sigma, 144);
-    feather_fullscreen_cover(&mut pixels, &soft, &diffuse);
+    let atmosphere = fullscreen_atmosphere(&diffuse, sigma, spill_side);
     FullscreenCover {
         image: CoverImage::from_bgra(pixels),
         atmosphere,
-    }
-}
-
-fn feather_fullscreen_cover(
-    pixels: &mut image::RgbaImage,
-    soft: &image::RgbaImage,
-    diffuse: &image::RgbaImage,
-) {
-    let width = pixels.width();
-    let blur_height = soft.height();
-    // Expand only the columns. Sample the two neighboring blur rows as each output row is baked.
-    let soft = image::imageops::resize(soft, width, blur_height, FilterType::Triangle);
-    let diffuse = image::imageops::resize(diffuse, width, blur_height, FilterType::Triangle);
-    let row_bytes = width as usize * 4;
-    let span = width.saturating_sub(1).max(1) as f32;
-    let row_scale = blur_height as f32 / pixels.height() as f32;
-    let last_blur_row = (blur_height - 1) as usize;
-    let horizontal: Vec<_> = (0..width)
-        .map(|x| fullscreen_horizontal_weights(x as f32 / span))
-        .collect();
-    let sharp_columns = horizontal.partition_point(|weights| weights[0] == 0.);
-    let pixels: &mut [u8] = pixels.as_mut();
-    for (y, row) in pixels.chunks_exact_mut(row_bytes).enumerate() {
-        let [vertical_soft, vertical_diffuse, vertical_alpha] =
-            fullscreen_vertical_weights(y as f32 / span);
-        let first_column = if vertical_soft == 0. {
-            sharp_columns
-        } else {
-            0
-        };
-        let blur_y = ((y as f32 + 0.5) * row_scale - 0.5).clamp(0., last_blur_row as f32);
-        let top = blur_y as usize;
-        let bottom = (top + 1).min(last_blur_row);
-        let row_mix = blur_y - top as f32;
-        let [soft_top, soft_bottom, diffuse_top, diffuse_bottom] = [
-            (soft.as_raw(), top),
-            (soft.as_raw(), bottom),
-            (diffuse.as_raw(), top),
-            (diffuse.as_raw(), bottom),
-        ]
-        .map(|(bytes, row)| &bytes[row * row_bytes..][..row_bytes]);
-        for (x, (pixel, &[softness, diffusion, fade])) in row
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(&horizontal)
-            .enumerate()
-            .skip(first_column)
-        {
-            let softness = lerp(softness, 1., vertical_soft);
-            let diffusion = lerp(diffusion, 1., vertical_diffuse);
-            let alpha = vertical_alpha * (1. - fade);
-            pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
-            for (c, channel) in pixel[..3].iter_mut().enumerate() {
-                let i = x * 4 + c;
-                let soft = lerp(f32::from(soft_top[i]), f32::from(soft_bottom[i]), row_mix);
-                let diffuse = lerp(
-                    f32::from(diffuse_top[i]),
-                    f32::from(diffuse_bottom[i]),
-                    row_mix,
-                );
-                *channel = lerp(
-                    lerp(f32::from(*channel), soft, softness),
-                    diffuse,
-                    diffusion,
-                )
-                .round() as u8;
-            }
-        }
     }
 }
 
@@ -357,8 +264,7 @@ fn fullscreen_atmosphere(
         Hsla::from(Rgba { r, g, b, a: 1. })
     });
 
-    // Share the cover's coordinates until its bounds. Stretch the diffuse
-    // edge beyond them instead of enlarging a second copy of the subject.
+    // Register the backdrop colors to the cover, then stretch them past its bounds.
     let extend = |p: f32| {
         if p <= 0.84 {
             p
@@ -1411,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_spill_is_registered_to_the_cover_in_the_feather() {
+    fn fullscreen_spill_is_registered_to_the_cover() {
         let diffuse =
             image::RgbaImage::from_fn(256, 256, |x, y| image::Rgba([y as u8, 0, x as u8, 255]));
         let atmosphere = fullscreen_atmosphere(&diffuse, 1., 144);
@@ -1426,47 +1332,27 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_motion_fades_as_one_image_with_continuous_alpha() {
-        let source = image::RgbaImage::from_fn(256, 256, |x, _| {
-            image::Rgba([if x % 2 == 0 { 0 } else { 255 }, 90, 120, 255])
+    fn fullscreen_motion_preserves_every_pixel_in_the_center_crop() {
+        let source = image::RgbaImage::from_fn(320, 256, |x, y| {
+            image::Rgba([(x % 2) as u8 * 255, y as u8, 120, 255])
         });
+        let expected = image::imageops::crop_imm(&source, 32, 0, 256, 256).to_image();
         let cover = bake_fullscreen_motion(source);
         assert_eq!(cover.image.size().width.0, 256);
-        let pixels = cover.image.0.image.as_bytes(0).unwrap();
-        assert_eq!(&pixels[0..8], &[0, 90, 120, 255, 255, 90, 120, 255]);
-        let alpha = |x: usize, y: usize| pixels[(256 * y + x) * 4 + 3];
-        // The blur starts here while the combined image is still fully opaque.
-        assert!((196..=199).all(|x| alpha(x, 40) == 255));
-        assert!((177..=179).all(|y| alpha(40, y) == 255));
-        assert_eq!(alpha(255, 0), 0);
-        assert_eq!(alpha(0, 255), 0);
+        assert_eq!(cover.image.0.image.as_bytes(0).unwrap(), expected.as_raw());
     }
 
     #[test]
-    fn fullscreen_artwork_only_softens_the_right_and_bottom_edges() {
-        let source = image::RgbaImage::from_fn(1024, 1024, |x, _| {
-            image::Rgba([if x % 2 == 0 { 0 } else { 255 }, 90, 120, 255])
+    fn fullscreen_artwork_keeps_its_colors_and_edges_intact() {
+        let source = image::RgbaImage::from_fn(1024, 1024, |x, y| {
+            image::Rgba([(x % 2) as u8 * 255, (y % 2) as u8 * 255, 120, 255])
         });
-        let artwork = bake_fullscreen_artwork(source.into()).image;
-        let side = artwork.size().width.0 as usize;
-        let pixels = artwork.0.image.as_bytes(0).unwrap();
-        let channel = |x: usize, y: usize, c: usize| pixels[(y * side + x) * 4 + c];
-        let alpha = |x, y| channel(x, y, 3);
-        let contrast = |x, y| channel(x, y, 2).abs_diff(channel(x + 1, y, 2));
-        assert_eq!(alpha(0, 0), 255);
-        assert_eq!(alpha(side / 3, 0), 255);
-        assert_eq!(alpha(0, side / 3), 255);
-        assert_eq!(alpha(side - 1, 0), 0);
-        assert_eq!(alpha(0, side - 1), 0);
-        assert_eq!(contrast(200, 0), 255);
-        assert_eq!(contrast(side * 76 / 100, side / 3), 255);
-        assert!(contrast(795, 0) > contrast(920, 0));
-        assert_eq!(contrast(0, 200), 255);
-        assert!((64..192).contains(&alpha(920, 0)));
-        assert_eq!(alpha(920, 0), alpha(920, 400));
-        assert_eq!(contrast(920, 0), contrast(920, 400));
-        assert!(contrast(950, 0) < 64);
-        assert!(contrast(0, 950) < 64);
+        let expected: Vec<_> = source
+            .pixels()
+            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
+            .collect();
+        let cover = bake_fullscreen_artwork(source.into());
+        assert_eq!(cover.image.0.image.as_bytes(0).unwrap(), expected);
     }
 
     #[test]

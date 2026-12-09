@@ -322,6 +322,14 @@ impl CortlandApp {
                         })
                 },
             );
+            let cover_bounds = || {
+                div()
+                    .absolute()
+                    .top(layout.artwork.top())
+                    .left(layout.artwork.left())
+                    .size(artwork_size)
+                    .opacity(layout.artwork_opacity)
+            };
 
             div()
                 .size_full()
@@ -329,31 +337,23 @@ impl CortlandApp {
                 .flex()
                 .flex_col()
                 .child(backdrop)
-                .child(
-                    div()
-                        .absolute()
-                        .top(layout.artwork.top())
-                        .left(layout.artwork.left())
-                        .size(artwork_size)
-                        .opacity(layout.artwork_opacity)
-                        .when(spill_opacity > 0., |cover| {
-                            cover
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .opacity(spill_opacity * still_opacity)
-                                        .child(still_spill),
-                                )
-                                .children(motion_atmosphere.map(|atmosphere| {
-                                    artwork_spill(atmosphere.spill, artwork_size)
-                                        .opacity(spill_opacity * motion_opacity)
-                                }))
-                        })
-                        .child(artwork.opacity(still_opacity))
-                        .children(motion.map(|(artwork, _)| artwork.opacity(motion_opacity))),
-                )
+                .when(spill_opacity > 0., |scene| {
+                    scene.child(
+                        cover_bounds()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .opacity(spill_opacity * still_opacity)
+                                    .child(still_spill),
+                            )
+                            .children(motion_atmosphere.map(|atmosphere| {
+                                artwork_spill(atmosphere.spill, artwork_size)
+                                    .opacity(spill_opacity * motion_opacity)
+                            })),
+                    )
+                })
                 .when(layout.transport_shade > 0., |scene| {
                     scene.child(
                         div()
@@ -362,6 +362,11 @@ impl CortlandApp {
                             .bg(surface.transport_shade(layout.transport_shade)),
                     )
                 })
+                .child(
+                    cover_bounds()
+                        .child(artwork.opacity(still_opacity))
+                        .children(motion.map(|(artwork, _)| artwork.opacity(motion_opacity))),
+                )
                 .child(
                     div()
                         .absolute()

@@ -133,22 +133,23 @@ impl FullscreenLayout {
                 .max(transport.width(rem))
                 .min(FULLSCREEN_TRANSPORT_MAX_WIDTH.to_pixels(rem))
                 .min((play_width - gutter * if short { 2. } else { 1. }).max(px(0.)));
-            let open_art = (height * 0.95).min(play_width * 1.06);
-            let closed_art =
-                (height * 1.05).min((stage_width - player_width - gutter * 2.).max(open_art));
+            let open_bottom = (height * 0.12).max(gutter);
+            let open_art =
+                (height - open_bottom - player_height - gutter * 0.35).clamp(px(0.), play_width);
+            let closed_art = height.min((stage_width - player_width - gutter * 2.).max(open_art));
             let artwork_size = blend(closed_art, open_art, panel_t);
             let closed_left = closed_art + (stage_width - closed_art - player_width) * 0.5;
             let open_left = if short {
                 (play_width - player_width) * 0.5
             } else {
-                (stage_width * 0.11).min((play_width - player_width).max(px(0.)))
+                ((open_art - player_width) * 0.5).max(gutter)
             };
             let extra_chrome = if compact { px(0.) } else { chrome };
             let centered_bottom = (height + extra_chrome - player_height) * 0.5;
             let bottom = if short {
                 centered_bottom
             } else {
-                blend(centered_bottom, height * 0.12, panel_t)
+                blend(centered_bottom, open_bottom, panel_t)
             }
             .max(gutter)
             .min((height - player_height).max(px(0.)));
@@ -245,6 +246,7 @@ mod tests {
         assert_eq!(open.artwork_opacity, 0.);
         assert_eq!(closed.artwork_in_track, 0.);
         assert_eq!(closed.artwork_opacity, 1.);
+        assert_eq!(closed.artwork.right(), px(420.));
     }
 
     #[test]
@@ -280,6 +282,9 @@ mod tests {
         assert_eq!(open.artwork.origin, point(px(0.), px(0.)));
         assert_eq!(open.artwork.size, wider.artwork.size);
         assert!(open.controls.right() < open.artwork.right());
+        assert!(open.artwork.bottom() < open.track.top());
+        assert!(open.artwork.right() <= open.panel.left());
+        assert_eq!(closed.artwork.bottom(), px(1080.));
         assert!(closed.controls.left() > closed.artwork.right());
         assert_eq!(
             closed.controls.center().x,
