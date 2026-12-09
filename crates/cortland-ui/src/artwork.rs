@@ -745,13 +745,6 @@ fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
     .clone()
 }
 
-pub(crate) fn mask_bgra_squircle(pixels: &mut [u8], side: u32) {
-    let mask = squircle_mask((side, side));
-    for (pixel, &alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(&mask.alpha) {
-        pixel[3] = alpha;
-    }
-}
-
 /// Masks cover artwork with a shared antialiased squircle.
 fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
     let rgb = match decoded.as_rgb8() {

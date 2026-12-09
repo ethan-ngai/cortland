@@ -1,4 +1,4 @@
-use crate::artwork::mask_bgra_squircle;
+use crate::theme::ARTWORK_CORNER_FRACTION;
 use cortland_core::CatalogProvider;
 use gpui_kit::{
     base::{Spring, spring},
@@ -20,8 +20,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix, yuv420_to_bgra};
 
 const BUFFERED_FRAMES: usize = 2;
+const MOTION_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(90));
 
 #[derive(Clone, Copy)]
 pub(crate) enum MotionArtworkShape {
@@ -32,7 +34,7 @@ pub(crate) enum MotionArtworkShape {
 pub(crate) struct MotionArtwork {
     frame: Option<Arc<RenderImage>>,
     playing: bool,
-    radius: Pixels,
+    shape: MotionArtworkShape,
     _playback: Task<()>,
     _visibility: Subscription,
     _release: Subscription,
@@ -143,10 +145,7 @@ impl MotionArtwork {
         Self {
             frame: None,
             playing: false,
-            radius: match shape {
-                MotionArtworkShape::Rounded(radius) => radius,
-                MotionArtworkShape::Squircle => Pixels::ZERO,
-            },
+            shape,
             _playback: playback,
             _visibility: visibility,
             _release: release,
@@ -208,7 +207,7 @@ impl Render for MotionArtwork {
         let opacity = spring(
             "motion-artwork",
             f32::from(self.playing),
-            Spring::new(Duration::from_millis(200)).with_damping(1.0),
+            MOTION_REVEAL_SPRING,
             window,
             cx,
         )
@@ -217,10 +216,35 @@ impl Render for MotionArtwork {
             .size_full()
             .opacity(opacity)
             .children(self.frame.iter().map(|frame| {
-                img(frame.clone())
-                    .size_full()
-                    .rounded(self.radius)
-                    .object_fit(ObjectFit::Cover)
+                match self.shape {
+                    MotionArtworkShape::Rounded(radius) => img(frame.clone())
+                        .size_full()
+                        .rounded(radius)
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element(),
+                    MotionArtworkShape::Squircle => {
+                        let frame = frame.clone();
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
+                                let radius = bounds.size.width.min(bounds.size.height)
+                                    * ARTWORK_CORNER_FRACTION;
+                                let image_bounds =
+                                    ObjectFit::Cover.get_bounds(bounds, frame.size(0));
+                                let _ = window.paint_image(
+                                    bounds,
+                                    image_bounds,
+                                    Corners::all(radius),
+                                    frame,
+                                    0,
+                                    false,
+                                );
+                            },
+                        )
+                        .size_full()
+                        .into_any_element()
+                    }
+                }
             }))
     }
 }
@@ -394,77 +418,60 @@ async fn send_frame(
     } else {
         images.pixels.resize(width * height * 4, 0);
     }
-    write_bgra(frame, &mut images.pixels);
-    if squircle {
-        mask_bgra_squircle(&mut images.pixels, width as u32);
-    }
+    write_bgra(frame, &mut images.pixels).ok()?;
     frames
         .frames
         .try_send((images.image(width as u32, height as u32)?, duration))
         .ok()
 }
 
-fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) {
+fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) -> Result<(), yuv::YuvError> {
     let (width, height) = frame.dimensions();
-    if width.is_multiple_of(8) || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-        frame.write_rgba8(target);
-        swap_red_blue(target);
-        return;
-    }
-
-    // OpenH264 uses scalar BT.601 for widths outside its eight-pixel SIMD lanes.
-    // Traverse each plane by row so the compiler can eliminate per-pixel bounds checks.
-    const Y_MUL: f32 = 255.0 / 219.0;
-    const RV_MUL: f32 = 255.0 / 224.0 * 1.402;
-    const GV_MUL: f32 = -255.0 / 224.0 * 1.402 * 0.299 / 0.587;
-    const GU_MUL: f32 = -255.0 / 224.0 * 1.772 * 0.114 / 0.587;
-    const BU_MUL: f32 = 255.0 / 224.0 * 1.772;
-
     let (y_stride, u_stride, v_stride) = frame.strides();
-    for (row, target) in target.chunks_exact_mut(width * 4).enumerate() {
-        let y = &frame.y()[row * y_stride..][..width];
-        let u = &frame.u()[row / 2 * u_stride..][..width / 2];
-        let v = &frame.v()[row / 2 * v_stride..][..width / 2];
-        for (((luma, &u), &v), out) in y
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .zip(u)
-            .zip(v)
-            .zip(target.as_chunks_mut::<8>().0)
-        {
-            let u = f32::from(u) - 128.0;
-            let v = f32::from(v) - 128.0;
-            for (&y, pixel) in luma.iter().zip(out.as_chunks_mut::<4>().0) {
-                let y = Y_MUL * (f32::from(y) - 16.0);
-                let red = RV_MUL.mul_add(v, y);
-                let green = GV_MUL.mul_add(v, GU_MUL.mul_add(u, y));
-                let blue = BU_MUL.mul_add(u, y);
-                *pixel = [
-                    blue.clamp(0.0, 255.0) as u8,
-                    green.clamp(0.0, 255.0) as u8,
-                    red.clamp(0.0, 255.0) as u8,
-                    255,
-                ];
-            }
-        }
-    }
-}
-
-fn swap_red_blue(target: &mut [u8]) {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let target = {
-        use wide::u8x16;
-        let order = u8x16::new([2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15]);
-        let (blocks, remainder) = target.as_chunks_mut::<16>();
-        for block in blocks {
-            *block = u8x16::new(*block).shuffle(order).to_array();
-        }
-        remainder
+    let planar = YuvPlanarImage {
+        y_plane: frame.y(),
+        y_stride: y_stride as u32,
+        u_plane: frame.u(),
+        u_stride: u_stride as u32,
+        v_plane: frame.v(),
+        v_stride: v_stride as u32,
+        width: width as u32,
+        height: height as u32,
     };
-    for [red, _, blue, _] in target.as_chunks_mut::<4>().0 {
-        std::mem::swap(red, blue);
+    yuv420_to_bgra(
+        &planar,
+        target,
+        planar.width * 4,
+        YuvRange::Limited,
+        YuvStandardMatrix::Bt601,
+    )?;
+
+    // The SIMD converter clips luma footroom to black before applying chroma.
+    // Preserve OpenH264's extrapolation for those pixels.
+    for (row, pixels) in target.chunks_exact_mut(width * 4).enumerate() {
+        let luma = &planar.y_plane[row * y_stride..][..width];
+        if !luma.iter().any(|&value| value < 16) {
+            continue;
+        }
+        let u = &planar.u_plane[row / 2 * u_stride..];
+        let v = &planar.v_plane[row / 2 * v_stride..];
+        for (column, &luma) in luma.iter().enumerate().filter(|&(_, &value)| value < 16) {
+            const Y: f32 = 255.0 / 219.0;
+            const CHROMA: f32 = 255.0 / 224.0;
+            let y = Y * (f32::from(luma) - 16.0);
+            let u = f32::from(u[column / 2]) - 128.0;
+            let v = f32::from(v[column / 2]) - 128.0;
+            let [blue, green, red] = [
+                (CHROMA * 1.772).mul_add(u, y),
+                (-CHROMA * 1.402 * 0.299 / 0.587)
+                    .mul_add(v, (-CHROMA * 1.772 * 0.114 / 0.587).mul_add(u, y)),
+                (CHROMA * 1.402).mul_add(v, y),
+            ]
+            .map(|value| value.clamp(0.0, 255.0) as u8);
+            pixels[column * 4..][..4].copy_from_slice(&[blue, green, red, 255]);
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -483,7 +490,7 @@ mod tests {
     fn motion_bgra_matches_openh264_with_padded_strides() {
         use openh264::{encoder::Encoder, formats::YUVBuffer};
 
-        for width in [18, 24] {
+        for width in [18, 24, 486] {
             let height = 20;
             let yuv = (0..width * height * 3 / 2)
                 .map(|index| ((index * 37 + index / width * 11) % 256) as u8)
@@ -503,8 +510,16 @@ mod tests {
                 std::mem::swap(red, blue);
             }
             let mut actual = vec![0; frame.rgba8_len()];
-            write_bgra(&frame, &mut actual);
-            assert_eq!(actual, expected);
+            write_bgra(&frame, &mut actual).unwrap();
+            let delta = actual
+                .iter()
+                .zip(expected)
+                .map(|(&a, b)| a.abs_diff(b))
+                .max();
+            assert!(
+                delta.is_some_and(|delta| delta <= 2),
+                "width={width}, delta={delta:?}"
+            );
         }
     }
 

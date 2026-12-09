@@ -26,6 +26,4 @@ serde.workspace = true
 unicode-segmentation = "1"
 mp4-demux = { package = "shiguredo_mp4", version = "2026.3" }
 openh264 = "0.9"
-
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-wide = "1.7"
+yuv = "0.8.21"

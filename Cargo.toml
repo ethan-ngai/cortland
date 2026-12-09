@@ -46,6 +46,12 @@ opt-level = 3
 [profile.dev.package.openh264]
 opt-level = 3
 
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+
+[profile.dev.package.yuv]
+opt-level = 3
+
 # Keep scrolling and artwork responsive with debug assertions enabled.
 [profile.dev.package.cortland-ui]
 opt-level = 1
