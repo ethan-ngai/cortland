@@ -96,7 +96,8 @@ fn glass_sample_bounds(
                 // Scroll glass can sample a point two pixels beyond its original edge.
                 Some(quad.bounds.dilate(ScaledPixels(2.0)))
             } else {
-                Some(clipped)
+                // Match the widening taps in lg_glass_fragment.
+                Some(clipped.dilate(ScaledPixels(8.0)))
             }
         })
         .reduce(|left, right| left.union(&right))

@@ -1478,7 +1478,10 @@ fragment float4 lg_glass_fragment(
     float2 local = saturate((input.position.xy - q_origin) / max(q_size, float2(1.0)));
     float progress = horizontal ? local.x : local.y;
     float edge_t = leading ? 1.0 - progress : progress;
-    float frost = smoothstep(0.0, 1.0, edge_t);
+    // Resolve fine detail before fading broad color into the surface.
+    float softening = smoothstep(0.04, 0.56, edge_t);
+    float falloff = smoothstep(0.46, 1.0, edge_t);
+    float coverage = mix(softening, 1.0, falloff);
 
     // Opaque surfaces supply their actual gradient. Glass popovers reserve a
     // clear gutter inside the glass so the effect never samples neighboring chrome.
@@ -1502,9 +1505,27 @@ fragment float4 lg_glass_fragment(
     } else {
       clean = background_color(prepare_background(surface), surface, surface_bounds, input.position.xy).rgb;
     }
-    float3 blurred = backdrop_blur.sample(linear_clamp, base_uv).rgb;
-    float3 blended = mix(blurred, clean, frost * frost);
-    return float4(blended, frost * quad.background.colors[0].color.a);
+    // A binomial kernel widens the existing Gaussian without another render pass.
+    // Match the 8-device-pixel limit in glass_sample_bounds.
+    float span = horizontal ? q_size.x : q_size.y;
+    float radius = min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, edge_t);
+    float2 dx = float2(radius * inv_vp.x, 0.0);
+    float2 dy = float2(0.0, radius * inv_vp.y);
+    float3 blurred = backdrop_blur.sample(linear_clamp, base_uv).rgb * 0.25;
+    blurred += 0.125 * (
+        backdrop_blur.sample(linear_clamp, base_uv + dx).rgb +
+        backdrop_blur.sample(linear_clamp, base_uv - dx).rgb +
+        backdrop_blur.sample(linear_clamp, base_uv + dy).rgb +
+        backdrop_blur.sample(linear_clamp, base_uv - dy).rgb);
+    blurred += 0.0625 * (
+        backdrop_blur.sample(linear_clamp, base_uv + dx + dy).rgb +
+        backdrop_blur.sample(linear_clamp, base_uv - dx - dy).rgb +
+        backdrop_blur.sample(linear_clamp, base_uv + dx - dy).rgb +
+        backdrop_blur.sample(linear_clamp, base_uv - dx + dy).rgb);
+
+    // Alpha blending supplies the remaining sharp content from the framebuffer.
+    float3 blended = mix(blurred, clean, falloff / max(coverage, 0.0001));
+    return float4(blended, coverage * quad.background.colors[0].color.a);
   }
 
   bool tinted = sentinel < -7338.5;

@@ -256,7 +256,7 @@ fn edge_fade(axis: Axis, leading: bool, color: Hsla) -> Background {
     };
     linear_gradient(
         angle,
-        linear_color_stop(color.alpha(0.), 0.),
+        linear_color_stop(color.alpha(0.), 0.28),
         linear_color_stop(color, 1.),
     )
 }
