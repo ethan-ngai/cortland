@@ -1,4 +1,5 @@
-use super::fullscreen_backdrop::FullscreenBackdrop;
+#[cfg(not(target_os = "macos"))]
+use super::fullscreen_backdrop::FullscreenEdgeColors;
 use crate::theme::AMBIENT_GRADIENT_ANGLE;
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
@@ -6,7 +7,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone)]
 pub(crate) enum ScrollEdgeSurface {
     Ambient([Hsla; 2]),
-    Fullscreen(FullscreenBackdrop),
+    Fullscreen(#[cfg(not(target_os = "macos"))] FullscreenEdgeColors),
     Solid(Hsla),
     Sheet {
         stops: [Hsla; 2],
@@ -100,7 +101,11 @@ fn edge_blur(
     canvas(
         |_, _, _| (),
         move |canvas_bounds, (), window, _| {
+            let clip = window.content_mask().bounds;
             let (bounds, distances) = geometry(canvas_bounds);
+            if bounds.intersect(&clip).is_empty() {
+                return;
+            }
             let extent = match axis {
                 Axis::Horizontal => bounds.size.width,
                 Axis::Vertical => bounds.size.height,
@@ -136,6 +141,9 @@ fn edge_blur(
                         size(bounds.size.width, length),
                     ),
                 };
+                if edge.intersect(&clip).is_empty() {
+                    continue;
+                }
                 window.paint_quad(fill(
                     edge,
                     edge_background(axis, leading, &surface, edge, window),
@@ -163,23 +171,19 @@ fn edge_background(
     };
     let (stops, placement) = match surface {
         ScrollEdgeSurface::Ambient(stops) => (*stops, 1.),
+        #[cfg(target_os = "macos")]
+        // The backdrop pass samples the live artwork field beyond the edge.
+        ScrollEdgeSurface::Fullscreen() => ([hsla(0., 0., 1., 1.); 2], 0.),
+        #[cfg(not(target_os = "macos"))]
         ScrollEdgeSurface::Fullscreen(surface) => {
-            #[cfg(target_os = "macos")]
-            {
-                // Sample the scene past the scroll edge so the fade includes the artwork spill.
-                (surface.0, 0.)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let viewport = _window.viewport_size();
-                let y = match (axis, leading) {
-                    (Axis::Vertical, true) => edge.origin.y,
-                    (Axis::Vertical, false) => edge.bottom(),
-                    (Axis::Horizontal, _) => edge.center().y,
-                };
-                let color = surface.color_at(y / viewport.height.max(px(1.)));
-                ([color; 2], 0.)
-            }
+            let center = edge.center();
+            let sample = match (axis, leading) {
+                (Axis::Vertical, true) => point(center.x, edge.top()),
+                (Axis::Vertical, false) => point(center.x, edge.bottom()),
+                (Axis::Horizontal, true) => point(edge.left(), center.y),
+                (Axis::Horizontal, false) => point(edge.right(), center.y),
+            };
+            return edge_fade(axis, leading, surface.at(_window.viewport_size(), sample));
         }
         // Rounded settings clips use an offscreen pass without framebuffer blur.
         ScrollEdgeSurface::Solid(color) => return edge_fade(axis, leading, color.alpha(1.)),

@@ -1075,11 +1075,11 @@ fn render_lyrics_body(
                     .text_size(rems(0.78125))
                     .line_height(relative(1.45))
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(theme.lyrics_credit_color(match surface {
-                        ScrollEdgeSurface::Ambient(stops) => *stops,
-                        ScrollEdgeSurface::Fullscreen(backdrop) => backdrop.0,
-                        _ => [theme.background; 2],
-                    }))
+                    .text_color(match surface {
+                        ScrollEdgeSurface::Ambient(stops) => theme.lyrics_credit_color(*stops),
+                        ScrollEdgeSurface::Fullscreen(..) => theme.fullscreen_credit_color(),
+                        _ => theme.lyrics_credit_color([theme.background; 2]),
+                    })
                     .child(format!("Written by {}", writers.join(", "))),
             )
         })

@@ -18,7 +18,6 @@ pub(super) struct FullscreenLayout {
     pub(super) controls: Bounds<Pixels>,
     pub(super) controls_gap: Pixels,
     pub(super) transport: TransportSize,
-    pub(super) transport_shade: f32,
     pub(super) artwork_opacity: f32,
     pub(super) artwork_in_track: f32,
     pub(super) compact: bool,
@@ -132,7 +131,7 @@ impl FullscreenLayout {
                 track_height,
             )
         };
-        let (artwork, track, panel, controls, transport_shade) = if stacked {
+        let (artwork, track, panel, controls) = if stacked {
             let player_width = (safe_width - portrait_gutter * 2.)
                 .min(FULLSCREEN_TRANSPORT_MAX_WIDTH.to_pixels(rem));
             let bottom = safe_area.bottom + portrait_gutter;
@@ -162,7 +161,6 @@ impl FullscreenLayout {
                 track,
                 panel,
                 controls,
-                0.,
             )
         } else {
             let panel_width = (stage_width * 0.51)
@@ -214,7 +212,6 @@ impl FullscreenLayout {
                 track_style(controls),
                 panel,
                 controls,
-                if short { 0. } else { panel_t },
             )
         };
         let artwork_in_track = if compact { panel_t } else { 0. };
@@ -225,7 +222,6 @@ impl FullscreenLayout {
             controls,
             controls_gap,
             transport,
-            transport_shade,
             artwork_opacity: 1. - artwork_in_track,
             artwork_in_track,
             compact,

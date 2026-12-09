@@ -2,19 +2,21 @@
 mod layout;
 
 use self::layout::FullscreenLayout;
-use super::{AmbientGradient, BACKDROP_SPRING, CortlandApp};
+use super::CortlandApp;
+#[cfg(not(target_os = "macos"))]
+use crate::components::fullscreen_backdrop::FullscreenEdgeColors;
 use crate::{
     artwork::FullscreenCover,
     assets::CortlandIcon,
     components::{
         audio_quality_badge::AudioQualityBadge,
         explicit_badge::explicit_badge,
-        fullscreen_backdrop::{FullscreenBackdrop, artwork_spill},
+        fullscreen_backdrop::backdrop_field,
         glass::{SpringIconButton, cover_image, format_duration},
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::{CompanionTab, FullscreenCompanion, render_companion_content},
-        motion_artwork::{FullscreenMotion, MotionArtwork, MotionArtworkShape},
+        motion_artwork::{MotionArtwork, MotionArtworkShape},
         now_playing_dock::{
             VOLUME_BUTTON_SIZE, fade_detail, favorite_button, repeat_button,
             scrub_slider_with_target, shuffle_button, transport_controls, volume_controls,
@@ -215,6 +217,7 @@ impl CortlandApp {
     ) -> Div {
         window.with_id("fullscreen-player", |window| {
             let theme = self.theme;
+            let ambient = self.app_settings().appearance.ambient_backdrop;
             let panel_t = spring(
                 "fullscreen-companion",
                 if self.fullscreen_player.tab.is_some() {
@@ -228,8 +231,9 @@ impl CortlandApp {
             )
             .clamp(0., 1.);
             let safe_area = window.insets().safe_area;
+            let viewport = window.viewport_size();
             let layout = FullscreenLayout::new(
-                window.viewport_size(),
+                viewport,
                 window.rem_size(),
                 &safe_area,
                 panel_t,
@@ -237,78 +241,87 @@ impl CortlandApp {
                 self.can_adjust_volume(),
             );
             let artwork_size = layout.artwork.size.width;
-            let still_surface = FullscreenBackdrop(self.fullscreen_surface(window, cx));
             let motion = self
                 .current_track()
-                .filter(|_| layout.artwork_opacity > 0.)
+                .filter(|_| layout.artwork_opacity > 0. || ambient)
                 .and_then(|track| self.track_album_id(track))
                 .and_then(|album| self.album_motion_source(album, cx))
                 .map(|(provider, url)| {
-                    let backdrop = window.use_keyed_state(
+                    let presented = window.use_keyed_state(
                         (
-                            ElementId::from("fullscreen-motion-surface"),
+                            ElementId::from("fullscreen-presented-frame"),
                             SharedString::from(url),
                         ),
                         cx,
-                        |_, _| FullscreenMotion::default(),
+                        |_, _| None::<FullscreenCover>,
                     );
-                    let artwork = MotionArtwork::in_viewport(
+                    let viewport = MotionArtwork::in_viewport(
                         "fullscreen-motion".into(),
                         provider,
                         url.to_owned(),
-                        MotionArtworkShape::Fullscreen(backdrop.clone()),
+                        MotionArtworkShape::Fullscreen(presented.clone()),
                         0.5,
                         window,
                         cx,
                     );
-                    (artwork, backdrop)
+                    (viewport, presented.read(cx).clone())
                 });
-            let motion_backdrop = motion.as_ref().map(|(_, backdrop)| backdrop.read(cx));
-            let motion_atmosphere =
-                motion_backdrop.and_then(|backdrop| backdrop.atmosphere.clone());
+            // Render the foreground and atmosphere from the same presented frame.
+            let live_frame = motion.as_ref().and_then(|(_, frame)| frame.as_ref());
             let travel = !theme.reduce_motion && !cx.reduce_motion();
             let motion_opacity = spring(
                 "fullscreen-motion-reveal",
-                f32::from(motion_atmosphere.is_some()),
+                f32::from(live_frame.is_some()),
                 ARTWORK_HANDOFF_SPRING.with_travel(travel),
                 window,
                 cx,
             )
             .clamp(0., 1.);
-            // Keep the cover under the animation longer to reduce dimming during the fade.
+            let last_frame = window.use_keyed_state("fullscreen-last-frame", cx, |_, _| None);
+            let motion_cover = last_frame.update(cx, |frame, _| {
+                if live_frame.is_some() || motion_opacity <= 0. {
+                    *frame = live_frame.cloned();
+                }
+                frame.clone()
+            });
             let still_opacity = 1. - motion_opacity.powi(3);
-            let surface = motion_atmosphere
-                .as_ref()
-                .map_or(still_surface, |atmosphere| {
-                    let target = theme.fullscreen_ambient(atmosphere.tones);
-                    FullscreenBackdrop(std::array::from_fn(|i| {
-                        still_surface.0[i].blend(target[i].alpha(motion_opacity))
-                    }))
-                });
-            let companion_surface = ScrollEdgeSurface::Fullscreen(surface);
-            let backdrop = canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| surface.paint(bounds, window),
-            )
-            .absolute()
-            .inset_0();
-            let spill_opacity = theme.fullscreen_spill_opacity();
             let still = self.fullscreen_player.artwork.as_ref();
-            let still_spill = fade_detail(
-                "fullscreen-still-spill",
-                still.map(|cover| cover.atmosphere.spill.clone()),
+            let still_field = window.use_keyed_state("fullscreen-still-field", cx, |_, _| None);
+            let still_field = still_field.update(cx, |field, _| {
+                if let Some(cover) = still {
+                    *field = Some(cover.backdrop.clone());
+                } else if self.fullscreen_player.artwork_source.is_none() {
+                    *field = None;
+                }
+                field.as_ref().map(|field| field.image(theme.mode).clone())
+            });
+            let motion_field = motion_cover
+                .as_ref()
+                .map(|cover| cover.backdrop.image(theme.mode).clone());
+            let companion_surface = ScrollEdgeSurface::Fullscreen(
+                #[cfg(not(target_os = "macos"))]
+                FullscreenEdgeColors {
+                    still: still_field.clone().filter(|_| ambient),
+                    motion: motion_field.clone().filter(|_| ambient),
+                    motion_opacity,
+                    fallback: theme.background,
+                },
+            );
+            let backdrop = fade_detail(
+                "fullscreen-field",
+                still_field.filter(|_| ambient),
                 PartialEq::eq,
                 travel,
                 window,
                 cx,
-                |spill, _, _, _| {
-                    div().size(artwork_size).children(
-                        spill
-                            .clone()
-                            .map(|image| artwork_spill(image, artwork_size)),
-                    )
+                |field, _, _, _| {
+                    div()
+                        .size_full()
+                        .children(field.clone().map(|image| backdrop_field(image, viewport)))
                 },
-            );
+            )
+            .absolute()
+            .inset_0();
             let artwork = fade_detail(
                 "fullscreen-artwork",
                 still.map(|cover| cover.image.clone()),
@@ -339,37 +352,29 @@ impl CortlandApp {
                 .relative()
                 .flex()
                 .flex_col()
+                .bg(theme.background)
                 .child(backdrop)
-                .when(spill_opacity > 0., |scene| {
-                    scene.child(
-                        cover_bounds()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .opacity(spill_opacity * still_opacity)
-                                    .child(still_spill),
-                            )
-                            .children(motion_atmosphere.map(|atmosphere| {
-                                artwork_spill(atmosphere.spill, artwork_size)
-                                    .opacity(spill_opacity * motion_opacity)
-                            })),
-                    )
-                })
-                .when(layout.transport_shade > 0., |scene| {
-                    scene.child(
-                        div()
+                .when(ambient, |scene| {
+                    scene.children(motion_field.map(|field| {
+                        backdrop_field(field, viewport)
                             .absolute()
                             .inset_0()
-                            .bg(surface.transport_shade(layout.transport_shade)),
-                    )
+                            .opacity(motion_opacity)
+                    }))
                 })
                 .child(
                     cover_bounds()
                         .child(artwork.opacity(still_opacity))
-                        .children(motion.map(|(artwork, _)| artwork.opacity(motion_opacity))),
+                        .children(motion_cover.map(|cover| {
+                            img(cover.image.clone())
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                                .opacity(motion_opacity)
+                        })),
                 )
+                .children(motion.map(|(viewport, _)| viewport))
                 .child(
                     div()
                         .absolute()
@@ -473,34 +478,6 @@ impl CortlandApp {
                         ),
                 )
                 .children(self.render_playback_error(window, cx))
-        })
-    }
-
-    fn fullscreen_surface(&self, window: &mut Window, cx: &mut Context<Self>) -> [Hsla; 2] {
-        let neutral = [self.theme.background; 2];
-        let target = self
-            .fullscreen_player
-            .artwork
-            .as_ref()
-            .map(|cover| self.theme.fullscreen_ambient(cover.atmosphere.tones));
-        let ambient = window.use_keyed_state("fullscreen-ambient", cx, |_, _| {
-            AmbientGradient::new(target.unwrap_or(neutral))
-        });
-        ambient.update(cx, |ambient, cx| {
-            // Keep the previous tint visible while the next artwork is loading.
-            if let Some(target) = target {
-                ambient.retarget(target);
-            } else if self.fullscreen_player.artwork_source.is_none() {
-                ambient.retarget(neutral);
-            }
-            let progress = spring(
-                "fullscreen-ambient-motion",
-                ambient.epoch as f32,
-                BACKDROP_SPRING.with_travel(!self.theme.reduce_motion),
-                window,
-                cx,
-            );
-            ambient.sample(progress)
         })
     }
 

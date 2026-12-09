@@ -1,55 +1,39 @@
-use crate::artwork::{CoverImage, FULLSCREEN_SPILL_HEIGHT, FULLSCREEN_SPILL_WIDTH};
+use crate::artwork::CoverImage;
 use gpui_kit::*;
 
-const SURFACE_TOP: f32 = 0.09;
-const SURFACE_BOTTOM: f32 = 0.84;
-
-#[derive(Clone, Copy)]
-pub(crate) struct FullscreenBackdrop(pub(crate) [Hsla; 2]);
-
-impl FullscreenBackdrop {
-    pub(crate) fn transport_shade(self, strength: f32) -> Background {
-        let color = self.0[1];
-        linear_gradient(
-            180.,
-            linear_color_stop(color.alpha(0.), 0.46),
-            linear_color_stop(color.alpha(0.88 * strength), 0.81),
-        )
-    }
-
-    pub(crate) fn gradient_stops(self) -> [LinearColorStop; 2] {
-        let [top, bottom] = self.0;
-        [
-            linear_color_stop(top, SURFACE_TOP),
-            linear_color_stop(bottom, SURFACE_BOTTOM),
-        ]
-    }
-
-    pub(crate) fn paint(self, bounds: Bounds<Pixels>, window: &mut Window) {
-        let [top, bottom] = self.0;
-        let background = if top == bottom {
-            solid_background(top)
-        } else {
-            let [top, bottom] = self.gradient_stops();
-            linear_gradient(180., top, bottom)
-        };
-        window.paint_quad(fill(bounds, background));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) fn color_at(self, y: f32) -> Hsla {
-        let [top, bottom] = self.0;
-        let t = ((y - SURFACE_TOP) / (SURFACE_BOTTOM - SURFACE_TOP)).clamp(0., 1.);
-        top.blend(bottom.alpha(t))
-    }
+pub(crate) fn backdrop_field(image: CoverImage, viewport: Size<Pixels>) -> Img {
+    img(image)
+        .w(viewport.width)
+        .h(viewport.height)
+        .object_fit(ObjectFit::Fill)
 }
 
-pub(crate) fn artwork_spill(image: CoverImage, artwork_size: Pixels) -> Img {
-    img(image)
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(artwork_size * FULLSCREEN_SPILL_WIDTH)
-        .h(artwork_size * FULLSCREEN_SPILL_HEIGHT)
-        .object_fit(ObjectFit::Fill)
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone)]
+pub(crate) struct FullscreenEdgeColors {
+    pub(crate) still: Option<CoverImage>,
+    pub(crate) motion: Option<CoverImage>,
+    pub(crate) motion_opacity: f32,
+    pub(crate) fallback: Hsla,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl FullscreenEdgeColors {
+    pub(crate) fn at(&self, viewport: Size<Pixels>, point: Point<Pixels>) -> Hsla {
+        let sample = |image: &CoverImage| {
+            let size = image.size();
+            let u = (point.x / viewport.width.max(px(1.))).clamp(0., 1.);
+            let v = (point.y / viewport.height.max(px(1.))).clamp(0., 1.);
+            let x = (u * (size.width.0 - 1) as f32).round() as usize;
+            let y = (v * (size.height.0 - 1) as f32).round() as usize;
+            let offset = (y * size.width.0 as usize + x) * 4;
+            let bytes = image.render_image().as_bytes(0).unwrap();
+            let [b, g, r, _] = [0, 1, 2, 3].map(|i| f32::from(bytes[offset + i]) / 255.);
+            Hsla::from(Rgba { r, g, b, a: 1. })
+        };
+        let still = self.still.as_ref().map_or(self.fallback, sample);
+        self.motion.as_ref().map_or(still, |motion| {
+            still.blend(sample(motion).alpha(self.motion_opacity))
+        })
+    }
 }
