@@ -20,6 +20,7 @@ unsafe extern "C" {
     fn cortland_spatial_rate(handle: *mut libc::c_void, rate: f32, position: i64, timescale: i32);
     fn cortland_spatial_route() -> bool;
     fn cortland_spatial_volume(handle: *mut libc::c_void, gain: f32);
+    fn cortland_spatial_reset(handle: *mut libc::c_void, gain: f32);
     fn cortland_spatial_error(handle: *mut libc::c_void) -> i64;
     fn cortland_spatial_close(handle: *mut libc::c_void);
 }
@@ -33,8 +34,10 @@ pub(crate) struct SpatialPacket {
 
 pub(super) struct SpatialOutput {
     handle: NonNull<libc::c_void>,
+    description: Vec<u8>,
     rate: i32,
     enqueued: i64,
+    track_origin: i64,
     playing: bool,
 }
 
@@ -56,10 +59,32 @@ impl SpatialOutput {
             unsafe { cortland_spatial_open(description.as_ptr(), description.len(), gain(volume)) };
         Ok(Self {
             handle: NonNull::new(handle).ok_or_else(|| error("unsupported EC-3 format"))?,
+            description: description.to_vec(),
             rate,
             enqueued: 0,
+            track_origin: 0,
             playing: false,
         })
+    }
+
+    pub(super) fn matches(&self, description: &[u8], sample_rate: u32) -> bool {
+        self.check_error().is_ok()
+            && self.rate as u32 == sample_rate
+            && self.description == description
+    }
+
+    pub(super) fn reset(&mut self, volume: u8) {
+        if !self.playing && self.queued_frames() == 0 {
+            // Continue the renderer clock across a drained track without flushing its decoder.
+            self.track_origin = self.enqueued;
+            self.set_gain(gain(volume));
+            return;
+        }
+        self.playing = false;
+        self.enqueued = 0;
+        self.track_origin = 0;
+        // SAFETY: The handle is exclusively owned until Drop on this worker.
+        unsafe { cortland_spatial_reset(self.handle.as_ptr(), gain(volume)) };
     }
 
     pub(super) fn push(&mut self, packet: SpatialPacket) -> CoreResult<()> {
@@ -98,14 +123,18 @@ impl SpatialOutput {
         self.check_error()
     }
 
-    pub(super) fn played_frames(&self) -> u64 {
+    fn clock_frames(&self) -> i64 {
         // SAFETY: The handle is valid until Drop on this worker.
         let played = unsafe { cortland_spatial_position(self.handle.as_ptr(), self.rate) };
-        played.clamp(0, self.enqueued) as u64
+        played.clamp(self.track_origin, self.enqueued)
+    }
+
+    pub(super) fn played_frames(&self) -> u64 {
+        (self.clock_frames() - self.track_origin) as u64
     }
 
     pub(super) fn queued_frames(&self) -> usize {
-        (self.enqueued as u64 - self.played_frames()) as usize
+        (self.enqueued - self.clock_frames()) as usize
     }
 
     pub(super) fn pause(&mut self) -> CoreResult<()> {

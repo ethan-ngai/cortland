@@ -110,8 +110,12 @@ impl NativePlaybackEngine {
                     wake,
                     state: initial_state,
                     session: None,
+                    reusable_pcm: None,
+                    #[cfg(target_os = "macos")]
+                    reusable_spatial: None,
                     local_path: None,
                     opening: None,
+                    next_track: None,
                     switching: None,
                     play_when_ready: false,
                     preference: PlaybackPreference::Automatic,
@@ -175,6 +179,12 @@ impl PlaybackEngine for NativePlaybackEngine {
 
     fn play_track(&mut self, track_id: &str) -> CoreResult<()> {
         self.play_at(track_id, Duration::ZERO)
+    }
+
+    fn prepare_next_track(&mut self, track_id: Option<&str>) {
+        let _ = self
+            .requests
+            .send(Wake::PrepareNext(track_id.map(str::to_owned)));
     }
 
     fn play_broadcast(&mut self, id: &str, url: &str) -> CoreResult<()> {
@@ -279,6 +289,7 @@ impl WorkerWake {
 
 enum Wake {
     Command(Command),
+    PrepareNext(Option<String>),
     Subscribe(Box<dyn Fn() + Send>),
     OutputFailed,
     StreamOpened,
@@ -298,8 +309,12 @@ struct Worker {
     source: Source,
     wake: WorkerWake,
     session: Option<Session>,
+    reusable_pcm: Option<output::PcmOutput>,
+    #[cfg(target_os = "macos")]
+    reusable_spatial: Option<macos::SpatialOutput>,
     local_path: Option<PathBuf>,
     opening: Option<StreamReader>,
+    next_track: Option<PreparedNextTrack>,
     switching: Option<StreamSwitch>,
     play_when_ready: bool,
     state: PlaybackState,
@@ -307,6 +322,12 @@ struct Worker {
     settings: Option<PlaybackSettings>,
     active_selection: Option<streaming::Selection>,
     fault: Option<CoreError>,
+}
+
+struct PreparedNextTrack {
+    id: String,
+    selection: streaming::Selection,
+    reader: StreamReader,
 }
 
 struct StreamSwitch {
@@ -361,6 +382,10 @@ impl Worker {
             };
             let command = match next {
                 Ok(Wake::Command(command)) => command,
+                Ok(Wake::PrepareNext(id)) => {
+                    self.prepare_next_track(id);
+                    continue;
+                }
                 Ok(Wake::Subscribe(callback)) => {
                     notify = Some(callback);
                     continue;
@@ -387,7 +412,13 @@ impl Worker {
         if let Some(session) = self.session.take() {
             self.state.position = session.position();
         }
+        self.reusable_pcm = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.reusable_spatial = None;
+        }
         self.opening = None;
+        self.next_track = None;
         self.switching = None;
         if let Source::Streaming(config) = &self.source {
             config.discard_binaural_prewarm();
@@ -441,6 +472,7 @@ impl Worker {
             Command::Broadcast { id, url } => {
                 let opening = streaming::open_broadcast(&url, self.wake.clone())?;
                 self.local_path = None;
+                self.next_track = None;
                 self.install_opening(id, Duration::ZERO, None, true, opening);
             }
             Command::Play {
@@ -456,7 +488,10 @@ impl Worker {
                             (None, Some(settings)) => config.preferred(settings),
                             _ => config.exact(preference.unwrap_or(self.preference)),
                         };
-                        return self.begin_stream(id, position, selection, playing);
+                        let next = self.next_track.take().filter(|next| {
+                            position.is_zero() && next.id == id && next.selection == selection
+                        });
+                        return self.begin_stream_with_next(id, position, selection, playing, next);
                     }
                 };
                 let preference = preference.unwrap_or(self.preference);
@@ -472,8 +507,14 @@ impl Worker {
             }
             Command::Stop => {
                 self.session = None;
+                self.reusable_pcm = None;
+                #[cfg(target_os = "macos")]
+                {
+                    self.reusable_spatial = None;
+                }
                 self.local_path = None;
                 self.opening = None;
+                self.next_track = None;
                 self.switching = None;
                 if let Source::Streaming(config) = &self.source {
                     config.discard_binaural_prewarm();
@@ -658,10 +699,64 @@ impl Worker {
         selection: streaming::Selection,
         playing: bool,
     ) -> CoreResult<()> {
+        self.begin_stream_with_next(id, position, selection, playing, None)
+    }
+
+    fn prepare_next_track(&mut self, id: Option<String>) {
+        let (Some(id), Source::Streaming(config)) = (id, &self.source) else {
+            self.next_track = None;
+            return;
+        };
+        let selection = self.settings.map_or_else(
+            || config.exact(self.preference),
+            |settings| config.preferred(settings),
+        );
+        if self
+            .next_track
+            .as_ref()
+            .is_some_and(|next| next.id == id && next.selection == selection)
+        {
+            return;
+        }
+        self.next_track = None;
+        if let Ok(mut reader) = streaming::open(
+            config,
+            &id,
+            selection,
+            StreamStartMode::Next,
+            None,
+            self.wake.clone(),
+        ) {
+            reader.activate();
+            self.next_track = Some(PreparedNextTrack {
+                id,
+                selection,
+                reader,
+            });
+        }
+    }
+
+    fn begin_stream_with_next(
+        &mut self,
+        id: String,
+        position: Duration,
+        selection: streaming::Selection,
+        playing: bool,
+        next: Option<PreparedNextTrack>,
+    ) -> CoreResult<()> {
         let Source::Streaming(config) = &self.source else {
             unreachable!("stream start requires a streaming source");
         };
         let same_track = self.state.current_track_id.as_deref() == Some(id.as_str());
+        if let Some(next) = next
+            && let Ok(event) = next.reader.event()
+        {
+            self.install_opening(id, position, Some(selection), playing, next.reader);
+            if let Some(StreamEvent::Ready(ready)) = event {
+                self.finish_stream_opening(ready)?;
+            }
+            return Ok(());
+        }
         let previous = same_track
             .then(|| {
                 self.opening
@@ -680,6 +775,24 @@ impl Worker {
         )?;
         self.install_opening(id, position, Some(selection), playing, opening);
         Ok(())
+    }
+
+    fn recycle_session(&mut self) {
+        if let Some(session) = self.session.take() {
+            match session.output {
+                output @ output::Output::Pcm(_) => {
+                    if let Some(pcm) = output.into_reusable_pcm() {
+                        self.reusable_pcm = Some(pcm);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                output @ output::Output::System(_) => {
+                    if let Some(spatial) = output.into_reusable_spatial() {
+                        self.reusable_spatial = Some(spatial);
+                    }
+                }
+            }
+        }
     }
 
     fn install_opening(
@@ -708,7 +821,7 @@ impl Worker {
             None
         };
         // Preparation can overlap, but decoding starts after the old readers are cancelled.
-        self.session = None;
+        self.recycle_session();
         self.switching = None;
         self.opening = Some(opening);
         self.opening.as_mut().expect("stream is opening").activate();
@@ -791,18 +904,23 @@ impl Worker {
             let StreamEvent::Ready(ready) = event else {
                 unreachable!("immediate streams only report readiness");
             };
-            let reader = self.opening.take().expect("stream is opening");
-            let id = self
-                .state
-                .current_track_id
-                .clone()
-                .expect("stream has a track");
-            if let Some(session) = self.open_stream_session(reader, ready, self.active_selection)? {
-                self.install(id, session, self.play_when_ready)?;
-            }
+            self.finish_stream_opening(ready)?;
         }
         self.pump_session()?;
         self.pump_switch()
+    }
+
+    fn finish_stream_opening(&mut self, ready: streaming::Ready) -> CoreResult<()> {
+        let reader = self.opening.take().expect("stream is opening");
+        let id = self
+            .state
+            .current_track_id
+            .clone()
+            .expect("stream has a track");
+        if let Some(session) = self.open_stream_session(reader, ready, self.active_selection)? {
+            self.install(id, session, self.play_when_ready)?;
+        }
+        Ok(())
     }
 
     fn pump_switch(&mut self) -> CoreResult<()> {
@@ -891,8 +1009,45 @@ impl Worker {
     ) -> CoreResult<Option<Session>> {
         #[cfg(target_os = "windows")]
         let windows_spatial = ready.output.is_windows_spatial();
-        let output =
-            output::Output::open_stream(ready.format, ready.output, self.state.volume, &self.wake);
+        let output = match ready.output {
+            streaming::StreamOutput::Pcm => {
+                if let Some(mut pcm) = self
+                    .reusable_pcm
+                    .take_if(|pcm| pcm.matches_format(ready.format))
+                {
+                    pcm.reset(self.state.volume);
+                    Ok(output::Output::Pcm(pcm))
+                } else {
+                    output::Output::open_stream(
+                        ready.format,
+                        streaming::StreamOutput::Pcm,
+                        self.state.volume,
+                        &self.wake,
+                    )
+                }
+            }
+            #[cfg(target_os = "macos")]
+            streaming::StreamOutput::Apple(description) => {
+                if let Some(mut spatial) = self
+                    .reusable_spatial
+                    .take_if(|s| s.matches(&description, ready.format.sample_rate))
+                {
+                    spatial.reset(self.state.volume);
+                    Ok(output::Output::System(spatial))
+                } else {
+                    output::Output::open_stream(
+                        ready.format,
+                        streaming::StreamOutput::Apple(description),
+                        self.state.volume,
+                        &self.wake,
+                    )
+                }
+            }
+            #[cfg(target_os = "windows")]
+            other => {
+                output::Output::open_stream(ready.format, other, self.state.volume, &self.wake)
+            }
+        };
         let output = match output {
             Ok(output) => output,
             #[cfg(target_os = "windows")]

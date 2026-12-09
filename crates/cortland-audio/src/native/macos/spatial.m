@@ -176,6 +176,15 @@ void cortland_spatial_volume(void *handle, float gain) {
     }
 }
 
+void cortland_spatial_reset(void *handle, float gain) {
+    @autoreleasepool {
+        CortlandSpatial *output = (__bridge CortlandSpatial *)handle;
+        [output.clock setRate:0 time:kCMTimeZero];
+        [output.renderer flush];
+        output.renderer.volume = gain;
+    }
+}
+
 int64_t cortland_spatial_error(void *handle) {
     @autoreleasepool {
         CortlandSpatial *output = (__bridge CortlandSpatial *)handle;

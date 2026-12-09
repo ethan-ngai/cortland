@@ -69,6 +69,7 @@ pub struct StreamConfig {
     source: Arc<StreamSource>,
     lookahead: Arc<SegmentLookahead>,
     runtime: Arc<Mutex<PlaybackRuntime>>,
+    runtime_config: Runtime,
     tokens: Arc<dyn TokenProvider>,
     system_spatial: bool,
     binaural: Arc<Mutex<BinauralWarmup>>,
@@ -116,7 +117,8 @@ impl StreamConfig {
         Ok(Self {
             source: Arc::new(StreamSource::new(tokens.clone(), storefront)),
             lookahead: Arc::default(),
-            runtime: Arc::new(Mutex::new(PlaybackRuntime::new(runtime))),
+            runtime: Arc::new(Mutex::new(PlaybackRuntime::new(runtime.clone()))),
+            runtime_config: runtime,
             tokens,
             system_spatial,
             binaural: Arc::new(Mutex::new(BinauralWarmup {
@@ -329,6 +331,7 @@ pub(crate) enum StreamEvent {
 pub(crate) enum StreamStartMode {
     Immediate(Duration),
     Handoff(Duration),
+    Next,
 }
 
 pub(crate) struct StreamReader {
@@ -402,6 +405,12 @@ pub(crate) fn open(
     }
     let mut config = config.clone();
     config.system_spatial = selection.system_spatial;
+    if matches!(mode, StreamStartMode::Next) {
+        // Starting a speculative helper must not block the current reader's key requests.
+        config.runtime = Arc::new(Mutex::new(PlaybackRuntime::new(
+            config.runtime_config.clone(),
+        )));
+    }
     let id = id.to_owned();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cached = previous.and_then(|reader| reader.prepared.get()).cloned();
@@ -410,12 +419,19 @@ pub(crate) fn open(
     let (position, handoff) = match mode {
         StreamStartMode::Immediate(position) => (position, false),
         StreamStartMode::Handoff(position) => (position, true),
+        StreamStartMode::Next => (Duration::ZERO, false),
     };
     let (activation, wait_for_activation) = (!handoff).then(|| mpsc::sync_channel(1)).unzip();
     let prepared = Arc::new(OnceLock::new());
     let publish_prepared = prepared.clone();
     let (notify, events) = mpsc::sync_channel(1);
-    let (send, packets) = mpsc::sync_channel(8);
+    // A prepared boundary must have enough decoded packets for output preroll.
+    let packet_capacity = if matches!(mode, StreamStartMode::Next) {
+        64
+    } else {
+        8
+    };
+    let (send, packets) = mpsc::sync_channel(packet_capacity);
     let producer_cancelled = cancelled.clone();
     thread::Builder::new()
         .name("cortland-apple-stream".into())

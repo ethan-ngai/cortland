@@ -222,8 +222,12 @@ fn worker_in_handoff(drain: bool) -> Worker {
             offset: 0,
             converter: None,
         }),
+        reusable_pcm: None,
+        #[cfg(target_os = "macos")]
+        reusable_spatial: None,
         local_path: None,
         opening: None,
+        next_track: None,
         switching: None,
         play_when_ready: true,
         preference: PlaybackPreference::Automatic,

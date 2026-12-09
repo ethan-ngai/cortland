@@ -120,6 +120,27 @@ impl Output {
         }
     }
 
+    pub(super) fn into_reusable_pcm(self) -> Option<PcmOutput> {
+        match self {
+            Self::Pcm(output) if output.is_reusable() => {
+                let _ = output.pause();
+                Some(output)
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn into_reusable_spatial(self) -> Option<super::macos::SpatialOutput> {
+        match self {
+            Self::System(mut output) if output.check_error().is_ok() => {
+                let _ = output.pause();
+                Some(output)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn played_frames(&self) -> u64 {
         match self {
             Self::Pcm(output) => output.played_frames(),
@@ -189,6 +210,7 @@ pub(super) struct PcmOutput {
     _stream: PcmStream,
     queue: Arc<PcmQueue>,
     rate: u32,
+    source_rate: u32,
 }
 
 enum PcmStream {
@@ -292,6 +314,7 @@ impl PcmOutput {
             _stream: PcmStream::Cpal { _handle: stream },
             queue,
             rate,
+            source_rate: format.sample_rate,
         })
     }
 
@@ -308,7 +331,22 @@ impl PcmOutput {
             _stream: PcmStream::Windows { _handle: stream },
             queue,
             rate: format.sample_rate,
+            source_rate: format.sample_rate,
         })
+    }
+
+    pub(super) fn is_reusable(&self) -> bool {
+        matches!(self._stream, PcmStream::Cpal { .. }) && self.check_error().is_ok()
+    }
+
+    pub(super) fn matches_format(&self, format: StreamFormat) -> bool {
+        self.is_reusable()
+            && self.source_rate == format.sample_rate
+            && self.queue.channels == usize::from(format.channels)
+    }
+
+    pub(super) fn reset(&mut self, volume: u8) {
+        self.queue.reset(volume);
     }
 
     pub(super) fn queued_frames(&self) -> usize {
@@ -419,6 +457,7 @@ pub(super) struct PcmQueue {
     max_callback_frames: AtomicUsize,
     gain: AtomicU32,
     paused: AtomicBool,
+    in_render: AtomicBool,
     failed: AtomicBool,
     wake: WorkerWake,
 }
@@ -440,9 +479,24 @@ impl PcmQueue {
             max_callback_frames: AtomicUsize::new(0),
             gain: AtomicU32::new((f32::from(volume.min(100)) / 100.0).to_bits()),
             paused: AtomicBool::new(true),
+            in_render: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             wake,
         })
+    }
+
+    fn reset(&self, volume: u8) {
+        self.paused.store(true, Ordering::SeqCst);
+        while self.in_render.load(Ordering::SeqCst) {
+            std::hint::spin_loop();
+        }
+        self.read.store(0, Ordering::Relaxed);
+        self.write.store(0, Ordering::Relaxed);
+        self.played.store(0, Ordering::Release);
+        self.gain.store(
+            (f32::from(volume.min(100)) / 100.0).to_bits(),
+            Ordering::Relaxed,
+        );
     }
 
     fn frame(&self, index: usize) -> &[AtomicU32] {
@@ -505,8 +559,10 @@ impl PcmQueue {
         channels: usize,
     ) {
         let silence = T::from_sample(0.0);
+        self.in_render.store(true, Ordering::SeqCst);
         // Gate consumption in the callback because some devices cannot pause their stream.
-        if self.paused.load(Ordering::Acquire) {
+        if self.paused.load(Ordering::SeqCst) {
+            self.in_render.store(false, Ordering::Release);
             output.fill(silence);
             return;
         }
@@ -562,6 +618,7 @@ impl PcmQueue {
         self.played.fetch_add(frames as u64, Ordering::Release);
         self.read
             .store((read + frames) % self.slots, Ordering::Release);
+        self.in_render.store(false, Ordering::Release);
     }
 }
 
@@ -605,6 +662,7 @@ pub(super) fn output_with_played_frames(format: StreamFormat, played_frames: u64
         _stream: PcmStream::Test,
         queue: Arc::new(queue),
         rate: format.sample_rate,
+        source_rate: format.sample_rate,
     })
 }
 
@@ -781,5 +839,39 @@ mod tests {
         assert_eq!(output, [-0.5, 0.25, 0.125, -0.25, 0.0, 0.0]);
         assert_eq!(queue.played.load(Ordering::Acquire), 6);
         assert_eq!(queue.max_callback_frames.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn pcm_queue_reset_clears_buffered_and_played_frames() {
+        let queue = PcmQueue::new(
+            StreamFormat {
+                channels: 2,
+                sample_rate: 16,
+                duration: std::time::Duration::ZERO,
+                quality: None,
+            },
+            100,
+            WorkerWake::default(),
+        )
+        .unwrap();
+        queue.paused.store(false, Ordering::Release);
+        queue.push(&[0.5; 6]).unwrap();
+        let mut out = [0.0; 4];
+        queue.render(&mut out, 2);
+        assert_eq!(queue.played.load(Ordering::Acquire), 2);
+
+        queue.reset(50);
+        assert!(queue.paused.load(Ordering::Acquire));
+        assert_eq!(queue.played.load(Ordering::Acquire), 0);
+        assert_eq!(queue.read.load(Ordering::Acquire), 0);
+        assert_eq!(queue.write.load(Ordering::Acquire), 0);
+
+        queue.push(&[0.8, -0.8]).unwrap();
+        queue.paused.store(false, Ordering::Release);
+        let mut reused = [0.0_f32; 2];
+        queue.render(&mut reused, 2);
+        assert!((reused[0] - 0.4).abs() < 1e-5);
+        assert!((reused[1] + 0.4).abs() < 1e-5);
+        assert_eq!(queue.played.load(Ordering::Acquire), 1);
     }
 }
