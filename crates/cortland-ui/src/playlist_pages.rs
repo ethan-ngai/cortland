@@ -459,7 +459,8 @@ fn collection_tile_subtitle<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::collection_tile_subtitle;
+    use cortland_core::{CollectionKind, sample_library};
 
     #[test]
     fn catalog_playlist_tiles_omit_the_signed_in_curator() {
