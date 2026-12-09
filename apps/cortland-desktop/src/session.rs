@@ -1,11 +1,11 @@
-use crate::preferences;
+use crate::{playhead::Playhead, preferences};
 use cortland_core::{CoreResult, PlaybackSession};
 use cortland_ui::{CortlandApp, SavedPage, app::PlaybackCheckpoint};
 use gpui_kit::Context;
 use serde::{Deserialize, Serialize};
 use std::{
     future,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -35,37 +35,48 @@ impl Session {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-struct PositionCheckpoint {
+#[derive(Deserialize)]
+struct LegacyPositionCheckpoint {
     revision: Uuid,
     position: Duration,
 }
 
 struct Checkpoints {
     path: Arc<Path>,
-    position_path: PathBuf,
+    playhead: Playhead,
     last_saved: Option<Session>,
     closed: bool,
 }
 
 impl Checkpoints {
     fn open(path: Arc<Path>) -> Self {
-        let position_path = path.with_extension("position.json");
+        let playhead = Playhead::new(path.with_extension("playhead-v1"));
         let mut last_saved = read(&path);
         if let Some(Session::Current {
             revision: Some(revision),
             playback: Some(playback),
             ..
         }) = &mut last_saved
-            && let Some(position) = read::<PositionCheckpoint>(&position_path)
-            && position.revision == *revision
         {
-            // A track can recur in the queue, so pair positions with a specific session write.
-            playback.position = position.position;
+            let position = match playhead.load(*revision) {
+                Ok(position) => position,
+                Err(error) => {
+                    eprintln!("Cortland could not read the last playhead: {error}");
+                    None
+                }
+            };
+            // Keep the prior JSON checkpoint readable until a new record is available.
+            if let Some(position) = position.or_else(|| {
+                let legacy =
+                    read::<LegacyPositionCheckpoint>(&path.with_extension("position.json"))?;
+                (legacy.revision == *revision).then_some(legacy.position)
+            }) {
+                playback.position = position;
+            }
         }
         Self {
             path,
-            position_path,
+            playhead,
             last_saved,
             closed: false,
         }
@@ -98,7 +109,7 @@ impl Checkpoints {
         Ok(())
     }
 
-    fn save_position(&mut self, position: Duration) -> CoreResult<()> {
+    fn save_position(&mut self, position: Duration, flush: bool) -> CoreResult<()> {
         let Some(Session::Current {
             revision: Some(revision),
             playback: Some(playback),
@@ -107,17 +118,22 @@ impl Checkpoints {
         else {
             return Ok(());
         };
+        let now = Instant::now();
         if playback.position != position {
-            preferences::save(
-                &self.position_path,
-                &PositionCheckpoint {
-                    revision: *revision,
-                    position,
-                },
-            )?;
+            self.playhead
+                .write(*revision, position, flush, now)
+                .map_err(|error| preferences::io_error("save", &self.playhead.path, error))?;
             playback.position = position;
+        } else if flush {
+            self.sync_playhead()?;
         }
         Ok(())
+    }
+
+    fn sync_playhead(&mut self) -> CoreResult<()> {
+        self.playhead
+            .sync(Instant::now())
+            .map_err(|error| preferences::io_error("save", &self.playhead.path, error))
     }
 
     fn write(&mut self, page: SavedPage, update: Update) -> CoreResult<()> {
@@ -126,13 +142,14 @@ impl Checkpoints {
         }
         match update {
             Update::Session(playback) => self.save_session(page, playback),
-            Update::Position(position) => self.save_position(position),
+            Update::Position { position, flush } => self.save_position(position, flush),
         }
     }
 
     fn close(&mut self, page: SavedPage, playback: Option<PlaybackSession>) -> CoreResult<()> {
         if !self.closed {
             self.save_session(page, playback)?;
+            self.sync_playhead()?;
             self.closed = true;
         }
         Ok(())
@@ -151,7 +168,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 
 enum Update {
     Session(Option<PlaybackSession>),
-    Position(Duration),
+    Position { position: Duration, flush: bool },
 }
 
 #[derive(Default)]
@@ -178,12 +195,17 @@ impl SavedCheckpoint {
             return Some(Update::Session(app.playback_session()));
         }
         let (current, last) = (playback?, self.playback.as_ref()?);
-        let position_settled = !current.playing || current.position_epoch != last.position_epoch;
+        let transport_changed =
+            current.position_epoch != last.position_epoch || (!current.playing && last.playing);
+        let flush = !current.playing || transport_changed;
         let progress_due = self
             .written_at
             .is_none_or(|last| last.elapsed() >= POSITION_INTERVAL);
-        (current.position != last.position && (position_settled || progress_due))
-            .then_some(Update::Position(current.position))
+        (transport_changed || (current.position != last.position && (flush || progress_due)))
+            .then_some(Update::Position {
+                position: current.position,
+                flush,
+            })
     }
 }
 
@@ -232,7 +254,7 @@ pub(super) fn attach(
             };
             let checkpoint = checkpoint.clone();
             let saved_page = page.clone();
-            // The bounded wake channel coalesces changes during an atomic disk write.
+            // The bounded wake channel coalesces changes during an checkpoint write.
             let result = cx
                 .background_executor()
                 .spawn(async move { checkpoint.lock().unwrap().write(saved_page, update) })
@@ -341,13 +363,55 @@ mod tests {
             .write(page(), Update::Session(Some(playback)))
             .unwrap();
         writer
-            .write(page(), Update::Position(Duration::from_secs(5)))
+            .write(
+                page(),
+                Update::Position {
+                    position: Duration::from_secs(5),
+                    flush: false,
+                },
+            )
             .unwrap();
         let recovered = Checkpoints::open(path).last_saved.unwrap();
         assert_eq!(
             recovered.playback().unwrap().position,
             Duration::from_secs(5)
         );
+    }
+
+    #[test]
+    fn reads_the_previous_json_position_checkpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path: Arc<Path> = directory.path().join("session.json").into();
+        let playback = playback();
+        let revision = Uuid::new_v4();
+        preferences::save(
+            &path,
+            &Session::Current {
+                page: page(),
+                playback: Some(playback),
+                revision: Some(revision),
+            },
+        )
+        .unwrap();
+        let previous_position = Duration::from_secs(51);
+        let json = serde_json::json!({ "revision": revision, "position": previous_position });
+        preferences::save(&path.with_extension("position.json"), &json).unwrap();
+
+        let mut writer = Checkpoints::open(path.clone());
+        assert_eq!(
+            writer
+                .last_saved
+                .as_ref()
+                .unwrap()
+                .playback()
+                .unwrap()
+                .position,
+            previous_position
+        );
+        let new_position = Duration::from_secs(52);
+        writer.save_position(new_position, false).unwrap();
+        let recovered = Checkpoints::open(path).last_saved.unwrap();
+        assert_eq!(recovered.playback().unwrap().position, new_position);
     }
 
     #[test]
@@ -360,7 +424,13 @@ mod tests {
             .write(page(), Update::Session(Some(playback.clone())))
             .unwrap();
         writer
-            .write(page(), Update::Position(Duration::from_secs(41)))
+            .write(
+                page(),
+                Update::Position {
+                    position: Duration::from_secs(41),
+                    flush: false,
+                },
+            )
             .unwrap();
         let saved: Session = preferences::load(&path).unwrap().unwrap();
         assert_eq!(saved.playback(), Some(&playback));
@@ -376,7 +446,13 @@ mod tests {
         };
         writer.close(page(), Some(final_playback.clone())).unwrap();
         writer
-            .write(page(), Update::Position(Duration::from_secs(40)))
+            .write(
+                page(),
+                Update::Position {
+                    position: Duration::from_secs(40),
+                    flush: false,
+                },
+            )
             .unwrap();
         let recovered = Checkpoints::open(path).last_saved.unwrap();
         assert_eq!(recovered.playback(), Some(&final_playback));

@@ -3,6 +3,7 @@ mod connect;
 mod media_session;
 #[cfg(target_os = "macos")]
 mod music_video;
+mod playhead;
 mod preferences;
 mod session;
 

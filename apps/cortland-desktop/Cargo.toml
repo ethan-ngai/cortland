@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 async-channel = "2"
+crc32fast = "1"
 cortland-ui.workspace = true
 cortland-core.workspace = true
 gpui-kit.workspace = true

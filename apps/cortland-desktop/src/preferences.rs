@@ -74,7 +74,7 @@ pub(crate) fn save(path: &Path, value: &impl Serialize) -> CoreResult<()> {
     Ok(())
 }
 
-fn io_error(action: &str, path: &Path, error: impl std::fmt::Display) -> CoreError {
+pub(crate) fn io_error(action: &str, path: &Path, error: impl std::fmt::Display) -> CoreError {
     CoreError::Settings(format!(
         "Could not {action} {}: {error}",
         path.file_name().unwrap_or_default().to_string_lossy()
