@@ -9,7 +9,7 @@ use crate::{
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ICON_GAP, ITEM_MENU_ICON_SIZE,
         ITEM_MENU_INSET, ITEM_MENU_RADIUS, ITEM_MENU_ROW_HEIGHT, ITEM_MENU_ROW_PADDING,
-        ITEM_MENU_TEXT_SIZE, item_menu_font,
+        ITEM_MENU_TEXT_SIZE, ui_font,
     },
 };
 use cortland_core::{ArtistTopSong, Collection, DiscoveryLink, QueuePlacement, SearchResultId};
@@ -290,7 +290,7 @@ pub(crate) fn render_item_menu(
         MenuSubject::Item(_) => None,
     };
     let rem = window.rem_size();
-    let font = item_menu_font();
+    let font = ui_font();
     let row_height = ITEM_MENU_ROW_HEIGHT.to_pixels(rem);
     let inset = ITEM_MENU_INSET.to_pixels(rem);
     let available_width = window.viewport_size().width - 2. * inset;

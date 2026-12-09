@@ -564,13 +564,6 @@ pub fn ui_font() -> Font {
     FONT.clone()
 }
 
-pub(crate) fn item_menu_font() -> Font {
-    Font {
-        weight: FontWeight::LIGHT,
-        ..font(".SystemUIFont")
-    }
-}
-
 pub(crate) fn phonogram_font_family(text: &TextSystem) -> &'static str {
     static FAMILY: OnceLock<&str> = OnceLock::new();
     FAMILY.get_or_init(|| {
