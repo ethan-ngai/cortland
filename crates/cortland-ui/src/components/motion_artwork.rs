@@ -1,3 +1,4 @@
+use crate::artwork::mask_bgra_squircle;
 use cortland_core::CatalogProvider;
 use gpui_kit::{
     base::{Spring, spring},
@@ -22,6 +23,12 @@ use std::{
 
 const BUFFERED_FRAMES: usize = 2;
 
+#[derive(Clone, Copy)]
+pub(crate) enum MotionArtworkShape {
+    Rounded(Pixels),
+    Squircle,
+}
+
 pub(crate) struct MotionArtwork {
     frame: Option<Arc<RenderImage>>,
     playing: bool,
@@ -35,7 +42,7 @@ impl MotionArtwork {
     fn new(
         provider: Arc<dyn CatalogProvider>,
         url: String,
-        radius: Pixels,
+        shape: MotionArtworkShape,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -77,7 +84,7 @@ impl MotionArtwork {
                 };
                 let mut video = MotionVideo { bytes, downloads };
                 let mut images = FrameImages::default();
-                while decode_loop(&mut video, &frames, &mut images)
+                while decode_loop(&mut video, &frames, &mut images, shape)
                     .await
                     .is_some()
                 {}
@@ -136,7 +143,10 @@ impl MotionArtwork {
         Self {
             frame: None,
             playing: false,
-            radius,
+            radius: match shape {
+                MotionArtworkShape::Rounded(radius) => radius,
+                MotionArtworkShape::Squircle => Pixels::ZERO,
+            },
             _playback: playback,
             _visibility: visibility,
             _release: release,
@@ -147,7 +157,7 @@ impl MotionArtwork {
         id: ElementId,
         provider: Arc<dyn CatalogProvider>,
         url: String,
-        radius: Pixels,
+        shape: MotionArtworkShape,
         minimum_visible_fraction: f32,
         window: &mut Window,
         cx: &mut App,
@@ -168,7 +178,7 @@ impl MotionArtwork {
                     window.defer(cx, move |window, cx| {
                         state.update(cx, |motion, cx| {
                             let next = play
-                                .then(|| cx.new(|cx| Self::new(provider, url, radius, window, cx)));
+                                .then(|| cx.new(|cx| Self::new(provider, url, shape, window, cx)));
                             *motion = next;
                             cx.notify();
                         });
@@ -293,6 +303,7 @@ async fn decode_loop(
     video: &mut MotionVideo,
     frames: &Frames,
     images: &mut FrameImages,
+    shape: MotionArtworkShape,
 ) -> Option<()> {
     let mut demux = Fmp4FileDemuxer::new();
     let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
@@ -335,12 +346,12 @@ async fn decode_loop(
         )
         .clamp(Duration::from_millis(16), Duration::from_millis(100));
         if let Some(frame) = decoder.decode(&packet).ok()? {
-            send_frame(&frame, duration, frames, images).await?;
+            send_frame(&frame, duration, frames, images, shape).await?;
             decoded = true;
         }
     }
     for frame in decoder.flush_remaining().ok()? {
-        send_frame(&frame, duration, frames, images).await?;
+        send_frame(&frame, duration, frames, images, shape).await?;
         decoded = true;
     }
     decoded.then_some(())
@@ -365,9 +376,15 @@ async fn send_frame(
     duration: Duration,
     frames: &Frames,
     images: &mut FrameImages,
+    shape: MotionArtworkShape,
 ) -> Option<()> {
     let (width, height) = frame.dimensions();
-    if width.min(height) == 0 || width.max(height) > 864 || width.min(height) > 486 {
+    let squircle = matches!(shape, MotionArtworkShape::Squircle);
+    if width.min(height) == 0
+        || width.max(height) > 864
+        || width.min(height) > 486
+        || (squircle && width != height)
+    {
         return None;
     }
     // Wait before converting so a full queue does not retain another BGRA frame.
@@ -378,6 +395,9 @@ async fn send_frame(
         images.pixels.resize(width * height * 4, 0);
     }
     write_bgra(frame, &mut images.pixels);
+    if squircle {
+        mask_bgra_squircle(&mut images.pixels, width as u32);
+    }
     frames
         .frames
         .try_send((images.image(width as u32, height as u32)?, duration))

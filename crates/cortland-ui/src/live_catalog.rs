@@ -7,7 +7,7 @@ use crate::{
     components::{
         artwork_intent::ArtworkDestination,
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
-        motion_artwork::MotionArtwork,
+        motion_artwork::{MotionArtwork, MotionArtworkShape},
         viewport_intent::{observe_viewport, prioritized_viewport_intent},
     },
     views::{
@@ -16,8 +16,8 @@ use crate::{
     },
 };
 use cortland_core::{
-    AlbumDiscovery, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation, CatalogProvider,
-    CatalogResults, CoreError, CoreResult, PlaylistPage, PlaylistPreview,
+    AlbumDiscovery, AlbumPresentation, ArtistConcert, ArtistCredit, ArtistPage, ArtistPresentation,
+    CatalogProvider, CatalogResults, CoreError, CoreResult, PlaylistPage, PlaylistPreview,
 };
 use std::{
     cell::Cell,
@@ -51,6 +51,7 @@ pub(super) struct LiveCatalog {
     collections: HashMap<String, LoadState>,
     pending_collection_play: Option<(String, u64)>,
     album_discovery: HashMap<String, Option<AlbumDiscovery>>,
+    album_presentations: HashMap<String, Option<AlbumPresentation>>,
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
@@ -540,6 +541,7 @@ impl LiveCatalog {
             collections: HashMap::new(),
             pending_collection_play: None,
             album_discovery: HashMap::new(),
+            album_presentations: HashMap::new(),
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
@@ -1130,6 +1132,7 @@ impl CortlandApp {
             && self.active_collection_id == id
         {
             self.load_album_discovery(&id, cx);
+            self.load_album_presentation(&id, cx);
         }
         if !needs_collection {
             return;
@@ -1185,6 +1188,52 @@ impl CortlandApp {
                 move |app, result, cx| app.finish_collection(id, result, cx),
             );
         }
+    }
+
+    fn load_album_presentation(&mut self, id: &str, cx: &mut Context<Self>) {
+        let albums = &mut self.live.as_mut().unwrap().album_presentations;
+        if albums.contains_key(id) {
+            return;
+        }
+        albums.insert(id.to_owned(), None);
+        let id = id.to_owned();
+        let requested = id.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.fetch_album_presentation(&requested),
+            move |app, result, _| {
+                let albums = &mut app.live.as_mut().unwrap().album_presentations;
+                match result {
+                    Ok(presentation) => albums.insert(id, Some(presentation)),
+                    Err(_) => albums.remove(&id),
+                };
+            },
+        );
+    }
+
+    pub(crate) fn album_motion(
+        &self,
+        collection: &Collection,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Div> {
+        if collection.kind != CollectionKind::Album
+            || self.theme.reduce_motion
+            || cx.reduce_motion()
+        {
+            return None;
+        }
+        let live = self.live.as_ref()?;
+        let presentation = live.album_presentations.get(&collection.id)?.as_ref()?;
+        Some(MotionArtwork::in_viewport(
+            (ElementId::from("album-motion"), collection.id.as_str()).into(),
+            live.provider.clone(),
+            presentation.motion_url.clone()?,
+            MotionArtworkShape::Squircle,
+            0.5,
+            window,
+            cx,
+        ))
     }
 
     fn load_album_discovery(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1845,7 +1894,7 @@ impl CortlandApp {
             "artist-motion".into(),
             self.live.as_ref()?.provider.clone(),
             self.artist_hero()?.motion_url.clone()?,
-            Pixels::ZERO,
+            MotionArtworkShape::Rounded(Pixels::ZERO),
             0.0,
             window,
             cx,

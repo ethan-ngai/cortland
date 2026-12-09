@@ -4,10 +4,10 @@ use crate::{
 };
 use cortland_core::traits::ArtworkVideoPreview;
 use cortland_core::{
-    AccountProfile, AlbumDiscovery, Artist, ArtistConcert, ArtistPage, ArtistPresentation,
-    CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError, CoreResult,
-    LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, PlaylistPreview, SearchResultId,
-    TokenProvider, Track,
+    AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistPage,
+    ArtistPresentation, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
+    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, PlaylistPreview,
+    SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -743,6 +743,16 @@ impl CatalogProvider for AppleCatalog {
         }
         let songs = self.pages_with_query(page, None, ALBUM_TRACK_OPTIONS)?;
         Ok(collection.collection_with_tracks(&songs))
+    }
+
+    fn fetch_album_presentation(&self, id: &str) -> CoreResult<AlbumPresentation> {
+        if id.starts_with("l.") {
+            return match self.library_album_catalog_id(id)? {
+                Some(id) => self.album_presentation(&id),
+                None => Ok(AlbumPresentation::default()),
+            };
+        }
+        self.album_presentation(id)
     }
 
     fn fetch_album_discovery(&self, id: &str) -> CoreResult<AlbumDiscovery> {

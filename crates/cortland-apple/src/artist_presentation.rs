@@ -1,6 +1,6 @@
 use super::{AppleCatalog, map_http_error};
 use crate::artwork_motion::{Motion, Photo};
-use cortland_core::{ArtistConcert, ArtistPresentation, CoreError, CoreResult};
+use cortland_core::{AlbumPresentation, ArtistConcert, ArtistPresentation, CoreError, CoreResult};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use std::{
@@ -25,7 +25,7 @@ impl AppleCatalog {
         }
 
         // The public artist page carries the wide artwork, concert preview, and biography.
-        let html = self.artist_web_page(id, &["artist"], web_url, ARTIST_PAGE_UNAVAILABLE)?;
+        let html = self.catalog_web_page(id, &["artist"], web_url, ARTIST_PAGE_UNAVAILABLE)?;
         artist_from_page(&html, id).ok_or(ARTIST_PAGE_UNAVAILABLE)
     }
 
@@ -34,11 +34,24 @@ impl AppleCatalog {
             return Ok(Vec::new());
         }
 
-        let html = self.artist_web_page(id, &["concerts", "artist"], None, CONCERTS_UNAVAILABLE)?;
+        let html =
+            self.catalog_web_page(id, &["concerts", "artist"], None, CONCERTS_UNAVAILABLE)?;
         concerts_from_page(&html, id).ok_or(CONCERTS_UNAVAILABLE)
     }
 
-    fn artist_web_page(
+    pub(super) fn album_presentation(&self, id: &str) -> CoreResult<AlbumPresentation> {
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Ok(AlbumPresentation::default());
+        }
+
+        // The public album page carries the square motion asset.
+        let unavailable = CoreError::Unavailable("Album presentation");
+        let page = self.catalog_web_page(id, &["album"], None, unavailable.clone())?;
+        let html = &page;
+        album_from_page(html, id).ok_or(unavailable)
+    }
+
+    fn catalog_web_page(
         &self,
         id: &str,
         page: &[&str],
@@ -83,7 +96,7 @@ impl AppleCatalog {
                 .filter(|target| {
                     target.path_segments().and_then(|mut path| path.next_back()) == Some(id)
                 })
-                .ok_or(CoreError::Unavailable("Artist page redirect"))?;
+                .ok_or(unavailable.clone())?;
             response = get(&location)?;
         }
         response
@@ -164,7 +177,7 @@ struct WideMotion {
     fullscreen: Option<Motion>,
 }
 
-fn artist_sections(html: &str) -> Option<ArtistData<Vec<ArtistData<Sections<'_>>>>> {
+fn page_sections(html: &str) -> Option<ArtistData<Vec<ArtistData<Sections<'_>>>>> {
     let json = html
         .split_once("id=\"serialized-server-data\">")?
         .1
@@ -173,8 +186,27 @@ fn artist_sections(html: &str) -> Option<ArtistData<Vec<ArtistData<Sections<'_>>
     serde_json::from_str(json).ok()
 }
 
+fn album_from_page(html: &str, id: &str) -> Option<AlbumPresentation> {
+    let header = format!("album-detail-header - {id}");
+    let item = page_sections(html)?
+        .data
+        .into_iter()
+        .flat_map(|page| page.data.sections)
+        .filter(|section| section.item_kind == "containerDetailHeaderLockup")
+        .find_map(|section| {
+            section
+                .items()
+                .find(|item| item["id"].as_str() == Some(&header))
+        })?;
+    let motion_url = item
+        .pointer("/videoArtwork/dictionary/motionDetailSquare")
+        .and_then(|motion| Motion::deserialize(motion).ok())
+        .and_then(|motion| motion.url());
+    Some(AlbumPresentation { motion_url })
+}
+
 fn artist_from_page(html: &str, id: &str) -> Option<ArtistPresentation> {
-    let pages = artist_sections(html)?;
+    let pages = page_sections(html)?;
     let (header, bio, sections) = pages.data.into_iter().find_map(|page| {
         let sections = page.data.sections;
         let header = sections
@@ -219,7 +251,7 @@ fn artist_from_page(html: &str, id: &str) -> Option<ArtistPresentation> {
 
 fn concerts_from_page(html: &str, id: &str) -> Option<Vec<ArtistConcert>> {
     let header_id = format!("artist-concert-detail-header - {id}");
-    let page = artist_sections(html)?.data.into_iter().find(|page| {
+    let page = page_sections(html)?.data.into_iter().find(|page| {
         page.data
             .sections
             .iter()
@@ -267,6 +299,33 @@ fn artist_concerts(sections: Vec<Section<'_>>) -> Vec<ArtistConcert> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn album_motion_uses_only_the_requested_header() {
+        let page = r#"<script id="serialized-server-data">{"data":[{"data":{"sections":[
+            {"itemKind":"containerDetailHeaderLockup","items":[
+                {"id":"album-detail-header - 41","videoArtwork":{"dictionary":{"motionDetailSquare":
+                    {"video":"https://mvod.itunes.apple.com/other.m3u8"}}}},
+                {"id":"album-detail-header - 42","videoArtwork":{"dictionary":{"motionDetailSquare":
+                    {"video":"https://mvod.itunes.apple.com/cover.m3u8"}}}},
+                {"id":"album-detail-header - 43"},
+                {"id":"album-detail-header - 44","videoArtwork":{"dictionary":{"motionDetailSquare":
+                    {"video":"https://example.com/cover.m3u8"}}}}
+            ]}
+        ]}}]}</script>"#;
+
+        let album = album_from_page(page, "42").unwrap();
+        assert_eq!(
+            album.motion_url.as_deref(),
+            Some("https://mvod.itunes.apple.com/cover.m3u8")
+        );
+        let static_album = album_from_page(page, "43").unwrap();
+        assert!(static_album.motion_url.is_none());
+        let invalid_motion = album_from_page(page, "44").unwrap();
+        assert!(invalid_motion.motion_url.is_none());
+        assert!(album_from_page(page, "45").is_none());
+    }
+
     use serde_json::json;
 
     #[test]

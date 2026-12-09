@@ -2,7 +2,9 @@ use crate::model::{
     ArtistConcert, ArtistPage, ArtistPresentation, CatalogResults, Collection, CollectionKind,
     LyricLine, PlaybackState, SearchResultId, Track,
 };
-use crate::{AlbumDiscovery, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage};
+use crate::{
+    AlbumDiscovery, AlbumPresentation, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage,
+};
 use std::{ops::ControlFlow, sync::Arc, time::Duration};
 use thiserror::Error;
 
@@ -108,6 +110,10 @@ pub trait CatalogProvider: Send + Sync {
         _preview: Option<&mut dyn FnMut(Collection)>,
     ) -> CoreResult<Collection> {
         self.fetch_collection_of_kind(id, CollectionKind::Album)
+    }
+
+    fn fetch_album_presentation(&self, _id: &str) -> CoreResult<AlbumPresentation> {
+        Ok(AlbumPresentation::default())
     }
 
     fn fetch_album_discovery(&self, _id: &str) -> CoreResult<AlbumDiscovery> {

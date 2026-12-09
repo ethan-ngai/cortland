@@ -221,6 +221,7 @@ pub fn render_collection_stage(
         )
     });
 
+    let motion = app.album_motion(collection, window, cx);
     let mut hero = Some(
         div()
             .on_mouse_down(
@@ -238,15 +239,21 @@ pub fn render_collection_stage(
                     .items_start()
                     .gap(px(hero_gap))
                     .child(
-                        ArtworkReveal::new(
-                            format!("collection-hero-cover-{}", collection.id),
-                            cover,
-                            app.placeholder_cover(),
-                            px(cover_size),
-                            px(14.),
-                            theme,
-                        )
-                        .elevated(),
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                ArtworkReveal::new(
+                                    format!("collection-hero-cover-{}", collection.id),
+                                    cover,
+                                    app.placeholder_cover(),
+                                    px(cover_size),
+                                    px(14.),
+                                    theme,
+                                )
+                                .elevated(),
+                            )
+                            .children(motion),
                     )
                     .child(
                         div()

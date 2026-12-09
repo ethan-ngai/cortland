@@ -201,6 +201,11 @@ pub struct AlbumDetails {
     pub additional_genres: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AlbumPresentation {
+    pub motion_url: Option<String>,
+}
+
 impl Collection {
     pub fn is_explicit(&self) -> bool {
         self.kind == CollectionKind::Album && self.explicit_rating == Some(true)
