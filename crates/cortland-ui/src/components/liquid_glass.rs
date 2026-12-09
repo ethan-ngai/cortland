@@ -503,7 +503,13 @@ impl RenderOnce for LiquidGlass {
             .flex_none()
             .w(px(self.width))
             .h(px(self.height))
-            .when(standalone, |el| el.occlude())
+            .when(standalone, |el| {
+                if menu {
+                    el.occlude()
+                } else {
+                    el.block_mouse_except_scroll()
+                }
+            })
             .when_some(self.embedded_button, |el, button| {
                 let focus = button.focus.tab_stop(true);
                 el.rounded(self.radius)
