@@ -232,17 +232,17 @@ pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage) -> FullscreenCove
 
 fn fullscreen_horizontal_weights(u: f32) -> [f32; 3] {
     [
-        smootherstep(0.65, 0.91, u),
-        smootherstep(0.72, 0.97, u),
-        smootherstep(0.73, 1., u),
+        smootherstep(0.77, 0.94, u),
+        smootherstep(0.82, 0.99, u),
+        smootherstep(0.80, 1., u),
     ]
 }
 
 fn fullscreen_vertical_weights(v: f32) -> [f32; 3] {
     [
-        smootherstep(0.59, 0.91, v),
-        smootherstep(0.69, 0.98, v),
-        1. - smootherstep(0.61, 1., v),
+        smootherstep(0.70, 0.94, v),
+        smootherstep(0.77, 0.99, v),
+        1. - smootherstep(0.70, 1., v),
     ]
 }
 
@@ -304,16 +304,8 @@ fn feather_fullscreen_cover(
     let sharp_columns = horizontal.partition_point(|weights| weights[0] == 0.);
     let pixels: &mut [u8] = pixels.as_mut();
     for (y, row) in pixels.chunks_exact_mut(row_bytes).enumerate() {
-        let v = y as f32 / span;
-        let [vertical_soft, vertical_diffuse, vertical_alpha] = if portrait {
-            [
-                smootherstep(0.70, 0.94, v),
-                smootherstep(0.77, 0.99, v),
-                1. - smootherstep(0.70, 1., v),
-            ]
-        } else {
-            fullscreen_vertical_weights(v)
-        };
+        let [vertical_soft, vertical_diffuse, vertical_alpha] =
+            fullscreen_vertical_weights(y as f32 / span);
         let first_column = if vertical_soft == 0. {
             sharp_columns
         } else {
@@ -1459,8 +1451,8 @@ mod tests {
         assert_eq!(&pixels[0..8], &[0, 90, 120, 255, 255, 90, 120, 255]);
         let alpha = |x: usize, y: usize| pixels[(256 * y + x) * 4 + 3];
         // The blur starts here while the combined image is still fully opaque.
-        assert!((164..=168).all(|x| alpha(x, 40) == 255));
-        assert!((148..=154).all(|y| alpha(40, y) == 255));
+        assert!((196..=199).all(|x| alpha(x, 40) == 255));
+        assert!((177..=179).all(|y| alpha(40, y) == 255));
         assert_eq!(alpha(255, 0), 0);
         assert_eq!(alpha(0, 255), 0);
     }
@@ -1482,14 +1474,14 @@ mod tests {
         assert_eq!(alpha(side - 1, 0), 0);
         assert_eq!(alpha(0, side - 1), 0);
         assert_eq!(contrast(200, 0), 255);
-        assert_eq!(contrast(side * 64 / 100, side / 3), 255);
-        assert!(contrast(770, 0) > contrast(890, 0));
+        assert_eq!(contrast(side * 76 / 100, side / 3), 255);
+        assert!(contrast(795, 0) > contrast(920, 0));
         assert_eq!(contrast(0, 200), 255);
-        assert!((64..192).contains(&alpha(850, 0)));
-        assert_eq!(alpha(850, 0), alpha(850, 400));
-        assert_eq!(contrast(850, 0), contrast(850, 400));
-        assert!(contrast(920, 0) < 64);
-        assert!(contrast(0, 920) < 64);
+        assert!((64..192).contains(&alpha(920, 0)));
+        assert_eq!(alpha(920, 0), alpha(920, 400));
+        assert_eq!(contrast(920, 0), contrast(920, 400));
+        assert!(contrast(950, 0) < 64);
+        assert!(contrast(0, 950) < 64);
     }
 
     #[test]
