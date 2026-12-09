@@ -101,9 +101,6 @@ fn edge_blur(
     lengths: [Pixels; 2],
     geometry: impl Fn(Bounds<Pixels>) -> (Bounds<Pixels>, [Pixels; 2]) + 'static,
 ) -> impl IntoElement {
-    let can_drag = cfg!(target_os = "macos")
-        && axis == Axis::Vertical
-        && matches!(surface, ScrollEdgeSurface::Ambient(_));
     canvas(
         move |canvas_bounds, window, _| {
             let (bounds, distances) = geometry(canvas_bounds);
@@ -118,32 +115,16 @@ fn edge_blur(
                     return None;
                 }
                 let inactive = edge_bounds(axis, leading, edge, length * INACTIVE_EDGE_FRACTION);
-                let hitbox = window.insert_hitbox(inactive, HitboxBehavior::BlockMouseExceptScroll);
-                let drag = can_drag && leading && edge.top() == Pixels::ZERO;
-                Some((leading, edge, drag.then_some(hitbox)))
+                window.insert_hitbox(inactive, HitboxBehavior::BlockMouseExceptScroll);
+                Some((leading, edge))
             })
         },
         move |_, edges, window, _| {
-            for (leading, edge, drag_hitbox) in edges.into_iter().flatten() {
+            for (leading, edge) in edges.into_iter().flatten() {
                 window.paint_quad(fill(
                     edge,
                     edge_background(axis, leading, &surface, edge, window),
                 ));
-                if let Some(hitbox) = drag_hitbox {
-                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase.bubble()
-                            && event.button == MouseButton::Left
-                            && event.click_count == 1
-                            && !window.default_prevented()
-                            && !window.is_fullscreen()
-                            && !window.is_simple_fullscreen()
-                            && hitbox.is_hovered(window)
-                        {
-                            cx.stop_propagation();
-                            window.start_window_move();
-                        }
-                    });
-                }
             }
         },
     )
