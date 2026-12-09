@@ -16,7 +16,10 @@ use crate::{
         song_row_text::{SongRowText, song_row_subtitle},
         viewport_visual::{viewport_element_with_style, viewport_elements},
     },
-    theme::{COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font, tabular_sans_font},
+    theme::{
+        CortlandTheme, LYRICS_SCROLL_EDGE_LENGTHS, QUEUE_SCROLL_EDGE_LENGTHS, display_font,
+        tabular_sans_font,
+    },
 };
 use cortland_core::{
     LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricVocalist, LyricsSettings, Track,
@@ -178,7 +181,7 @@ pub(crate) fn render_companion_content(
         window.request_animation_frame();
     }
     let queue_alpha = tab_t;
-    let queue_fade_lengths = fullscreen.map_or(COMPANION_SCROLL_EDGE_LENGTHS, |style| {
+    let queue_fade_lengths = fullscreen.map_or(QUEUE_SCROLL_EDGE_LENGTHS, |style| {
         [
             (style.padding * 0.5).min(px(42.)),
             (style.padding * 0.36).min(px(30.)),
@@ -229,7 +232,7 @@ pub(crate) fn render_companion_content(
                             &lyrics_scroll,
                             Axis::Vertical,
                             surface.clone(),
-                            COMPANION_SCROLL_EDGE_LENGTHS,
+                            LYRICS_SCROLL_EDGE_LENGTHS,
                         ))
                     }),
             )

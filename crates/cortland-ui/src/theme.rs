@@ -32,7 +32,8 @@ pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {
         rems(2.)
     }
 }
-pub(crate) const COMPANION_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(38.)];
+pub(crate) const LYRICS_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(52.)];
+pub(crate) const QUEUE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(38.)];
 pub(crate) const SHELF_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(36.), px(48.)];
 pub(crate) const SHELF_HEADING_ARTWORK_SIZE: Rems = rems(3.75);
 pub(crate) const SHELF_HEADING_ARTWORK_TITLE_SIZE: Rems = rems(1.375);
