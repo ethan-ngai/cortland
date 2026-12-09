@@ -181,7 +181,7 @@ pub(crate) fn render_companion_content(
     let queue_fade_lengths = fullscreen.map_or(COMPANION_SCROLL_EDGE_LENGTHS, |style| {
         [
             (style.padding * 0.5).min(px(42.)),
-            (style.padding * 0.8).min(px(72.)),
+            (style.padding * 0.36).min(px(30.)),
         ]
     });
 

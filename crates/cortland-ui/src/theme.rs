@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 
 pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 64.0;
 pub(crate) const AMBIENT_GRADIENT_ANGLE: f32 = 155.;
-pub(crate) const STAGE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(58.), px(92.)];
+pub(crate) const STAGE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(58.), px(42.)];
 pub(crate) const ARTIST_HERO_EDGE_LENGTH: Rems = rems(4.5);
 pub(crate) const ARTIST_WORDMARK_MAX_WIDTH: Rems = rems(42.);
 pub(crate) const ARTIST_WORDMARK_HEIGHT_RATIO: f32 = 1.88;
@@ -32,7 +32,7 @@ pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {
         rems(2.)
     }
 }
-pub(crate) const COMPANION_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(96.)];
+pub(crate) const COMPANION_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(38.)];
 pub(crate) const SHELF_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(36.), px(48.)];
 pub(crate) const SHELF_HEADING_ARTWORK_SIZE: Rems = rems(3.75);
 pub(crate) const SHELF_HEADING_ARTWORK_TITLE_SIZE: Rems = rems(1.375);
