@@ -4,13 +4,14 @@ use crate::{
 };
 use gpui_kit::{
     base::{
-        ElementExt, Placement, Root, Spring, Tooltip, TooltipOverlay, TooltipRequest,
-        TooltipTransition, spring,
+        ElementExt, Placement, Spring, Tooltip, TooltipOverlay, TooltipRequest, TooltipTransition,
+        spring,
     },
     *,
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
     time::Duration,
 };
@@ -22,6 +23,11 @@ const SWITCH_SPRING: Spring = Spring::new(Duration::from_millis(170));
 const SWITCH_START_SCALE: f32 = 0.96;
 const LINE_HEIGHT: Pixels = px(16.0);
 const VERTICAL_PADDING: f32 = 0.25;
+
+#[derive(Default)]
+struct TooltipHosts(HashMap<WindowId, WeakEntity<CortlandApp>>);
+
+impl Global for TooltipHosts {}
 
 #[derive(Clone)]
 pub(crate) struct TooltipHint {
@@ -52,6 +58,22 @@ pub(crate) struct Tooltips {
 }
 
 impl Tooltips {
+    pub(crate) fn bind_window(window: &Window, cx: &mut Context<CortlandApp>) {
+        let app = cx.weak_entity();
+        let id = window.window_handle().window_id();
+        if cx
+            .try_global::<TooltipHosts>()
+            .and_then(|hosts| hosts.0.get(&id))
+            == Some(&app)
+        {
+            return;
+        }
+        // The desktop host can wrap Cortland in a cached view beneath the window root.
+        let hosts = &mut cx.default_global::<TooltipHosts>().0;
+        hosts.retain(|_, host| host.upgrade().is_some());
+        hosts.insert(id, app);
+    }
+
     pub(crate) fn new(cx: &mut App) -> Self {
         let revealing = Rc::new(Cell::new(false));
         let reveal_target = revealing.clone();
@@ -134,13 +156,8 @@ impl Tooltips {
     }
 
     fn for_window(window: &Window, cx: &App) -> Option<Self> {
-        let root = window.root::<Root>().flatten()?;
-        let app = root
-            .read(cx)
-            .view()
-            .clone()
-            .downcast::<CortlandApp>()
-            .ok()?;
+        let id = window.window_handle().window_id();
+        let app = cx.try_global::<TooltipHosts>()?.0.get(&id)?.upgrade()?;
         Some(app.read(cx).tooltips().clone())
     }
 

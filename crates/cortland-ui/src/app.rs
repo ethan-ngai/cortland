@@ -2699,6 +2699,7 @@ impl Render for CortlandApp {
             .live
             .as_mut()
             .is_some_and(|live| live.set_artwork_scale(window.scale_factor()))
+        Tooltips::bind_window(window, cx);
             || first_render && (self.is_live() || self.stage_view == StageView::Collection)
         {
             let app = cx.weak_entity();

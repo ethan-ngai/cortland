@@ -39,7 +39,8 @@ pub(crate) fn render_item_menu(
         (available_width - gap) / 2.
     } else {
         available_width
-    };
+    }
+    .min(ITEM_MENU_MAX_WIDTH.to_pixels(rem));
     let main = MenuPanel {
         app,
         subject,
@@ -92,10 +93,12 @@ pub(crate) fn render_item_menu(
                 size: size(panel.size.width, trigger.size.height),
             };
             let bands = menu_bands(app.playlist_menu_rows());
-            let natural_width =
-                menu_content_size(&bands, &ui_font(), rem, window).width + 2. * inset;
+            let max_width = ITEM_MENU_MAX_WIDTH.to_pixels(rem);
+            let preferred_width = (menu_content_size(&bands, &ui_font(), rem, window).width
+                + 2. * inset)
+                .min(max_width);
             let (left, width_limit) = submenu_side(
-                natural_width,
+                preferred_width,
                 panel,
                 window.viewport_size().width,
                 inset,
@@ -107,7 +110,7 @@ pub(crate) fn render_item_menu(
                 theme,
                 bands,
                 playlist: true,
-                width_limit,
+                width_limit: width_limit.min(max_width),
                 progress: side_progress * progress,
             }
             .render(window, cx);
@@ -292,6 +295,7 @@ impl MenuPanel<'_> {
                         label: row.label,
                         subtitle: row.subtitle,
                         quick,
+                        interactive,
                         selected,
                         theme,
                         artwork,
@@ -426,6 +430,7 @@ struct ItemMenuRow {
     command: MenuAction,
     destructive: bool,
     quick: bool,
+    interactive: bool,
     selected: bool,
     theme: CortlandTheme,
     artwork: Option<MenuArtwork>,
@@ -508,20 +513,21 @@ impl RenderOnce for ItemMenuRow {
                 })
                 .children(art.demand)
         });
-        let tip = (self.quick && enabled)
-            .then(|| TooltipHint::new(self.label.clone(), self.theme, Placement::Bottom));
-        let accessible_label = self.subtitle.as_ref().map_or_else(
+        let label = self.subtitle.as_ref().map_or_else(
             || self.label.clone(),
             |subtitle| format!("{} {subtitle}", self.label).into(),
         );
+        let label = if enabled {
+            label
+        } else {
+            format!("{label}, unavailable").into()
+        };
+        let tip = (self.quick && self.interactive)
+            .then(|| TooltipHint::new(label.clone(), self.theme, Placement::Bottom));
         let row = div()
             .id(self.id)
             .role(Role::MenuItem)
-            .aria_label(if enabled {
-                accessible_label
-            } else {
-                format!("{accessible_label}, unavailable").into()
-            })
+            .aria_label(label)
             .when(self.selected && enabled, |row| row.aria_active_descendant())
             .when(self.quick, |row| {
                 row.flex_1().min_w_0().h_full().justify_center()

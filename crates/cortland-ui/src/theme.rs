@@ -51,6 +51,7 @@ pub(crate) const SEARCH_PREVIEW_RADIUS: Rems = rems(5.);
 pub(crate) const ITEM_MENU_RADIUS: Rems = rems(1.625);
 pub(crate) const ITEM_MENU_INSET: Rems = rems(0.625);
 pub(crate) const ITEM_MENU_VERTICAL_INSET: Rems = rems(0.375);
+pub(crate) const ITEM_MENU_MAX_WIDTH: Rems = rems(20.);
 pub(crate) const ITEM_MENU_DIVIDER_PADDING: Rems = rems(0.25);
 pub(crate) const ITEM_MENU_DIVIDER_THICKNESS: Pixels = px(1.);
 pub(crate) const ITEM_MENU_ICON_SIZE: Rems = rems(1.);
