@@ -260,6 +260,7 @@ impl CortlandApp {
                 }),
         );
         self.invalidate_enqueued_recommendations(insert_at);
+        self.prepare_autoplay(cx);
         if self.playlist_queue_progress == Some(PlaylistQueueProgress::Waiting) {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }

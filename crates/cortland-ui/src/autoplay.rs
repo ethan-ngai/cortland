@@ -1,16 +1,38 @@
 use super::*;
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    sync::{Weak, mpsc},
+    thread,
+};
+
+const AUTOPLAY_BUFFER: usize = 12;
+const AUTOPLAY_RELATED_ARTISTS: usize = 3;
 
 #[derive(Default)]
 pub(super) struct Autoplay {
-    seed: Option<Track>,
     upcoming: VecDeque<Track>,
-    request: Option<Rc<()>>,
+    request: Option<Arc<()>>,
+    refill_at: usize,
+    offered_ids: HashSet<String>,
+    offered_isrcs: HashSet<String>,
+    exhausted_seeds: HashSet<String>,
     pub(super) waiting: bool,
-    exhausted: bool,
-    unavailable: bool,
     pub(super) cleared: bool,
+}
+
+impl Autoplay {
+    fn refill_due(&self) -> bool {
+        self.request.is_none() && self.upcoming.len() <= self.refill_at
+    }
+
+    fn complete_refill(&mut self, seed_key: String, offered_before: usize) {
+        if self.offered_ids.len() > offered_before {
+            self.refill_at = self.upcoming.len() / 2;
+        } else {
+            self.exhausted_seeds.insert(seed_key);
+        }
+    }
 }
 
 impl CortlandApp {
@@ -23,9 +45,12 @@ impl CortlandApp {
     pub(super) fn autoplay_can_continue(&self) -> bool {
         self.autoplay_enabled()
             && self.playback.repeat == RepeatMode::Off
-            && self.playback.current_track_id.is_some()
-            && !self.autoplay.exhausted
-            && !self.autoplay.unavailable
+            && self.current_track().is_some_and(|track| {
+                !self
+                    .autoplay
+                    .exhausted_seeds
+                    .contains(autoplay_seed_key(track, self.live.is_some()))
+            })
     }
 
     pub(super) fn clear_autoplay(&mut self) {
@@ -129,122 +154,204 @@ impl CortlandApp {
     }
 
     pub(super) fn prepare_autoplay(&mut self, cx: &mut Context<Self>) {
-        if !self.autoplay_enabled()
-            || self.playback.repeat != RepeatMode::Off
-            || self.autoplay.request.is_some()
-            || !self.autoplay.upcoming.is_empty()
-            || self.autoplay.exhausted
-            || self.autoplay.unavailable
-        {
+        if !self.autoplay.refill_due() || !self.autoplay_can_continue() {
             return;
         }
-        let Some(seed) = self
-            .autoplay
-            .seed
-            .clone()
-            .or_else(|| self.current_track().cloned())
-        else {
+        let Some(seed) = self.current_track().cloned() else {
             return;
         };
-        self.autoplay.seed = Some(seed.clone());
+        let seed_key = autoplay_seed_key(&seed, self.live.is_some()).to_owned();
+        let offered_before = self.autoplay.offered_ids.len();
         if self.live.is_none() {
             let tracks = self
                 .library
                 .collections()
                 .iter()
-                .flat_map(|collection| &collection.tracks)
-                .cloned()
+                .flat_map(|collection| collection.tracks.iter().cloned())
                 .collect();
-            self.finish_autoplay(Ok(tracks), &seed, cx);
+            self.finish_autoplay(tracks, seed_key, offered_before, cx);
             return;
         }
-        let token = Rc::new(());
-        self.autoplay.request = Some(token.clone());
-        let request_seed = seed.clone();
-        self.catalog_request(
+        let active = Arc::new(());
+        let worker = Arc::downgrade(&active);
+        self.autoplay.request = Some(active);
+        self.catalog_request_progressively(
             cx,
-            move |provider| {
-                let mut tracks = Vec::new();
-                if let Some(id) = request_seed.artist_id.as_deref()
-                    && let Ok(page) = provider.fetch_artist(id)
-                {
-                    for artist in page.artist.related.similar_artists.iter().take(3) {
-                        if let Ok(result) = provider.search(&artist.name) {
-                            tracks.extend(
-                                result
-                                    .tracks
-                                    .into_iter()
-                                    .filter(|track| {
-                                        track.artist_id.as_deref() == Some(artist.id.as_str())
-                                            || track.artist.eq_ignore_ascii_case(&artist.name)
-                                    })
-                                    .take(4),
-                            );
-                        }
-                    }
-                }
-                match provider.search(&request_seed.artist) {
-                    Ok(result) => tracks.extend(result.tracks),
-                    Err(error) if tracks.is_empty() => return Err(error),
-                    Err(_) => {}
-                }
-                Ok(tracks)
+            Some(worker.clone()),
+            move |provider, publish| Ok(fetch_autoplay_tracks(provider, &seed, &worker, publish)),
+            |app, tracks, cx| {
+                let remaining = AUTOPLAY_BUFFER - app.autoplay.upcoming.len();
+                // Reserve room for later artists while making the first results playable.
+                let limit = AUTOPLAY_BUFFER - remaining / 2;
+                app.append_autoplay_tracks(tracks, limit);
+                app.resume_waiting_autoplay(cx);
             },
             move |app, result, cx| {
-                if app
-                    .autoplay
-                    .request
-                    .as_ref()
-                    .is_some_and(|active| Rc::ptr_eq(active, &token))
-                {
-                    app.autoplay.request = None;
-                    app.finish_autoplay(result, &seed, cx);
-                }
+                app.finish_autoplay(result.unwrap_or_default(), seed_key, offered_before, cx);
             },
         );
     }
 
-    fn finish_autoplay(
-        &mut self,
-        result: CoreResult<Vec<Track>>,
-        seed: &Track,
-        cx: &mut Context<Self>,
-    ) {
-        let Ok(tracks) = result else {
-            self.autoplay.unavailable = true;
-            if self.cancel_autoplay_waiting() && !self.playback_pending() {
-                self.clear_finished_track(cx);
-            }
-            return;
-        };
-        let mut chosen = VecDeque::<Track>::new();
+    fn append_autoplay_tracks(&mut self, tracks: Vec<Track>, limit: usize) {
         for track in tracks {
-            if !seed.same_recording(&track)
-                && !self.playback_order.iter().any(|entry| entry.id == track.id)
-                && !self
+            if self.autoplay.upcoming.len() >= limit {
+                break;
+            }
+            let isrc = track.isrc.as_ref().filter(|isrc| !isrc.is_empty());
+            if self.autoplay.offered_ids.contains(&track.id)
+                || isrc.is_some_and(|code| self.autoplay.offered_isrcs.contains(code))
+                || self
+                    .current_track()
+                    .is_some_and(|playing| playing.same_recording(&track))
+                || self.playback_order.iter().any(|entry| entry.id == track.id)
+                || self
                     .playback_history
                     .iter()
                     .any(|entry| entry.track.same_recording(&track))
-                && !chosen.iter().any(|entry| entry.same_recording(&track))
             {
-                chosen.push_back(track);
-                if chosen.len() == 12 {
-                    break;
-                }
+                continue;
             }
+            self.autoplay.offered_ids.insert(track.id.clone());
+            self.autoplay.offered_isrcs.extend(isrc.cloned());
+            self.autoplay.upcoming.push_back(track);
         }
-        self.autoplay.exhausted = chosen.is_empty();
-        self.autoplay.upcoming = chosen;
         self.prepare_playback_boundary();
+    }
+
+    fn resume_waiting_autoplay(&mut self, cx: &mut Context<Self>) {
         if self.autoplay.waiting
             && self.playback.repeat == RepeatMode::Off
             && !self.playback_pending()
         {
-            if self.autoplay.exhausted {
-                self.clear_finished_track(cx);
-            } else {
-                self.play_autoplay_candidate(cx);
+            self.request_autoplay_advance(cx);
+        }
+    }
+
+    fn finish_autoplay(
+        &mut self,
+        tracks: Vec<Track>,
+        seed_key: String,
+        offered_before: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.autoplay.request = None;
+        self.append_autoplay_tracks(tracks, AUTOPLAY_BUFFER);
+        self.autoplay.complete_refill(seed_key, offered_before);
+        self.resume_waiting_autoplay(cx);
+    }
+}
+
+fn autoplay_seed_key(track: &Track, live: bool) -> &str {
+    if live {
+        track.artist_id.as_deref().unwrap_or(&track.artist)
+    } else {
+        // Offline recommendations always draw from the same local pool.
+        ""
+    }
+}
+
+fn fetch_autoplay_tracks(
+    provider: &dyn CatalogProvider,
+    seed: &Track,
+    active: &Weak<()>,
+    publish: &mut (dyn FnMut(Vec<Track>) + Send),
+) -> Vec<Track> {
+    if active.strong_count() == 0 {
+        return Vec::new();
+    }
+    thread::scope(|scope| {
+        let related = scope.spawn(|| {
+            if active.strong_count() == 0 {
+                return Vec::new();
+            }
+            seed.artist_id
+                .as_deref()
+                .and_then(|id| provider.similar_artists(id).ok())
+                .unwrap_or_default()
+        });
+        let seed_tracks = provider
+            .artist_song_candidates(seed.artist_id.as_deref(), &seed.artist)
+            .unwrap_or_default();
+        let seed_tracks = seed_tracks
+            .into_iter()
+            .filter(|track| !seed.same_recording(track))
+            .collect::<Vec<_>>();
+        if !seed_tracks.is_empty() && active.strong_count() != 0 {
+            publish(seed_tracks.clone());
+        }
+        let artists = related.join().unwrap_or_default();
+        if active.strong_count() == 0 {
+            return Vec::new();
+        }
+        let (send, results) = mpsc::channel();
+        let requests = artists
+            .into_iter()
+            .filter(|artist| seed.artist_id.as_deref() != Some(artist.id.as_str()))
+            .take(AUTOPLAY_RELATED_ARTISTS)
+            .map(|artist| {
+                let send = send.clone();
+                scope.spawn(move || {
+                    if active.strong_count() != 0
+                        && let Ok(tracks) =
+                            provider.artist_song_candidates(Some(&artist.id), &artist.name)
+                    {
+                        let _ = send.send(tracks);
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(send);
+        let mut batch = Vec::new();
+        for mut tracks in results {
+            if active.strong_count() == 0 {
+                break;
+            }
+            tracks.retain(|track| !seed.same_recording(track));
+            if !tracks.is_empty() {
+                publish(tracks.clone());
+                batch.extend(tracks);
             }
         }
+        for request in requests {
+            let _ = request.join();
+        }
+        batch.extend(seed_tracks);
+        batch
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AUTOPLAY_BUFFER, Autoplay};
+    use std::{collections::VecDeque, sync::Arc};
+
+    #[test]
+    fn refills_at_half_capacity_and_keeps_the_watermark_after_an_empty_refill() {
+        let library = cortland_core::sample_library();
+        let upcoming: VecDeque<_> = library
+            .collections()
+            .iter()
+            .flat_map(|collection| &collection.tracks)
+            .take(AUTOPLAY_BUFFER)
+            .cloned()
+            .collect();
+        assert_eq!(upcoming.len(), AUTOPLAY_BUFFER);
+        let mut autoplay = Autoplay {
+            offered_ids: upcoming.iter().map(|track| track.id.clone()).collect(),
+            upcoming,
+            ..Autoplay::default()
+        };
+        autoplay.complete_refill("first".into(), 0);
+        autoplay.upcoming.drain(..AUTOPLAY_BUFFER / 2 - 1);
+        assert!(!autoplay.refill_due());
+        autoplay.upcoming.pop_front();
+        assert!(autoplay.refill_due());
+
+        autoplay.request = Some(Arc::new(()));
+        assert!(!autoplay.refill_due());
+        autoplay.request = None;
+        autoplay.complete_refill("second".into(), autoplay.offered_ids.len());
+        assert!(autoplay.exhausted_seeds.contains("second"));
+        assert!(autoplay.refill_due());
     }
 }

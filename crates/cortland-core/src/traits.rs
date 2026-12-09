@@ -293,6 +293,24 @@ pub trait CatalogProvider: Send + Sync {
         self.artwork_video_with_preview(url, preview)
     }
 
+    fn similar_artists(&self, id: &str) -> CoreResult<Vec<crate::ArtistRelatedArtist>> {
+        self.fetch_artist(id)
+            .map(|page| page.artist.related.similar_artists)
+    }
+
+    fn artist_song_candidates(&self, id: Option<&str>, name: &str) -> CoreResult<Vec<Track>> {
+        self.search(name).map(|results| {
+            results
+                .tracks
+                .into_iter()
+                .filter(|track| {
+                    id.is_some_and(|id| track.artist_id.as_deref() == Some(id))
+                        || track.artist.eq_ignore_ascii_case(name)
+                })
+                .collect()
+        })
+    }
+
     /// Publishes the artist and top songs while the rest of the discography loads.
     fn fetch_artist_progressively(
         &self,

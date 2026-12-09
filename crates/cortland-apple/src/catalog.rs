@@ -1179,6 +1179,48 @@ impl CatalogProvider for AppleCatalog {
         })
     }
 
+    fn similar_artists(&self, id: &str) -> CoreResult<Vec<cortland_core::ArtistRelatedArtist>> {
+        let mut artist = self.resource(&["artists", id], &[("views", "similar-artists")])?;
+        let related = artist.views.remove("similar-artists").unwrap_or_default();
+        Ok(named_resources(&related.data, "artists")
+            .map(Resource::related_artist)
+            .collect())
+    }
+
+    fn artist_song_candidates(&self, id: Option<&str>, name: &str) -> CoreResult<Vec<Track>> {
+        if let Some(id) = id.filter(|id| !id.starts_with("r."))
+            && let Ok(mut artist) = self.resource(
+                &["artists", id],
+                &[("views", "top-songs"), ("include[songs]", "artists")],
+            )
+            && let Some(songs) = artist.views.remove("top-songs")
+            && !songs.data.is_empty()
+        {
+            return Ok(songs
+                .data
+                .iter()
+                .filter(|song| song.kind == "songs")
+                .map(Resource::track)
+                .collect());
+        }
+        let mut url = self.catalog_url(&["search"])?;
+        url.query_pairs_mut().extend_pairs([
+            ("term", name),
+            ("types", "songs"),
+            ("limit", "25"),
+            ("include[songs]", "artists"),
+        ]);
+        let response: Response<HashMap<String, Page>> = self.get(&url)?;
+        Ok(catalog_search_results(response.results)
+            .tracks
+            .into_iter()
+            .filter(|track| {
+                id.is_some_and(|id| track.artist_id.as_deref() == Some(id))
+                    || track.artist.eq_ignore_ascii_case(name)
+            })
+            .collect())
+    }
+
     fn fetch_artist_progressively(
         &self,
         id: &str,
