@@ -1,9 +1,42 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QueueStep {
+    RepeatCurrent,
     History(usize),
     Entry(usize),
     Wrap(usize),
+}
+
+pub(super) fn plan_queue_step(
+    order: &[QueuedTrack],
+    next: usize,
+    history_next: Option<usize>,
+    repeat: RepeatMode,
+    loading_source: bool,
+) -> Option<QueueStep> {
+    if repeat == RepeatMode::One {
+        return Some(QueueStep::RepeatCurrent);
+    }
+    if let Some(index) = history_next {
+        return Some(QueueStep::History(index));
+    }
+    if let Some(entry) = order.get(next) {
+        let waits_for_source = loading_source
+            && matches!(
+                entry.placement,
+                Some(QueuePlacement::AfterSource | QueuePlacement::Last)
+            );
+        return (!waits_for_source).then_some(QueueStep::Entry(next));
+    }
+    if repeat == RepeatMode::All && !loading_source {
+        // A new pass starts with the source, which excludes consumed manual picks.
+        return order
+            .iter()
+            .position(|entry| entry.placement.is_none())
+            .map(QueueStep::Wrap);
+    }
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -455,15 +488,12 @@ impl CortlandApp {
     }
 
     pub(crate) fn queue_repeat_count(&self) -> Option<usize> {
-        if self.playback.current_track_id.is_none()
-            || self.stations.has_queue()
-            || self.stations.broadcast_track().is_some()
-        {
+        if self.playback.current_track_id.is_none() || self.stations.broadcast_track().is_some() {
             return None;
         }
         match self.playback.repeat {
             RepeatMode::One => self.current_track().map(|_| 1),
-            RepeatMode::All => {
+            RepeatMode::All if !self.stations.has_queue() => {
                 let count = self
                     .playback_order
                     .iter()
@@ -471,7 +501,7 @@ impl CortlandApp {
                     .count();
                 (count > 0).then_some(count)
             }
-            RepeatMode::Off => None,
+            RepeatMode::All | RepeatMode::Off => None,
         }
     }
 
@@ -510,7 +540,9 @@ impl CortlandApp {
                 });
                 if section == QueueSection::Source {
                     self.playlist_queue_progress = None;
-                    if self.queue_repeat_count().is_some() {
+                    if self.playback.repeat == RepeatMode::All
+                        && self.queue_repeat_count().is_some()
+                    {
                         self.set_repeat(RepeatMode::Off, cx);
                     }
                 }
@@ -640,19 +672,13 @@ impl CortlandApp {
         }
     }
 
-    fn repeats_current_track(&self) -> bool {
-        self.playback.repeat == RepeatMode::One && !self.stations.has_queue()
-    }
-
     pub(super) fn next_boundary_track_id(&self) -> Option<&str> {
         let current_id = self.playback.current_track_id.as_deref()?;
         if self.stations.broadcast_track().is_some() {
             return None;
         }
-        if self.repeats_current_track() {
-            return Some(current_id);
-        }
-        match self.next_queue_step(self.playback.repeat == RepeatMode::All) {
+        match self.next_queue_step(self.playback.repeat) {
+            Some(QueueStep::RepeatCurrent) => Some(current_id),
             Some(QueueStep::History(index)) => Some(self.playback_history[index].track.id.as_str()),
             Some(QueueStep::Entry(index) | QueueStep::Wrap(index)) => {
                 Some(self.playback_order[index].id.as_str())
@@ -664,22 +690,24 @@ impl CortlandApp {
         }
     }
 
+    pub(super) fn restart_repeating_track(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.history_cursor {
+            self.play_history_entry(index, cx);
+        } else if let Some(index) = self.queue_index().filter(|&index| {
+            self.playback.current_track_id.as_deref()
+                == Some(self.playback_order[index].id.as_str())
+        }) {
+            self.start_queued_track(index, cx);
+        } else if let Some(id) = self.playback.current_track_id.clone() {
+            self.start_queue_playback(id, 0, None, QueuePlayback::Autoplay, cx);
+        }
+    }
+
     pub(super) fn advance_after_track(&mut self, cx: &mut Context<Self>) {
         if self.stations.broadcast_track().is_some() {
             return;
         }
-        if self.repeats_current_track() {
-            if let Some(index) = self.history_cursor {
-                self.play_history_entry(index, cx);
-            } else if let Some(index) = self.queue_index().filter(|&index| {
-                self.playback.current_track_id.as_deref()
-                    == Some(self.playback_order[index].id.as_str())
-            }) {
-                self.start_queued_track(index, cx);
-            } else if let Some(id) = self.playback.current_track_id.clone() {
-                self.start_queue_playback(id, 0, None, QueuePlayback::Autoplay, cx);
-            }
-        } else if !self.step_queue(self.playback.repeat == RepeatMode::All, cx) {
+        if !self.apply_queue_step(self.next_queue_step(self.playback.repeat), cx) {
             self.continue_after_queue(cx);
         }
     }
@@ -720,6 +748,59 @@ fn move_upcoming_occurrence(queue: &mut [QueuedTrack], from: usize, to: usize) -
 #[cfg(test)]
 mod tests {
     use super::{QueuedTrack, move_upcoming_occurrence};
+
+    #[test]
+    fn repeat_one_holds_at_eof_and_follows_manual_skip() {
+        use super::{QueueStep, plan_queue_step};
+        use cortland_core::{QueuePlacement, RepeatMode};
+
+        let order = [None, Some(QueuePlacement::Next), None].map(|placement| QueuedTrack {
+            id: String::new(),
+            source_index: 0,
+            placement,
+        });
+        assert_eq!(
+            plan_queue_step(&order, 1, None, RepeatMode::One, false),
+            Some(QueueStep::RepeatCurrent)
+        );
+        assert_eq!(
+            plan_queue_step(&order, 1, None, RepeatMode::Off, false),
+            Some(QueueStep::Entry(1))
+        );
+        assert_eq!(
+            plan_queue_step(&order, 2, None, RepeatMode::One, false),
+            Some(QueueStep::RepeatCurrent)
+        );
+        assert_eq!(
+            plan_queue_step(&order, 2, None, RepeatMode::Off, false),
+            Some(QueueStep::Entry(2))
+        );
+    }
+
+    #[test]
+    fn repeat_source_plays_manual_picks_once_and_wraps_to_source_only() {
+        use super::{QueueStep, plan_queue_step};
+        use cortland_core::{QueuePlacement, RepeatMode};
+
+        let order = [
+            Some(QueuePlacement::Next),
+            None,
+            Some(QueuePlacement::Append),
+            None,
+            Some(QueuePlacement::AfterSource),
+        ]
+        .map(|placement| QueuedTrack {
+            id: String::new(),
+            source_index: 0,
+            placement,
+        });
+        let next = |index, loading| plan_queue_step(&order, index, None, RepeatMode::All, loading);
+        assert_eq!(next(2, false), Some(QueueStep::Entry(2)));
+        assert_eq!(next(3, false), Some(QueueStep::Entry(3)));
+        assert_eq!(next(4, true), None);
+        assert_eq!(next(4, false), Some(QueueStep::Entry(4)));
+        assert_eq!(next(5, false), Some(QueueStep::Wrap(1)));
+    }
 
     #[test]
     fn manual_append_stays_before_the_source_and_play_after_picks() {

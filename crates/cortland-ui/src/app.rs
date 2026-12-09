@@ -2061,38 +2061,37 @@ impl CortlandApp {
         }
     }
 
-    fn next_queue_step(&self, wrap: bool) -> Option<queue::QueueStep> {
-        use queue::QueueStep;
-
-        if let Some(history) = self.history_cursor
-            && history + 1 < self.playback_history.len()
-        {
-            return Some(QueueStep::History(history + 1));
-        }
-        let next = self.upcoming_queue_start();
-        if let Some(entry) = self.playback_order.get(next) {
-            if self.playlist_queue_progress.is_some()
-                && matches!(
-                    entry.placement,
-                    Some(QueuePlacement::AfterSource | QueuePlacement::Last)
-                )
-            {
-                return None;
-            }
-            return Some(QueueStep::Entry(next));
-        }
-        if wrap && self.playlist_queue_progress.is_none() && !self.stations.has_queue() {
-            return self
-                .playback_order
-                .iter()
-                .position(|entry| entry.placement.is_none())
-                .map(QueueStep::Wrap);
-        }
-        None
+    fn next_queue_step(&self, repeat: RepeatMode) -> Option<queue::QueueStep> {
+        let history_next = self
+            .history_cursor
+            .map(|index| index + 1)
+            .filter(|&index| index < self.playback_history.len());
+        let repeat = if repeat == RepeatMode::All && self.stations.has_queue() {
+            RepeatMode::Off
+        } else {
+            repeat
+        };
+        queue::plan_queue_step(
+            &self.playback_order,
+            self.upcoming_queue_start(),
+            history_next,
+            repeat,
+            self.playlist_queue_progress.is_some(),
+        )
     }
 
     fn step_queue(&mut self, wrap: bool, cx: &mut Context<Self>) -> bool {
-        match self.next_queue_step(wrap) {
+        let repeat = if wrap {
+            RepeatMode::All
+        } else {
+            RepeatMode::Off
+        };
+        self.apply_queue_step(self.next_queue_step(repeat), cx)
+    }
+
+    fn apply_queue_step(&mut self, step: Option<queue::QueueStep>, cx: &mut Context<Self>) -> bool {
+        match step {
+            Some(queue::QueueStep::RepeatCurrent) => self.restart_repeating_track(cx),
             Some(queue::QueueStep::History(index)) => self.play_history_entry(index, cx),
             Some(queue::QueueStep::Entry(index)) => self.start_queued_track(index, cx),
             Some(queue::QueueStep::Wrap(_)) => {

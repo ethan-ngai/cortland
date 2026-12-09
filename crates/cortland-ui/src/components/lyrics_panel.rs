@@ -1789,28 +1789,28 @@ fn render_queue_body(
             .upcoming_queue_entries()
             .any(|(entry, _)| entry.placement.is_none());
     let repeat_summary = repeat_count.filter(|_| !has_source);
+    let show_repeat_source_header = repeat_summary.is_some() && !repeat_one;
     let repeated_track = app.current_track().filter(|_| repeat_one);
     let repeat_height = repeat_summary.map_or(0., |_| {
-        heading_h
-            + f32::from(rems(1.5).to_pixels(window.rem_size()))
+        f32::from(rems(1.5).to_pixels(window.rem_size()))
+            + if show_repeat_source_header {
+                heading_h
+            } else {
+                0.
+            }
             + if repeated_track.is_some() {
                 QUEUE_ROW_STRIDE
             } else {
                 0.
             }
     });
-    let mut repeat_top = None;
-    let mut target_y = 0.;
+    let mut target_y = if repeat_one { repeat_height } else { 0. };
     let mut previous_section = None;
     let mut rows: Vec<_> = app
         .upcoming_queue_entries()
         .filter(|(entry, _)| !repeat_one || entry.placement.is_some())
         .map(|(entry, track)| {
             let section = QueueSection::for_placement(entry.placement);
-            if repeat_summary.is_some() && repeat_top.is_none() && section != QueueSection::Manual {
-                repeat_top = Some(target_y);
-                target_y += repeat_height;
-            }
             let heading = (previous_section != Some(section)).then(|| {
                 target_y += heading_h;
                 section
@@ -1838,17 +1838,11 @@ fn render_queue_body(
             }
         })
         .collect();
-    if repeat_summary.is_some() && repeat_top.is_none() {
-        repeat_top = Some(target_y);
+    let repeat_top = if repeat_one { 0. } else { target_y };
+    if !repeat_one {
         target_y += repeat_height;
     }
-    let repeat_top = spring(
-        "queue-repeat-top",
-        repeat_top.unwrap_or(target_y),
-        reorder_motion,
-        window,
-        cx,
-    );
+    let repeat_top = spring("queue-repeat-top", repeat_top, reorder_motion, window, cx);
     let repeat_alpha = spring(
         "queue-repeat-opacity",
         f32::from(repeat_summary.is_some()),
@@ -1930,14 +1924,16 @@ fn render_queue_body(
             .left_0()
             .right_0()
             .opacity(repeat_alpha)
-            .child(labels.header(
-                QueueSection::Source,
-                0,
-                heading_h,
-                generation,
-                theme,
-                &app_ref,
-            ))
+            .when(show_repeat_source_header, |panel| {
+                panel.child(labels.header(
+                    QueueSection::Source,
+                    0,
+                    heading_h,
+                    generation,
+                    theme,
+                    &app_ref,
+                ))
+            })
             .when_some(repeated_track, |panel, track| {
                 panel.child(fixed_queue_rows(
                     vec![(track, FixedQueueAction::RepeatOne)],
@@ -2373,7 +2369,11 @@ fn queue_repeat_status(count: usize, one: bool, theme: CortlandTheme) -> impl In
         .text_sm()
         .text_color(theme.text_secondary)
         .child(icon(glyph, px(14.), theme.text_secondary))
-        .child(format!("Repeating {count} {noun}"))
+        .child(if one {
+            "Repeating this song".to_owned()
+        } else {
+            format!("Repeating {count} {noun} from source")
+        })
 }
 
 struct QueueRowSlot {
