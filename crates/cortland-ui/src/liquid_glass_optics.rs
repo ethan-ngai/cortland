@@ -199,11 +199,11 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 (3.0 * e * scale).max(0.75)
             };
             let soft = if tinted {
-                let warp = if params.dark {
-                    (disp * 0.35).min(9.0 * scale)
-                } else {
-                    disp * 0.35
-                };
+                let mut warp = disp * 0.35;
+                if params.dark {
+                    let soft_warp = 4.0 * scale * (1.0 - smoothstep(0.0, 23.0, depth / scale));
+                    warp = warp.min(6.0 * scale).max(soft_warp);
+                }
                 let px = px - nx * warp;
                 let py = py - ny * warp;
                 let row = |y| {
@@ -309,10 +309,18 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 let chroma =
                     color[0].max(color[1]).max(color[2]) - color[0].min(color[1]).min(color[2]);
                 let (body_luma, sat_scale) = if params.dark {
-                    let shadow_chroma = lerp(0.72, 1.0, smoothstep(0.025, 0.16, base_luma));
+                    let toe = 0.012
+                        * smoothstep(0.02, 0.10, base_luma)
+                        * (1.0 - smoothstep(0.08, 0.27, base_luma));
+                    let warmth = color[0] - color[2];
+                    let color_gain = 0.445 + 0.12 * base_luma + 0.43 * chroma.min(0.55)
+                        - 0.14 * (1.0 - smoothstep(0.05, 0.22, base_luma))
+                        - 0.20 * smoothstep(0.55, 0.95, chroma)
+                        + 0.045 * smoothstep(0.03, 0.24, warmth)
+                        - 0.025 * smoothstep(0.02, 0.28, -warmth);
                     (
-                        0.127 + 0.448 * base_luma - 0.030 * smoothstep(0.76, 1.0, base_luma),
-                        shadow_chroma * lerp(0.60, 0.42, smoothstep(0.25, 0.90, chroma)),
+                        0.127 + 0.448 * base_luma + toe - 0.030 * smoothstep(0.76, 1.0, base_luma),
+                        color_gain,
                     )
                 } else {
                     (base_luma, lerp(1.16, 0.88, smoothstep(0.10, 0.45, chroma)))
@@ -350,12 +358,20 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 let top = (-ny).max(0.0).powf(2.2);
                 let quiet_bottom = 1.0 - 0.55 * ny.max(0.0);
                 if params.dark {
-                    let lip = 1.0 - smoothstep(0.40 * scale, 1.35 * scale, depth);
-                    let shoulder = (1.0 - smoothstep(0.0, 8.0 * scale, depth))
-                        * (0.008 * quiet_bottom + 0.027 * top);
+                    let rim_depth = depth * 1.5 / scale;
+                    let horizontal = lx / half_w;
+                    let reflected = smoothstep(-0.90, -0.52, horizontal)
+                        * (1.0 - smoothstep(0.31, 0.94, horizontal));
+                    let key = lerp(0.27, 1.0, reflected)
+                        + 0.28 * (1.0 - smoothstep(0.0, 0.36, (horizontal + 0.26).abs()));
+                    let lip = 1.0 - smoothstep(0.40, 1.35, rim_depth);
+                    let shoulder = (1.0 - smoothstep(0.0, 11.0, rim_depth))
+                        * (0.008 * quiet_bottom + 0.049 * top * key);
                     let specular = top
-                        * (0.22 * (1.0 - smoothstep(0.0, 2.4 * scale, depth))
-                            + 0.09 * (1.0 - smoothstep(0.0, 1.1 * scale, depth)));
+                        * key
+                        * 0.382
+                        * (-1.05 * rim_depth).exp()
+                        * (1.0 - smoothstep(1.18, 2.16, rim_depth));
                     lip * (0.055 + 0.016 * (-nx).max(0.0)) * quiet_bottom + shoulder + specular
                 } else {
                     let outer_hair =

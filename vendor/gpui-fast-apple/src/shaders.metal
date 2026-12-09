@@ -1550,7 +1550,11 @@ fragment float4 lg_glass_fragment(
   if (tinted) {
     // The diffuse texture removes fine detail before refraction or tint.
     float device_scale = max(quad.background.colors[1].percentage, 1e-4);
-    float warp = dark ? min(disp_g * 0.35, 9.0 * device_scale) : disp_g * 0.35;
+    float warp = disp_g * 0.35;
+    if (dark) {
+      float soft_warp = 4.0 * device_scale * (1.0 - smoothstep(0.0, 23.0, depth / device_scale));
+      warp = max(min(warp, 6.0 * device_scale), soft_warp);
+    }
     float2 uv_t = clamp(base_uv - n * warp * inv_vp, float2(0.001), float2(0.999));
     float3 base = backdrop_diffuse.sample(linear_clamp, uv_t).rgb;
     float3 color;
@@ -1566,10 +1570,14 @@ fragment float4 lg_glass_fragment(
       }
       float chroma = max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b));
       // Preserve color even in dark artwork and roll off highlights under white labels.
-      float body_luma = dark ? 0.127 + 0.448 * base_luma - 0.030 * smoothstep(0.76, 1.0, base_luma)
+      float toe = 0.012 * smoothstep(0.02, 0.10, base_luma) * (1.0 - smoothstep(0.08, 0.27, base_luma));
+      float body_luma = dark ? 0.127 + 0.448 * base_luma + toe - 0.030 * smoothstep(0.76, 1.0, base_luma)
                              : base_luma;
-      float shadow_chroma = mix(0.72, 1.0, smoothstep(0.025, 0.16, base_luma));
-      float sat_scale = dark ? shadow_chroma * mix(0.60, 0.42, smoothstep(0.25, 0.90, chroma))
+      float color_gain = 0.445 + 0.12 * base_luma + 0.43 * min(chroma, 0.55)
+        - 0.14 * (1.0 - smoothstep(0.05, 0.22, base_luma)) - 0.20 * smoothstep(0.55, 0.95, chroma);
+      float warmth = base.r - base.b;
+      color_gain += 0.045 * smoothstep(0.03, 0.24, warmth) - 0.025 * smoothstep(0.02, 0.28, -warmth);
+      float sat_scale = dark ? color_gain
                              : mix(1.16, 0.88, smoothstep(0.10, 0.45, chroma));
       float3 transmitted = clamp(float3(body_luma) + (base - float3(base_luma)) * sat_scale, 0.0, 1.0);
       color = mix(transmitted, tint_rgba.rgb, tint_strength);
@@ -1577,12 +1585,16 @@ fragment float4 lg_glass_fragment(
 
     float top = pow(max(-n.y, 0.0), 2.2);
     float quiet_bottom = 1.0 - 0.55 * max(n.y, 0.0);
-    float point_depth = depth / device_scale;
     if (dark) {
-      float lip = 1.0 - smoothstep(0.40, 1.35, point_depth);
-      float shoulder = (1.0 - smoothstep(0.0, 8.0, point_depth)) * (0.008 * quiet_bottom + 0.027 * top);
-      float specular = top * (0.22 * (1.0 - smoothstep(0.0, 2.4, point_depth)) +
-                              0.09 * (1.0 - smoothstep(0.0, 1.1, point_depth)));
+      float rim_depth = depth * 1.5 / device_scale;
+      float horizontal = local_p.x / max(half_size.x, 1.0);
+      // A finite overhead reflection tapers before it reaches the sidewalls.
+      float reflected = smoothstep(-0.90, -0.52, horizontal) * (1.0 - smoothstep(0.31, 0.94, horizontal));
+      float key = mix(0.27, 1.0, reflected) + 0.28 * (1.0 - smoothstep(0.0, 0.36, abs(horizontal + 0.26)));
+      float lip = 1.0 - smoothstep(0.40, 1.35, rim_depth);
+      float shoulder = (1.0 - smoothstep(0.0, 11.0, rim_depth)) * (0.008 * quiet_bottom + 0.049 * top * key);
+      float specular = top * key * 0.382 * exp(-1.05 * rim_depth) *
+                       (1.0 - smoothstep(1.18, 2.16, rim_depth));
       float rim = lip * (0.055 + 0.016 * max(-n.x, 0.0)) * quiet_bottom + shoulder + specular;
       color = color + (1.0 - color) * rim;
     } else {

@@ -50,21 +50,24 @@ fn is_scroll_glass(angle: f32) -> bool {
     -7338.5 < angle && angle < -7334.5
 }
 
+fn second_stop_position(quad: &Quad) -> f32 {
+    // SAFETY: Background is repr(C). Its two repr(C) LinearColorStops start at
+    // byte 28, with a percentage after each stop's Hsla color.
+    unsafe {
+        let base = (&raw const quad.background).cast::<u8>();
+        base.add(28 + mem::size_of::<gpui::LinearColorStop>() + mem::size_of::<gpui::Hsla>())
+            .cast::<f32>()
+            .read()
+    }
+}
+
 fn samples_sharp_backdrop(quad: &Quad, angle: f32) -> bool {
     if !is_scroll_glass(angle) {
         return angle >= -7338.5;
     }
 
     // In lg_glass_fragment, the second stop selects a synthesized clean edge.
-    // SAFETY: Background is repr(C). Its two repr(C) LinearColorStops start at
-    // byte 28, with a percentage after each stop's Hsla color.
-    let placement = unsafe {
-        let base = (&raw const quad.background).cast::<u8>();
-        base.add(28 + mem::size_of::<gpui::LinearColorStop>() + mem::size_of::<gpui::Hsla>())
-            .cast::<f32>()
-            .read()
-    };
-    placement < 0.25
+    second_stop_position(quad) < 0.25
 }
 
 fn glass_sample_bounds(
@@ -214,14 +217,16 @@ fn blur_source_scissor(
 }
 
 // Widen the final pair at 1/8 resolution while keeping the half-res glass sharp.
-fn diffuse_sample_step(pass: usize) -> f32 {
-    if pass >= 4 { 1.18 } else { 1.0 }
+fn diffuse_sample_step(pass: usize, display_scale: f32) -> f32 {
+    let scale = display_scale / 3.0;
+    if pass >= 4 { 1.18 * scale } else { scale }
 }
 
 fn diffuse_blur_scissors(
     quads: &[Quad],
     viewport: Size<DevicePixels>,
     chain: &[&ProtocolObject<dyn MTLTexture>; 7],
+    display_scale: f32,
 ) -> Option<(MTLScissorRect, [MTLScissorRect; 6])> {
     // Tinted glass samples from within 0.35 times the ordinary
     // refraction reach of 102 px, with the same viewport UV clamp.
@@ -248,7 +253,7 @@ fn diffuse_blur_scissors(
             textures[1],
             textures[0],
             index % 2 == 0,
-            diffuse_sample_step(index),
+            diffuse_sample_step(index, display_scale),
         );
     }
     let blur_b = chain[0];
@@ -549,7 +554,11 @@ pub(crate) fn draw_quads_or_glass(
 
             // 2. Ensure private snapshot & half-res blur textures match `texture`.
             let quads = &scene.quads[i..j];
-            let needs_diffuse_blur = quads.iter().any(is_tinted_glass_quad);
+            let diffuse_scale = quads
+                .iter()
+                .find(|quad| is_tinted_glass_quad(quad))
+                .map(second_stop_position);
+            let needs_diffuse_blur = diffuse_scale.is_some();
             let read_target = texture.usage().contains(MTLTextureUsage::ShaderRead);
             let needs_snapshot = !read_target
                 || quads.iter().any(|quad| {
@@ -620,25 +629,28 @@ pub(crate) fn draw_quads_or_glass(
             }
 
             // 4. Two-pass separable GPU Gaussian blur (half-res).
-            let diffuse_chain = needs_diffuse_blur.then(|| {
+            let diffuse_chain = diffuse_scale.map(|display_scale| {
                 let passes = renderer
                     .liquid_glass
                     .diffuse_tex
                     .as_ref()
                     .expect("diffuse textures initialized");
-                [
-                    &*blur_b,
-                    &*passes[0],
-                    &*passes[1],
-                    &*passes[2],
-                    &*passes[3],
-                    &*passes[4],
-                    &*passes[3],
-                ]
+                (
+                    [
+                        &*blur_b,
+                        &*passes[0],
+                        &*passes[1],
+                        &*passes[2],
+                        &*passes[3],
+                        &*passes[4],
+                        &*passes[3],
+                    ],
+                    display_scale,
+                )
             });
-            let diffuse_scissors = diffuse_chain
-                .as_ref()
-                .and_then(|chain| diffuse_blur_scissors(quads, viewport_size, chain));
+            let diffuse_scissors = diffuse_chain.as_ref().and_then(|(chain, scale)| {
+                diffuse_blur_scissors(quads, viewport_size, chain, *scale)
+            });
             let scissors = if needs_diffuse_blur {
                 diffuse_scissors.map(|(vertical, _)| {
                     (
@@ -682,7 +694,7 @@ pub(crate) fn draw_quads_or_glass(
             )?;
 
             let glass = &renderer.liquid_glass;
-            let diffuse = if let Some(chain) = diffuse_chain {
+            let diffuse = if let Some((chain, display_scale)) = diffuse_chain {
                 let axes = [&glass.blur_h_pipeline, &glass.blur_v_pipeline];
                 for (index, (axis, textures)) in
                     axes.into_iter().cycle().zip(chain.windows(2)).enumerate()
@@ -692,7 +704,7 @@ pub(crate) fn draw_quads_or_glass(
                         axis,
                         textures[0],
                         textures[1],
-                        diffuse_sample_step(index),
+                        diffuse_sample_step(index, display_scale),
                         diffuse_scissors
                             .map(|(_, scissors)| scissors[index])
                             .into_iter(),
