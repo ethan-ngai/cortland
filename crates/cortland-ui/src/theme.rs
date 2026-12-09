@@ -202,10 +202,27 @@ impl CortlandTheme {
         if !self.ambient_backdrop {
             return [self.background; 2];
         }
-        [
-            self.background.blend(artwork[0].alpha(0.32)),
-            self.background.blend(artwork[1].alpha(0.16)),
-        ]
+        let weights = match self.mode {
+            AppearanceMode::Dark => [0.78, 0.55],
+            AppearanceMode::Light => [0.32, 0.20],
+        };
+        std::array::from_fn(|i| self.background.blend(artwork[i].alpha(weights[i])))
+    }
+
+    pub(crate) fn fullscreen_artwork_wash(self, ambient: Hsla) -> Hsla {
+        if !self.ambient_backdrop {
+            return ambient.alpha(0.);
+        }
+        let (lift, opacity) = match self.mode {
+            AppearanceMode::Dark => (0.18, 0.78),
+            AppearanceMode::Light => (0.05, 0.45),
+        };
+        hsla(
+            ambient.h,
+            (ambient.s * 1.45).min(1.),
+            (ambient.l + lift).min(1.),
+            opacity,
+        )
     }
 
     pub(crate) fn queue_swipe_background(self, play_next: f32) -> Hsla {

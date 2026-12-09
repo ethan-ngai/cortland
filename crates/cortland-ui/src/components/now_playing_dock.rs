@@ -554,7 +554,7 @@ pub(crate) fn transport_controls(
             22.,
             0.25,
         ),
-        TransportSize::Expanded => (48., 31., 56., 39., 34., 0.25),
+        TransportSize::Expanded => (54., 37., 68., 50., 34., 0.25),
     };
     let [back_steps, forward_steps] = app.transport_slide_steps();
 

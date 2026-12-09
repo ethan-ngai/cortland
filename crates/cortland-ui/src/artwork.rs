@@ -199,12 +199,13 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> CoverImage {
     let positions = |value| value as f32 / (SIDE - 1) as f32;
     let side_alpha: [_; SIDE as usize] = std::array::from_fn(|x| {
         let t = positions(x as u32);
-        smootherstep(0., 0.08, t) * (1. - smootherstep(0.55, 0.88, t))
+        smootherstep(0., 0.14, t) * (1. - smootherstep(0.55, 0.93, t))
     });
     for (y, row) in pixels.rows_mut().enumerate() {
-        let bottom = 1. - smootherstep(0.46, 1., positions(y as u32));
+        let t = positions(y as u32);
+        let vertical_alpha = smootherstep(0., 0.15, t) * (1. - smootherstep(0.55, 1., t));
         for (pixel, side) in row.zip(&side_alpha) {
-            pixel[3] = (f32::from(pixel[3]) * side * bottom).round() as u8;
+            pixel[3] = (f32::from(pixel[3]) * side * vertical_alpha).round() as u8;
         }
     }
     CoverImage::from_rgba(pixels)

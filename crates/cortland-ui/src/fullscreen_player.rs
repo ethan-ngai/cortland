@@ -203,8 +203,9 @@ impl CortlandApp {
             let theme = self.theme;
             let surface = self.fullscreen_surface(window, cx);
             let [top, bottom] = surface;
+            let wash = theme.fullscreen_artwork_wash(top);
             let viewport = window.viewport_size();
-            let stage_width = f32::from(viewport.width).min(1360.);
+            let stage_width = f32::from(viewport.width).min(1680.);
             let panel_width = stage_width * 0.49;
             let panel_t = spring(
                 "fullscreen-companion",
@@ -218,10 +219,14 @@ impl CortlandApp {
                 cx,
             )
             .clamp(0., 1.);
-            let artwork_size = viewport.width * (0.58 + 0.09 * (1. - panel_t));
-            let artwork_size = artwork_size.min(viewport.height * 1.16);
-            let artwork_left = (viewport.width - artwork_size) * 0.5 * (1. - panel_t);
-            let controls_width = px((stage_width * 0.36).clamp(240., 420.));
+            let left_width = px(stage_width - panel_width * panel_t);
+            let artwork_size =
+                px(stage_width * (0.42 + 0.15 * (1. - panel_t))).min(viewport.height * 0.86);
+            let artwork_left = (viewport.width - px(stage_width) + left_width - artwork_size) * 0.5;
+            let artwork_top = viewport.height * 0.085;
+            let controls_width = (left_width * 0.84).min(px(640.));
+            let controls_bottom = (viewport.height * 0.07).clamp(px(24.), px(72.));
+            let controls_gap = (viewport.height * 0.016).clamp(px(8.), px(18.));
             let artwork = fade_detail(
                 "fullscreen-artwork",
                 self.fullscreen_player.artwork.clone(),
@@ -249,7 +254,18 @@ impl CortlandApp {
                     linear_color_stop(top, 0.),
                     linear_color_stop(bottom, 1.),
                 ))
-                .child(div().absolute().top_0().left(artwork_left).child(artwork))
+                .child(div().absolute().inset_0().bg(linear_gradient(
+                    140.,
+                    linear_color_stop(wash, 0.),
+                    linear_color_stop(wash.alpha(0.), 0.33),
+                )))
+                .child(
+                    div()
+                        .absolute()
+                        .top(artwork_top)
+                        .left(artwork_left)
+                        .child(artwork),
+                )
                 .child(
                     div().flex().flex_none().justify_end().px_5().pt_4().child(
                         LiquidGlass::new("fullscreen-exit-glass", GlassKind::Pill, theme)
@@ -294,8 +310,13 @@ impl CortlandApp {
                                 .flex_col()
                                 .items_center()
                                 .justify_end()
-                                .pb_8()
-                                .child(self.render_fullscreen_controls(controls_width, window, cx)),
+                                .pb(controls_bottom)
+                                .child(self.render_fullscreen_controls(
+                                    controls_width,
+                                    controls_gap,
+                                    window,
+                                    cx,
+                                )),
                         )
                         .when(panel_t > 0.01, |stage| {
                             stage.child(
@@ -322,7 +343,9 @@ impl CortlandApp {
                         .flex_none()
                         .justify_end()
                         .gap_2()
-                        .px_5()
+                        .w(px(stage_width))
+                        .mx_auto()
+                        .pr(px(stage_width * 0.10))
                         .pb_4()
                         .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
                         .child(self.fullscreen_tab_button(CompanionTab::Queue, cx)),
@@ -336,7 +359,8 @@ impl CortlandApp {
             .current_track()
             .map_or([self.theme.background; 2], |track| {
                 let tones = self.track_cover_art(track).waveform_gradient;
-                self.theme.fullscreen_ambient([tones[1].0, tones[4].1])
+                self.theme
+                    .fullscreen_ambient([tones[1].0, tones[4].0.blend(tones[4].1.alpha(0.32))])
             });
         let ambient = window.use_keyed_state("fullscreen-ambient", cx, |_, _| {
             AmbientGradient::new(target)
@@ -357,6 +381,7 @@ impl CortlandApp {
     fn render_fullscreen_controls(
         &self,
         width: Pixels,
+        gap: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -425,7 +450,7 @@ impl CortlandApp {
             .w(width)
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(gap)
             .child(
                 div()
                     .flex()
