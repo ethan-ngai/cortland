@@ -26,7 +26,7 @@ pub(crate) fn render_item_menu(
         .subject
         .as_ref()
         .filter(|_| menu.open || progress > 0.01)?;
-    let bands = menu_bands(app.item_menu_rows(subject, cx));
+    let mut bands = menu_bands(app.item_menu_rows(subject, cx));
     let has_playlists = bands.iter().any(|band| {
         band.rows
             .iter()
@@ -39,38 +39,66 @@ pub(crate) fn render_item_menu(
     let rem = window.rem_size();
     let inset = ITEM_MENU_INSET.to_pixels(rem);
     let gap = ITEM_MENU_SUBMENU_GAP.to_pixels(rem);
-    let available_width = window.viewport_size().width - 2. * inset;
+    let viewport = window.viewport_size();
+    let client_inset = window.client_inset().unwrap_or_default();
+    let available_width = viewport.width - 2. * (inset + client_inset);
+    let available_height = viewport.height - 2. * (inset + client_inset);
     let width_limit = if has_playlists {
         (available_width - gap) / 2.
     } else {
         available_width
     }
     .min(ITEM_MENU_MAX_WIDTH.to_pixels(rem));
+    let content_size = menu_content_size(&bands, rem, window);
+    let (anchor, height_limit) = if let Some(bounds) = account_anchor {
+        let travel = if reduce_motion {
+            0.
+        } else {
+            (1. - progress) * 4.
+        };
+        (
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .attach(bounds, Anchor::TopLeft)
+                .offset(point(px(0.), -inset + px(travel))),
+            available_height,
+        )
+    } else {
+        let room = Bounds::new(Point::default(), viewport).inset(client_inset);
+        let preferred = size(
+            (content_size.width + 2. * inset).min(width_limit),
+            content_size.height + 2. * ITEM_MENU_VERTICAL_INSET.to_pixels(rem),
+        );
+        let (corner, height_limit) = context_menu_placement(menu.position, preferred, room);
+        let opens_up = matches!(corner, Anchor::BottomLeft | Anchor::BottomRight);
+        if opens_up {
+            bands.reverse();
+        }
+        if menu.opens_up.replace(opens_up) != opens_up {
+            // Keep the priority end visible when the menu needs its own scrollbar.
+            if opens_up {
+                menu.scroll.scroll_to_bottom();
+            } else {
+                menu.scroll.set_offset(Point::default());
+            }
+        }
+        (
+            anchored().anchor(corner).position(menu.position),
+            height_limit,
+        )
+    };
     let main = MenuPanel {
         app,
         subject,
         theme,
         bands,
+        content_size,
         playlist: false,
         width_limit,
+        height_limit,
         progress,
     }
     .render(window, cx);
-    let main_offset = if reduce_motion {
-        px(0.)
-    } else {
-        px((1. - progress) * 4.)
-    };
-    let anchor = if let Some(bounds) = account_anchor {
-        anchored()
-            .anchor(Anchor::BottomLeft)
-            .attach(bounds, Anchor::TopLeft)
-            .offset(point(px(0.), -inset + main_offset))
-    } else {
-        anchored()
-            .position(menu.position)
-            .offset(point(px(0.), main_offset))
-    };
     let main = deferred(anchor.snap_to_window_with_margin(inset).child(main)).with_priority(3);
 
     let side_progress = spring(
@@ -98,10 +126,9 @@ pub(crate) fn render_item_menu(
                 size: size(panel.size.width, trigger.size.height),
             };
             let bands = menu_bands(app.playlist_menu_rows());
+            let content_size = menu_content_size(&bands, rem, window);
             let max_width = ITEM_MENU_MAX_WIDTH.to_pixels(rem);
-            let preferred_width = (menu_content_size(&bands, &ui_font(), rem, window).width
-                + 2. * inset)
-                .min(max_width);
+            let preferred_width = (content_size.width + 2. * inset).min(max_width);
             let (left, width_limit) = submenu_side(
                 preferred_width,
                 panel,
@@ -114,8 +141,10 @@ pub(crate) fn render_item_menu(
                 subject,
                 theme,
                 bands,
+                content_size,
                 playlist: true,
                 width_limit: width_limit.min(max_width),
+                height_limit: available_height,
                 progress: side_progress * progress,
             }
             .render(window, cx);
@@ -134,7 +163,67 @@ pub(crate) fn render_item_menu(
             )
             .with_priority(4)
         });
-    Some(div().child(main).children(side).into_any_element())
+    Some(
+        div()
+            .child(main)
+            .children(side)
+            .when(menu.open, |overlay| {
+                let serial = menu.serial;
+                let on_scroll = cx.listener(move |app, event: &ScrollEvent, window, cx| {
+                    let menu = &app.item_menu;
+                    let delta = event.delta.pixel_delta(px(1.));
+                    if !menu.open || menu.serial != serial || delta == Point::default() {
+                        return;
+                    }
+                    let scrolls_menu = delta.y.abs() >= delta.x.abs()
+                        && [&menu.scroll, &menu.playlist_scroll]
+                            .into_iter()
+                            .take(if menu.playlists { 2 } else { 1 })
+                            .any(|scroll| {
+                                scroll.max_offset().y > px(0.)
+                                    && scroll.bounds().contains(&event.position)
+                            });
+                    if !scrolls_menu {
+                        app.close_item_menu(window, cx);
+                    }
+                });
+                // Observe scroll before a shelf or another control consumes it.
+                overlay.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                                if phase.capture() {
+                                    on_scroll(event, window, cx);
+                                }
+                            });
+                        },
+                    )
+                    .absolute(),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+fn context_menu_placement(
+    trigger: Point<Pixels>,
+    preferred: Size<Pixels>,
+    room: Bounds<Pixels>,
+) -> (Anchor, Pixels) {
+    let above = trigger.y - room.top();
+    let below = room.bottom() - trigger.y;
+    let left = trigger.x - room.left();
+    let right = room.right() - trigger.x;
+    let up = preferred.height > below && above > below;
+    let left = preferred.width > right && left > right;
+    let corner = match (up, left) {
+        (false, false) => Anchor::TopLeft,
+        (false, true) => Anchor::TopRight,
+        (true, false) => Anchor::BottomLeft,
+        (true, true) => Anchor::BottomRight,
+    };
+    (corner, if up { above } else { below })
 }
 
 fn submenu_side(
@@ -153,12 +242,8 @@ fn submenu_side(
     }
 }
 
-fn menu_content_size(
-    bands: &[MenuBand],
-    font: &Font,
-    rem: Pixels,
-    window: &Window,
-) -> Size<Pixels> {
+fn menu_content_size(bands: &[MenuBand], rem: Pixels, window: &Window) -> Size<Pixels> {
+    let font = ui_font();
     let divider_count = bands
         .windows(2)
         .filter(|pair| pair[0].group != pair[1].group)
@@ -171,7 +256,7 @@ fn menu_content_size(
             let row = &band.rows[0];
             size(
                 layout.width.max(
-                    row.content_width(font, rem, window)
+                    row.content_width(&font, rem, window)
                         + 2. * ITEM_MENU_ROW_PADDING.to_pixels(rem),
                 ),
                 layout.height + row.height().to_pixels(rem),
@@ -191,8 +276,10 @@ struct MenuPanel<'a> {
     subject: &'a MenuSubject,
     theme: CortlandTheme,
     bands: Vec<MenuBand>,
+    content_size: Size<Pixels>,
     playlist: bool,
     width_limit: Pixels,
+    height_limit: Pixels,
     progress: f32,
 }
 
@@ -202,14 +289,13 @@ impl MenuPanel<'_> {
         let rem = window.rem_size();
         let font = ui_font();
         let inset = ITEM_MENU_INSET.to_pixels(rem);
-        let available_height = window.viewport_size().height - 2. * inset;
         let width_limit = self.width_limit;
-        let content_size = menu_content_size(&self.bands, &font, rem, window);
+        let content_size = self.content_size;
         let width = (content_size.width + 2. * inset)
             .min(width_limit)
             .max(px(1.));
         let height = (content_size.height + 2. * ITEM_MENU_VERTICAL_INSET.to_pixels(rem))
-            .min(available_height)
+            .min(self.height_limit)
             .max(px(1.));
         let radius = ITEM_MENU_RADIUS
             .to_pixels(rem)
@@ -398,7 +484,7 @@ impl MenuPanel<'_> {
                 .clarity(GlassClarity::Tinted)
                 .glass_size(width.into(), height.into())
                 .animate_width(OPEN_SPRING, width_limit)
-                .animate_height(OPEN_SPRING, available_height)
+                .animate_height(OPEN_SPRING, self.height_limit)
                 .radius(radius)
                 .backdrop(backdrop, backdrop_id)
                 .child(
@@ -674,8 +760,29 @@ impl RenderOnce for ItemMenuRow {
 
 #[cfg(test)]
 mod tests {
-    use super::submenu_side;
-    use gpui_kit::{Bounds, point, px, size};
+    use super::{context_menu_placement, submenu_side};
+    use gpui_kit::{Anchor, Bounds, point, px, size};
+
+    #[test]
+    fn context_menu_flips_at_the_trigger_and_limits_height_to_that_side() {
+        let room = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(400.)));
+        let preferred = size(px(160.), px(140.));
+        let place = |x, y| context_menu_placement(point(px(x), px(y)), preferred, room);
+        assert_eq!(place(100., 250.), (Anchor::TopLeft, px(150.)));
+        assert_eq!(place(100., 350.), (Anchor::BottomLeft, px(350.)));
+        assert_eq!(place(550., 100.), (Anchor::TopRight, px(300.)));
+        assert_eq!(place(550., 350.), (Anchor::BottomRight, px(350.)));
+
+        let tall_menu = size(px(160.), px(340.));
+        assert_eq!(
+            context_menu_placement(point(px(100.), px(220.)), tall_menu, room),
+            (Anchor::BottomLeft, px(220.)),
+        );
+        assert_eq!(
+            context_menu_placement(point(px(100.), px(180.)), tall_menu, room),
+            (Anchor::TopLeft, px(220.)),
+        );
+    }
 
     #[test]
     fn playlist_submenu_fits_on_the_right_or_flips_to_the_left() {

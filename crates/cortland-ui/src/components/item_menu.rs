@@ -314,6 +314,7 @@ pub(crate) struct ItemMenu {
     pub selected: Option<MenuAction>,
     pub serial: u64,
     pub scroll: ScrollHandle,
+    pub(crate) opens_up: Cell<bool>,
     pub(crate) playlist_scroll: ScrollHandle,
     pub(crate) panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) playlist_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -403,11 +404,14 @@ impl CortlandApp {
         };
         cx.stop_propagation();
         let in_playlist = self.item_menu.playlists;
-        let bands = menu_bands(if in_playlist {
+        let mut bands = menu_bands(if in_playlist {
             self.playlist_menu_rows()
         } else {
             self.item_menu_rows(&subject, cx)
         });
+        if !in_playlist && self.item_menu.opens_up.get() {
+            bands.reverse();
+        }
         let entries: Vec<_> = bands
             .iter()
             .enumerate()
