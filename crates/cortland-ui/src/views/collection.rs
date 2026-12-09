@@ -53,10 +53,10 @@ const TRACK_JUMP_SPRING: Spring = Spring::new(Duration::from_millis(260))
     .with_epsilon(0.5);
 const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const ROW_ACTIVE_SPRING: Spring = Spring::new(Duration::from_millis(240)).with_damping(0.84);
-const HEART_FADE_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.86);
-const HEART_POP_SPRING: Spring = Spring::new(Duration::from_millis(290)).with_damping(0.40);
-const HEART_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.68);
-const HEART_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(160)).with_damping(0.58);
+const FAVORITE_FADE_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.86);
+const FAVORITE_POP_SPRING: Spring = Spring::new(Duration::from_millis(290)).with_damping(0.40);
+const FAVORITE_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.68);
+const FAVORITE_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(160)).with_damping(0.58);
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -370,11 +370,7 @@ pub fn render_collection_stage(
                                         this.toggle_save_collection(cx)
                                     }))
                                     .child(icon(
-                                        if is_saved {
-                                            CortlandIcon::Check
-                                        } else {
-                                            CortlandIcon::Plus
-                                        },
+                                        CortlandIcon::library_save(is_saved),
                                         px(15.5),
                                         if is_saved {
                                             theme.accent_text
@@ -1235,16 +1231,16 @@ pub fn render_editorial_sheet(
 #[derive(Default, Clone, Copy)]
 struct TrackRowInteract {
     row_hovered: bool,
-    heart_hovered: bool,
-    heart_pressed: bool,
+    favorite_hovered: bool,
+    favorite_pressed: bool,
 }
 
 /// Spring-animated track row:
 /// - Smooth spring row hover highlight & selected/active accent surface transition
 /// - Track number smoothly swaps to sculpted Play glyph on row hover
-/// - Favorite heart smoothly fades & scales into hollow outline on row hover,
-///   blooms on direct heart hover, pops with damped overshoot into filled accent
-///   heart on favorite, and remains completely hidden at rest when unfavorited.
+/// - Favorite star smoothly fades & scales into hollow outline on row hover,
+///   blooms on direct star hover, pops with damped overshoot into filled accent
+///   star when favorited, and remains completely hidden at rest when unfavorited.
 #[derive(IntoElement)]
 struct SpringTrackRow {
     swipe: Option<SongQueueSwipe>,
@@ -1310,8 +1306,8 @@ impl RenderOnce for SpringTrackRow {
         )
         .clamp(0.0, 1.0);
 
-        let heart_vis_t = spring(
-            ("tr-hvis", track_key.clone()),
+        let favorite_vis_t = spring(
+            ("track-favorite-visibility", track_key.clone()),
             if self.is_fav {
                 1.0_f32
             } else if snap.row_hovered {
@@ -1319,30 +1315,30 @@ impl RenderOnce for SpringTrackRow {
             } else {
                 0.0
             },
-            HEART_FADE_SPRING.with_travel(!self.theme.reduce_motion),
+            FAVORITE_FADE_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
         .clamp(0.0, 1.0);
-        let heart_hover_t = spring(
-            ("tr-hhover", track_key.clone()),
-            if snap.heart_hovered { 1.0_f32 } else { 0.0 },
-            HEART_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
+        let favorite_hover_t = spring(
+            ("track-favorite-hover", track_key.clone()),
+            if snap.favorite_hovered { 1.0_f32 } else { 0.0 },
+            FAVORITE_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
         .clamp(0.0, 1.2);
-        let heart_press_t = spring(
-            ("tr-hpress", track_key.clone()),
-            if snap.heart_pressed { 1.0_f32 } else { 0.0 },
-            HEART_PRESS_SPRING.with_travel(!self.theme.reduce_motion),
+        let favorite_press_t = spring(
+            ("track-favorite-press", track_key.clone()),
+            if snap.favorite_pressed { 1.0_f32 } else { 0.0 },
+            FAVORITE_PRESS_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         );
-        let heart_pop_t = spring(
-            ("tr-hpop", track_key.clone()),
+        let favorite_pop_t = spring(
+            ("track-favorite-pop", track_key.clone()),
             if self.is_fav { 1.0_f32 } else { 0.0 },
-            HEART_POP_SPRING.with_travel(!self.theme.reduce_motion),
+            FAVORITE_POP_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         );
@@ -1358,23 +1354,24 @@ impl RenderOnce for SpringTrackRow {
         let glyph = PlaybackGlyph::for_song(self.is_current, self.is_playing, snap.row_hovered);
         let playlist = matches!(self.leading, TrackRowLeading::Artwork { .. });
 
-        // Heart size: springs smoothly in on row hover, blooms on direct hover, dips on press,
+        // Favorite glyph size: springs smoothly in on row hover, blooms on direct hover, dips on press,
         // and bounces with overshoot when toggled into favorited state.
-        let pop_burst = (heart_pop_t - 1.0).max(0.0) * 6.0;
-        let base_heart = if self.is_fav {
+        let pop_burst = (favorite_pop_t - 1.0).max(0.0) * 6.0;
+        let base_favorite = if self.is_fav {
             14.0 + pop_burst
         } else {
-            11.5 + heart_vis_t * 2.2
+            11.5 + favorite_vis_t * 2.2
         };
-        let heart_size = (base_heart + heart_hover_t * 1.8 - heart_press_t * 2.2).clamp(10.0, 18.5);
-        let heart_opacity = if self.is_fav {
+        let favorite_size =
+            (base_favorite + favorite_hover_t * 1.8 - favorite_press_t * 2.2).clamp(10.0, 18.5);
+        let favorite_opacity = if self.is_fav {
             1.0
         } else {
-            (heart_vis_t + heart_hover_t * 0.25).clamp(0.0, 1.0)
+            (favorite_vis_t + favorite_hover_t * 0.25).clamp(0.0, 1.0)
         };
-        let heart_color = if self.is_fav {
+        let favorite_color = if self.is_fav {
             theme.accent_text
-        } else if snap.heart_hovered {
+        } else if snap.favorite_hovered {
             theme.accent_text.alpha(0.92)
         } else {
             theme.text_secondary
@@ -1383,13 +1380,13 @@ impl RenderOnce for SpringTrackRow {
         let title_nudge = row_hover_t * (1.0 - active_t * 0.5) * 1.5;
 
         let row_hover_st = interact.clone();
-        let heart_hover_st = interact.clone();
-        let heart_down_st = interact.clone();
-        let heart_up_st = interact.clone();
-        let heart_up_out_st = interact;
-        let heart_down_pin = self.pin.clone();
-        let heart_up_pin = self.pin.clone();
-        let heart_up_out_pin = self.pin;
+        let favorite_hover_st = interact.clone();
+        let favorite_down_st = interact.clone();
+        let favorite_up_st = interact.clone();
+        let favorite_up_out_st = interact;
+        let favorite_down_pin = self.pin.clone();
+        let favorite_up_pin = self.pin.clone();
+        let favorite_up_out_pin = self.pin;
 
         let height = self.row_height;
         let popularity = spring(
@@ -1482,8 +1479,8 @@ impl RenderOnce for SpringTrackRow {
                     if s.row_hovered != entered {
                         s.row_hovered = entered;
                         if !entered {
-                            s.heart_hovered = false;
-                            s.heart_pressed = false;
+                            s.favorite_hovered = false;
+                            s.favorite_pressed = false;
                         }
                         cx.notify();
                     }
@@ -1567,63 +1564,59 @@ impl RenderOnce for SpringTrackRow {
                                 )),
                         )
                     })
-                    // Spring-animated Favorite Heart: filled when favorited, hollow on hover, invisible at rest
+                    // Spring-animated Favorite Star: filled when favorited, hollow on hover, invisible at rest
                     .child(
                         div()
                             .id(SharedString::from(format!("fav-{track_key}")))
                             .size(px(28.))
                             .rounded(RADIUS_FULL)
-                            .bg(theme.row_hover.alpha(theme.row_hover.a * heart_hover_t))
-                            .opacity(heart_opacity)
+                            .bg(theme.row_hover.alpha(theme.row_hover.a * favorite_hover_t))
+                            .opacity(favorite_opacity)
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .on_hover(move |entered, _, cx| {
                                 let entered = *entered;
-                                heart_hover_st.update(cx, |s, cx| {
-                                    if s.heart_hovered != entered {
-                                        s.heart_hovered = entered;
+                                favorite_hover_st.update(cx, |s, cx| {
+                                    if s.favorite_hovered != entered {
+                                        s.favorite_hovered = entered;
                                         cx.notify();
                                     }
                                 });
                             })
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                if let Some(pin) = &heart_down_pin {
-                                    pin.set_heart(true);
+                                if let Some(pin) = &favorite_down_pin {
+                                    pin.set_favorite(true);
                                 }
-                                heart_down_st.update(cx, |s, cx| {
-                                    s.heart_pressed = true;
+                                favorite_down_st.update(cx, |s, cx| {
+                                    s.favorite_pressed = true;
                                     cx.notify();
                                 });
                             })
                             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                                if let Some(pin) = &heart_up_pin {
-                                    pin.set_heart(false);
+                                if let Some(pin) = &favorite_up_pin {
+                                    pin.set_favorite(false);
                                 }
-                                heart_up_st.update(cx, |s, cx| {
-                                    s.heart_pressed = false;
+                                favorite_up_st.update(cx, |s, cx| {
+                                    s.favorite_pressed = false;
                                     cx.notify();
                                 });
                             })
                             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                                if let Some(pin) = &heart_up_out_pin {
-                                    pin.set_heart(false);
+                                if let Some(pin) = &favorite_up_out_pin {
+                                    pin.set_favorite(false);
                                 }
-                                heart_up_out_st.update(cx, |s, cx| {
-                                    s.heart_pressed = false;
+                                favorite_up_out_st.update(cx, |s, cx| {
+                                    s.favorite_pressed = false;
                                     cx.notify();
                                 });
                             })
                             .on_click(self.on_fav)
                             .child(icon(
-                                if self.is_fav {
-                                    CortlandIcon::HeartFilled
-                                } else {
-                                    CortlandIcon::HeartOutline
-                                },
-                                px(heart_size),
-                                heart_color,
+                                CortlandIcon::favorite(self.is_fav),
+                                px(favorite_size),
+                                favorite_color,
                             )),
                     )
                     .child(

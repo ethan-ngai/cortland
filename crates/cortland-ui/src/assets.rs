@@ -59,12 +59,8 @@ const CUSTOM_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/skip-forward-filled.svg"),
     ),
     (
-        "cortland/heart-filled.svg",
-        include_bytes!("../assets/icons/heart-filled.svg"),
-    ),
-    (
-        "cortland/heart-outline.svg",
-        include_bytes!("../assets/icons/heart-outline.svg"),
+        "cortland/add-to-playlist.svg",
+        include_bytes!("../assets/icons/add-to-playlist.svg"),
     ),
     (
         "cortland/dolby-atmos.svg",
@@ -164,8 +160,6 @@ pub enum CortlandIcon {
     Shuffle,
     Repeat,
     RepeatOne,
-    HeartFilled,
-    HeartOutline,
     Explicit,
     DolbyAtmos,
     DolbyMark,
@@ -186,9 +180,7 @@ pub enum CortlandIcon {
     Radio,
     Pin,
     PinOff,
-    ListStart,
-    ListEnd,
-    ListPlus,
+    AddToPlaylist,
     ListMinus,
     ThumbsDown,
     Clock,
@@ -210,15 +202,15 @@ pub enum CortlandIcon {
     Settings,
     Search,
     Sidebar,
-    Plus,
+    AddToLibrary,
     Check,
     Close,
     Maximize,
     Minimize,
     AudioLines,
     Info,
-    Star,
-    StarFilled,
+    Favorite,
+    Favorited,
     Calendar,
     Birthday,
     Location,
@@ -244,14 +236,29 @@ pub enum CortlandIcon {
 }
 
 impl CortlandIcon {
+    pub(crate) fn favorite(favorited: bool) -> Self {
+        if favorited {
+            Self::Favorited
+        } else {
+            Self::Favorite
+        }
+    }
+
+    pub(crate) fn library_save(saved: bool) -> Self {
+        if saved {
+            Self::Check
+        } else {
+            Self::AddToLibrary
+        }
+    }
+
     pub fn path(self) -> SharedString {
         match self {
             Self::Play => "cortland/play-filled.svg".into(),
             Self::Pause => "cortland/pause-filled.svg".into(),
             Self::SkipBack => "cortland/skip-back-filled.svg".into(),
             Self::SkipForward => "cortland/skip-forward-filled.svg".into(),
-            Self::HeartFilled => "cortland/heart-filled.svg".into(),
-            Self::HeartOutline => "cortland/heart-outline.svg".into(),
+            Self::AddToPlaylist => "cortland/add-to-playlist.svg".into(),
             Self::Explicit => "cortland/explicit.svg".into(),
             Self::DolbyAtmos => "cortland/dolby-atmos.svg".into(),
             Self::DolbyMark => "cortland/dolby-mark.svg".into(),
@@ -276,9 +283,6 @@ impl CortlandIcon {
             Self::Radio => IconName::Radio.path(),
             Self::Pin => IconName::Pin.path(),
             Self::PinOff => IconName::PinOff.path(),
-            Self::ListStart => IconName::ListStart.path(),
-            Self::ListEnd => IconName::ListEnd.path(),
-            Self::ListPlus => IconName::ListPlus.path(),
             Self::ListMinus => IconName::ListMinus.path(),
             Self::ThumbsDown => IconName::ThumbsDown.path(),
             Self::Clock => IconName::Clock.path(),
@@ -299,15 +303,15 @@ impl CortlandIcon {
             Self::Settings => IconName::Settings.path(),
             Self::Search => IconName::Search.path(),
             Self::Sidebar => IconName::PanelLeft.path(),
-            Self::Plus => IconName::Plus.path(),
+            Self::AddToLibrary => IconName::Plus.path(),
             Self::Check => IconName::Check.path(),
             Self::Close => IconName::X.path(),
             Self::Maximize => IconName::Maximize.path(),
             Self::Minimize => IconName::Minimize.path(),
             Self::AudioLines => IconName::AudioLines.path(),
             Self::Info => IconName::Info.path(),
-            Self::Star => IconName::Star.path(),
-            Self::StarFilled => IconName::StarFill.path(),
+            Self::Favorite => IconName::Star.path(),
+            Self::Favorited => IconName::StarFill.path(),
             Self::Calendar => IconName::Calendar.path(),
             Self::Birthday => IconName::Cake.path(),
             Self::Location => IconName::MapPin.path(),
@@ -348,8 +352,6 @@ mod tests {
             CortlandIcon::Shuffle,
             CortlandIcon::Repeat,
             CortlandIcon::RepeatOne,
-            CortlandIcon::HeartFilled,
-            CortlandIcon::HeartOutline,
             CortlandIcon::Explicit,
             CortlandIcon::DolbyAtmos,
             CortlandIcon::DolbyMark,
@@ -370,9 +372,7 @@ mod tests {
             CortlandIcon::Radio,
             CortlandIcon::Pin,
             CortlandIcon::PinOff,
-            CortlandIcon::ListStart,
-            CortlandIcon::ListEnd,
-            CortlandIcon::ListPlus,
+            CortlandIcon::AddToPlaylist,
             CortlandIcon::ListMinus,
             CortlandIcon::ThumbsDown,
             CortlandIcon::Clock,
@@ -394,15 +394,15 @@ mod tests {
             CortlandIcon::Settings,
             CortlandIcon::Search,
             CortlandIcon::Sidebar,
-            CortlandIcon::Plus,
+            CortlandIcon::AddToLibrary,
             CortlandIcon::Check,
             CortlandIcon::Close,
             CortlandIcon::Maximize,
             CortlandIcon::Minimize,
             CortlandIcon::AudioLines,
             CortlandIcon::Info,
-            CortlandIcon::Star,
-            CortlandIcon::StarFilled,
+            CortlandIcon::Favorite,
+            CortlandIcon::Favorited,
             CortlandIcon::Calendar,
             CortlandIcon::Birthday,
             CortlandIcon::Location,

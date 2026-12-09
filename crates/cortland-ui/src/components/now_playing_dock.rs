@@ -75,7 +75,7 @@ fn render_track_details(
             )
         });
     let travel = !theme.reduce_motion && !cx.reduce_motion();
-    let heart = favorite_button(app, *theme, dock_hovered, window, cx);
+    let favorite = favorite_button(app, *theme, dock_hovered, window, cx);
 
     window.with_id("dock-track-details", |window| {
         let cover = fade_detail(
@@ -187,7 +187,7 @@ fn render_track_details(
                             .items_center()
                             .gap_0p5()
                             .child(title)
-                            .children(heart),
+                            .children(favorite),
                     )
                     .child(artist),
             )
@@ -204,10 +204,10 @@ pub(crate) fn favorite_button(
     let track = app.current_track();
     let travel = !theme.reduce_motion && !cx.reduce_motion();
     let favorite = track.is_some_and(|track| app.is_track_favorited(&track.id));
-    let show_heart = track.is_some() && (reveal || favorite);
-    let heart_alpha = spring(
+    let show_favorite = track.is_some() && (reveal || favorite);
+    let favorite_alpha = spring(
         "dock-favorite-reveal",
-        if show_heart { 1.0_f32 } else { 0.0 },
+        if show_favorite { 1.0_f32 } else { 0.0 },
         DOCK_LINK_SPRING.with_travel(travel),
         window,
         cx,
@@ -215,10 +215,10 @@ pub(crate) fn favorite_button(
     .clamp(0., 1.);
     track.map(|track| {
         let id = track.id.clone();
-        div().flex_none().opacity(heart_alpha).child(
+        div().flex_none().opacity(favorite_alpha).child(
             SpringIconButton::new(
                 "dock-favorite",
-                CortlandIcon::HeartOutline,
+                CortlandIcon::favorite(false),
                 22.,
                 14.,
                 favorite,
@@ -227,13 +227,13 @@ pub(crate) fn favorite_button(
                 theme.row_hover.alpha(0.0),
                 cx.listener(move |this, _, _, cx| this.toggle_favorite_track(&id, cx)),
             )
-            .active_glyph(CortlandIcon::HeartFilled, theme.accent_text)
+            .active_glyph(CortlandIcon::favorite(true), theme.accent_text)
             .accessibility_label(if favorite {
                 "Remove from favorites"
             } else {
                 "Add to favorites"
             })
-            .disabled(!show_heart || app.favorite_write_pending(&track.id)),
+            .disabled(!show_favorite || app.favorite_write_pending(&track.id)),
         )
     })
 }

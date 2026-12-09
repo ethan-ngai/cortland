@@ -5,6 +5,7 @@ use crate::{
     components::{
         glass::icon,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
+        playback_glyph::{queue_action_emphasis, queue_action_glyph},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
     },
@@ -140,8 +141,8 @@ pub(crate) enum MenuAction {
 }
 
 impl MenuAction {
-    fn icon(&self) -> CortlandIcon {
-        match self {
+    fn render_icon(&self, size: Pixels, color: Hsla) -> AnyElement {
+        let glyph = match self {
             Self::ToggleMedia { playing: true } => CortlandIcon::Pause,
             Self::Play | Self::ToggleMedia { playing: false } => CortlandIcon::Play,
             Self::GoToAlbum(_) => CortlandIcon::Albums,
@@ -150,25 +151,22 @@ impl MenuAction {
             Self::Share => CortlandIcon::Share,
             Self::CopyLink => CortlandIcon::Link,
             Self::OpenInAppleMusic => CortlandIcon::ExternalLink,
-            Self::Queue(QueuePlacement::Next) | Self::MoveQueue(QueuePlacement::Next) => {
-                CortlandIcon::ListStart
-            }
-            Self::Queue(QueuePlacement::AfterSource | QueuePlacement::Last)
-            | Self::MoveQueue(QueuePlacement::AfterSource | QueuePlacement::Last) => {
-                CortlandIcon::ListEnd
+            Self::Queue(placement) | Self::MoveQueue(placement) => {
+                return queue_action_glyph(size, queue_action_emphasis(*placement), color)
+                    .into_any_element();
             }
             Self::Shuffle => CortlandIcon::Shuffle,
-            Self::AddToLibrary => CortlandIcon::Plus,
-            Self::Playlists => CortlandIcon::ListPlus,
+            Self::AddToLibrary => CortlandIcon::AddToLibrary,
+            Self::Playlists => CortlandIcon::AddToPlaylist,
             Self::AppendTo(_) => CortlandIcon::AllPlaylists,
             Self::RemoveFromPlaylist | Self::RemoveFromQueue => CortlandIcon::ListMinus,
             Self::PinPlaylist(true) => CortlandIcon::Pin,
             Self::PinPlaylist(false) => CortlandIcon::PinOff,
             Self::SuggestLess(_) => CortlandIcon::ThumbsDown,
-            Self::Favorite(true) => CortlandIcon::HeartOutline,
-            Self::Favorite(false) => CortlandIcon::HeartFilled,
+            Self::Favorite(favorite) => CortlandIcon::favorite(!favorite),
             Self::Settings => CortlandIcon::Settings,
-        }
+        };
+        icon(glyph, size, color).flex_none().into_any_element()
     }
 }
 

@@ -1,5 +1,6 @@
 use super::glass::{AnimatedWaveform, icon};
 use crate::assets::CortlandIcon;
+use cortland_core::QueuePlacement;
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
@@ -115,4 +116,39 @@ fn glyph_layer(opacity: f32) -> Div {
         .items_center()
         .justify_center()
         .opacity(opacity)
+}
+
+pub(crate) fn queue_action_emphasis(placement: QueuePlacement) -> f32 {
+    f32::from(placement == QueuePlacement::Next)
+}
+
+/// The spring interpolates from the bottom insertion marker to the top one.
+pub(crate) fn queue_action_glyph(side: Pixels, play_next: f32, color: Hsla) -> Div {
+    let unit = side / 24.;
+    let line = |center: f32, emphasis: f32| {
+        let height = unit * (1.55 + 1.2 * emphasis);
+        div()
+            .absolute()
+            .left(unit * 7.)
+            .top(unit * center - height / 2.)
+            .w(unit * 15.5)
+            .h(height)
+            .rounded((height / 2.).min(unit * 1.1))
+            .bg(color)
+    };
+    div()
+        .relative()
+        .size(side)
+        .flex_none()
+        .child(line(6., play_next))
+        .child(line(10.175, 0.))
+        .child(line(14.325, 0.))
+        .child(line(18., 1. - play_next))
+        .child(
+            div()
+                .absolute()
+                .left(unit * -0.6)
+                .top(unit * (2.15 + 12. * (1. - play_next)))
+                .child(icon(CortlandIcon::Play, unit * 8., color)),
+        )
 }

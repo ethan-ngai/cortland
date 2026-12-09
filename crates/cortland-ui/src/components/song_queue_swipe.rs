@@ -1,11 +1,10 @@
 use super::{
-    glass::icon,
+    playback_glyph::{queue_action_emphasis, queue_action_glyph},
     scroll_edge_blur::{ScrollEdgeSurface, slide_edge_blur},
     scroll_gesture::{SCROLL_GESTURE_GAP, dominant_axis},
 };
 use crate::{
     app::CortlandApp,
-    assets::CortlandIcon,
     theme::{COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme},
 };
 use cortland_core::{ArtistTopSong, QueuePlacement};
@@ -180,17 +179,17 @@ impl SongQueueSwipe {
             } else {
                 QueuePlacement::Next
             };
-            let play_next = shown.unwrap_or(first) == QueuePlacement::Next;
+            let placement = shown.unwrap_or(first);
             let emphasis = spring(
                 "queue-swipe-glyph-position",
-                f32::from(play_next),
+                queue_action_emphasis(placement),
                 motion,
                 window,
                 cx,
             )
             .clamp(0., 1.);
             let color = theme.queue_swipe_background(emphasis);
-            let label = if play_next {
+            let label = if placement == QueuePlacement::Next {
                 "Play Next"
             } else {
                 "Add to Queue"
@@ -340,36 +339,6 @@ impl SongQueueSwipe {
                 })
         })
     }
-}
-
-fn queue_action_glyph(side: Pixels, play_next: f32, color: Hsla) -> Div {
-    let unit = side / 24.;
-    let line = |center: f32, emphasis: f32| {
-        let height = unit * (1.55 + 1.2 * emphasis);
-        div()
-            .absolute()
-            .left(unit * 7.)
-            .top(unit * center - height / 2.)
-            .w(unit * 15.5)
-            .h(height)
-            .rounded((height / 2.).min(unit * 1.1))
-            .bg(color)
-    };
-    div()
-        .relative()
-        .size(side)
-        .flex_none()
-        .child(line(6., play_next))
-        .child(line(10.175, 0.))
-        .child(line(14.325, 0.))
-        .child(line(18., 1. - play_next))
-        .child(
-            div()
-                .absolute()
-                .left(unit * -0.6)
-                .top(unit * (2.15 + 12. * (1. - play_next)))
-                .child(icon(CortlandIcon::Play, unit * 8., color)),
-        )
 }
 
 #[cfg(test)]

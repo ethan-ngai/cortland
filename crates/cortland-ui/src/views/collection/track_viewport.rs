@@ -33,7 +33,7 @@ struct TrackViewportFocus {
     links: HashMap<usize, TrackOccurrenceFocus>,
     previous: Option<FocusHandle>,
     focused_row: Option<usize>,
-    pressed_heart: Option<usize>,
+    pressed_favorite: Option<usize>,
     queue_swipe: Option<usize>,
     reveal: Option<FocusReveal>,
 }
@@ -110,8 +110,8 @@ pub(super) struct TrackInteractionPin {
 }
 
 impl TrackInteractionPin {
-    pub(super) fn set_heart(&self, active: bool) {
-        self.set(active, |state| &mut state.pressed_heart);
+    pub(super) fn set_favorite(&self, active: bool) {
+        self.set(active, |state| &mut state.pressed_favorite);
     }
 
     pub(super) fn set_swipe(&self, active: bool) {
@@ -381,7 +381,7 @@ impl TrackViewport {
                     .max(rems(4.).to_pixels(window.rem_size()));
                 let clip = window.content_mask().bounds.dilate(overscan);
                 let state = viewport.focus.borrow();
-                let pinned = [state.focused_row, state.pressed_heart, state.queue_swipe]
+                let pinned = [state.focused_row, state.pressed_favorite, state.queue_swipe]
                     .contains(&Some(index));
                 drop(state);
                 if pinned || clip.intersects(&bounds) {

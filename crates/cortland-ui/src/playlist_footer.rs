@@ -448,7 +448,7 @@ impl CortlandApp {
             let track = song.clone();
             SpringIconButton::new(
                 format!("add-suggestion-{}", song.id),
-                CortlandIcon::Plus,
+                CortlandIcon::AddToPlaylist,
                 CONTROL_SIZE,
                 16.,
                 false,

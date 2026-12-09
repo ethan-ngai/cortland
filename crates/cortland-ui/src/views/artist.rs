@@ -549,11 +549,7 @@ pub fn render_artist_stage(
                                                 }))
                                             })
                                             .child(icon(
-                                                if is_fav_artist {
-                                                    CortlandIcon::StarFilled
-                                                } else {
-                                                    CortlandIcon::Star
-                                                },
+                                                CortlandIcon::favorite(is_fav_artist),
                                                 px(16.),
                                                 if is_fav_artist {
                                                     theme.accent_text
@@ -1214,11 +1210,7 @@ impl RenderOnce for SpringLatestReleaseCard {
                                     .justify_center()
                                     .on_click(self.on_save)
                                     .child(icon(
-                                        if self.is_saved {
-                                            CortlandIcon::Check
-                                        } else {
-                                            CortlandIcon::Plus
-                                        },
+                                        CortlandIcon::library_save(self.is_saved),
                                         px(14.),
                                         if self.is_saved {
                                             theme.accent_text

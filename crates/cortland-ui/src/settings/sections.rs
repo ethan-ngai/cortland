@@ -1400,8 +1400,8 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             toggle_row(
                 "lib-auto-add-fav",
                 "Automatically add favorites to Library",
-                "Save songs to your library whenever you tap the heart icon.",
-                "hearts love save collection",
+                "Save songs to your library when you favorite them.",
+                "favorite star love save collection",
                 library.auto_add_favorites_to_library,
                 false,
                 theme,

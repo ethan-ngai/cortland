@@ -284,8 +284,8 @@ impl MenuPanel<'_> {
                             }
                         )
                         .into(),
-                        glyph: row.command.icon(),
                         destructive: row.destructive(),
+                        command: row.command,
                         label: row.label,
                         quick,
                         selected,
@@ -398,7 +398,7 @@ type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 struct ItemMenuRow {
     id: SharedString,
     label: SharedString,
-    glyph: CortlandIcon,
+    command: MenuAction,
     destructive: bool,
     quick: bool,
     selected: bool,
@@ -454,7 +454,6 @@ impl RenderOnce for ItemMenuRow {
         .clamp(0., 1.);
         let hover_state = state.clone();
         let down_state = state.clone();
-        let glyph = icon(self.glyph, icon_size, foreground).flex_none();
         let artwork = self.artwork.map(|art| {
             div()
                 .relative()
@@ -470,7 +469,7 @@ impl RenderOnce for ItemMenuRow {
                 .child(
                     div()
                         .opacity(1. - image_opacity)
-                        .child(icon(self.glyph, icon_size, foreground)),
+                        .child(self.command.render_icon(icon_size, foreground)),
                 )
                 .when_some(art.image, |frame, image| {
                     frame.child(
@@ -531,7 +530,9 @@ impl RenderOnce for ItemMenuRow {
                     })
                     .on_click(click)
             })
-            .when(artwork.is_none(), |row| row.child(glyph))
+            .when(artwork.is_none(), |row| {
+                row.child(self.command.render_icon(icon_size, foreground))
+            })
             .children(artwork)
             .when(!self.quick, |row| {
                 row.child(div().flex_1().min_w_0().truncate().child(self.label))
