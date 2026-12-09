@@ -9,7 +9,7 @@ use crate::{
         favorite_glyph::{FavoriteGlyphAppearance, favorite_glyph},
         glass::{
             HairlineSlider, PlayPauseButton, SpringButtonGlyph, SpringIconButton, VolumeIconButton,
-            cover_image, format_duration, icon_wh,
+            cover_image, format_duration, icon, icon_wh,
         },
         item_menu::{MenuTarget, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
@@ -485,6 +485,33 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                     ),
             )
     });
+    let expand_button = SpringIconButton::new(
+        "dock-fullscreen",
+        SpringButtonGlyph::Custom(Box::new(move |size, hovered, window, cx| {
+            let opacity = spring(
+                "dock-fullscreen-reveal",
+                f32::from(dock_hovered || hovered),
+                DOCK_LINK_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            div().child(icon(
+                CortlandIcon::ChevronUp,
+                size,
+                theme.text_secondary.opacity(opacity),
+            ))
+        })),
+        16.,
+        13.,
+        false,
+        theme.text_secondary,
+        theme.row_hover.alpha(0.),
+        theme.row_hover.alpha(0.),
+        cx.listener(|app, _, window, cx| app.toggle_fullscreen_player(window, cx)),
+    )
+    .width(44.)
+    .tooltip("Open Fullscreen Player", theme);
     let vol_w = if compact { 36.0 } else { 52.0 };
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
@@ -518,7 +545,24 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                 .gap(rems(utility_gap))
                 // Left: Sculpted filled transport controls with spring bounce
                 .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none().mr(rems(track_gap - utility_gap)))
-                .child(div().flex_1().min_w_0().h_full().children(track_content))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .children(track_content)
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .justify_center()
+                                .child(expand_button),
+                        ),
+                )
                 // Right: Lyrics, Queue, Mute + spring-expanding continuous volume slider
                 .child(
                     div()
@@ -559,17 +603,6 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                                 this.toggle_companion(CompanionTab::Queue, cx)
                             }),
                         ))
-                        .child(SpringIconButton::new(
-                            "dock-fullscreen",
-                            CortlandIcon::Maximize,
-                            28.,
-                            DOCK_RIGHT_ICON_SIZE,
-                            false,
-                            theme.text_secondary,
-                            theme.accent_soft,
-                            theme.row_hover,
-                            cx.listener(|app, _, window, cx| app.toggle_fullscreen_player(window, cx)),
-                        ).tooltip("Fullscreen Player", theme))
                         .when(app.can_adjust_volume(), |controls| {
                             controls.child(volume_controls(app, &theme, px(vol_w), cx))
                         })

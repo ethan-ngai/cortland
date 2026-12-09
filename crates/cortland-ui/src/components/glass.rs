@@ -138,6 +138,7 @@ pub struct SpringIconButton {
     tooltip_style: Option<CortlandTheme>,
     disabled: bool,
     active_glyph: Option<(CortlandIcon, Hsla)>,
+    width: f32,
     size: f32,
     icon_size: f32,
     active: bool,
@@ -170,6 +171,7 @@ impl SpringIconButton {
             tooltip_style: None,
             disabled: false,
             active_glyph: None,
+            width: size,
             size,
             icon_size,
             active,
@@ -186,6 +188,11 @@ impl SpringIconButton {
     pub fn slide_on_step(mut self, distance: Pixels, steps: u32) -> Self {
         self.slide_distance = distance;
         self.slide_steps = steps;
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
         self
     }
 
@@ -287,7 +294,8 @@ impl RenderOnce for SpringIconButton {
         div()
             .id(self.id)
             .relative()
-            .size(px(self.size))
+            .w(px(self.width))
+            .h(px(self.size))
             .flex_none()
             .rounded(RADIUS_FULL)
             .when_some(bg, |element, bg| element.bg(bg))
