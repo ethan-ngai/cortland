@@ -4,9 +4,12 @@ use roxmltree::{Document, Node};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
+    io::ErrorKind,
     sync::Mutex,
+    thread,
     time::Duration,
 };
+use ureq::http::{HeaderMap, Response, header::RETRY_AFTER};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -27,6 +30,9 @@ struct LyricsAttributes {
     ttml_localizations: Option<String>,
 }
 
+const LYRICS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+const LYRICS_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(250), Duration::from_millis(500)];
+
 impl AppleCatalog {
     pub(crate) fn synced_lyrics(
         &self,
@@ -45,16 +51,24 @@ impl AppleCatalog {
         let fetch_relationship = |relationship: &str| {
             let mut url = base.clone();
             url.path_segments_mut().unwrap().push(relationship);
-            self.agent
-                .get(url.as_str())
-                .header("Authorization", format!("Bearer {developer}"))
-                .header("Origin", "https://music.apple.com")
-                .header("Referer", "https://music.apple.com/")
-                .header("Media-User-Token", &user)
-                .header("Cookie", format!("media-user-token={user}"))
-                .call()
-                .map_err(map_http_error)
-                .and_then(read_lyrics)
+            let document = fetch_lyrics_document(
+                || {
+                    self.agent
+                        .get(url.as_str())
+                        .header("Authorization", format!("Bearer {developer}"))
+                        .header("Origin", "https://music.apple.com")
+                        .header("Referer", "https://music.apple.com/")
+                        .header("Media-User-Token", &user)
+                        .header("Cookie", format!("media-user-token={user}"))
+                        .config()
+                        .http_status_as_error(false)
+                        .timeout_global(Some(LYRICS_ATTEMPT_TIMEOUT))
+                        .build()
+                        .call()
+                },
+                thread::sleep,
+            )?;
+            read_lyrics(document)
         };
 
         fetch_lyric_variants(fetch_relationship, publish)
@@ -102,22 +116,71 @@ fn fetch_lyric_variants(
     failure.map_or_else(|| Ok(Vec::new()), Err)
 }
 
-fn read_lyrics(response: ureq::http::Response<ureq::Body>) -> CoreResult<Vec<LyricLine>> {
-    if response.status() == 204 {
-        return Ok(Vec::new());
+fn fetch_lyrics_document(
+    mut send: impl FnMut() -> Result<Response<ureq::Body>, ureq::Error>,
+    mut wait: impl FnMut(Duration),
+) -> CoreResult<LyricsResponse> {
+    let mut backoffs = LYRICS_RETRY_DELAYS.into_iter();
+    loop {
+        let mut retry_after = None;
+        let result = send().and_then(|response| match response.status().as_u16() {
+            204 => Ok(None),
+            200 => response
+                .into_body()
+                .into_with_config()
+                .limit(4 * 1024 * 1024)
+                .read_to_vec()
+                .map(Some),
+            status => {
+                if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) {
+                    retry_after = lyrics_retry_after(response.headers());
+                }
+                Err(ureq::Error::StatusCode(status))
+            }
+        });
+        let error = match result {
+            Ok(None) => return Ok(LyricsResponse::default()),
+            Ok(Some(bytes)) => {
+                return serde_json::from_slice(&bytes)
+                    .map_err(|_| CoreError::Network("Invalid Apple Music lyrics response".into()));
+            }
+            Err(error) => error,
+        };
+        let retry_after =
+            retry_after.or_else(|| transient_lyrics_transport(&error).then_some(Duration::ZERO));
+        let (Some(backoff), Some(retry_after)) = (backoffs.next(), retry_after) else {
+            return Err(map_http_error(error));
+        };
+        wait(backoff.max(retry_after));
     }
-    if response.status() != 200 {
-        return Err(CoreError::Network(format!(
-            "Unexpected Apple Music lyrics status {}",
-            response.status()
-        )));
+}
+
+fn lyrics_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let Some(value) = headers.get(RETRY_AFTER) else {
+        return Some(Duration::ZERO);
+    };
+    // Leave long or unrecognized server delays to an explicit later request.
+    let delay = Duration::from_secs(value.to_str().ok()?.parse().ok()?);
+    (delay <= Duration::from_secs(1)).then_some(delay)
+}
+
+fn transient_lyrics_transport(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::ConnectionAborted
+                | ErrorKind::ConnectionRefused
+                | ErrorKind::ConnectionReset
+                | ErrorKind::BrokenPipe
+                | ErrorKind::TimedOut
+                | ErrorKind::UnexpectedEof
+        ),
+        _ => false,
     }
-    let response: LyricsResponse = response
-        .into_body()
-        .into_with_config()
-        .limit(4 * 1024 * 1024)
-        .read_json()
-        .map_err(|_| CoreError::Network("Invalid Apple Music lyrics response".into()))?;
+}
+
+fn read_lyrics(response: LyricsResponse) -> CoreResult<Vec<LyricLine>> {
     let mut failure = None;
     for resource in response.data {
         let attributes = resource.attributes;
@@ -483,6 +546,60 @@ fn time(value: Option<&str>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_transient_lyrics_failures_with_bounded_exponential_backoff() {
+        let mut failures = [
+            Err(ureq::Error::Timeout(ureq::Timeout::Global)),
+            Ok(lyrics_http_response(503, None)),
+            Ok(lyrics_http_response(503, None)),
+        ]
+        .into_iter();
+        let mut waits = Vec::new();
+        assert!(matches!(
+            fetch_lyrics_document(|| failures.next().unwrap(), |delay| waits.push(delay)),
+            Err(CoreError::Network(_))
+        ));
+        assert_eq!(
+            waits,
+            [Duration::from_millis(250), Duration::from_millis(500)]
+        );
+    }
+
+    #[test]
+    fn retries_a_short_rate_limit_but_stops_for_long_delays_or_terminal_responses() {
+        let mut responses = [
+            lyrics_http_response(429, Some("1")),
+            lyrics_http_response(204, None),
+        ]
+        .into_iter();
+        let mut waits = Vec::new();
+        assert!(
+            fetch_lyrics_document(|| Ok(responses.next().unwrap()), |delay| waits.push(delay))
+                .is_ok()
+        );
+        assert_eq!(waits, [Duration::from_secs(1)]);
+
+        for (status, retry_after) in [(429, Some("60")), (401, None), (404, None), (200, None)] {
+            assert!(
+                fetch_lyrics_document(
+                    || Ok(lyrics_http_response(status, retry_after)),
+                    |_| panic!("unexpected retry")
+                )
+                .is_err()
+            );
+        }
+    }
+
+    fn lyrics_http_response(status: u16, retry_after: Option<&str>) -> Response<ureq::Body> {
+        let mut builder = Response::builder().status(status);
+        if let Some(retry_after) = retry_after {
+            builder = builder.header(RETRY_AFTER, retry_after);
+        }
+        builder
+            .body(ureq::Body::builder().data(Vec::new()))
+            .unwrap()
+    }
 
     #[test]
     fn publishes_available_lyrics_before_waiting_for_the_other_variant() {
