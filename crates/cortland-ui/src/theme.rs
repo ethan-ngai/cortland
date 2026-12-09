@@ -83,6 +83,8 @@ pub(crate) const FULLSCREEN_COMPACT_COVER_SIZE: Rems = rems(3.);
 pub(crate) const FULLSCREEN_COMPACT_TITLE_SIZE: Rems = rems(1.125);
 pub(crate) const FULLSCREEN_COMPACT_ARTIST_SIZE: Rems = rems(0.875);
 pub(crate) const FULLSCREEN_COMPACT_TRANSPORT_WIDTH: Rems = rems(15.);
+pub(crate) const FULLSCREEN_PORTRAIT_TARGET: Pixels = px(44.);
+pub(crate) const FULLSCREEN_PORTRAIT_SCRUB_HEIGHT: Pixels = px(28.);
 
 pub(crate) fn fullscreen_chrome_height(rem: Pixels) -> Pixels {
     FULLSCREEN_CHROME_BUTTON + FULLSCREEN_CHROME_INSET.to_pixels(rem)

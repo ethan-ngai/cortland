@@ -525,6 +525,7 @@ pub(crate) enum TransportSize {
     Compact,
     Dock,
     Fullscreen(f32),
+    Portrait(f32),
 }
 
 impl TransportSize {
@@ -551,12 +552,25 @@ impl TransportSize {
                 let expanded = [54., 37., 68., 50., 34., 0.25];
                 std::array::from_fn(|i| dock[i] + (expanded[i] - dock[i]) * expansion)
             }
+            Self::Portrait(expansion) => [
+                44. + 16. * expansion,
+                26. + 12. * expansion,
+                54. + 20. * expansion,
+                34. + 15. * expansion,
+                0.,
+                0.25,
+            ],
         }
     }
 
     pub(crate) fn width(self, rem: Pixels) -> Pixels {
         let [skip, _, play, _, utility, gap] = self.metrics();
-        px(2. * skip + play + 2. * utility) + rem * (4. * gap)
+        let gaps = if matches!(self, Self::Portrait(_)) {
+            2.
+        } else {
+            4.
+        };
+        px(2. * skip + play + 2. * utility) + rem * (gaps * gap)
     }
 
     pub(crate) fn height(self) -> Pixels {
@@ -584,34 +598,14 @@ pub(crate) fn transport_controls(
         cx,
     )
     .clamp(0., 1.);
-    let repeat_icon = match playback.repeat {
-        RepeatMode::One => CortlandIcon::RepeatOne,
-        RepeatMode::Off | RepeatMode::All => CortlandIcon::Repeat,
-    };
-
     div()
         .flex()
         .items_center()
         .justify_between()
         .gap(rems(gap))
-        .child(
-            SpringIconButton::new(
-                "dock-shuffle",
-                CortlandIcon::Shuffle,
-                util_btn,
-                14.0,
-                playback.shuffle,
-                if playback.shuffle {
-                    theme.accent_text
-                } else {
-                    theme.text_secondary
-                },
-                theme.accent_soft,
-                theme.row_hover,
-                cx.listener(|this, _, _, cx| this.toggle_shuffle(cx)),
-            )
-            .accessibility_label("Shuffle"),
-        )
+        .when(!matches!(size, TransportSize::Portrait(_)), |row| {
+            row.child(shuffle_button(app, theme, px(util_btn), 14., cx))
+        })
         .child(
             SpringIconButton::new(
                 "dock-prev",
@@ -669,33 +663,82 @@ pub(crate) fn transport_controls(
             .slide_on_step(DOCK_SKIP_TRAVEL, forward_steps)
             .accessibility_label("Next Track"),
         )
-        .child(
-            SpringIconButton::new(
-                "dock-repeat",
-                repeat_icon,
-                util_btn,
-                14.0,
-                playback.repeat != RepeatMode::Off,
-                if playback.repeat != RepeatMode::Off {
-                    theme.accent_text
-                } else {
-                    theme.text_secondary
-                },
-                theme.accent_soft,
-                theme.row_hover,
-                cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
-            )
-            .accessibility_label(match playback.repeat {
-                RepeatMode::Off => "Repeat Off",
-                RepeatMode::All => "Repeat All",
-                RepeatMode::One => "Repeat One",
-            }),
-        )
+        .when(!matches!(size, TransportSize::Portrait(_)), |row| {
+            row.child(repeat_button(app, theme, px(util_btn), 14., cx))
+        })
+}
+
+pub(crate) fn shuffle_button(
+    app: &CortlandApp,
+    theme: &CortlandTheme,
+    size: Pixels,
+    glyph: f32,
+    cx: &mut Context<CortlandApp>,
+) -> SpringIconButton {
+    let active = app.playback_state().shuffle;
+    SpringIconButton::new(
+        "dock-shuffle",
+        CortlandIcon::Shuffle,
+        f32::from(size),
+        glyph,
+        active,
+        if active {
+            theme.accent_text
+        } else {
+            theme.text_secondary
+        },
+        theme.accent_soft,
+        theme.row_hover,
+        cx.listener(|this, _, _, cx| this.toggle_shuffle(cx)),
+    )
+    .accessibility_label("Shuffle")
+}
+
+pub(crate) fn repeat_button(
+    app: &CortlandApp,
+    theme: &CortlandTheme,
+    size: Pixels,
+    glyph: f32,
+    cx: &mut Context<CortlandApp>,
+) -> SpringIconButton {
+    let repeat = app.playback_state().repeat;
+    let (icon, label) = match repeat {
+        RepeatMode::One => (CortlandIcon::RepeatOne, "Repeat One"),
+        RepeatMode::All => (CortlandIcon::Repeat, "Repeat All"),
+        RepeatMode::Off => (CortlandIcon::Repeat, "Repeat Off"),
+    };
+    let active = repeat != RepeatMode::Off;
+    SpringIconButton::new(
+        "dock-repeat",
+        icon,
+        f32::from(size),
+        glyph,
+        active,
+        if active {
+            theme.accent_text
+        } else {
+            theme.text_secondary
+        },
+        theme.accent_soft,
+        theme.row_hover,
+        cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
+    )
+    .accessibility_label(label)
 }
 
 pub(crate) fn scrub_slider(
     id: &'static str,
     height: Pixels,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> impl IntoElement {
+    scrub_slider_with_target(id, height, 3., window, cx)
+}
+
+pub(crate) fn scrub_slider_with_target(
+    id: &'static str,
+    height: Pixels,
+    track_height: f32,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
@@ -705,18 +748,26 @@ pub(crate) fn scrub_slider(
         cx.new(|_| PlaybackScrubber {
             app,
             height,
+            track_height,
             interpolation: None,
         })
     });
-    state
-        .read(cx)
-        .clone()
-        .cached(StyleRefinement::default().w_full().h(height))
+    let scrubber = state.read(cx).clone();
+    let current = scrubber.read(cx);
+    if current.height != height || current.track_height != track_height {
+        scrubber.update(cx, |scrubber, cx| {
+            scrubber.height = height;
+            scrubber.track_height = track_height;
+            cx.notify();
+        });
+    }
+    scrubber.cached(StyleRefinement::default().w_full().h(height))
 }
 
 struct PlaybackScrubber {
     app: WeakEntity<CortlandApp>,
     height: Pixels,
+    track_height: f32,
     interpolation: Option<ScrubInterpolation>,
 }
 
@@ -802,7 +853,7 @@ impl Render for PlaybackScrubber {
                 theme.scrubber_fill,
                 theme.scrubber_track,
                 theme.text_primary,
-                3.,
+                self.track_height,
                 self.height,
             )
             .linear_progress(linear_progress)
@@ -823,13 +874,24 @@ pub(crate) fn volume_controls(
     slider_width: Pixels,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
+    volume_controls_with_target(app, theme, slider_width, VOLUME_BUTTON_SIZE, px(16.), cx)
+}
+
+pub(crate) fn volume_controls_with_target(
+    app: &CortlandApp,
+    theme: &CortlandTheme,
+    slider_width: Pixels,
+    target: Pixels,
+    slider_height: Pixels,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
     div()
         .flex()
         .items_center()
         .child(VolumeIconButton::new(
             "playback-mute",
             app.playback_state().volume,
-            f32::from(VOLUME_BUTTON_SIZE),
+            f32::from(target),
             DOCK_RIGHT_ICON_SIZE,
             theme.text_secondary,
             theme.row_hover,
@@ -844,7 +906,7 @@ pub(crate) fn volume_controls(
                     theme.scrubber_track,
                     theme.text_primary,
                     4.,
-                    px(16.),
+                    slider_height,
                 )
                 .accessibility_label("Volume"),
             ),

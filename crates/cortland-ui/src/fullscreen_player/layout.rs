@@ -2,9 +2,10 @@ use crate::{
     components::now_playing_dock::{TransportSize, VOLUME_BUTTON_SIZE},
     theme::{
         AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_CHROME_BUTTON, FULLSCREEN_CHROME_INSET,
-        FULLSCREEN_LYRICS_MAX_WIDTH, FULLSCREEN_LYRICS_MIN_WIDTH, FULLSCREEN_SCRUB_HEIGHT,
-        FULLSCREEN_STAGE_ASPECT, FULLSCREEN_TRACK_HEIGHT, FULLSCREEN_TRANSPORT_MAX_WIDTH,
-        fullscreen_chrome_height, lyric_text_scale,
+        FULLSCREEN_LYRICS_MAX_WIDTH, FULLSCREEN_LYRICS_MIN_WIDTH, FULLSCREEN_PORTRAIT_SCRUB_HEIGHT,
+        FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_SCRUB_HEIGHT, FULLSCREEN_STAGE_ASPECT,
+        FULLSCREEN_TRACK_HEIGHT, FULLSCREEN_TRANSPORT_MAX_WIDTH, fullscreen_chrome_height,
+        lyric_text_scale,
     },
 };
 use cortland_core::LyricTextSize;
@@ -21,6 +22,8 @@ pub(super) struct FullscreenLayout {
     pub(super) artwork_opacity: f32,
     pub(super) artwork_in_track: f32,
     pub(super) compact: bool,
+    pub(super) portrait: bool,
+    pub(super) scrub_height: Pixels,
     pub(super) lyric_anchor: Option<f32>,
     pub(super) text_scale: f32,
     pub(super) tabs_top: Pixels,
@@ -30,6 +33,7 @@ impl FullscreenLayout {
     pub(super) fn new(
         viewport: Size<Pixels>,
         rem: Pixels,
+        safe_area: &Edges<Pixels>,
         panel_t: f32,
         lyric_size: LyricTextSize,
         volume: bool,
@@ -49,9 +53,9 @@ impl FullscreenLayout {
         let side_width = min_play_width + min_panel + gutter * 3.;
         let stacked = width < side_width;
         let expanded_gap = (height * 0.016).clamp(px(8.), px(18.));
-        let scrub_height =
+        let scrub_row =
             FULLSCREEN_SCRUB_HEIGHT + AUDIO_QUALITY_LINE_HEIGHT.to_pixels(rem) * text_scale;
-        let expanded_rows = scrub_height
+        let expanded_rows = scrub_row
             + TransportSize::Fullscreen(1.).height()
             + expanded_gap
             + if volume {
@@ -61,16 +65,51 @@ impl FullscreenLayout {
             };
         let short = height - chrome - track_height - expanded_rows - gutter < rem * 14.;
         let compact = stacked || short;
-        let transport = TransportSize::Fullscreen(if compact { 0. } else { 1. });
-        let controls_gap = if compact { rem * 0.375 } else { expanded_gap };
-        let utility_height = if compact {
+        let usable_height = height - safe_area.top - safe_area.bottom;
+        let portrait_expansion =
+            f32::from((usable_height - rem * 35.) / f32::from(rem * 14.)).clamp(0., 1.);
+        let transport = if stacked {
+            TransportSize::Portrait(portrait_expansion)
+        } else {
+            TransportSize::Fullscreen(if short { 0. } else { 1. })
+        };
+        let scrub_height = if stacked {
+            FULLSCREEN_PORTRAIT_SCRUB_HEIGHT
+        } else {
+            FULLSCREEN_SCRUB_HEIGHT
+        };
+        let safe_width = (width - safe_area.left - safe_area.right).max(px(0.));
+        let portrait_gutter = (safe_width * 0.075).min(rem * 2.);
+        let controls_gap = if stacked {
+            let utility_rows = if volume { 2. } else { 1. };
+            let fixed_height = track_height + scrub_row - FULLSCREEN_SCRUB_HEIGHT
+                + scrub_height
+                + transport.height()
+                + FULLSCREEN_PORTRAIT_TARGET * utility_rows;
+            let free_space =
+                height - safe_area.bottom - portrait_gutter - width - fixed_height - rem;
+            // Distribute surplus height between rows so the title stays close to the cover.
+            let minimum = (usable_height * 0.024).clamp(rem * 0.5, rem * 1.25);
+            (free_space / (2. + utility_rows)).clamp(minimum, rem * 2.5)
+        } else if short {
+            rem * 0.375
+        } else {
+            expanded_gap
+        };
+        let utility_height = if stacked {
+            (FULLSCREEN_PORTRAIT_TARGET + controls_gap) * if volume { 2. } else { 1. }
+        } else if short {
             FULLSCREEN_CHROME_BUTTON + controls_gap
         } else if volume {
             VOLUME_BUTTON_SIZE + controls_gap
         } else {
             px(0.)
         };
-        let rows_height = scrub_height + transport.height() + controls_gap + utility_height;
+        let rows_height = scrub_row - FULLSCREEN_SCRUB_HEIGHT
+            + scrub_height
+            + transport.height()
+            + controls_gap
+            + utility_height;
         let player_height = track_height + controls_gap + rows_height;
         let min_stage = if short {
             side_width.max(rem * 92.)
@@ -88,27 +127,32 @@ impl FullscreenLayout {
             )
         };
         let (artwork, track, panel, controls, transport_shade) = if stacked {
-            let player_width =
-                (width - gutter * 2.).min(FULLSCREEN_TRANSPORT_MAX_WIDTH.to_pixels(rem));
-            let artwork_size = width.min((height - player_height - gutter * 2.).max(px(0.)));
-            let closed_bottom = ((height - artwork_size - player_height) * 0.5).max(gutter);
-            let bottom = blend(closed_bottom, gutter, panel_t);
+            let player_width = (safe_width - portrait_gutter * 2.)
+                .min(FULLSCREEN_TRANSPORT_MAX_WIDTH.to_pixels(rem));
+            let bottom = safe_area.bottom + portrait_gutter;
             let controls = rect(
-                (width - player_width) * 0.5,
+                safe_area.left + (safe_width - player_width) * 0.5,
                 (height - bottom - rows_height).max(track_height + controls_gap),
                 player_width,
                 rows_height,
             );
             let track = track_style(controls);
-            let panel_top = chrome + gutter * 0.5;
+            let panel_top = safe_area.top + FULLSCREEN_PORTRAIT_TARGET + rem * 1.25;
             let panel = rect(
-                px(0.),
+                safe_area.left,
                 panel_top,
-                width,
-                height - gutter * 2. - player_height - panel_top,
+                safe_width,
+                track.top() - panel_top - rem * 0.5,
             );
+            // The title can meet the transparent tail of the cover on shorter screens.
+            let artwork_size = width.min(track.top().max(px(0.)) / 0.94);
             (
-                rect(px(0.), px(0.), artwork_size, artwork_size),
+                rect(
+                    (width - artwork_size) * 0.5,
+                    px(0.),
+                    artwork_size,
+                    artwork_size,
+                ),
                 track,
                 panel,
                 controls,
@@ -179,6 +223,8 @@ impl FullscreenLayout {
             artwork_opacity: 1. - artwork_in_track,
             artwork_in_track,
             compact,
+            portrait: stacked,
+            scrub_height,
             lyric_anchor: compact.then_some(if stacked { 0.48 } else { 0.42 }),
             text_scale,
             tabs_top: (controls.bottom() + FULLSCREEN_CHROME_INSET.to_pixels(rem))
@@ -198,12 +244,13 @@ fn blend(from: Pixels, to: Pixels, amount: f32) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::{FullscreenLayout, LyricTextSize, TransportSize};
-    use gpui_kit::{point, px, size};
+    use gpui_kit::{Edges, point, px, size};
 
     fn layout(width: f32, height: f32, open: f32) -> FullscreenLayout {
         FullscreenLayout::new(
             size(px(width), px(height)),
             px(16.),
+            &Edges::default(),
             open,
             LyricTextSize::Default,
             true,
@@ -241,12 +288,33 @@ mod tests {
         assert!(open.panel.bottom() < open.track.top());
         assert!(open.track.bottom() < open.controls.top());
         assert_eq!(open.track.left(), open.controls.left());
-        assert!(closed.artwork.bottom() < closed.track.top());
+        assert!(closed.artwork.bottom() * 0.94 <= closed.track.top());
+        assert_eq!(open.controls, closed.controls);
         assert_eq!(open.artwork_in_track, 1.);
         assert_eq!(open.artwork_opacity, 0.);
         assert_eq!(closed.artwork_in_track, 0.);
         assert_eq!(closed.artwork_opacity, 1.);
         assert_eq!(closed.artwork.right(), px(420.));
+    }
+
+    #[test]
+    fn portrait_controls_respect_display_insets() {
+        let scene = FullscreenLayout::new(
+            size(px(390.), px(844.)),
+            px(16.),
+            &Edges {
+                top: px(47.),
+                bottom: px(34.),
+                ..Edges::default()
+            },
+            1.,
+            LyricTextSize::Default,
+            true,
+        );
+        assert!(scene.panel.top() >= px(47.));
+        assert!(scene.controls.bottom() <= px(810.));
+        assert!(scene.transport.height() > px(54.));
+        assert!(scene.scrub_height > px(16.));
     }
 
     #[test]
