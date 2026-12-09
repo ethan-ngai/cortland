@@ -4,6 +4,9 @@ use crate::theme::AMBIENT_GRADIENT_ANGLE;
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
 
+// Fine detail has fully softened in this outer fraction of the fade.
+const INACTIVE_EDGE_FRACTION: f32 = 0.44;
+
 #[derive(Clone)]
 pub(crate) enum ScrollEdgeSurface {
     Ambient([Hsla; 2]),
@@ -58,7 +61,7 @@ pub(crate) fn scroll_edge_blur(
 ) -> impl IntoElement {
     let scroll = scroll.clone();
     edge_blur(axis, surface.into(), lengths, move |_| {
-        // Scroll handles have the current frame's clamped offsets by paint time.
+        // The scroll viewport prepaints before its edge overlay.
         let offset = scroll.offset();
         let maximum = scroll.max_offset();
         let distances = match axis {
@@ -98,61 +101,71 @@ fn edge_blur(
     lengths: [Pixels; 2],
     geometry: impl Fn(Bounds<Pixels>) -> (Bounds<Pixels>, [Pixels; 2]) + 'static,
 ) -> impl IntoElement {
+    let can_drag = cfg!(target_os = "macos")
+        && axis == Axis::Vertical
+        && matches!(surface, ScrollEdgeSurface::Ambient(_));
     canvas(
-        |_, _, _| (),
-        move |canvas_bounds, (), window, _| {
-            let clip = window.content_mask().bounds;
+        move |canvas_bounds, window, _| {
             let (bounds, distances) = geometry(canvas_bounds);
-            if bounds.intersect(&clip).is_empty() {
-                return;
-            }
-            let extent = match axis {
-                Axis::Horizontal => bounds.size.width,
-                Axis::Vertical => bounds.size.height,
-            };
-            for ((leading, distance), limit) in
-                [true, false].into_iter().zip(distances).zip(lengths)
-            {
-                let length = distance.min(limit).min(extent / 2.);
-                if length <= Pixels::ZERO {
-                    continue;
+            let clip = window.content_mask().bounds;
+            [true, false].map(|leading| {
+                let index = usize::from(!leading);
+                let length = distances[index]
+                    .min(lengths[index])
+                    .min(bounds.size.along(axis) / 2.);
+                let edge = edge_bounds(axis, leading, bounds, length);
+                if length <= Pixels::ZERO || edge.intersect(&clip).is_empty() {
+                    return None;
                 }
-                let edge = match axis {
-                    Axis::Horizontal => Bounds::new(
-                        point(
-                            if leading {
-                                bounds.origin.x
-                            } else {
-                                bounds.right() - length
-                            },
-                            bounds.origin.y,
-                        ),
-                        size(length, bounds.size.height),
-                    ),
-                    Axis::Vertical => Bounds::new(
-                        point(
-                            bounds.origin.x,
-                            if leading {
-                                bounds.origin.y
-                            } else {
-                                bounds.bottom() - length
-                            },
-                        ),
-                        size(bounds.size.width, length),
-                    ),
-                };
-                if edge.intersect(&clip).is_empty() {
-                    continue;
-                }
+                let inactive = edge_bounds(axis, leading, edge, length * INACTIVE_EDGE_FRACTION);
+                let hitbox = window.insert_hitbox(inactive, HitboxBehavior::BlockMouseExceptScroll);
+                let drag = can_drag && leading && edge.top() == Pixels::ZERO;
+                Some((leading, edge, drag.then_some(hitbox)))
+            })
+        },
+        move |_, edges, window, _| {
+            for (leading, edge, drag_hitbox) in edges.into_iter().flatten() {
                 window.paint_quad(fill(
                     edge,
                     edge_background(axis, leading, &surface, edge, window),
                 ));
+                if let Some(hitbox) = drag_hitbox {
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase.bubble()
+                            && event.button == MouseButton::Left
+                            && event.click_count == 1
+                            && !window.default_prevented()
+                            && !window.is_fullscreen()
+                            && !window.is_simple_fullscreen()
+                            && hitbox.is_hovered(window)
+                        {
+                            cx.stop_propagation();
+                            window.start_window_move();
+                        }
+                    });
+                }
             }
         },
     )
     .absolute()
     .inset_0()
+}
+
+fn edge_bounds(
+    axis: Axis,
+    leading: bool,
+    bounds: Bounds<Pixels>,
+    length: Pixels,
+) -> Bounds<Pixels> {
+    let origin = if leading {
+        bounds.origin
+    } else {
+        let inset = bounds.size.along(axis) - length;
+        bounds
+            .origin
+            .apply_along(axis, |coordinate| coordinate + inset)
+    };
+    Bounds::new(origin, bounds.size.apply_along(axis, |_| length))
 }
 
 fn edge_background(
