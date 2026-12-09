@@ -28,6 +28,9 @@ pub(crate) fn render_item_menu(
         .as_ref()
         .filter(|_| menu.open || progress > 0.01)?;
     let mut bands = menu_bands(app.item_menu_rows(subject, cx));
+    if bands.is_empty() {
+        return None;
+    }
     let has_playlists = bands.iter().any(|band| {
         band.rows
             .iter()
@@ -367,7 +370,7 @@ impl MenuPanel<'_> {
                         && menu
                             .selected
                             .as_ref()
-                            .is_some_and(|action| row.enables(action));
+                            .is_some_and(|action| row.command == *action);
                     let opens_playlist = row.command == MenuAction::Playlists;
                     let artwork = self.app.item_menu_artwork(
                         &row.command,
@@ -375,8 +378,7 @@ impl MenuPanel<'_> {
                         ITEM_MENU_ARTWORK_SIZE.to_pixels(rem),
                         cx,
                     );
-                    let enabled = row.enabled && interactive;
-                    let on_click = enabled.then(|| {
+                    let on_click = interactive.then(|| {
                         let subject = subject.clone();
                         let command = row.command.clone();
                         let handler: ClickHandler =
@@ -393,7 +395,7 @@ impl MenuPanel<'_> {
                                 if app.item_menu.serial != serial {
                                     return;
                                 }
-                                if *entered && opens_playlist && enabled {
+                                if *entered && opens_playlist {
                                     app.set_playlist_menu_open(true, cx);
                                 } else if *entered || opens_playlist {
                                     app.schedule_playlist_menu_close(window, cx);
@@ -618,10 +620,7 @@ impl RenderOnce for ItemMenuRow {
             |_, _| (false, false),
         );
         let (hovered, pressed) = *state.read(cx);
-        let enabled = self.on_click.is_some();
-        let foreground = if !enabled {
-            self.theme.text_muted
-        } else if self.destructive {
+        let foreground = if self.destructive {
             self.theme.destructive_text
         } else {
             self.theme.text_primary
@@ -631,14 +630,14 @@ impl RenderOnce for ItemMenuRow {
         let motion = ROW_SPRING.with_travel(travel);
         let highlight = spring(
             (self.id.clone(), "highlight"),
-            f32::from(enabled && (hovered || self.selected || self.expanded)),
+            f32::from(self.interactive && (hovered || self.selected || self.expanded)),
             motion,
             window,
             cx,
         );
         let press = spring(
             (self.id.clone(), "press"),
-            f32::from(enabled && pressed),
+            f32::from(self.interactive && pressed),
             motion,
             window,
             cx,
@@ -653,7 +652,13 @@ impl RenderOnce for ItemMenuRow {
         .clamp(0., 1.);
         let hover_state = state.clone();
         let down_state = state.clone();
-        let glyph = self.render_icon(icon_size, foreground, enabled && hovered, window, cx);
+        let glyph = self.render_icon(
+            icon_size,
+            foreground,
+            self.interactive && hovered,
+            window,
+            cx,
+        );
         let leading = if let Some(art) = self.artwork {
             div()
                 .relative()
@@ -674,16 +679,10 @@ impl RenderOnce for ItemMenuRow {
                             .inset_0()
                             .size_full()
                             .object_fit(ObjectFit::Cover)
-                            .opacity(image_opacity * if enabled { 1. } else { 0.55 }),
+                            .opacity(image_opacity),
                     )
                 })
                 .children(art.demand)
-                .into_any_element()
-        } else if !enabled && matches!(self.command, MenuAction::Favorite(_)) {
-            div()
-                .flex_none()
-                .opacity(0.48)
-                .child(glyph)
                 .into_any_element()
         } else {
             glyph
@@ -692,18 +691,13 @@ impl RenderOnce for ItemMenuRow {
             || self.label.clone(),
             |subtitle| format!("{} {subtitle}", self.label).into(),
         );
-        let label = if enabled {
-            label
-        } else {
-            format!("{label}, unavailable").into()
-        };
         let tip =
             (self.quick && self.interactive).then(|| TooltipHint::new(label.clone(), self.theme));
         let row = div()
             .id(self.id)
             .role(Role::MenuItem)
             .aria_label(label)
-            .when(self.selected && enabled, |row| row.aria_active_descendant())
+            .when(self.selected, |row| row.aria_active_descendant())
             .when(self.quick, |row| {
                 row.flex_1().min_w_0().h_full().justify_center()
             })
@@ -760,11 +754,7 @@ impl RenderOnce for ItemMenuRow {
                                     .truncate()
                                     .text_size(ITEM_MENU_SUBTITLE_SIZE)
                                     .line_height(ITEM_MENU_SUBTITLE_LINE_HEIGHT)
-                                    .text_color(if enabled {
-                                        self.theme.text_secondary
-                                    } else {
-                                        self.theme.text_muted
-                                    })
+                                    .text_color(self.theme.text_secondary)
                                     .child(subtitle),
                             )
                         }),

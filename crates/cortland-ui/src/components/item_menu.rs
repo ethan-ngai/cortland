@@ -150,8 +150,7 @@ enum MenuGroup {
 pub(crate) struct MenuRow {
     label: SharedString,
     subtitle: Option<SharedString>,
-    command: MenuAction,
-    enabled: bool,
+    pub(crate) command: MenuAction,
 }
 
 impl MenuRow {
@@ -201,16 +200,19 @@ impl MenuRow {
     }
 
     pub fn new(label: impl Into<SharedString>, command: MenuAction) -> Self {
-        Self::action(label, command, true)
-    }
-
-    pub fn action(label: impl Into<SharedString>, command: MenuAction, enabled: bool) -> Self {
         Self {
             label: label.into(),
             subtitle: None,
             command,
-            enabled,
         }
+    }
+
+    pub fn when_available(
+        label: impl Into<SharedString>,
+        command: MenuAction,
+        available: bool,
+    ) -> Option<Self> {
+        available.then(|| Self::new(label, command))
     }
 
     pub fn subtitle(mut self, subtitle: &str) -> Self {
@@ -218,14 +220,6 @@ impl MenuRow {
             .filter(|subtitle| !subtitle.is_empty())
             .map(SharedString::from);
         self
-    }
-
-    pub fn enables(&self, action: &MenuAction) -> bool {
-        self.enabled && self.command == *action
-    }
-
-    pub fn enabled_action(self) -> Option<MenuAction> {
-        self.enabled.then_some(self.command)
     }
 
     fn group(&self) -> MenuGroup {
@@ -415,13 +409,7 @@ impl CortlandApp {
         let entries: Vec<_> = bands
             .iter()
             .enumerate()
-            .flat_map(|(band, group)| {
-                group
-                    .rows
-                    .iter()
-                    .filter(|row| row.enabled)
-                    .map(move |row| (band, &row.command))
-            })
+            .flat_map(|(band, group)| group.rows.iter().map(move |row| (band, &row.command)))
             .collect();
         let selected = entries
             .iter()

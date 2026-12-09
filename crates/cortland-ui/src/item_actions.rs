@@ -189,6 +189,13 @@ impl CortlandApp {
         if self.settings_open() {
             return;
         }
+        if let MenuSubject::Item(target) = &subject {
+            self.refresh_item_menu_state(&target.item, cx);
+        }
+        if self.item_menu_rows(&subject, cx).is_empty() {
+            self.close_item_menu(window, cx);
+            return;
+        }
         self.tooltips.dismiss(cx);
         let previous_focus = if self.item_menu.open {
             self.item_menu.previous_focus.clone()
@@ -205,12 +212,11 @@ impl CortlandApp {
             ..ItemMenu::default()
         };
         self.focus_handle.focus(window, cx);
-        if let Some(MenuSubject::Item(target)) = self.item_menu.subject.clone() {
-            self.refresh_item_menu_state(&target.item, cx);
-            if let Some(track) = self.menu_song(&target) {
-                let id = self.track_artist_id(&track).map(str::to_owned);
-                self.load_menu_artist(id, track.artist, cx);
-            }
+        if let Some(MenuSubject::Item(target)) = self.item_menu.subject.clone()
+            && let Some(track) = self.menu_song(&target)
+        {
+            let id = self.track_artist_id(&track).map(str::to_owned);
+            self.load_menu_artist(id, track.artist, cx);
         }
         cx.notify();
     }
@@ -235,7 +241,8 @@ impl CortlandApp {
             MenuSubject::Account(_) => return vec![MenuRow::new("Settings", Settings)],
             MenuSubject::Station(station) => {
                 let playing = self.station_playback(&station.id, cx) == MusicVideoPlayback::Playing;
-                let mut rows = vec![MenuRow::action(
+                let mut rows = Vec::new();
+                rows.extend(MenuRow::when_available(
                     if playing {
                         "Pause Station"
                     } else {
@@ -243,7 +250,7 @@ impl CortlandApp {
                     },
                     ToggleMedia { playing },
                     self.can_play_station(&station.id),
-                )];
+                ));
                 self.append_link_rows(&mut rows, media_share_link(station), true);
                 return rows;
             }
@@ -259,7 +266,7 @@ impl CortlandApp {
             .is_some_and(|id| self.can_request_collection_tracks(id));
         if let Some(video) = &target.music_video {
             let playing = self.music_video_playback(&video.id, cx) == MusicVideoPlayback::Playing;
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 if playing { "Pause Video" } else { "Play Video" },
                 ToggleMedia { playing },
                 self.can_play_music_video(),
@@ -267,7 +274,7 @@ impl CortlandApp {
         }
         if let Some(id) = target.collection_id() {
             let can_play = self.can_start_item_playback() && can_use_collection;
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 if matches!(item, SearchResultId::Album(_)) {
                     "Play Album"
                 } else {
@@ -276,7 +283,7 @@ impl CortlandApp {
                 Play,
                 can_play,
             ));
-            rows.push(MenuRow::action("Shuffle Play", Shuffle, can_play));
+            rows.extend(MenuRow::when_available("Shuffle Play", Shuffle, can_play));
             if self.playlist_can_pin(id) {
                 let pinned = self.playlist_pin_ids().iter().any(|pin| pin == id);
                 rows.push(MenuRow::new(
@@ -306,7 +313,7 @@ impl CortlandApp {
                     })
             };
             let playing = target.now_playing && self.playback.is_playing;
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 if playing { "Pause" } else { "Play Now" },
                 if target.now_playing {
                     ToggleMedia { playing }
@@ -318,7 +325,7 @@ impl CortlandApp {
         }
         let after_source = self.play_after_source_title();
         if target.queue_row.is_some() {
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 "Move to Play Next",
                 MoveQueue(QueuePlacement::Next),
                 queue_position.is_some_and(|(index, _)| index > 0),
@@ -333,33 +340,35 @@ impl CortlandApp {
                         .subtitle(title),
                 );
             }
-            rows.extend([
-                MenuRow::action(
-                    "Move to End",
-                    MoveQueue(QueuePlacement::Last),
-                    queue_position.is_some_and(|(index, count)| index + 1 < count),
-                ),
-                MenuRow::action(
-                    "Remove from Queue",
-                    RemoveFromQueue,
-                    queue_position.is_some(),
-                ),
-            ]);
+            rows.extend(MenuRow::when_available(
+                "Move to End",
+                MoveQueue(QueuePlacement::Last),
+                queue_position.is_some_and(|(index, count)| index + 1 < count),
+            ));
+            rows.extend(MenuRow::when_available(
+                "Remove from Queue",
+                RemoveFromQueue,
+                queue_position.is_some(),
+            ));
         } else if matches!(item, SearchResultId::Song(_)) || target.collection_id().is_some() {
             let can_queue = (can_use_song || can_use_collection) && self.can_queue_from_menu();
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 "Play Next",
                 Queue(QueuePlacement::Next),
                 can_queue,
             ));
             if let Some(title) = after_source {
-                rows.push(
-                    MenuRow::action("Play After", Queue(QueuePlacement::AfterSource), can_queue)
-                        .subtitle(title),
+                rows.extend(
+                    MenuRow::when_available(
+                        "Play After",
+                        Queue(QueuePlacement::AfterSource),
+                        can_queue,
+                    )
+                    .map(|row| row.subtitle(title)),
                 );
             }
             if self.has_manual_queue_before_source() {
-                rows.push(MenuRow::action(
+                rows.extend(MenuRow::when_available(
                     "Add to Queue",
                     Queue(QueuePlacement::Append),
                     can_queue,
@@ -368,7 +377,7 @@ impl CortlandApp {
         }
 
         if self.can_add_item(item) && !self.menu_item_in_library(item) {
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 "Add to Library",
                 AddToLibrary,
                 !self.item_add_pending(item),
@@ -377,10 +386,12 @@ impl CortlandApp {
         let can_append_song = song.is_some() && !self.is_broadcast_item(item);
         if can_append_song || target.collection_id().is_some() {
             let can_append = (can_append_song || can_use_collection)
-                && self
-                    .editable_playlists()
-                    .any(|playlist| !self.playlist_writes.contains(&playlist.id));
-            rows.push(MenuRow::action("Add to Playlist", Playlists, can_append));
+                && self.available_playlist_destinations().next().is_some();
+            rows.extend(MenuRow::when_available(
+                "Add to Playlist",
+                Playlists,
+                can_append,
+            ));
         }
         if let Some((playlist, _)) = &target.collection_row
             && self
@@ -388,7 +399,7 @@ impl CortlandApp {
                 .collection(playlist)
                 .is_some_and(|list| self.playlist_can_edit(list))
         {
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 "Remove from Playlist",
                 RemoveFromPlaylist,
                 !self.playlist_writes.contains(playlist),
@@ -439,13 +450,17 @@ impl CortlandApp {
         rows
     }
 
-    pub(crate) fn playlist_menu_rows(&self) -> Vec<MenuRow> {
+    fn available_playlist_destinations(&self) -> impl Iterator<Item = &Collection> {
         self.editable_playlists()
+            .filter(|playlist| !self.playlist_writes.contains(&playlist.id))
+    }
+
+    pub(crate) fn playlist_menu_rows(&self) -> Vec<MenuRow> {
+        self.available_playlist_destinations()
             .map(|playlist| {
-                MenuRow::action(
+                MenuRow::new(
                     playlist.title.clone(),
                     MenuAction::AppendTo(playlist.id.clone()),
-                    !self.playlist_writes.contains(&playlist.id),
                 )
             })
             .collect()
@@ -533,11 +548,11 @@ impl CortlandApp {
         }
         if let SearchResultId::Artist(id) = item {
             let favorite = self.is_artist_favorited(id);
-            rows.push(MenuRow::action(
-                match (favorite, self.is_live()) {
-                    (true, true) => "Favorited",
-                    (true, false) => "Remove from Favorites",
-                    _ => "Favorite",
+            rows.extend(MenuRow::when_available(
+                if favorite {
+                    "Remove from Favorites"
+                } else {
+                    "Favorite"
                 },
                 Favorite(!favorite),
                 self.can_favorite_artist(id),
@@ -545,7 +560,7 @@ impl CortlandApp {
             return;
         }
         let suggested_less = self.suggested_less.contains(item);
-        rows.push(MenuRow::action(
+        rows.extend(MenuRow::when_available(
             if suggested_less {
                 "Undo Suggest Less"
             } else {
@@ -559,7 +574,7 @@ impl CortlandApp {
                 SearchResultId::Song(id) => self.is_track_favorited(id),
                 _ => self.favorite_collections.contains(item),
             };
-            rows.push(MenuRow::action(
+            rows.extend(MenuRow::when_available(
                 if favorite {
                     "Remove from Favorites"
                 } else {
@@ -610,11 +625,11 @@ impl CortlandApp {
                 && self
                     .playlist_menu_rows()
                     .iter()
-                    .any(|row| row.enables(action))
+                    .any(|row| row.command == *action)
         } else {
             self.item_menu_rows(subject, cx)
                 .iter()
-                .any(|row| row.enables(action))
+                .any(|row| row.command == *action)
         }
     }
 
@@ -631,7 +646,8 @@ impl CortlandApp {
             self.item_menu.selected = self
                 .playlist_menu_rows()
                 .into_iter()
-                .find_map(MenuRow::enabled_action);
+                .next()
+                .map(|row| row.command);
             return;
         }
         let position = self.item_menu.position;
