@@ -376,6 +376,15 @@ pub fn render_now_playing_dock(
     )
     .clamp(0., 1.);
 
+    let metrics = app.viewport_metrics(window);
+    // Quantize dock width to 24px steps so resizing stays snappy with cached Liquid Glass lenses
+    // and the dock never overflows the center stage even at 960px with the companion panel open.
+    let raw_dock_w = (metrics.stage_w - 28.0).clamp(420.0, 700.0);
+    let dock_w = ((raw_dock_w / 24.0).floor() * 24.0).clamp(420.0, 700.0);
+    let compact = dock_w < 580.0;
+    let track_gap = if compact { 0.625 } else { 1.0 };
+    let utility_gap = if compact { 0.1875 } else { 0.4375 };
+
     let track_content = track.map(|track| {
         div()
             .h_full()
@@ -385,14 +394,24 @@ pub fn render_now_playing_dock(
             .flex_col()
             .justify_between()
             .opacity(track_opacity)
-            .child(render_track_details(
-                app,
-                track,
-                &theme,
-                dock_hovered,
-                window,
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(rems(track_gap))
+                    .child(
+                        render_track_details(app, track, &theme, dock_hovered, window, cx)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(div().w(rems(1.125)).flex_none().child(render_quality_badge(
+                        playback.active_quality,
+                        playback.pcm_rate,
+                        theme,
+                        window,
+                        cx,
+                    ))),
+            )
             .child(
                 div()
                     .flex()
@@ -424,25 +443,6 @@ pub fn render_now_playing_dock(
                     ),
             )
     });
-    let quality_slot = div()
-        .w(rems(1.125))
-        .flex_none()
-        .when(track.is_some(), |slot| {
-            slot.opacity(track_opacity).child(render_quality_badge(
-                playback.active_quality,
-                playback.pcm_rate,
-                theme,
-                window,
-                cx,
-            ))
-        });
-
-    let metrics = app.viewport_metrics(window);
-    // Quantize dock width to 24px steps so resizing stays snappy with cached Liquid Glass lenses
-    // and the dock never overflows the center stage even at 960px with the companion panel open.
-    let raw_dock_w = (metrics.stage_w - 28.0).clamp(420.0, 700.0);
-    let dock_w = ((raw_dock_w / 24.0).floor() * 24.0).clamp(420.0, 700.0);
-    let compact = dock_w < 580.0;
     let vol_w = if compact { 36.0 } else { 52.0 };
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
@@ -472,9 +472,9 @@ pub fn render_now_playing_dock(
                 .px(rems(if compact { 0.5 } else { 0.625 }))
                 .flex()
                 .items_center()
-                .gap(rems(if compact { 0.625 } else { 1.0 }))
+                .gap(rems(utility_gap))
                 // Left: Sculpted filled transport controls with spring bounce
-                .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none())
+                .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none().mr(rems(track_gap - utility_gap)))
                 .child(div().flex_1().min_w_0().h_full().children(track_content))
                 // Right: Lyrics, Queue, Mute + spring-expanding continuous volume slider
                 .child(
@@ -482,8 +482,7 @@ pub fn render_now_playing_dock(
                         .flex()
                         .items_center()
                         .flex_none()
-                        .gap(rems(if compact { 0.1875 } else { 0.4375 }))
-                        .child(quality_slot)
+                        .gap(rems(utility_gap))
                         .child(
                             SpringIconButton::new(
                                 "dock-lyrics",
