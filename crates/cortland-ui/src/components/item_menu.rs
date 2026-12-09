@@ -4,7 +4,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
-        scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
+        scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport_with_edge_input},
         tooltip::{TooltipHint, hover_with_tooltip},
     },
     theme::{

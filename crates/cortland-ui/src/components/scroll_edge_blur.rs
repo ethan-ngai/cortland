@@ -40,6 +40,16 @@ pub(crate) fn vertical_scroll_viewport(
     surface: impl Into<ScrollEdgeSurface>,
     lengths: [Pixels; 2],
 ) -> Div {
+    vertical_scroll_viewport_with_edge_input(content, scroll, surface, lengths, true)
+}
+
+pub(crate) fn vertical_scroll_viewport_with_edge_input(
+    content: Stateful<Div>,
+    scroll: &ScrollHandle,
+    surface: impl Into<ScrollEdgeSurface>,
+    lengths: [Pixels; 2],
+    block_edge_input: bool,
+) -> Div {
     div()
         .relative()
         .min_h_0()
@@ -48,7 +58,13 @@ pub(crate) fn vertical_scroll_viewport(
         .flex_col()
         .overflow_hidden()
         .child(content.track_scroll(scroll))
-        .child(scroll_edge_blur(scroll, Axis::Vertical, surface, lengths))
+        .child(scrolling_edge_blur(
+            scroll,
+            Axis::Vertical,
+            surface.into(),
+            lengths,
+            block_edge_input,
+        ))
 }
 
 /// Paint as a sibling above the scroll content so the edge stays fixed while rows move.
@@ -58,8 +74,18 @@ pub(crate) fn scroll_edge_blur(
     surface: impl Into<ScrollEdgeSurface>,
     lengths: [Pixels; 2],
 ) -> impl IntoElement {
+    scrolling_edge_blur(scroll, axis, surface.into(), lengths, true)
+}
+
+fn scrolling_edge_blur(
+    scroll: &ScrollHandle,
+    axis: Axis,
+    surface: ScrollEdgeSurface,
+    lengths: [Pixels; 2],
+    block_edge_input: bool,
+) -> impl IntoElement {
     let scroll = scroll.clone();
-    edge_blur(axis, surface.into(), lengths, move |_| {
+    edge_blur(axis, surface, lengths, block_edge_input, move |_| {
         // The scroll viewport prepaints before its edge overlay.
         let offset = scroll.offset();
         let maximum = scroll.max_offset();
@@ -80,6 +106,7 @@ pub(crate) fn slide_edge_blur(
         Axis::Horizontal,
         surface,
         [Pixels::ZERO, length],
+        true,
         move |bounds| (bounds, [Pixels::ZERO, offset]),
     )
 }
@@ -89,7 +116,7 @@ pub(crate) fn fixed_edge_blur(
     surface: impl Into<ScrollEdgeSurface>,
     lengths: [Pixels; 2],
 ) -> impl IntoElement {
-    edge_blur(axis, surface.into(), lengths, move |bounds| {
+    edge_blur(axis, surface.into(), lengths, true, move |bounds| {
         (bounds, lengths)
     })
 }
@@ -98,6 +125,7 @@ fn edge_blur(
     axis: Axis,
     surface: ScrollEdgeSurface,
     lengths: [Pixels; 2],
+    block_edge_input: bool,
     geometry: impl Fn(Bounds<Pixels>) -> (Bounds<Pixels>, [Pixels; 2]) + 'static,
 ) -> impl IntoElement {
     canvas(
@@ -113,8 +141,11 @@ fn edge_blur(
                 if length <= Pixels::ZERO || edge.intersect(&clip).is_empty() {
                     return None;
                 }
-                let inactive = edge_bounds(axis, leading, edge, length * INACTIVE_EDGE_FRACTION);
-                window.insert_hitbox(inactive, HitboxBehavior::BlockMouseExceptScroll);
+                if block_edge_input {
+                    let inactive =
+                        edge_bounds(axis, leading, edge, length * INACTIVE_EDGE_FRACTION);
+                    window.insert_hitbox(inactive, HitboxBehavior::BlockMouseExceptScroll);
+                }
                 Some((leading, edge))
             })
         },

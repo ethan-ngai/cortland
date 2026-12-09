@@ -580,13 +580,14 @@ impl MenuPanel<'_> {
                         .px(ITEM_MENU_INSET)
                         .py(ITEM_MENU_VERTICAL_INSET)
                         .child(
-                            vertical_scroll_viewport(
+                            vertical_scroll_viewport_with_edge_input(
                                 content,
                                 &scroll,
                                 ScrollEdgeSurface::Glass {
                                     fallback: theme.glass_tinted,
                                 },
                                 COMPACT_SCROLL_EDGE_LENGTHS,
+                                interactive,
                             )
                             .size_full(),
                         ),
