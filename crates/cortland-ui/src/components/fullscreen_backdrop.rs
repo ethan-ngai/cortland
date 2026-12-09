@@ -8,6 +8,15 @@ const SURFACE_BOTTOM: f32 = 0.84;
 pub(crate) struct FullscreenBackdrop(pub(crate) [Hsla; 2]);
 
 impl FullscreenBackdrop {
+    pub(crate) fn transport_shade(self, strength: f32) -> Background {
+        let color = self.0[1];
+        linear_gradient(
+            180.,
+            linear_color_stop(color.alpha(0.), 0.46),
+            linear_color_stop(color.alpha(0.88 * strength), 0.81),
+        )
+    }
+
     pub(crate) fn gradient_stops(self) -> [LinearColorStop; 2] {
         let [top, bottom] = self.0;
         [

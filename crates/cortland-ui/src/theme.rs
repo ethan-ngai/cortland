@@ -71,8 +71,9 @@ pub(crate) const LOADING_INDICATOR_CENTERED: f32 = 1.5;
 pub(crate) const FULLSCREEN_CHROME_BUTTON: Pixels = px(36.);
 pub(crate) const FULLSCREEN_CHROME_INSET: Rems = rems(1.);
 pub(crate) const FULLSCREEN_STAGE_MAX_WIDTH: Pixels = px(1680.);
-pub(crate) const FULLSCREEN_WIDE_STAGE_ASPECT: f32 = 1.9;
-pub(crate) const FULLSCREEN_TRANSPORT_RESERVE: Rems = rems(11.5);
+pub(crate) const FULLSCREEN_WIDE_STAGE_ASPECT: f32 = 2.4;
+pub(crate) const FULLSCREEN_WIDE_COMPANION_MAX_WIDTH: Rems = rems(54.);
+pub(crate) const FULLSCREEN_WIDE_TRANSPORT_MAX_WIDTH: Rems = rems(36.);
 
 pub(crate) fn fullscreen_chrome_height(rem: Pixels) -> Pixels {
     FULLSCREEN_CHROME_BUTTON + FULLSCREEN_CHROME_INSET.to_pixels(rem)

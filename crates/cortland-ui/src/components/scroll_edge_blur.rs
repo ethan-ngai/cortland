@@ -166,10 +166,8 @@ fn edge_background(
         ScrollEdgeSurface::Fullscreen(surface) => {
             #[cfg(target_os = "macos")]
             {
-                let [mut top, bottom] = surface.gradient_stops();
-                // A negative first stop tags the viewport-aligned fullscreen gradient.
-                top.percentage = -top.percentage;
-                return linear_gradient(sentinel, top, bottom);
+                // Sample the scene past the scroll edge so the fade includes the artwork spill.
+                (surface.0, 0.)
             }
             #[cfg(not(target_os = "macos"))]
             {

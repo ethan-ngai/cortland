@@ -20,8 +20,8 @@ use crate::{
     theme::{
         AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON,
         FULLSCREEN_CHROME_INSET, FULLSCREEN_STAGE_MAX_WIDTH, FULLSCREEN_TIME_SIZE,
-        FULLSCREEN_TITLE_SIZE, FULLSCREEN_TRANSPORT_RESERVE, FULLSCREEN_WIDE_STAGE_ASPECT,
-        fullscreen_chrome_height, tabular_sans_font,
+        FULLSCREEN_TITLE_SIZE, FULLSCREEN_WIDE_COMPANION_MAX_WIDTH, FULLSCREEN_WIDE_STAGE_ASPECT,
+        FULLSCREEN_WIDE_TRANSPORT_MAX_WIDTH, fullscreen_chrome_height, tabular_sans_font,
     },
 };
 use gpui_kit::{
@@ -36,13 +36,18 @@ const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_dampin
 const ARTWORK_HANDOFF_SPRING: Spring = Spring::new(Duration::from_millis(450)).with_damping(0.95);
 
 struct FullscreenLayout {
-    stage_width: Pixels,
     panel_width: Pixels,
+    panel_left: Pixels,
+    panel_inset: Pixels,
     artwork_left: Pixels,
     artwork_size: Pixels,
+    transport_shade: f32,
     controls_width: Pixels,
+    controls_left: Pixels,
     controls_bottom: Pixels,
     controls_gap: Pixels,
+    tabs_right: Pixels,
+    tabs_bottom: Pixels,
 }
 
 impl FullscreenLayout {
@@ -50,33 +55,52 @@ impl FullscreenLayout {
         let Size { width, height } = viewport;
         let aspect = f32::from(width) / f32::from(height.max(px(1.)));
         let wide_t = ((aspect - 2.) / (21. / 9. - 2.)).clamp(0., 1.);
-        let desktop_width = width.min(FULLSCREEN_STAGE_MAX_WIDTH);
-        let wide_width = desktop_width.min(height * FULLSCREEN_WIDE_STAGE_ASPECT);
-        let stage_width = desktop_width + (wide_width - desktop_width) * wide_t;
-        let panel_width = stage_width * 0.49;
-        let left_width = stage_width - panel_width * panel_t;
-        let controls_width = (left_width * 0.84).min(px(640.));
-        let controls_bottom =
-            (height * 0.07).clamp(px(24.), px(72.)) + fullscreen_chrome_height(rem);
-        let controls_gap = (height * 0.016).clamp(px(8.), px(18.));
+        let mix = |desktop: Pixels, wide: Pixels| desktop + (wide - desktop) * wide_t;
+        let stage_width = width.min(FULLSCREEN_STAGE_MAX_WIDTH);
+        let stage_left = (width - stage_width) * 0.5;
+        let wide_width = width.min(height * FULLSCREEN_WIDE_STAGE_ASPECT);
+        let wide_left = (width - wide_width) * 0.5;
+        let desktop_panel = stage_width * 0.49;
+        let left_width = stage_width - desktop_panel * panel_t;
+        let wide_panel =
+            (wide_width * 0.43).min(FULLSCREEN_WIDE_COMPANION_MAX_WIDTH.to_pixels(rem));
+        let desktop_controls = (left_width * 0.84).min(px(640.));
+        let controls_width = mix(
+            desktop_controls,
+            (wide_width * 0.29).min(FULLSCREEN_WIDE_TRANSPORT_MAX_WIDTH.to_pixels(rem)),
+        );
+        let wide_artwork = height * (1.05 - 0.10 * panel_t);
+        let wide_controls_left = wide_left + wide_width * (0.46 - 0.35 * panel_t);
+        let wide_controls_bottom = height * (0.35 - 0.23 * panel_t);
+        let controls_bottom = mix(
+            (height * 0.07).clamp(px(24.), px(72.)) + fullscreen_chrome_height(rem),
+            wide_controls_bottom,
+        );
         let desktop_artwork =
             (width * (0.51 + 0.15 * (1. - panel_t))).min(height * (0.79 + 0.21 * (1. - panel_t)));
-        // Keep the ultrawide cover above the transport, including its optional volume row.
-        let artwork_height = height
-            - controls_bottom
-            - FULLSCREEN_TRANSPORT_RESERVE.to_pixels(rem)
-            - controls_gap * 3.;
-        let wide_artwork = controls_width.min(artwork_height.max(px(0.)));
-        let stage_left = (width - stage_width) * 0.5;
-        let controls_left = stage_left + (left_width - controls_width) * 0.5;
+        let chrome_inset = FULLSCREEN_CHROME_INSET.to_pixels(rem);
         Self {
-            stage_width,
-            panel_width,
-            artwork_left: controls_left * wide_t,
-            artwork_size: desktop_artwork + (wide_artwork - desktop_artwork) * wide_t,
+            panel_width: mix(desktop_panel, wide_panel),
+            panel_left: mix(stage_left + left_width, wide_left + wide_width * 0.45),
+            panel_inset: height * 0.08 * wide_t,
+            artwork_left: wide_left * wide_t,
+            artwork_size: mix(desktop_artwork, wide_artwork),
+            transport_shade: wide_t * panel_t,
             controls_width,
+            controls_left: mix(
+                stage_left + (left_width - desktop_controls) * 0.5,
+                wide_controls_left,
+            ),
             controls_bottom,
-            controls_gap,
+            controls_gap: (height * 0.016).clamp(px(8.), px(18.)),
+            tabs_right: mix(
+                stage_left + stage_width * 0.10,
+                width - wide_controls_left - controls_width,
+            ),
+            tabs_bottom: mix(
+                chrome_inset,
+                (wide_controls_bottom - fullscreen_chrome_height(rem)).max(chrome_inset),
+            ),
         }
     }
 }
@@ -263,19 +287,24 @@ impl CortlandApp {
                 } else {
                     0.
                 },
-                SCENE_SPRING.with_travel(!theme.reduce_motion),
+                SCENE_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion()),
                 window,
                 cx,
             )
             .clamp(0., 1.);
             let FullscreenLayout {
-                stage_width,
                 panel_width,
+                panel_left,
+                panel_inset,
                 artwork_left,
                 artwork_size,
+                transport_shade,
                 controls_width,
+                controls_left,
                 controls_bottom,
                 controls_gap,
+                tabs_right,
+                tabs_bottom,
             } = FullscreenLayout::new(window.viewport_size(), window.rem_size(), panel_t);
             let still_surface = FullscreenBackdrop(self.fullscreen_surface(window, cx));
             let motion = self
@@ -395,61 +424,57 @@ impl CortlandApp {
                         .child(artwork.opacity(still_opacity))
                         .children(motion.map(|(artwork, _)| artwork.opacity(motion_opacity))),
                 )
+                .when(transport_shade > 0., |scene| {
+                    scene.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(surface.transport_shade(transport_shade)),
+                    )
+                })
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .w(stage_width)
-                        .mx_auto()
-                        .flex()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_end()
-                                .pb(controls_bottom)
-                                .child(self.render_fullscreen_controls(
-                                    controls_width,
-                                    controls_gap,
-                                    window,
-                                    cx,
-                                )),
-                        )
-                        .when(panel_t > 0.01, |stage| {
-                            stage.child(
-                                div()
-                                    .flex_none()
-                                    .w(panel_width * panel_t)
-                                    .overflow_hidden()
-                                    .opacity(panel_t)
-                                    .child(render_companion_content(
-                                        self,
-                                        self.fullscreen_player.last_tab,
-                                        f32::from(panel_width),
-                                        companion_surface,
-                                        true,
-                                        window,
-                                        cx,
-                                    )),
-                            )
-                        }),
+                        .absolute()
+                        .left(controls_left)
+                        .bottom(controls_bottom)
+                        .w(controls_width)
+                        .child(self.render_fullscreen_controls(
+                            controls_width,
+                            controls_gap,
+                            window,
+                            cx,
+                        )),
                 )
-                .child(
-                    div().absolute().left_0().right_0().bottom_0().child(
+                .when(panel_t > 0.01, |scene| {
+                    scene.child(
                         div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .w(stage_width)
-                            .mx_auto()
-                            .pr(stage_width * 0.10)
-                            .pb(FULLSCREEN_CHROME_INSET)
-                            .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
-                            .child(self.fullscreen_tab_button(CompanionTab::Queue, cx)),
-                    ),
+                            .absolute()
+                            .left(panel_left)
+                            .top(panel_inset)
+                            .bottom(panel_inset)
+                            .w(panel_width * panel_t)
+                            .overflow_hidden()
+                            .opacity(panel_t)
+                            .child(render_companion_content(
+                                self,
+                                self.fullscreen_player.last_tab,
+                                f32::from(panel_width),
+                                companion_surface,
+                                true,
+                                window,
+                                cx,
+                            )),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right(tabs_right)
+                        .bottom(tabs_bottom)
+                        .flex()
+                        .gap_2()
+                        .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
+                        .child(self.fullscreen_tab_button(CompanionTab::Queue, cx)),
                 )
                 .child(
                     div()
@@ -697,17 +722,19 @@ mod tests {
     use gpui_kit::{px, size};
 
     #[test]
-    fn ultrawide_content_stays_grouped_as_the_canvas_widens() {
-        for panel_t in [0., 0.5, 1.] {
-            let wide = FullscreenLayout::new(size(px(2520.), px(1080.)), px(16.), panel_t);
-            let wider = FullscreenLayout::new(size(px(3840.), px(1080.)), px(16.), panel_t);
-            let desktop = FullscreenLayout::new(size(px(1920.), px(1080.)), px(16.), panel_t);
-            assert_eq!(desktop.artwork_left, px(0.));
-            assert_eq!(wide.stage_width, wider.stage_width);
-            assert_eq!(wide.artwork_size, wider.artwork_size);
-            assert_eq!(wide.artwork_size, wide.controls_width);
-            assert_eq!(wide.artwork_left + px(660.), wider.artwork_left);
-        }
+    fn ultrawide_preserves_the_cover_edge_and_opens_the_companion_in_place() {
+        let display = size(px(2580.), px(1080.));
+        let open = FullscreenLayout::new(display, px(16.), 1.);
+        let closed = FullscreenLayout::new(display, px(16.), 0.);
+        let wider = FullscreenLayout::new(size(px(3840.), px(1080.)), px(16.), 1.);
+        assert_eq!(open.artwork_left, px(0.));
+        assert_eq!(closed.artwork_left, open.artwork_left);
+        assert_eq!(open.artwork_size, wider.artwork_size);
+        assert_eq!(open.panel_left, closed.panel_left);
+        assert_eq!(open.panel_width, closed.panel_width);
+        assert!(open.controls_left + open.controls_width < open.artwork_size);
+        assert!(closed.controls_left > closed.artwork_size);
+        assert!(wider.artwork_left > open.artwork_left);
     }
 
     #[test]
