@@ -220,10 +220,8 @@ impl CortlandApp {
             )
             .clamp(0., 1.);
             let left_width = px(stage_width - panel_width * panel_t);
-            let artwork_size =
-                px(stage_width * (0.42 + 0.15 * (1. - panel_t))).min(viewport.height * 0.86);
-            let artwork_left = (viewport.width - px(stage_width) + left_width - artwork_size) * 0.5;
-            let artwork_top = viewport.height * 0.085;
+            let artwork_size = (viewport.width * (0.51 + 0.15 * (1. - panel_t)))
+                .min(viewport.height * (0.79 + 0.21 * (1. - panel_t)));
             let controls_width = (left_width * 0.84).min(px(640.));
             let controls_bottom = (viewport.height * 0.07).clamp(px(24.), px(72.));
             let controls_gap = (viewport.height * 0.016).clamp(px(8.), px(18.));
@@ -259,13 +257,7 @@ impl CortlandApp {
                     linear_color_stop(wash, 0.),
                     linear_color_stop(wash.alpha(0.), 0.33),
                 )))
-                .child(
-                    div()
-                        .absolute()
-                        .top(artwork_top)
-                        .left(artwork_left)
-                        .child(artwork),
-                )
+                .child(div().absolute().top_0().left_0().child(artwork))
                 .child(
                     div().flex().flex_none().justify_end().px_5().pt_4().child(
                         LiquidGlass::new("fullscreen-exit-glass", GlassKind::Pill, theme)

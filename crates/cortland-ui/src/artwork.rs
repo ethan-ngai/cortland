@@ -197,15 +197,13 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> CoverImage {
     const SIDE: u32 = 1024;
     let mut pixels = resize_artwork_to_fill(decoded, SIDE, SIDE).into_rgba8();
     let positions = |value| value as f32 / (SIDE - 1) as f32;
-    let side_alpha: [_; SIDE as usize] = std::array::from_fn(|x| {
-        let t = positions(x as u32);
-        smootherstep(0., 0.14, t) * (1. - smootherstep(0.55, 0.93, t))
-    });
+    // The image meets the window at the top and left, and blends into the scene at the other edges.
+    let right_alpha: [_; SIDE as usize] =
+        std::array::from_fn(|x| 1. - smootherstep(0.56, 0.88, positions(x as u32)));
     for (y, row) in pixels.rows_mut().enumerate() {
-        let t = positions(y as u32);
-        let vertical_alpha = smootherstep(0., 0.15, t) * (1. - smootherstep(0.55, 1., t));
-        for (pixel, side) in row.zip(&side_alpha) {
-            pixel[3] = (f32::from(pixel[3]) * side * vertical_alpha).round() as u8;
+        let bottom_alpha = 1. - smootherstep(0.58, 1., positions(y as u32));
+        for (pixel, right_alpha) in row.zip(&right_alpha) {
+            pixel[3] = (f32::from(pixel[3]) * right_alpha * bottom_alpha).round() as u8;
         }
     }
     CoverImage::from_rgba(pixels)
@@ -1198,6 +1196,20 @@ pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fullscreen_artwork_only_feathers_the_right_and_bottom_edges() {
+        let source = image::RgbaImage::from_pixel(8, 8, image::Rgba([60, 90, 120, 255]));
+        let artwork = super::bake_fullscreen_artwork(source.into());
+        let side = artwork.size().width.0 as usize;
+        let pixels = artwork.0.image.as_bytes(0).unwrap();
+        let alpha = |x, y| pixels[(y * side + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 255);
+        assert_eq!(alpha(side / 3, 0), 255);
+        assert_eq!(alpha(0, side / 3), 255);
+        assert_eq!(alpha(side - 1, 0), 0);
+        assert_eq!(alpha(0, side - 1), 0);
+    }
+
     use super::*;
     use gpui_kit::{Image, ImageFormat};
 
