@@ -380,7 +380,7 @@ impl CortlandApp {
                 && self
                     .editable_playlists()
                     .any(|playlist| !self.playlist_writes.contains(&playlist.id));
-            rows.push(MenuRow::action("Add to Playlist…", Playlists, can_append));
+            rows.push(MenuRow::action("Add to Playlist", Playlists, can_append));
         }
         if let Some((playlist, _)) = &target.collection_row
             && self
