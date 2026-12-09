@@ -103,7 +103,6 @@ pub fn render_collection_stage(
     .clamp(0., 1.);
     let cover = app.cover_for(&collection.id);
     let is_saved = app.is_collection_saved(&collection.id);
-    let playback = app.playback_state();
     let metrics = app.viewport_metrics(window);
     let stage_w = metrics.stage_w;
     // Whenever the stage is too narrow for the full 236px cover + inline description
@@ -306,7 +305,6 @@ pub fn render_collection_stage(
                                         GlassKind::Pill,
                                         theme,
                                     )
-                                    .active(playback.shuffle)
                                     .glass_circle(38.0)
                                     .backdrop(backdrop.clone(), backdrop_id)
                                     .opacity(0.5 + 0.5 * shuffle_t)
@@ -321,11 +319,7 @@ pub fn render_collection_stage(
                                     .child(icon(
                                         CortlandIcon::Shuffle,
                                         px(15.5),
-                                        if playback.shuffle {
-                                            theme.accent_text
-                                        } else {
-                                            theme.text_primary.alpha(0.92)
-                                        },
+                                        theme.text_primary.alpha(0.92),
                                     )),
                                 )
                                 .child(
