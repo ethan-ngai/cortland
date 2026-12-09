@@ -192,6 +192,7 @@ struct NavigationEntry {
     search_query: Option<SharedString>,
 }
 
+#[derive(Clone)]
 pub(crate) struct TrackJump {
     pub id: String,
     pub isrc: Option<String>,
@@ -1018,16 +1019,32 @@ impl CortlandApp {
         else {
             return;
         };
-        let jump = TrackJump {
+        let jump = self.track_jump_for(track, source.map(|(_, index)| *index));
+        self.open_collection_at_track(&id, jump, cx);
+    }
+
+    pub(crate) fn track_jump_for(&self, track: &Track, source_index: Option<usize>) -> TrackJump {
+        TrackJump {
             id: track.id.clone(),
-            isrc: self
-                .recording_track(&track.id)
-                .and_then(|track| track.isrc.clone()),
-            source_index: source.map(|(_, index)| *index),
-        };
-        self.select_collection(&id, cx);
-        self.track_jump.replace(Some(jump));
-        cx.notify();
+            isrc: track.isrc.clone().or_else(|| {
+                self.recording_track(&track.id)
+                    .and_then(|track| track.isrc.clone())
+            }),
+            source_index,
+        }
+    }
+
+    pub(crate) fn open_collection_at_track(
+        &mut self,
+        id: &str,
+        jump: TrackJump,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_collection(id, cx);
+        if self.stage_view == StageView::Collection && self.active_collection_id == id {
+            self.track_jump.replace(Some(jump));
+            cx.notify();
+        }
     }
 
     pub(crate) fn jump_to_track(&self, id: &str) {

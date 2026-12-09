@@ -6,7 +6,7 @@ use crate::{
         artist_credit_line::ArtistCreditLine,
         artwork_intent::ArtworkIntentTarget,
         audio_quality_badge::AudioQualityBadge,
-        destination_link::{DestinationLinkAction, destination_link_with_focus},
+        destination_link::{DestinationLinkAction, destination_link_with_focus, track_album_link},
         explicit_badge::wrapped_title_with_explicit_badge,
         favorite_glyph::favorite_glyph,
         glass::{
@@ -922,14 +922,7 @@ impl TracklistRows {
         let show_artist = playlist && !track.artist.trim().is_empty();
         let artist = show_artist.then(|| ArtistCreditLine::for_track(app, track));
         let album_link = show_album
-            .then(|| {
-                let id = app.track_album_id(track)?.to_owned();
-                let action = cx.listener(move |app, _, _, cx| app.select_collection(&id, cx));
-                Some((
-                    Rc::new(action) as DestinationLinkAction,
-                    format!("Open album {}", track.album),
-                ))
-            })
+            .then(|| track_album_link(app, track, cx))
             .flatten();
 
         let link_focus = track_viewport

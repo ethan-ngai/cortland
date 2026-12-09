@@ -4,7 +4,7 @@ use crate::{
     components::{
         artist_credit_line::ArtistCreditLine,
         audio_quality_badge::AudioQualityBadge,
-        destination_link::{DestinationLinkAction, destination_link},
+        destination_link::{DestinationLinkAction, destination_link, track_album_link},
         explicit_badge::{explicit_badge, explicit_badge_glyph},
         favorite_glyph::favorite_glyph,
         glass::{
@@ -58,14 +58,7 @@ fn render_track_details(
         |track| ArtistCreditLine::for_track(app, track),
     );
     let artist_app = cx.weak_entity();
-    let album_link = track.and_then(|track| {
-        let id = app.track_album_id(track)?.to_owned();
-        let action = cx.listener(move |app, _, _, cx| app.select_collection(&id, cx));
-        Some((
-            Rc::new(action) as DestinationLinkAction,
-            format!("Open album {}", track.album),
-        ))
-    });
+    let album_link = track.and_then(|track| track_album_link(app, track, cx));
     let title_link = track
         .filter(|track| app.can_open_playing_context(track))
         .map(|track| {

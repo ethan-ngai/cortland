@@ -1,5 +1,6 @@
 use super::artwork_intent::ArtworkIntentTarget;
-use crate::theme::CortlandTheme;
+use crate::{app::CortlandApp, theme::CortlandTheme};
+use cortland_core::Track;
 use gpui_kit::{
     base::{Link, Spring, spring},
     *,
@@ -7,6 +8,19 @@ use gpui_kit::{
 use std::{rc::Rc, time::Duration};
 
 pub(crate) type DestinationLinkAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub(crate) fn track_album_link(
+    app: &CortlandApp,
+    track: &Track,
+    cx: &Context<CortlandApp>,
+) -> Option<(DestinationLinkAction, String)> {
+    let id = app.track_album_id(track)?.to_owned();
+    let jump = app.track_jump_for(track, None);
+    let action = cx.listener(move |app, _, _, cx| {
+        app.open_collection_at_track(&id, jump.clone(), cx);
+    });
+    Some((Rc::new(action), format!("Open album {}", track.album)))
+}
 
 pub(crate) fn destination_link(
     id: impl Into<ElementId>,

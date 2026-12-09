@@ -655,8 +655,16 @@ impl CortlandApp {
                 }
             }
             GoToAlbum(id) => {
-                self.leave_fullscreen_for_item_navigation(window, cx);
-                self.select_collection(&id, cx);
+                if let Some(track) = self.menu_song(target) {
+                    let source_index = target
+                        .collection_row
+                        .as_ref()
+                        .filter(|(collection, _)| collection == &id)
+                        .map(|(_, index)| *index);
+                    let jump = self.track_jump_for(&track, source_index);
+                    self.leave_fullscreen_for_item_navigation(window, cx);
+                    self.open_collection_at_track(&id, jump, cx);
+                }
             }
             GoToArtist { id, name } => {
                 self.leave_fullscreen_for_item_navigation(window, cx);
