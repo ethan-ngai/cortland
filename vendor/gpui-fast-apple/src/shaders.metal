@@ -1544,12 +1544,17 @@ fragment float4 lg_glass_fragment(
   bool dark = tinted ? sentinel > -7339.5
                      : sentinel > -7331.5 || (frosted && sentinel > -7333.5);
   float tint_strength = clamp(quad.background.colors[0].percentage, 0.0, 0.96);
-  bool active = quad.background.colors[1].percentage > 0.5;
+  float material_parameter = quad.background.colors[1].percentage;
+  bool active = !frosted && !tinted && material_parameter > 0.5;
   float4 tint_rgba = hsla_to_rgba(quad.background.colors[0].color);
 
   // Convex squircle lens geometry in device pixels (calibrated for Apple Liquid Glass's
   // deeper curved bevel stretch and lush endcap wrapping).
   float bezel_w = clamp(min_dim * 0.38, 18.0, 50.0);
+  if (frosted) {
+    // Finish the optical bevel before the flat, unshifted body of the panel.
+    bezel_w = min(bezel_w, material_parameter);
+  }
   float bezel_h = bezel_w * 0.72;
   float glass_thickness = bezel_w * 0.92;
   float max_interior = min(half_size.x, half_size.y);
@@ -1570,7 +1575,7 @@ fragment float4 lg_glass_fragment(
   float disp_g = lg_snell_displacement(abs_slope, 1.50, remaining_h);
   if (tinted) {
     // The diffuse texture removes fine detail before refraction or tint.
-    float device_scale = max(quad.background.colors[1].percentage, 1e-4);
+    float device_scale = max(material_parameter, 1e-4);
     float warp = disp_g * 0.35;
     if (dark) {
       float soft_warp = 4.0 * device_scale * (1.0 - smoothstep(0.0, 23.0, depth / device_scale));

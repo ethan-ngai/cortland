@@ -11,6 +11,8 @@
 //! - Calibrated `+0.06` Gaussian internal touch illumination (`sigma = min(w, h)`)
 //!   that tracks while pressed and freezes while fading out (`260ms`) on release
 
+#[cfg(target_os = "macos")]
+use crate::liquid_glass_optics::FROSTED_GLASS_BEVEL_WIDTH;
 pub use crate::liquid_glass_optics::GlassClarity;
 #[cfg(not(target_os = "macos"))]
 use crate::liquid_glass_optics::{GlassLensParams, cached_glass_lens};
@@ -606,10 +608,10 @@ impl RenderOnce for LiquidGlass {
                 };
                 // Metal owns the corner so GPUI never splits the lens into strips.
                 let corner_fraction = effective_radius / self.width.min(self.height).max(1.);
-                let material_parameter = if self.clarity == GlassClarity::Tinted {
-                    window.scale_factor()
-                } else {
-                    f32::from(self.active)
+                let material_parameter = match self.clarity {
+                    GlassClarity::Clear => f32::from(self.active),
+                    GlassClarity::Frosted => FROSTED_GLASS_BEVEL_WIDTH * window.scale_factor(),
+                    GlassClarity::Tinted => window.scale_factor(),
                 };
                 Some(linear_gradient(
                     sentinel_angle,

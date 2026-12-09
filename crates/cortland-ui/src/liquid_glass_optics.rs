@@ -24,6 +24,7 @@ use std::{
 const IOR: f32 = 1.5;
 const F0: f32 = 0.04;
 const DISPERSION: f32 = 0.018;
+pub(crate) const FROSTED_GLASS_BEVEL_WIDTH: f32 = 12.0;
 // Fixed simulated studio key light direction, normalized (-0.35, -0.94).
 const LIGHT_X: f32 = -0.348_96;
 const LIGHT_Y: f32 = -0.937_14;
@@ -120,12 +121,19 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
     let half_h = h as f32 * 0.5;
     let min_dim = (w as f32).min(h as f32);
     let shape = ContinuousRect::new(half_w, half_h, params.radius * scale);
+    let frosted = params.clarity == GlassClarity::Frosted;
 
     // Optical geometry parameters scaled proportionally to Retina pixel dimensions
     let band = (min_dim * 0.36).clamp(10.0, 38.0);
     let depth_px = (min_dim * 0.22).clamp(8.0, 24.0);
     let bevel = (min_dim * 0.085).clamp(3.6, 7.5);
     let mirror_w = (0.58 * half_w.min(half_h)).max(12.0);
+    let (band, depth_px, mirror_w) = if frosted {
+        let band = band.min(FROSTED_GLASS_BEVEL_WIDTH * scale);
+        (band, depth_px.min(band * 0.92), mirror_w.min(band))
+    } else {
+        (band, depth_px, mirror_w)
+    };
     let max_interior_depth = half_w.min(half_h);
 
     // Maximum Snell bend at vertical rim: sqrt(n^2 - 1)
@@ -138,7 +146,6 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
         ..
     } = params.tint.into();
     let tint_rgb = [tr, tg, tb];
-    let frosted = params.clarity == GlassClarity::Frosted;
     let tinted = params.clarity == GlassClarity::Tinted;
     let soft_edges = frosted || tinted;
     // The fallback samples a smooth artwork field without live text or dividers.
