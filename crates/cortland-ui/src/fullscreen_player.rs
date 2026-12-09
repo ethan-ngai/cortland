@@ -293,16 +293,17 @@ impl CortlandApp {
                 } else if self.fullscreen_player.artwork_source.is_none() {
                     *field = None;
                 }
-                field.as_ref().map(|field| field.image(theme.mode).clone())
+                field.as_ref().map(|field| field.layer(theme.mode).clone())
             });
             let motion_field = motion_cover
                 .as_ref()
-                .map(|cover| cover.backdrop.image(theme.mode).clone());
+                .map(|cover| cover.backdrop.layer(theme.mode).clone());
             let companion_surface = ScrollEdgeSurface::Fullscreen(
                 #[cfg(not(target_os = "macos"))]
                 FullscreenEdgeColors {
                     still: still_field.clone().filter(|_| ambient),
                     motion: motion_field.clone().filter(|_| ambient),
+                    artwork: layout.artwork,
                     motion_opacity,
                     fallback: theme.background,
                 },
@@ -315,9 +316,11 @@ impl CortlandApp {
                 window,
                 cx,
                 |field, _, _, _| {
-                    div()
-                        .size_full()
-                        .children(field.clone().map(|image| backdrop_field(image, viewport)))
+                    div().size_full().children(
+                        field
+                            .as_ref()
+                            .map(|field| backdrop_field(field, layout.artwork, theme.background)),
+                    )
                 },
             )
             .absolute()
@@ -355,7 +358,7 @@ impl CortlandApp {
                 .child(backdrop)
                 .when(ambient, |scene| {
                     scene.children(motion_field.map(|field| {
-                        backdrop_field(field, viewport)
+                        backdrop_field(&field, layout.artwork, theme.background)
                             .absolute()
                             .inset_0()
                             .opacity(motion_opacity)

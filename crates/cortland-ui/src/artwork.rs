@@ -335,10 +335,18 @@ fn feather_fullscreen_cover(
     }
 }
 
+pub(crate) const FULLSCREEN_FIELD_EXTENT: [f32; 2] = [1.65, 1.35];
+
 #[derive(Clone)]
 pub(crate) struct FullscreenField {
-    dark: CoverImage,
-    light: CoverImage,
+    dark: FullscreenFieldLayer,
+    light: FullscreenFieldLayer,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct FullscreenFieldLayer {
+    pub(crate) spill: CoverImage,
+    pub(crate) tones: [Hsla; 2],
 }
 
 impl FullscreenField {
@@ -355,14 +363,38 @@ impl FullscreenField {
                 [b, g, r].map(|channel| luma + (channel - luma) * (1. + chroma))
             })
             .collect();
-        // Dissolve recognizable subjects into broad color regions across the window.
         blur_field(&mut field, (SIDE as usize, SIDE as usize), (8, 8), 3);
+
+        let [width, height] = FULLSCREEN_FIELD_EXTENT;
+        let extend = |position: f32, extent: f32| {
+            position.min(1.) - 0.16 * smootherstep(1., extent, position)
+        };
         let render = |mode| {
             let pixels = field
                 .iter()
-                .flat_map(|&bgra| fullscreen_field_pixel(mode, bgra))
+                .flat_map(|&bgr| fullscreen_field_pixel(mode, bgr))
                 .collect();
-            CoverImage::from_bgra(image::RgbaImage::from_raw(SIDE, SIDE, pixels).unwrap())
+            let graded = image::RgbaImage::from_raw(SIDE, SIDE, pixels).unwrap();
+            let sample = |u, v| image::imageops::sample_bilinear(&graded, u, v).unwrap();
+            let tones = [0.16, 0.84].map(|v| {
+                let [b, g, r, _] = sample(0.88, v).0.map(|c| f32::from(c) / 255.);
+                Hsla::from(Rgba { r, g, b, a: 1. })
+            });
+            // Coordinates follow the square cover. Beyond it, diffuse the nearby edge colors.
+            let spill = image::RgbaImage::from_fn(SIDE, SIDE, |x, y| {
+                let u = x as f32 / (SIDE - 1) as f32 * width;
+                let v = y as f32 / (SIDE - 1) as f32 * height;
+                let opacity = smootherstep(0., 0.25, u)
+                    * (1. - smootherstep(0.86, width, u))
+                    * (1. - smootherstep(0.72, height, v));
+                let mut pixel = sample(extend(u, width), extend(v, height));
+                pixel.0[3] = (255. * opacity).round() as u8;
+                pixel
+            });
+            FullscreenFieldLayer {
+                spill: CoverImage::from_bgra(spill),
+                tones,
+            }
         };
         Self {
             dark: render(AppearanceMode::Dark),
@@ -370,7 +402,7 @@ impl FullscreenField {
         }
     }
 
-    pub(crate) fn image(&self, mode: AppearanceMode) -> &CoverImage {
+    pub(crate) fn layer(&self, mode: AppearanceMode) -> &FullscreenFieldLayer {
         match mode {
             AppearanceMode::Dark => &self.dark,
             AppearanceMode::Light => &self.light,
@@ -1374,7 +1406,7 @@ mod tests {
     use gpui_kit::{Image, ImageFormat};
 
     #[test]
-    fn fullscreen_field_preserves_color_across_both_axes_in_each_appearance() {
+    fn fullscreen_spill_keeps_colors_in_cover_coordinates_and_fades_its_edges() {
         let source = image::RgbaImage::from_fn(96, 96, |x, y| {
             image::Rgba(match (x < 48, y < 48) {
                 (true, true) => [224, 148, 24, 255],
@@ -1385,23 +1417,30 @@ mod tests {
         });
         let field = FullscreenField::from_bgra(&source);
         for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
-            let image = field.image(mode);
+            let image = &field.layer(mode).spill;
             let pixels = image.render_image().as_bytes(0).unwrap();
             let side = image.size().width.0 as usize;
-            let pixel = |x, y| -> [u8; 4] {
+            let pixel = |u: f32, v: f32| -> [u8; 4] {
+                let [width, height] = FULLSCREEN_FIELD_EXTENT;
+                let x = (u / width * (side - 1) as f32).round() as usize;
+                let y = (v / height * (side - 1) as f32).round() as usize;
                 let offset = (y * side + x) * 4;
                 pixels[offset..offset + 4].try_into().unwrap()
             };
-            let [blue, green, red, _] = pixel(16, 16);
+            let [blue, green, red, _] = pixel(0.25, 0.25);
             assert!(blue > green && green > red);
-            let [blue, green, red, _] = pixel(80, 16);
+            let [blue, green, red, _] = pixel(0.8, 0.25);
             assert!(red > green && green > blue);
-            let [blue, green, red, _] = pixel(16, 80);
+            let [blue, green, red, _] = pixel(0.25, 0.8);
             assert!(green > blue && green > red);
-            let [blue, green, red, _] = pixel(80, 80);
+            let [blue, green, red, _] = pixel(0.8, 0.8);
             assert!(red > green && green > blue);
-            for [b, g, r, alpha] in pixels.as_chunks::<4>().0 {
-                assert_eq!(*alpha, 255);
+            let [width, height] = FULLSCREEN_FIELD_EXTENT;
+            assert_eq!(pixel(0.7, 0.35)[3], 255);
+            assert_eq!(pixel(0., 0.35)[3], 0);
+            assert_eq!(pixel(width, 0.35)[3], 0);
+            assert_eq!(pixel(0.7, height)[3], 0);
+            for [b, g, r, _] in pixels.as_chunks::<4>().0 {
                 let range = match mode {
                     AppearanceMode::Dark => 10..=97,
                     AppearanceMode::Light => 168..=250,
