@@ -19,8 +19,8 @@ use crate::{
     theme::{
         ARTWORK_CAPTION_INSET, ARTWORK_CAPTION_LINE_HEIGHT, ARTWORK_CAPTION_LINES,
         ARTWORK_CORNER_FRACTION, BROWSE_COVER_CAPTION_GAP, BROWSE_COVER_SUBTITLE_SIZE,
-        BROWSE_COVER_TITLE_SIZE, CortlandTheme, MIX_ARTWORK_SIZE, MUSIC_VIDEO_ARTWORK_SIZE,
-        browse_page_inset, display_font,
+        BROWSE_COVER_TILE_SCALE, BROWSE_COVER_TITLE_SIZE, CortlandTheme, MIX_ARTWORK_SIZE,
+        MUSIC_VIDEO_ARTWORK_SIZE, browse_page_inset, display_font,
     },
 };
 use cortland_core::{
@@ -374,7 +374,9 @@ impl CortlandApp {
         let gutter = f32::from(inset);
         let inner = stage - 2. * gutter;
         let layout = match section.layout {
-            DiscoveryLayout::Covers => ShelfLayout::cards(stage, gutter, inner < 600.),
+            DiscoveryLayout::Covers => {
+                ShelfLayout::scaled_cards(stage, gutter, inner < 600., BROWSE_COVER_TILE_SCALE)
+            }
             DiscoveryLayout::Portrait => ShelfLayout::editorial(stage, gutter, 224.),
             DiscoveryLayout::Feature => {
                 ShelfLayout::editorial(stage, gutter, (inner * 0.68).clamp(340., 540.))

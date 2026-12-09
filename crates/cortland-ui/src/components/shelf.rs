@@ -85,7 +85,11 @@ pub(crate) struct ShelfLayout {
 
 impl ShelfLayout {
     pub(crate) fn cards(width: f32, inset: f32, compact: bool) -> Self {
-        let natural_width: f32 = if compact { 148. } else { 174. };
+        Self::scaled_cards(width, inset, compact, 1.)
+    }
+
+    pub(crate) fn scaled_cards(width: f32, inset: f32, compact: bool, scale: f32) -> Self {
+        let natural_width = if compact { 148. } else { 174. } * scale;
         Self {
             width,
             column_width: natural_width.min((width - 2. * inset).max(1.)),
