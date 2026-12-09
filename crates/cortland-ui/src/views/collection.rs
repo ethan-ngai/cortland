@@ -8,6 +8,7 @@ use crate::{
         audio_quality_badge::AudioQualityBadge,
         destination_link::{DestinationLinkAction, destination_link_with_focus},
         explicit_badge::wrapped_title_with_explicit_badge,
+        favorite_glyph::favorite_glyph,
         glass::{
             ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, opaque_sheet,
             sheet_progress,
@@ -1238,9 +1239,7 @@ struct TrackRowInteract {
 /// Spring-animated track row:
 /// - Smooth spring row hover highlight & selected/active accent surface transition
 /// - Track number smoothly swaps to sculpted Play glyph on row hover
-/// - Favorite star smoothly fades & scales into hollow outline on row hover,
-///   blooms on direct star hover, pops with damped overshoot into filled accent
-///   star when favorited, and remains completely hidden at rest when unfavorited.
+/// - Favorite glyph fades in on row hover and pops into its filled state.
 #[derive(IntoElement)]
 struct SpringTrackRow {
     swipe: Option<SongQueueSwipe>,
@@ -1368,13 +1367,6 @@ impl RenderOnce for SpringTrackRow {
             1.0
         } else {
             (favorite_vis_t + favorite_hover_t * 0.25).clamp(0.0, 1.0)
-        };
-        let favorite_color = if self.is_fav {
-            theme.accent_text
-        } else if snap.favorite_hovered {
-            theme.accent_text.alpha(0.92)
-        } else {
-            theme.text_secondary
         };
 
         let title_nudge = row_hover_t * (1.0 - active_t * 0.5) * 1.5;
@@ -1564,7 +1556,6 @@ impl RenderOnce for SpringTrackRow {
                                 )),
                         )
                     })
-                    // Spring-animated Favorite Star: filled when favorited, hollow on hover, invisible at rest
                     .child(
                         div()
                             .id(SharedString::from(format!("fav-{track_key}")))
@@ -1613,10 +1604,13 @@ impl RenderOnce for SpringTrackRow {
                                 });
                             })
                             .on_click(self.on_fav)
-                            .child(icon(
-                                CortlandIcon::favorite(self.is_fav),
+                            .child(favorite_glyph(
+                                track_key.clone(),
+                                self.is_fav,
                                 px(favorite_size),
-                                favorite_color,
+                                theme,
+                                window,
+                                cx,
                             )),
                     )
                     .child(

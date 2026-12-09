@@ -4,6 +4,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         artwork_intent::ArtworkIntentTarget,
+        favorite_glyph::favorite_glyph,
         glass::{ArtworkReveal, icon},
         image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
@@ -335,7 +336,7 @@ pub fn render_sidebar(
                             SpringNavRow::new(
                                 "nav-favorites",
                                 "Favorite Songs",
-                                CortlandIcon::StarSquare,
+                                NavGlyph::Favorite,
                                 active_nav == SidebarNav::FavoriteSongs,
                                 theme,
                                 expansion,
@@ -602,11 +603,22 @@ fn section_label(label: &'static str, theme: &CortlandTheme, labels: f32) -> Div
         .child(label)
 }
 
+enum NavGlyph {
+    Icon(CortlandIcon),
+    Favorite,
+}
+
+impl From<CortlandIcon> for NavGlyph {
+    fn from(icon: CortlandIcon) -> Self {
+        Self::Icon(icon)
+    }
+}
+
 #[derive(IntoElement)]
 struct SpringNavRow {
     id: SharedString,
     label: SharedString,
-    glyph: CortlandIcon,
+    glyph: NavGlyph,
     active: bool,
     theme: CortlandTheme,
     labels: f32,
@@ -618,7 +630,7 @@ impl SpringNavRow {
     fn new(
         id: impl Into<SharedString>,
         label: impl Into<SharedString>,
-        glyph: CortlandIcon,
+        glyph: impl Into<NavGlyph>,
         active: bool,
         theme: CortlandTheme,
         labels: f32,
@@ -627,7 +639,7 @@ impl SpringNavRow {
         Self {
             id: id.into(),
             label: label.into(),
-            glyph,
+            glyph: glyph.into(),
             active,
             theme,
             labels,
@@ -700,6 +712,21 @@ impl RenderOnce for SpringNavRow {
         let icon_alpha = (0.76 + 0.24 * active_t.max(hover_t * 0.65)).clamp(0.0, 1.0);
         let text_alpha = (0.82 + 0.18 * active_t.max(hover_t * 0.5)).clamp(0.0, 1.0);
         let nudge_x = hover_t * (1.0 - active_t * 0.5) * 2.0;
+        let glyph = match self.glyph {
+            NavGlyph::Icon(glyph) => icon(glyph, px(15.), self.theme.accent_text.alpha(icon_alpha))
+                .flex_none()
+                .into_any_element(),
+            NavGlyph::Favorite => favorite_glyph(
+                "sidebar-favorites-glyph",
+                true,
+                px(15.),
+                self.theme,
+                window,
+                cx,
+            )
+            .opacity(icon_alpha)
+            .into_any_element(),
+        };
 
         div()
             .id(self.id)
@@ -759,14 +786,7 @@ impl RenderOnce for SpringNavRow {
                         ),
                 )
             })
-            .child(
-                icon(
-                    self.glyph,
-                    px(15.),
-                    self.theme.accent_text.alpha(icon_alpha),
-                )
-                .flex_none(),
-            )
+            .child(glyph)
             .child(
                 div()
                     .flex_1()

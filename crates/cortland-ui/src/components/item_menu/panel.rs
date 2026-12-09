@@ -484,7 +484,15 @@ impl RenderOnce for ItemMenuRow {
         .clamp(0., 1.);
         let hover_state = state.clone();
         let down_state = state.clone();
-        let artwork = self.artwork.map(|art| {
+        let glyph = self.command.render_icon(
+            self.id.clone(),
+            icon_size,
+            foreground,
+            self.theme,
+            window,
+            cx,
+        );
+        let leading = if let Some(art) = self.artwork {
             div()
                 .relative()
                 .flex_none()
@@ -496,11 +504,7 @@ impl RenderOnce for ItemMenuRow {
                 .when(art.round, |frame| frame.rounded_full())
                 .overflow_hidden()
                 .bg(self.theme.row_hover)
-                .child(
-                    div()
-                        .opacity(1. - image_opacity)
-                        .child(self.command.render_icon(icon_size, foreground)),
-                )
+                .child(div().opacity(1. - image_opacity).child(glyph))
                 .when_some(art.image, |frame, image| {
                     frame.child(
                         img(image)
@@ -512,7 +516,16 @@ impl RenderOnce for ItemMenuRow {
                     )
                 })
                 .children(art.demand)
-        });
+                .into_any_element()
+        } else if !enabled && matches!(self.command, MenuAction::Favorite(_)) {
+            div()
+                .flex_none()
+                .opacity(0.48)
+                .child(glyph)
+                .into_any_element()
+        } else {
+            glyph
+        };
         let label = self.subtitle.as_ref().map_or_else(
             || self.label.clone(),
             |subtitle| format!("{} {subtitle}", self.label).into(),
@@ -565,10 +578,7 @@ impl RenderOnce for ItemMenuRow {
                     })
                     .on_click(click)
             })
-            .when(artwork.is_none(), |row| {
-                row.child(self.command.render_icon(icon_size, foreground))
-            })
-            .children(artwork)
+            .child(leading)
             .when(!self.quick, |row| {
                 row.child(
                     div()

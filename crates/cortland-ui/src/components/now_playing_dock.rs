@@ -6,9 +6,10 @@ use crate::{
         audio_quality_badge::AudioQualityBadge,
         destination_link::{DestinationLinkAction, destination_link},
         explicit_badge::{explicit_badge, explicit_badge_glyph},
+        favorite_glyph::favorite_glyph,
         glass::{
-            HairlineSlider, PlayPauseButton, SpringIconButton, VolumeIconButton, cover_image,
-            format_duration, icon_wh,
+            HairlineSlider, PlayPauseButton, SpringButtonGlyph, SpringIconButton, VolumeIconButton,
+            cover_image, format_duration, icon_wh,
         },
         item_menu::{MenuTarget, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
@@ -218,7 +219,9 @@ pub(crate) fn favorite_button(
         div().flex_none().opacity(favorite_alpha).child(
             SpringIconButton::new(
                 "dock-favorite",
-                CortlandIcon::favorite(false),
+                SpringButtonGlyph::Custom(Box::new(move |size, window, cx| {
+                    favorite_glyph("dock-favorite-glyph", favorite, size, theme, window, cx)
+                })),
                 22.,
                 14.,
                 favorite,
@@ -227,7 +230,6 @@ pub(crate) fn favorite_button(
                 theme.row_hover.alpha(0.0),
                 cx.listener(move |this, _, _, cx| this.toggle_favorite_track(&id, cx)),
             )
-            .active_glyph(CortlandIcon::favorite(true), theme.accent_text)
             .accessibility_label(if favorite {
                 "Remove from favorites"
             } else {

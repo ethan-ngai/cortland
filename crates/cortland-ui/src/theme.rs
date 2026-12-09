@@ -1,5 +1,6 @@
 use cortland_core::{
-    AccentMode, AppearanceSettings, ArtworkPalette, LyricTextSize, ThemePreference,
+    AccentMode, AppearanceSettings, ArtworkPalette, FavoriteIconStyle, LyricTextSize,
+    ThemePreference,
 };
 use gpui_kit::{
     Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rems, Rgba, TextSystem,
@@ -192,6 +193,7 @@ impl AppearanceMode {
 pub struct CortlandTheme {
     pub mode: AppearanceMode,
     accent_mode: AccentMode,
+    pub(crate) favorite_icon: FavoriteIconStyle,
     ambient_backdrop: bool,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
@@ -322,7 +324,13 @@ impl CortlandTheme {
     }
 
     pub fn from_palette(mode: AppearanceMode, palette: ArtworkPalette) -> Self {
-        Self::from_palette_with_accent(mode, palette, AccentMode::CortlandCoral, true)
+        Self::from_palette_with_accent(
+            mode,
+            palette,
+            AccentMode::CortlandCoral,
+            true,
+            FavoriteIconStyle::default(),
+        )
     }
 
     pub(crate) fn from_settings(
@@ -340,6 +348,7 @@ impl CortlandTheme {
             palette,
             settings.accent_mode,
             settings.ambient_backdrop,
+            settings.favorite_icon,
         )
         .with_accessibility(settings.reduce_transparency, settings.reduce_motion)
     }
@@ -349,6 +358,7 @@ impl CortlandTheme {
         palette: ArtworkPalette,
         accent_mode: AccentMode,
         ambient_backdrop: bool,
+        favorite_icon: FavoriteIconStyle,
     ) -> Self {
         let dark = mode == AppearanceMode::Dark;
         let pick = |d, l| if dark { d } else { l };
@@ -412,6 +422,7 @@ impl CortlandTheme {
         Self {
             mode,
             accent_mode,
+            favorite_icon,
             ambient_backdrop,
             reduce_transparency: false,
             reduce_motion: false,
@@ -514,9 +525,24 @@ impl CortlandTheme {
         self
     }
 
+    pub(crate) fn favorite_icon_color(self, style: FavoriteIconStyle) -> Hsla {
+        match (style, self.mode) {
+            (FavoriteIconStyle::Heart, AppearanceMode::Dark) => oklch(0.72, 0.205, 24.),
+            (FavoriteIconStyle::Heart, AppearanceMode::Light) => oklch(0.54, 0.205, 26.),
+            (FavoriteIconStyle::Star, AppearanceMode::Dark) => oklch(0.86, 0.155, 94.),
+            (FavoriteIconStyle::Star, AppearanceMode::Light) => oklch(0.55, 0.118, 90.),
+        }
+    }
+
     pub fn with_palette(self, palette: ArtworkPalette) -> Self {
-        Self::from_palette_with_accent(self.mode, palette, self.accent_mode, self.ambient_backdrop)
-            .with_accessibility(self.reduce_transparency, self.reduce_motion)
+        Self::from_palette_with_accent(
+            self.mode,
+            palette,
+            self.accent_mode,
+            self.ambient_backdrop,
+            self.favorite_icon,
+        )
+        .with_accessibility(self.reduce_transparency, self.reduce_motion)
     }
 
     pub(crate) fn sheet_stops(self, artwork_tones: [Hsla; 2]) -> [Hsla; 2] {
@@ -536,8 +562,14 @@ impl CortlandTheme {
             AppearanceMode::Dark => AppearanceMode::Light,
             AppearanceMode::Light => AppearanceMode::Dark,
         };
-        Self::from_palette_with_accent(mode, palette, self.accent_mode, self.ambient_backdrop)
-            .with_accessibility(self.reduce_transparency, self.reduce_motion)
+        Self::from_palette_with_accent(
+            mode,
+            palette,
+            self.accent_mode,
+            self.ambient_backdrop,
+            self.favorite_icon,
+        )
+        .with_accessibility(self.reduce_transparency, self.reduce_motion)
     }
 }
 
@@ -709,6 +741,7 @@ mod tests {
         let settings = AppearanceSettings {
             theme_mode: ThemePreference::System,
             accent_mode: AccentMode::MatchAlbum,
+            favorite_icon: FavoriteIconStyle::Heart,
             reduce_motion: true,
             reduce_transparency: true,
             ..AppearanceSettings::default()
@@ -720,6 +753,15 @@ mod tests {
         assert_ne!(theme.accent, recolored.accent);
         assert_ne!(theme.accent_text, recolored.accent_text);
         assert_ne!(theme.accent_soft, recolored.accent_soft);
+        assert_eq!(recolored.favorite_icon, FavoriteIconStyle::Heart);
+        assert_eq!(
+            recolored.toggled_mode(cool).favorite_icon,
+            FavoriteIconStyle::Heart
+        );
+        assert_eq!(
+            theme.favorite_icon_color(FavoriteIconStyle::Heart),
+            recolored.favorite_icon_color(FavoriteIconStyle::Heart)
+        );
         assert!(recolored.reduce_motion && recolored.reduce_transparency);
 
         let coral = CortlandTheme::from_palette(AppearanceMode::Light, warm);

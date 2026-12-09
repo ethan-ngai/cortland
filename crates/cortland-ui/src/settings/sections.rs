@@ -15,9 +15,9 @@ use crate::{
 };
 use cortland_core::{
     AccentMode, AppSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab, EqPreset,
-    ExplicitContentMode, LibrarySortOrder, LyricAlignment, LyricHighlightMode, LyricTextSize,
-    NotificationMode, SearchScope, SettingsSection, SidebarDefaultState, SidebarVisibility,
-    StartupBehavior, StereoQuality, ThemePreference, TrackClickBehavior,
+    ExplicitContentMode, FavoriteIconStyle, LibrarySortOrder, LyricAlignment, LyricHighlightMode,
+    LyricTextSize, NotificationMode, SearchScope, SettingsSection, SidebarDefaultState,
+    SidebarVisibility, StartupBehavior, StereoQuality, ThemePreference, TrackClickBehavior,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
@@ -439,6 +439,21 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                     theme,
                     cx,
                     |s, v| s.appearance.accent_mode = v,
+                ),
+                segmented_row(
+                    "app-favorite-icon",
+                    "Favorite icon",
+                    "Choose a yellow star or a red heart for favorites.",
+                    "favorite icon glyph star heart",
+                    appearance.favorite_icon,
+                    vec![
+                        ("Star", FavoriteIconStyle::Star),
+                        ("Heart", FavoriteIconStyle::Heart),
+                    ],
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.appearance.favorite_icon = v,
                 ),
                 toggle_row(
                     "app-reduce-transparency",

@@ -6,6 +6,7 @@ use crate::{
         artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
         explicit_badge::{title_with_explicit_badge, wrapped_title_with_explicit_badge},
+        favorite_glyph::favorite_glyph,
         glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
         image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
@@ -533,7 +534,7 @@ pub fn render_artist_stage(
                                         )
                                         .child(
                                             LiquidGlass::new(
-                                                "artist-hero-star",
+                                                "artist-hero-favorite",
                                                 GlassKind::Pill,
                                                 theme,
                                             )
@@ -543,19 +544,18 @@ pub fn render_artist_stage(
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .when(app.can_favorite_artist(&artist.id), |star| {
-                                                star.on_click(cx.listener(|this, _, _, cx| {
+                                            .when(app.can_favorite_artist(&artist.id), |button| {
+                                                button.on_click(cx.listener(|this, _, _, cx| {
                                                     this.toggle_favorite_artist(cx)
                                                 }))
                                             })
-                                            .child(icon(
-                                                CortlandIcon::favorite(is_fav_artist),
+                                            .child(favorite_glyph(
+                                                "artist-hero-favorite-glyph",
+                                                is_fav_artist,
                                                 px(16.),
-                                                if is_fav_artist {
-                                                    theme.accent_text
-                                                } else {
-                                                    theme.text_primary.alpha(0.92)
-                                                },
+                                                theme,
+                                                window,
+                                                cx,
                                             )),
                                         ),
                                 ),

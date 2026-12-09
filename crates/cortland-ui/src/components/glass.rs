@@ -117,10 +117,23 @@ struct PressState {
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Spring-animated icon button with tactile press compress + bouncy overshoot release.
+type IconRenderer = Box<dyn FnOnce(Pixels, &mut Window, &mut App) -> Div>;
+
+pub enum SpringButtonGlyph {
+    Icon(CortlandIcon),
+    Custom(IconRenderer),
+}
+
+impl From<CortlandIcon> for SpringButtonGlyph {
+    fn from(icon: CortlandIcon) -> Self {
+        Self::Icon(icon)
+    }
+}
+
 #[derive(IntoElement)]
 pub struct SpringIconButton {
     id: SharedString,
-    glyph: CortlandIcon,
+    glyph: SpringButtonGlyph,
     accessibility_label: Option<SharedString>,
     tooltip_style: Option<(CortlandTheme, Placement)>,
     disabled: bool,
@@ -141,7 +154,7 @@ impl SpringIconButton {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: impl Into<SharedString>,
-        glyph: CortlandIcon,
+        glyph: impl Into<SpringButtonGlyph>,
         size: f32,
         icon_size: f32,
         active: bool,
@@ -152,7 +165,7 @@ impl SpringIconButton {
     ) -> Self {
         Self {
             id: id.into(),
-            glyph,
+            glyph: glyph.into(),
             accessibility_label: None,
             tooltip_style: None,
             disabled: false,
@@ -276,21 +289,6 @@ impl RenderOnce for SpringIconButton {
         let down_state = press_state.clone();
         let up_state = press_state.clone();
         let up_out_state = press_state;
-        let active_t = self.active_glyph.map_or(0.0, |_| pop_t.clamp(0.0, 1.0));
-        let glyph = |offset: f32, opacity: f32| {
-            icon(self.glyph, px(animated_icon), self.fg).with_transformation(
-                Transformation::translate(point(self.slide_distance * offset, Pixels::ZERO))
-                    .with_alpha(opacity),
-            )
-        };
-        let overlay = if swap_t > 0.0 {
-            Some(glyph(swap_t - 1.0, swap_t))
-        } else {
-            self.active_glyph
-                .filter(|_| active_t > 0.0)
-                .map(|(glyph, color)| icon(glyph, px(animated_icon), color.opacity(active_t)))
-        };
-
         div()
             .id(self.id)
             .relative()
@@ -347,17 +345,45 @@ impl RenderOnce for SpringIconButton {
                 }
                 (self.on_click)(event, window, cx);
             })
-            .child(glyph(swap_t, (1.0 - swap_t) * (1.0 - active_t)))
-            .when_some(overlay, |el, overlay| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(overlay),
-                )
+            .map(|button| match self.glyph {
+                SpringButtonGlyph::Custom(render) => {
+                    button.child(render(px(animated_icon), window, cx))
+                }
+                SpringButtonGlyph::Icon(asset) => {
+                    let active_t = self.active_glyph.map_or(0.0, |_| pop_t.clamp(0.0, 1.0));
+                    let glyph = |offset: f32, opacity: f32| {
+                        icon(asset, px(animated_icon), self.fg).with_transformation(
+                            Transformation::translate(point(
+                                self.slide_distance * offset,
+                                Pixels::ZERO,
+                            ))
+                            .with_alpha(opacity),
+                        )
+                    };
+                    let overlay = if swap_t > 0.0 {
+                        Some(glyph(swap_t - 1.0, swap_t))
+                    } else {
+                        self.active_glyph
+                            .filter(|_| active_t > 0.0)
+                            .map(|(glyph, color)| {
+                                icon(glyph, px(animated_icon), color.opacity(active_t))
+                            })
+                    };
+
+                    button
+                        .child(glyph(swap_t, (1.0 - swap_t) * (1.0 - active_t)))
+                        .when_some(overlay, |button, overlay| {
+                            button.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(overlay),
+                            )
+                        })
+                }
             })
     }
 }

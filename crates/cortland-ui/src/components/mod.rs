@@ -5,6 +5,7 @@ pub(crate) mod audio_quality_badge;
 pub(crate) mod collection_play;
 pub(crate) mod destination_link;
 pub(crate) mod explicit_badge;
+pub(crate) mod favorite_glyph;
 pub(crate) mod fullscreen_backdrop;
 pub mod glass;
 pub(crate) mod image_replacement;

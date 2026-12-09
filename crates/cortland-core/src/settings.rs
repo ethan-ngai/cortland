@@ -123,6 +123,7 @@ pub struct AppearanceSettings {
     #[serde(deserialize_with = "deserialize_ambient_backdrop")]
     pub ambient_backdrop: bool,
     pub accent_mode: AccentMode,
+    pub favorite_icon: FavoriteIconStyle,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub sidebar_default: SidebarDefaultState,
@@ -137,6 +138,7 @@ impl Default for AppearanceSettings {
             theme_mode: ThemePreference::default(),
             ambient_backdrop: true,
             accent_mode: AccentMode::default(),
+            favorite_icon: FavoriteIconStyle::default(),
             reduce_transparency: false,
             reduce_motion: false,
             sidebar_default: SidebarDefaultState::default(),
@@ -435,6 +437,14 @@ pub enum AccentMode {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum FavoriteIconStyle {
+    #[default]
+    Star,
+    Heart,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SidebarDefaultState {
     #[default]
     RememberLast,
@@ -541,6 +551,7 @@ mod tests {
         assert_eq!(settings.appearance.theme_mode, ThemePreference::Dark);
         assert!(settings.appearance.ambient_backdrop);
         assert_eq!(settings.appearance.accent_mode, AccentMode::CortlandCoral);
+        assert_eq!(settings.appearance.favorite_icon, FavoriteIconStyle::Star);
         assert!(!settings.appearance.reduce_transparency);
         assert!(!settings.appearance.reduce_motion);
         assert_eq!(
@@ -625,7 +636,17 @@ mod tests {
             ))
             .unwrap();
             assert_eq!(appearance.ambient_backdrop, expected);
+            assert_eq!(appearance.favorite_icon, FavoriteIconStyle::Star);
         }
+    }
+
+    #[test]
+    fn favorite_icon_style_loads_from_appearance_settings() {
+        let appearance = AppearanceSettings::deserialize(MapDeserializer::<_, Error>::new(
+            [("favorite_icon", "heart")].into_iter(),
+        ))
+        .unwrap();
+        assert_eq!(appearance.favorite_icon, FavoriteIconStyle::Heart);
     }
 
     #[test]
@@ -650,6 +671,7 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.general.startup_behavior = StartupBehavior::OpenHome;
         settings.appearance.reduce_motion = true;
+        settings.appearance.favorite_icon = FavoriteIconStyle::Heart;
         settings.lyrics.show_translations = false;
         settings.keybindings.seek_step_secs = 15;
         settings.playback.atmos = AtmosMode::Off;

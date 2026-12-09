@@ -3,6 +3,7 @@ use crate::{
     artwork::CoverImage,
     assets::CortlandIcon,
     components::{
+        favorite_glyph::favorite_glyph,
         glass::icon,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         playback_glyph::{queue_action_emphasis, queue_action_glyph},
@@ -143,7 +144,15 @@ pub(crate) enum MenuAction {
 }
 
 impl MenuAction {
-    fn render_icon(&self, size: Pixels, color: Hsla) -> AnyElement {
+    fn render_icon(
+        &self,
+        id: SharedString,
+        size: Pixels,
+        color: Hsla,
+        theme: CortlandTheme,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let glyph = match self {
             Self::ToggleMedia { playing: true } => CortlandIcon::Pause,
             Self::Play | Self::ToggleMedia { playing: false } => CortlandIcon::Play,
@@ -165,7 +174,9 @@ impl MenuAction {
             Self::PinPlaylist(true) => CortlandIcon::Pin,
             Self::PinPlaylist(false) => CortlandIcon::PinOff,
             Self::SuggestLess(_) => CortlandIcon::ThumbsDown,
-            Self::Favorite(favorite) => CortlandIcon::favorite(!favorite),
+            Self::Favorite(favorite) => {
+                return favorite_glyph(id, !favorite, size, theme, window, cx).into_any_element();
+            }
             Self::Settings => CortlandIcon::Settings,
         };
         icon(glyph, size, color).flex_none().into_any_element()

@@ -24,9 +24,9 @@ pub use model::{
 pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};
 pub use settings::{
     AccentMode, AppSettings, AppearanceSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab,
-    EqPreset, ExplicitContentMode, GeneralSettings, IntegrationsSettings, KeybindingSettings,
-    LibrarySettings, LibrarySortOrder, LyricAlignment, LyricHighlightMode, LyricTextSize,
-    LyricsSettings, NotificationMode, OutputDspSettings, PlaybackBehaviorSettings,
+    EqPreset, ExplicitContentMode, FavoriteIconStyle, GeneralSettings, IntegrationsSettings,
+    KeybindingSettings, LibrarySettings, LibrarySortOrder, LyricAlignment, LyricHighlightMode,
+    LyricTextSize, LyricsSettings, NotificationMode, OutputDspSettings, PlaybackBehaviorSettings,
     PlaybackSettings, SearchScope, SettingsSection, SidebarDefaultState, SidebarVisibility,
     StartupBehavior, StereoQuality, StorageSettings, ThemePreference, TrackClickBehavior,
 };

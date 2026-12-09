@@ -1,3 +1,4 @@
+use cortland_core::FavoriteIconStyle;
 use gpui_kit::{
     App, AssetSource, Result, SharedString,
     assets::{AllAssets, IconName},
@@ -123,8 +124,12 @@ const CUSTOM_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/queue-list.svg"),
     ),
     (
-        "cortland/star-square.svg",
-        include_bytes!("../assets/icons/star-square.svg"),
+        "cortland/heart-outline.svg",
+        include_bytes!("../assets/icons/heart-outline.svg"),
+    ),
+    (
+        "cortland/heart-filled.svg",
+        include_bytes!("../assets/icons/heart-filled.svg"),
     ),
     (
         "cortland/explicit.svg",
@@ -189,7 +194,6 @@ pub enum CortlandIcon {
     Songs,
     MadeForYou,
     AllPlaylists,
-    StarSquare,
     Folder,
     User,
     ChevronLeft,
@@ -209,8 +213,10 @@ pub enum CortlandIcon {
     Minimize,
     AudioLines,
     Info,
-    Favorite,
-    Favorited,
+    StarOutline,
+    StarFilled,
+    HeartOutline,
+    HeartFilled,
     Calendar,
     Birthday,
     Location,
@@ -236,11 +242,12 @@ pub enum CortlandIcon {
 }
 
 impl CortlandIcon {
-    pub(crate) fn favorite(favorited: bool) -> Self {
-        if favorited {
-            Self::Favorited
-        } else {
-            Self::Favorite
+    pub(crate) fn favorite(style: FavoriteIconStyle, filled: bool) -> Self {
+        match (style, filled) {
+            (FavoriteIconStyle::Star, false) => Self::StarOutline,
+            (FavoriteIconStyle::Star, true) => Self::StarFilled,
+            (FavoriteIconStyle::Heart, false) => Self::HeartOutline,
+            (FavoriteIconStyle::Heart, true) => Self::HeartFilled,
         }
     }
 
@@ -275,7 +282,8 @@ impl CortlandIcon {
             Self::VolumeWave2 => "cortland/volume-wave-2.svg".into(),
             Self::VolumeX => "cortland/volume-x.svg".into(),
             Self::NewGrid => "cortland/new-grid.svg".into(),
-            Self::StarSquare => "cortland/star-square.svg".into(),
+            Self::HeartOutline => "cortland/heart-outline.svg".into(),
+            Self::HeartFilled => "cortland/heart-filled.svg".into(),
             Self::Shuffle => IconName::Shuffle.path(),
             Self::Repeat => IconName::Repeat.path(),
             Self::RepeatOne => IconName::Repeat1.path(),
@@ -310,8 +318,8 @@ impl CortlandIcon {
             Self::Minimize => IconName::Minimize.path(),
             Self::AudioLines => IconName::AudioLines.path(),
             Self::Info => IconName::Info.path(),
-            Self::Favorite => IconName::Star.path(),
-            Self::Favorited => IconName::StarFill.path(),
+            Self::StarOutline => IconName::Star.path(),
+            Self::StarFilled => IconName::StarFill.path(),
             Self::Calendar => IconName::Calendar.path(),
             Self::Birthday => IconName::Cake.path(),
             Self::Location => IconName::MapPin.path(),
@@ -381,7 +389,6 @@ mod tests {
             CortlandIcon::Songs,
             CortlandIcon::MadeForYou,
             CortlandIcon::AllPlaylists,
-            CortlandIcon::StarSquare,
             CortlandIcon::Folder,
             CortlandIcon::User,
             CortlandIcon::ChevronLeft,
@@ -401,8 +408,10 @@ mod tests {
             CortlandIcon::Minimize,
             CortlandIcon::AudioLines,
             CortlandIcon::Info,
-            CortlandIcon::Favorite,
-            CortlandIcon::Favorited,
+            CortlandIcon::StarOutline,
+            CortlandIcon::StarFilled,
+            CortlandIcon::HeartOutline,
+            CortlandIcon::HeartFilled,
             CortlandIcon::Calendar,
             CortlandIcon::Birthday,
             CortlandIcon::Location,
