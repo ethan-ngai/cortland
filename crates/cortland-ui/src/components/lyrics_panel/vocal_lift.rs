@@ -228,16 +228,24 @@ fn weights(fraction: f32) -> [f32; 2] {
 pub(super) struct SweepFeather {
     pub left: f32,
     pub width: f32,
+    pub spill: f32,
     pub held: f32,
     pub dim: f32,
     pub bright: f32,
 }
 
 impl SweepFeather {
+    pub(super) fn right(&self) -> f32 {
+        self.left + self.width + self.spill
+    }
+
     fn alpha_at(&self, x: f32) -> f32 {
-        let t = ((x - self.left) / self.width).clamp(0.0, 1.0);
-        let eased = smoothstep(t);
-        self.bright + (self.dim - self.bright) * (eased + (t - eased) * self.held)
+        let distance = x - self.left;
+        let t = (distance / self.width).clamp(0.0, 1.0);
+        let core = 1.0 - smoothstep(t);
+        let tail = 1.0 - smoothstep(distance / (self.width + self.spill));
+        let core = core + (1.0 - t - core) * self.held;
+        self.dim + (self.bright - self.dim) * (0.78 * core + 0.22 * tail)
     }
 
     pub(super) fn paint(
@@ -246,44 +254,37 @@ impl SweepFeather {
         clip: Bounds<Pixels>,
         paint_glyph: impl Fn(f32, &mut Window),
     ) {
-        let left = f32::from(clip.origin.x);
-        let right = f32::from(clip.right());
-        let width = right - left;
-        let max_strips = if self.held > 0.0 { 8 } else { 5 };
-        let strips = ((width / 3.0).ceil() as usize).clamp(1, max_strips);
         let scale = window.scale_factor().max(1.0);
-        let mut start = left;
-        let mut previous = left;
-        let mut run_alpha = None;
+        let left = (f32::from(clip.origin.x) * scale).round() as i32;
+        let right = (f32::from(clip.right()) * scale).round() as i32;
 
-        // Keep the mask columns fixed. Only their opacity follows the sweep.
-        let paint_run = |window: &mut Window, from: f32, to: f32, alpha| {
+        // GPUI rounds masks outward. Inset each edge to keep fractional-DPI columns disjoint.
+        let paint_run = |window: &mut Window, from: i32, to: i32, alpha| {
             let bounds = Bounds::new(
-                point(px(from), clip.origin.y),
-                size(px(to - from), clip.size.height),
+                point(px((from as f32 + 0.125) / scale), clip.origin.y),
+                size(
+                    px((to - from) as f32 / scale - 0.25 / scale),
+                    clip.size.height,
+                ),
             );
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 paint_glyph(alpha, window)
             });
         };
-        for i in 1..=strips {
-            let edge = left + width * i as f32 / strips as f32;
-            let edge = (edge * scale).round() / scale;
-            if edge <= previous {
-                continue;
+
+        // Sample at pixel centers and merge the flat regions on either side.
+        let mut start = left;
+        let mut alpha = self.alpha_at((left as f32 + 0.5) / scale);
+        for column in left + 1..right {
+            let next_alpha = self.alpha_at((column as f32 + 0.5) / scale);
+            if next_alpha != alpha {
+                paint_run(window, start, column, alpha);
+                start = column;
+                alpha = next_alpha;
             }
-            let alpha = self.alpha_at((previous + edge) * 0.5);
-            if let Some(active) = run_alpha
-                && active != alpha
-            {
-                paint_run(window, start, previous, active);
-                start = previous;
-            }
-            run_alpha = Some(alpha);
-            previous = edge;
         }
-        if let Some(alpha) = run_alpha {
-            paint_run(window, start, previous, alpha);
+        if start < right {
+            paint_run(window, start, right, alpha);
         }
     }
 }
@@ -299,6 +300,27 @@ mod tests {
             Duration::ZERO,
             HeldNote::new(Duration::ZERO..end, end, width_em, 1),
         )
+    }
+
+    #[test]
+    fn feather_fades_past_the_core_into_the_next_letter() {
+        for held in [0.0, 0.5, 1.0] {
+            let feather = SweepFeather {
+                left: 0.0,
+                width: 14.0,
+                spill: 16.0,
+                held,
+                dim: 0.45,
+                bright: 0.95,
+            };
+            assert_eq!(feather.alpha_at(-1.0), feather.bright);
+            assert!(feather.alpha_at(18.0) > feather.dim);
+            assert_eq!(feather.alpha_at(feather.right()), feather.dim);
+            let samples = (0..=60).map(|x| feather.alpha_at(x as f32 * 0.5));
+            for (left, right) in samples.clone().zip(samples.skip(1)) {
+                assert!(left >= right && left - right < 0.03);
+            }
+        }
     }
 
     #[test]

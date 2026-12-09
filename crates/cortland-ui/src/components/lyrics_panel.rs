@@ -1521,9 +1521,7 @@ fn render_swept_segment(
                 motion: vocal_lift::WordMotion,
                 belt: Range<f32>,
                 center_x: f32,
-                feather: f32,
-                grad_l: f32,
-                grad_r: f32,
+                feather: vocal_lift::SweepFeather,
                 unsung: bool,
                 fully_sung: bool,
             }
@@ -1544,25 +1542,24 @@ fn render_swept_segment(
                         .clamp(12.0, 26.0)
                         .min(word_w * 0.95)
                         .max(4.0);
-                    let feather = narrow_feather + (word_w * 1.05 - narrow_feather) * motion.held;
-                    let half_f = feather * 0.5;
+                    let width = narrow_feather + (word_w * 1.05 - narrow_feather) * motion.held;
                     let unsung = playhead < word.start;
                     let fully_sung = playhead >= word.end || (!unsung && reduce_motion);
-                    let raw_x = if unsung {
-                        wx0
-                    } else if fully_sung {
-                        wx1
+                    let u = if unsung || fully_sung {
+                        0.0
                     } else {
-                        word_raw_sweep_x(word, &shaped, playhead, wx0, wx1)
+                        let raw_x = word_raw_sweep_x(word, &shaped, playhead, wx0, wx1);
+                        ((raw_x - wx0) / word_w).clamp(0.0, 1.0)
                     };
-                    let (grad_l, grad_r) = if unsung {
-                        (text_left + wx0, text_left + wx0)
-                    } else if fully_sung {
-                        (text_left + wx1 + 4.0, text_left + wx1 + 4.0)
-                    } else {
-                        let u = ((raw_x - wx0) / word_w).clamp(0.0, 1.0);
-                        let sweep_x = (wx0 - half_f) + (word_w + feather) * u;
-                        (text_left + sweep_x - half_f, text_left + sweep_x + half_f)
+                    // Grow the leading tail after onset so the first frame stays dim.
+                    let spill = (font_size * 0.65).min(word_w) * (u * 5.0).clamp(0.0, 1.0);
+                    let feather = vocal_lift::SweepFeather {
+                        left: text_left + wx0 - width + (word_w + width) * u,
+                        width,
+                        spill,
+                        held: motion.held,
+                        dim: dim_alpha,
+                        bright: bright_alpha,
                     };
                     let center_x = text_left + (wx0 + wx1) * 0.5;
                     let lift_factor = font_size * lift_t * lift_scale;
@@ -1597,8 +1594,6 @@ fn render_swept_segment(
                         belt,
                         center_x,
                         feather,
-                        grad_l,
-                        grad_r,
                         unsung,
                         fully_sung,
                     }
@@ -1681,21 +1676,17 @@ fn render_swept_segment(
                 if let Some(st) = word_state {
                     if st.unsung {
                         paint_one(dim_alpha, window);
-                    } else if st.fully_sung || clip_r <= st.grad_l {
+                    } else if st.fully_sung || clip_r <= st.feather.left {
                         paint_one(bright_alpha, window);
-                    } else if clip_l >= st.grad_r {
+                    } else if clip_l >= st.feather.right() || glyph.is_emoji {
                         paint_one(dim_alpha, window);
                     } else {
-                        vocal_lift::SweepFeather {
-                            left: st.grad_l,
-                            width: st.feather,
-                            held: st.motion.held,
-                            dim: dim_alpha,
-                            bright: bright_alpha,
-                        }
-                        .paint(
+                        st.feather.paint(
                             window,
-                            Bounds::new(point(px(clip_l), clip_top), size(px(clip_r - clip_l), clip_h)),
+                            Bounds::new(
+                                point(px(clip_l), clip_top),
+                                size(px(clip_r - clip_l), clip_h),
+                            ),
                             paint_one,
                         );
                     }
@@ -2285,7 +2276,9 @@ impl RenderOnce for SpringQueueRow {
                     canvas(
                         move |bounds, _, _| width_at_layout.set(bounds.size.width),
                         |_, (), _, _| {},
-                    ).absolute().inset_0(),
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
                 .child(
                     queue_drag_grip(theme)
@@ -2311,7 +2304,10 @@ impl RenderOnce for SpringQueueRow {
                     let mut visual = visual.clone();
                     visual.id = format!("{}-drag", visual.id).into();
                     visual.placeholder = visual.cover.image.clone();
-                    cx.new(|_| QueueDragPreview { visual, width: width.get() })
+                    cx.new(|_| QueueDragPreview {
+                        visual,
+                        width: width.get(),
+                    })
                 })
             });
         let id = self.id.clone();
