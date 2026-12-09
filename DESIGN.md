@@ -127,6 +127,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Editorial Album & Artist Heroes:** Album titles at `26px–34px` semibold paired with clickable coral-accent artist links (`17.5px–22px`) and inline metadata (`Alternative · 2026 · Dolby Atmos · Lossless`). Artist page names step up to `44px–52px` bold display with tight `-0.025em` tracking.
 - **Album footer:** Align muted metadata with the track list. Place the Apple Digital Master mark on its own line when present, with a small gap before the release date, song count and runtime, and copyright. Use compact `0.8125rem` type and let long copyright lines wrap.
 - **Stable-Layout Floating Lyrics:** Confident `24px–26px` bold active lines (`0.96` luminance) with smaller inactive lines (`0.22–0.32` luminance, warming on hover) sized without reflowing or shifting neighboring lines, ending with quiet songwriter credits (`Written by ...`).
+- **Songwriter credits:** Use compact primary text over a feathered wash of the theme background. Use a solid backing with Reduce Transparency.
 
 ## Layout & Spacing
 - **Edge-to-Edge Continuous Atmosphere:** No opaque vertical dividing walls between the main stage and companion panel.

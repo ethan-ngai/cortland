@@ -226,6 +226,15 @@ impl CortlandTheme {
         }
     }
 
+    pub(crate) fn lyrics_credit_scrim(self) -> Hsla {
+        self.background
+            .alpha(match (self.reduce_transparency, self.mode) {
+                (true, _) => 1.,
+                (false, AppearanceMode::Dark) => 0.72,
+                (false, AppearanceMode::Light) => 0.62,
+            })
+    }
+
     pub(crate) fn queue_swipe_background(self, play_next: f32) -> Hsla {
         let append = rgb(0xf5a95a);
         let next = rgb(0x8494f9);
@@ -724,7 +733,14 @@ mod tests {
             assert!(contrast(theme.text_primary, theme.settings_dropdown_bg) >= 7.0);
             assert!(contrast(theme.text_secondary, theme.settings_dropdown_bg) >= 4.5);
 
+            for artwork in [rgb(0x000000), rgb(0xffffff)] {
+                let scrim = theme.lyrics_credit_scrim();
+                let beneath_credit = Hsla::from(artwork.blend(scrim.alpha(scrim.a * 0.90).into()));
+                assert!(contrast(theme.text_primary, beneath_credit) >= 4.5);
+            }
+
             let accessible = theme.with_accessibility(true, true);
+            assert_eq!(accessible.lyrics_credit_scrim(), theme.background);
             assert!(accessible.sidebar_surface.a >= 0.94);
             assert!(accessible.glass_pill.a >= 0.94);
             assert!(accessible.glass_dock.a >= 0.94);
