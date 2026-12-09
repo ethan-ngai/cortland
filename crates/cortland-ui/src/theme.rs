@@ -226,13 +226,18 @@ impl CortlandTheme {
         }
     }
 
-    pub(crate) fn lyrics_credit_scrim(self) -> Hsla {
-        self.background
-            .alpha(match (self.reduce_transparency, self.mode) {
-                (true, _) => 1.,
-                (false, AppearanceMode::Dark) => 0.72,
-                (false, AppearanceMode::Light) => 0.62,
-            })
+    pub(crate) fn lyrics_credit_color(self, stops: [Hsla; 2]) -> Hsla {
+        let [top, bottom] = stops.map(relative_luminance);
+        // Neutral OKLCH has luminance L³. Match the more demanding gradient stop.
+        let lightness = match self.mode {
+            AppearanceMode::Dark => (4.5 * (top.max(bottom) + 0.05) - 0.05)
+                .cbrt()
+                .clamp(0.77, 1.),
+            AppearanceMode::Light => ((top.min(bottom) + 0.05) / 4.5 - 0.05)
+                .cbrt()
+                .clamp(0., 0.40),
+        };
+        oklch(lightness, 0., 260.)
     }
 
     pub(crate) fn queue_swipe_background(self, play_next: f32) -> Hsla {
@@ -575,6 +580,11 @@ impl ArtworkTone {
     }
 }
 
+fn relative_luminance(color: Hsla) -> f32 {
+    let Rgba { r, g, b, .. } = color.into();
+    0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
+}
+
 fn srgb_to_linear(channel: f32) -> f32 {
     if channel <= 0.04045 {
         channel / 12.92
@@ -704,13 +714,9 @@ mod tests {
 
     #[test]
     fn appearance_preserves_contrast_and_accessibility() {
-        let luminance = |color: Hsla| {
-            let Rgba { r, g, b, .. } = color.into();
-            0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
-        };
         let contrast = |first, second| {
-            let a = luminance(first);
-            let b = luminance(second);
+            let a = relative_luminance(first);
+            let b = relative_luminance(second);
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         };
 
@@ -733,14 +739,20 @@ mod tests {
             assert!(contrast(theme.text_primary, theme.settings_dropdown_bg) >= 7.0);
             assert!(contrast(theme.text_secondary, theme.settings_dropdown_bg) >= 4.5);
 
-            for artwork in [rgb(0x000000), rgb(0xffffff)] {
-                let scrim = theme.lyrics_credit_scrim();
-                let beneath_credit = Hsla::from(artwork.blend(scrim.alpha(scrim.a * 0.90).into()));
-                assert!(contrast(theme.text_primary, beneath_credit) >= 4.5);
-            }
+            let challenging_stop = Hsla::from(rgb(match mode {
+                AppearanceMode::Dark => 0x627280,
+                AppearanceMode::Light => 0x878f9a,
+            }));
+            let stops = [theme.background, challenging_stop];
+            let credit = theme.lyrics_credit_color(stops);
+            assert_ne!(credit, theme.lyrics_credit_color([theme.background; 2]));
+            assert!(
+                stops
+                    .into_iter()
+                    .all(|stop| contrast(credit, stop) >= 4.499)
+            );
 
             let accessible = theme.with_accessibility(true, true);
-            assert_eq!(accessible.lyrics_credit_scrim(), theme.background);
             assert!(accessible.sidebar_surface.a >= 0.94);
             assert!(accessible.glass_pill.a >= 0.94);
             assert!(accessible.glass_dock.a >= 0.94);

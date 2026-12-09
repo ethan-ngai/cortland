@@ -206,6 +206,7 @@ pub(crate) fn render_companion_content(
                         fullscreen,
                         &app.app_settings().lyrics,
                         &theme,
+                        &surface,
                         &lyrics_scroll,
                         window,
                         cx,
@@ -254,6 +255,7 @@ fn render_lyrics_body(
     fullscreen: bool,
     settings: &LyricsSettings,
     theme: &CortlandTheme,
+    surface: &ScrollEdgeSurface,
     lyrics_scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
@@ -1058,39 +1060,18 @@ fn render_lyrics_body(
                     .top(px(writers_y))
                     .opacity(writers_alpha)
                     .pt_4()
-                    .flex()
-                    .when(centered, |row| row.justify_center())
-                    .child(lyrics_credit(&writers, theme, window.rem_size())),
+                    .text_size(rems(0.78125))
+                    .line_height(relative(1.45))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(theme.lyrics_credit_color(match surface {
+                        ScrollEdgeSurface::Ambient(stops) => *stops,
+                        ScrollEdgeSurface::Fullscreen(backdrop) => backdrop.0,
+                        _ => [theme.background; 2],
+                    }))
+                    .child(format!("Written by {}", writers.join(", "))),
             )
         })
         .into_any_element()
-}
-
-fn lyrics_credit(writers: &[String], theme: CortlandTheme, rem_size: Pixels) -> Div {
-    let scrim = theme.lyrics_credit_scrim();
-    let feather = rems(0.5).to_pixels(rem_size);
-    div()
-        .min_w_0()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .map(|caption| {
-            if theme.reduce_transparency {
-                caption.bg(scrim)
-            } else {
-                // Spread keeps the wash dense beneath the text and feathers its outer edge.
-                caption.shadow(vec![
-                    BoxShadow::new(Pixels::ZERO, Pixels::ZERO, scrim)
-                        .spread_radius(feather)
-                        .blur_radius(feather),
-                ])
-            }
-        })
-        .text_size(rems(0.78125))
-        .line_height(relative(1.45))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text_primary)
-        .child(format!("Written by {}", writers.join(", ")))
 }
 
 struct LyricWrapStyle {
