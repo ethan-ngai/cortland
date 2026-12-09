@@ -384,9 +384,11 @@ pub fn render_now_playing_dock(
     let compact = dock_w < 580.0;
     let track_gap = if compact { 0.625 } else { 1.0 };
     let utility_gap = if compact { 0.1875 } else { 0.4375 };
+    let quality_slot_width = 1.125;
 
     let track_content = track.map(|track| {
         div()
+            .relative()
             .h_full()
             .pt_3()
             .pb(px(4.))
@@ -395,22 +397,27 @@ pub fn render_now_playing_dock(
             .justify_between()
             .opacity(track_opacity)
             .child(
+                div().pr(rems(track_gap + quality_slot_width)).child(
+                    render_track_details(app, track, &theme, dock_hovered, window, cx),
+                ),
+            )
+            // Match the utility controls' centerline while the scrub row uses the full width.
+            .child(
                 div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(rems(quality_slot_width))
                     .flex()
                     .items_center()
-                    .gap(rems(track_gap))
-                    .child(
-                        render_track_details(app, track, &theme, dock_hovered, window, cx)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(div().w(rems(1.125)).flex_none().child(render_quality_badge(
+                    .child(render_quality_badge(
                         playback.active_quality,
                         playback.pcm_rate,
                         theme,
                         window,
                         cx,
-                    ))),
+                    )),
             )
             .child(
                 div()
