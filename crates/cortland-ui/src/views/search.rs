@@ -186,6 +186,10 @@ impl<'a> SearchHit<'a> {
         }
     }
 
+    fn shows_artwork_subtitle(self, app: &CortlandApp) -> bool {
+        !matches!(self, Self::Collection(collection) if app.playlist_can_edit(collection))
+    }
+
     fn kind(self) -> &'static str {
         match self {
             Self::Artist(_) => "Artist",
@@ -1029,10 +1033,19 @@ fn artwork_card(
     };
     // Keep the tile and nested Play control in the native focus order. Only
     // the two noninteractive slots can defer their contents.
+    let caption = if hit.shows_artwork_subtitle(app) {
+        caption
+    } else {
+        ArtworkCaption::Custom(None)
+    };
     let (artwork, caption) = if let Some(height) = layout.clipped_caption_height {
         let title = hit.title().to_owned();
         let explicit = hit.is_explicit();
-        let subtitle = hit_subtitle(hit, matches!(caption, ArtworkCaption::KindAndCreator));
+        let subtitle = match caption {
+            ArtworkCaption::Creator => hit_subtitle(hit, false),
+            ArtworkCaption::KindAndCreator => hit_subtitle(hit, true),
+            ArtworkCaption::Custom(subtitle) => subtitle,
+        };
         let artwork = viewport_visual(size, || artwork).into_any_element();
         let caption = viewport_elements(
             gpui_kit::size(relative(1.).into(), height.into()),
@@ -1176,12 +1189,13 @@ pub(crate) fn artwork_grid<'a>(
                 ArtworkCaption::Creator
             };
             let hit = hits[index];
+            let show_subtitle = hit.shows_artwork_subtitle(app);
             let clipped_caption_height = (defer
                 && hit.playback_id().is_none()
                 && is_single_line(hit.title())
-                && hit.creator().is_none_or(is_single_line))
+                && (!show_subtitle || hit.creator().is_none_or(is_single_line)))
             .then(|| {
-                if show_kind || hit.creator().is_some() {
+                if show_subtitle && (show_kind || hit.creator().is_some()) {
                     two_lines
                 } else {
                     title_height
