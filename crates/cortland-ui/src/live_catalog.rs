@@ -1268,12 +1268,6 @@ impl CortlandApp {
         Some((live.provider.clone(), presentation.motion_url.as_deref()?))
     }
 
-    pub(super) fn album_presentation_pending(&self, album_id: &str) -> bool {
-        self.live
-            .as_ref()
-            .is_some_and(|live| matches!(live.album_presentations.get(album_id), Some(None)))
-    }
-
     fn load_album_discovery(&mut self, id: &str, cx: &mut Context<Self>) {
         let discovery = &mut self.live.as_mut().unwrap().album_discovery;
         if discovery.contains_key(id) {
@@ -3059,10 +3053,8 @@ impl CortlandApp {
     }
 
     pub(super) fn load_fullscreen_artwork(&mut self, cx: &mut Context<Self>) {
-        if !self.fullscreen_player.is_open() {
-            return;
-        }
-        if self.is_live()
+        if self.fullscreen_player.is_open()
+            && self.is_live()
             && let Some(album_id) = self
                 .current_track()
                 .and_then(|track| self.track_album_id(track))

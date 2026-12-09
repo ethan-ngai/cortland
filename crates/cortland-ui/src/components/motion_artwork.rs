@@ -45,7 +45,6 @@ pub(crate) enum MotionArtworkShape {
 #[derive(Default)]
 pub(crate) struct FullscreenMotion {
     pub(crate) atmosphere: Option<FullscreenAtmosphere>,
-    pub(crate) failed: bool,
 }
 
 pub(crate) struct MotionArtwork {
@@ -186,15 +185,6 @@ impl MotionArtwork {
             }
             let _ = this.update_in(cx, |motion, _, cx| {
                 motion.playing = false;
-                if let MotionArtworkShape::Fullscreen(backdrop) = &motion.shape {
-                    backdrop.update(cx, |backdrop, cx| {
-                        // Keep a displayed frame if playback ends after the reveal.
-                        if backdrop.atmosphere.is_none() {
-                            backdrop.failed = true;
-                            cx.notify();
-                        }
-                    });
-                }
                 cx.notify();
             });
         });
