@@ -185,6 +185,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - Music videos use 16:9 squircle artwork across shelves. In mixed shelves, widen video cards to match the height of adjacent square covers. In compact rows, keep the artwork height consistent across media types. Song and video tiles share the dimmed artwork and play, pause, and waveform transitions used in song rows.
 - The album Shuffle action starts playback with shuffle enabled. The dock toggle changes the queue order without interrupting the current song.
 - The outline favorite icon appears beside the title on dock hover. A favorited song keeps its filled icon visible. Apply feedback to the glyph on a clear background. A compact badge before the utility controls identifies active Dolby Atmos or Lossless playback.
+- Leave the dock’s track area blank when no song is loaded. Show artwork, metadata, scrubber, timestamps, and the playback-quality badge only for a loaded song.
 
 ## Animation
 - **Lyrics:** Ordinary words rise about 0.085em on a shared baseline throughout the timing sweep. During a sustained note, letters rise and grow gradually in singing order, with a soft glow. Auto-follow settles the active lyric 70% up the viewport with a soft focus crossfade and a 16ms row stagger. Instrumental dots spring open in the lyric flow and collapse completely as vocals return. Reduce Motion removes lift and layout travel.

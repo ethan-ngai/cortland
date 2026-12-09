@@ -14,10 +14,6 @@ struct ArtistDestination {
 }
 
 impl ArtistCreditLine {
-    pub(crate) fn plain(text: impl Into<String>) -> Self {
-        Self(vec![(text.into(), None)])
-    }
-
     pub(crate) fn for_track(app: &CortlandApp, track: &Track) -> Self {
         let text = &track.artist;
         let cached = app.cached_track_artist_credits(track);

@@ -24,7 +24,7 @@ use crate::{
         EXPLICIT_BADGE_GAP, tabular_sans_font,
     },
 };
-use cortland_core::{AudioQuality, PcmRate, RepeatMode};
+use cortland_core::{AudioQuality, PcmRate, RepeatMode, Track};
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
@@ -45,29 +45,23 @@ struct DetailFade<T> {
 
 fn render_track_details(
     app: &CortlandApp,
+    track: &Track,
     theme: &CortlandTheme,
     dock_hovered: bool,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
-    let track = app.current_track();
-    let title = SharedString::from(track.map_or("Nothing Playing", |track| track.title.as_str()));
-    let explicit = track.is_some_and(|track| track.explicit);
-    let artist = track.map_or_else(
-        || ArtistCreditLine::plain("Select a song"),
-        |track| ArtistCreditLine::for_track(app, track),
-    );
+    let title = SharedString::from(track.title.as_str());
+    let artist = ArtistCreditLine::for_track(app, track);
     let artist_app = cx.weak_entity();
-    let album_link = track.and_then(|track| track_album_link(app, track, cx));
-    let title_link = track
-        .filter(|track| app.can_open_playing_context(track))
-        .map(|track| {
-            let action = cx.listener(|app, _, _, cx| app.open_playing_context(cx));
-            (
-                Rc::new(action) as DestinationLinkAction,
-                format!("Show {} in its collection", track.title),
-            )
-        });
+    let album_link = track_album_link(app, track, cx);
+    let title_link = app.can_open_playing_context(track).then(|| {
+        let action = cx.listener(|app, _, _, cx| app.open_playing_context(cx));
+        (
+            Rc::new(action) as DestinationLinkAction,
+            format!("Show {} in its collection", track.title),
+        )
+    });
     let travel = !theme.reduce_motion && !cx.reduce_motion();
     let favorite = favorite_button(app, *theme, dock_hovered, window, cx);
 
@@ -93,7 +87,7 @@ fn render_track_details(
         .flex_none();
         let title = fade_detail(
             "title",
-            (title, explicit),
+            (title, track.explicit),
             PartialEq::eq,
             travel,
             window,
@@ -149,12 +143,10 @@ fn render_track_details(
         let title = destination_link("dock-track-title", title, title_link, theme, window, cx);
 
         div()
-            .when_some(track, |details, track| {
-                details.on_mouse_down(
-                    MouseButton::Right,
-                    menu_trigger(cx.weak_entity(), MenuTarget::playing_song(&track.id)),
-                )
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                menu_trigger(cx.weak_entity(), MenuTarget::playing_song(&track.id)),
+            )
             .h(DOCK_COVER_SIZE)
             .flex_none()
             .flex()
@@ -343,7 +335,7 @@ fn render_quality_badge(
     let is_hovered = *hovered.read(cx);
     let trigger = div()
         .id(label.unwrap_or("dock-quality"))
-        .w(rems(1.125))
+        .w_full()
         .h(rems(1.5))
         .flex_none()
         .flex()
@@ -373,14 +365,77 @@ pub fn render_now_playing_dock(
     let (backdrop, backdrop_id) = app.active_backdrop();
     let playback = app.playback_state();
     let dock_hover = window.use_keyed_state("dock-hover", cx, |_, _| false);
-    let track_details = render_track_details(app, &theme, *dock_hover.read(cx), window, cx);
-    let quality_badge = render_quality_badge(
-        playback.active_quality,
-        playback.pcm_rate,
-        theme,
+    let dock_hovered = *dock_hover.read(cx);
+    let track = app.current_track();
+    let track_opacity = spring(
+        "dock-track-presence",
+        if track.is_some() { 1.0_f32 } else { 0.0 },
+        TRACK_DETAILS_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion()),
         window,
         cx,
-    );
+    )
+    .clamp(0., 1.);
+
+    let track_content = track.map(|track| {
+        div()
+            .h_full()
+            .pt_3()
+            .pb(px(4.))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .opacity(track_opacity)
+            .child(render_track_details(
+                app,
+                track,
+                &theme,
+                dock_hovered,
+                window,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font(tabular_sans_font())
+                            .text_size(px(9.))
+                            .line_height(px(10.))
+                            .text_color(theme.text_muted)
+                            .child(format_duration(playback.position.as_secs())),
+                    )
+                    .child(div().flex_1().min_w_0().child(scrub_slider(
+                        "dock-scrub",
+                        px(10.),
+                        window,
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font(tabular_sans_font())
+                            .text_size(px(9.))
+                            .line_height(px(10.))
+                            .text_color(theme.text_muted)
+                            .child(format_duration(playback.duration.as_secs())),
+                    ),
+            )
+    });
+    let quality_slot = div()
+        .w(rems(1.125))
+        .flex_none()
+        .when(track.is_some(), |slot| {
+            slot.opacity(track_opacity).child(render_quality_badge(
+                playback.active_quality,
+                playback.pcm_rate,
+                theme,
+                window,
+                cx,
+            ))
+        });
 
     let metrics = app.viewport_metrics(window);
     // Quantize dock width to 24px steps so resizing stays snappy with cached Liquid Glass lenses
@@ -420,46 +475,7 @@ pub fn render_now_playing_dock(
                 .gap(rems(if compact { 0.625 } else { 1.0 }))
                 // Left: Sculpted filled transport controls with spring bounce
                 .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none())
-                // Center: Squircle cover + song/artist row above compact bottom scrub bar with timestamps
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .pt_3()
-                        .pb(px(4.))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .child(track_details)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .font(tabular_sans_font())
-                                        .text_size(px(9.))
-                                        .line_height(px(10.))
-                                        .text_color(theme.text_muted)
-                                        .child(format_duration(playback.position.as_secs())),
-                                )
-                                .child(div().flex_1().min_w_0().child(
-                                    scrub_slider("dock-scrub", px(10.), window, cx),
-                                ))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .font(tabular_sans_font())
-                                        .text_size(px(9.))
-                                        .line_height(px(10.))
-                                        .text_color(theme.text_muted)
-                                        .child(format_duration(playback.duration.as_secs())),
-                                ),
-                        ),
-                )
+                .child(div().flex_1().min_w_0().h_full().children(track_content))
                 // Right: Lyrics, Queue, Mute + spring-expanding continuous volume slider
                 .child(
                     div()
@@ -467,7 +483,7 @@ pub fn render_now_playing_dock(
                         .items_center()
                         .flex_none()
                         .gap(rems(if compact { 0.1875 } else { 0.4375 }))
-                        .child(quality_badge)
+                        .child(quality_slot)
                         .child(
                             SpringIconButton::new(
                                 "dock-lyrics",
