@@ -9,7 +9,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         audio_quality_badge::AudioQualityBadge,
-        explicit_badge::explicit_badge,
+        explicit_badge::fading_explicit_badge,
         fullscreen_backdrop::{backdrop_field, fullscreen_cover},
         glass::{SpringIconButton, cover_image, format_duration},
         item_menu::MenuTarget,
@@ -554,7 +554,9 @@ impl CortlandApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title.to_owned()),
                             )
-                            .when(explicit && active, |el| el.child(explicit_badge(theme))),
+                            .when(explicit, |el| {
+                                el.child(fading_explicit_badge(theme, active))
+                            }),
                     )
                     .child(
                         div()

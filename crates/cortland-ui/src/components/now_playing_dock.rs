@@ -5,7 +5,7 @@ use crate::{
         artist_credit_line::ArtistCreditLine,
         audio_quality_badge::AudioQualityBadge,
         destination_link::{DestinationLinkAction, destination_link, track_album_link},
-        explicit_badge::{explicit_badge, explicit_badge_glyph},
+        explicit_badge::fading_explicit_badge,
         favorite_glyph::favorite_glyph,
         glass::{
             HairlineSlider, PlayPauseButton, SpringButtonGlyph, SpringIconButton, VolumeIconButton,
@@ -114,12 +114,7 @@ fn render_track_details(
                             .child(title.clone()),
                     )
                     .when(*explicit, |row| {
-                        // Only the current title exposes an accessibility badge during the fade.
-                        if active {
-                            row.child(explicit_badge(*theme))
-                        } else {
-                            row.child(div().flex_none().child(explicit_badge_glyph(*theme)))
-                        }
+                        row.child(fading_explicit_badge(*theme, active))
                     })
             },
         )

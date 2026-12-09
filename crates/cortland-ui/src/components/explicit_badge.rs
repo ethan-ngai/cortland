@@ -1,8 +1,10 @@
 use crate::{
-    assets::{CortlandIcon, INLINE_BADGE_FONT},
-    theme::{CortlandTheme, EXPLICIT_BADGE_SIZE},
+    assets::INLINE_BADGE_FONT,
+    theme::{CortlandTheme, EXPLICIT_BADGE_FONT_SIZE, EXPLICIT_BADGE_SIZE},
 };
 use gpui_kit::*;
+
+const BADGE_GLYPH: &str = "\u{E000}";
 
 pub(crate) fn title_with_explicit_badge(title: Div, explicit: bool, theme: CortlandTheme) -> Div {
     div()
@@ -27,38 +29,53 @@ pub(crate) fn wrapped_title_with_explicit_badge(
 
     // The word joiner keeps the badge with the last word during native text layout.
     let label = format!("{text}, Explicit");
-    let marked = format!("{text}\u{2060}\u{E000}");
-    let glyph = marked.len() - '\u{E000}'.len_utf8()..marked.len();
+    let marked = format!("{text}\u{2060}{BADGE_GLYPH}");
     title
         .id("wrapped-explicit-title")
         .role(Role::Heading)
         .aria_label(label)
-        .child(
-            StyledText::new(marked)
-                .with_highlights([(
-                    glyph.clone(),
-                    HighlightStyle {
-                        color: Some(theme.explicit_badge_fill),
-                        ..Default::default()
-                    },
-                )])
-                .with_font_family_overrides([(glyph, INLINE_BADGE_FONT.into())]),
-        )
+        .child(badge_text(marked.into(), theme))
         .into_any_element()
 }
 
 pub(crate) fn explicit_badge(theme: CortlandTheme) -> Stateful<Div> {
-    div()
+    compact_badge(theme)
         .id("explicit-badge")
-        .flex_none()
         .role(Role::Image)
         .aria_label("Explicit")
-        .child(explicit_badge_glyph(theme))
 }
 
-pub(crate) fn explicit_badge_glyph(theme: CortlandTheme) -> Svg {
-    svg()
-        .path(CortlandIcon::Explicit.path())
-        .size(EXPLICIT_BADGE_SIZE)
-        .text_color(theme.explicit_badge_fill)
+pub(crate) fn fading_explicit_badge(theme: CortlandTheme, active: bool) -> AnyElement {
+    // Crossfade layers share an ID scope, so only the active badge owns semantics.
+    if active {
+        explicit_badge(theme).into_any_element()
+    } else {
+        compact_badge(theme).into_any_element()
+    }
+}
+
+fn compact_badge(theme: CortlandTheme) -> Div {
+    div()
+        .flex_none()
+        .text_size(EXPLICIT_BADGE_FONT_SIZE)
+        .line_height(EXPLICIT_BADGE_SIZE)
+        .child(badge_text(BADGE_GLYPH.into(), theme))
+}
+
+fn badge_text(text: SharedString, theme: CortlandTheme) -> StyledText {
+    let glyph = text.len() - BADGE_GLYPH.len()..text.len();
+    let fill = theme.explicit_badge_fill;
+    StyledText::new(text)
+        .with_highlights([(
+            glyph.clone(),
+            HighlightStyle {
+                // GPUI blends highlight colors over the title color before applying fade_out.
+                color: Some(fill.alpha(1.)),
+                fade_out: Some(1. - fill.a),
+                font_weight: Some(FontWeight::NORMAL),
+                font_style: Some(FontStyle::Normal),
+                ..Default::default()
+            },
+        )])
+        .with_font_family_overrides([(glyph, INLINE_BADGE_FONT.into())])
 }

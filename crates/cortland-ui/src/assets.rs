@@ -131,10 +131,6 @@ const CUSTOM_ICONS: &[(&str, &[u8])] = &[
         "cortland/heart-filled.svg",
         include_bytes!("../assets/icons/heart-filled.svg"),
     ),
-    (
-        "cortland/explicit.svg",
-        include_bytes!("../assets/icons/explicit.svg"),
-    ),
 ];
 
 impl AssetSource for CortlandAssets {
@@ -165,7 +161,6 @@ pub enum CortlandIcon {
     Shuffle,
     Repeat,
     RepeatOne,
-    Explicit,
     DolbyAtmos,
     DolbyMark,
     AppleDigitalMaster,
@@ -266,7 +261,6 @@ impl CortlandIcon {
             Self::SkipBack => "cortland/skip-back-filled.svg".into(),
             Self::SkipForward => "cortland/skip-forward-filled.svg".into(),
             Self::AddToPlaylist => "cortland/add-to-playlist.svg".into(),
-            Self::Explicit => "cortland/explicit.svg".into(),
             Self::DolbyAtmos => "cortland/dolby-atmos.svg".into(),
             Self::DolbyMark => "cortland/dolby-mark.svg".into(),
             Self::AppleDigitalMaster => "cortland/apple-digital-master.svg".into(),
@@ -360,7 +354,6 @@ mod tests {
             CortlandIcon::Shuffle,
             CortlandIcon::Repeat,
             CortlandIcon::RepeatOne,
-            CortlandIcon::Explicit,
             CortlandIcon::DolbyAtmos,
             CortlandIcon::DolbyMark,
             CortlandIcon::AppleDigitalMaster,

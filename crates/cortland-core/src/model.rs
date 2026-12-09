@@ -399,6 +399,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_collection_rating_applies_only_to_albums() {
+        let mut collection = crate::sample::sample_library().default_collection().clone();
+        collection.explicit_rating = Some(true);
+        assert!(collection.is_explicit());
+
+        collection.kind = CollectionKind::Playlist;
+        assert!(!collection.is_explicit());
+    }
+
+    #[test]
     fn matches_recordings_across_editions_with_catalog_evidence() {
         let mut original = crate::sample::sample_library().collections()[0].tracks[0].clone();
         let mut deluxe = original.clone();
