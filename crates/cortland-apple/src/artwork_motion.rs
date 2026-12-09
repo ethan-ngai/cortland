@@ -3,7 +3,10 @@ use cortland_core::traits::ArtworkVideoPreview;
 use cortland_core::{CoreError, CoreResult};
 use m3u8_rs::{MediaPlaylist, parse_master_playlist_res, parse_media_playlist_res};
 use serde::Deserialize;
-use std::io::Read;
+use std::{
+    io::{self, Read},
+    time::Duration,
+};
 use url::Url;
 
 const UNAVAILABLE: CoreError = CoreError::Unavailable("Motion artwork");
@@ -47,6 +50,21 @@ impl AppleCatalog {
             .ok_or(UNAVAILABLE)?;
 
         let media_url = master_url.join(&variant.uri).map_err(|_| UNAVAILABLE)?;
+        if variant
+            .resolution
+            .as_ref()
+            .is_some_and(|size| size.width == size.height)
+            && let Some(asset) = direct_motion_asset(&media_url)
+            && let Some((mut body, mut bytes)) = self.open_direct_motion(&asset)
+        {
+            if let Some(publish) = preview {
+                publish(&bytes);
+            }
+            body.read_to_end(&mut bytes)
+                .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))?;
+            return Ok(bytes);
+        }
+
         let media = self.motion_bytes(&media_url, MANIFEST_LIMIT)?;
         let playlist = parse_media_playlist_res(&media).map_err(|_| UNAVAILABLE)?;
         let file = byte_range_asset(&playlist).ok_or(UNAVAILABLE)?;
@@ -69,6 +87,22 @@ impl AppleCatalog {
             .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
     }
 
+    fn open_direct_motion(&self, asset: &Url) -> Option<(impl Read + use<>, Vec<u8>)> {
+        let body = self
+            .agent
+            .get(asset.as_str())
+            .config()
+            .timeout_recv_response(Some(Duration::from_millis(350)))
+            .build()
+            .call()
+            .ok()?
+            .into_body();
+        let mut bytes = crate::catalog::artwork_body_buffer(&body, VIDEO_LIMIT);
+        let mut body = body.into_with_config().limit(VIDEO_LIMIT).reader();
+        read_direct_motion_prefix(&mut body, &mut bytes).ok()?;
+        Some((body, bytes))
+    }
+
     fn motion_bytes(&self, url: &Url, limit: u64) -> CoreResult<Vec<u8>> {
         if !motion_host(url) {
             return Err(UNAVAILABLE);
@@ -83,6 +117,43 @@ fn motion_host(url: &Url) -> bool {
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
+}
+
+fn direct_motion_asset(media: &Url) -> Option<Url> {
+    if !motion_host(media) {
+        return None;
+    }
+    let file = media.path_segments()?.next_back()?.strip_suffix(".m3u8")?;
+    if !file.contains("_Anull_video_") {
+        return None;
+    }
+    // Apple's square AVC renditions often put the single MP4 beside the media playlist.
+    let separator = if file.ends_with('-') { "" } else { "-" };
+    let mut asset = media.clone();
+    asset
+        .path_segments_mut()
+        .ok()?
+        .pop()
+        .push(&format!("{file}{separator}.mp4"));
+    Some(asset)
+}
+
+fn read_direct_motion_prefix(body: &mut impl Read, bytes: &mut Vec<u8>) -> io::Result<()> {
+    // Confirm the expected fragmented MP4 before committing to the direct URL.
+    for expected in [b"ftyp", b"moov", b"moof", b"mdat"] {
+        let mut header = [0_u8; 8];
+        body.read_exact(&mut header)?;
+        let size = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
+        if &header[4..] != expected || size <= 8 || bytes.len() as u64 + size > PREVIEW_LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        bytes.extend_from_slice(&header);
+        let payload = size - 8;
+        if body.by_ref().take(payload).read_to_end(bytes)? as u64 != payload {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    Ok(())
 }
 
 fn byte_range_asset(playlist: &MediaPlaylist) -> Option<&str> {
@@ -196,6 +267,42 @@ mod tests {
         io::{self, Read},
         sync::{Arc, mpsc},
     };
+
+    #[test]
+    fn direct_motion_requires_a_known_asset_name_and_complete_fragment() {
+        use super::{direct_motion_asset, read_direct_motion_prefix};
+        use url::Url;
+
+        for file in [
+            "P123_Anull_video_gr210_sdr_486x486",
+            "P123_Anull_video_gr210_sdr_486x486_-",
+        ] {
+            let url = Url::parse(&format!("https://mvod.itunes.apple.com/{file}.m3u8")).unwrap();
+            let asset = direct_motion_asset(&url).unwrap();
+            assert_eq!(
+                asset.path(),
+                format!("/{}-.mp4", file.trim_end_matches('-'))
+            );
+        }
+        assert!(
+            direct_motion_asset(&Url::parse("https://mvod.itunes.apple.com/master.m3u8").unwrap())
+                .is_none()
+        );
+
+        let mut video = Vec::new();
+        for name in [b"ftyp", b"moov", b"moof", b"mdat"] {
+            video.extend_from_slice(&9_u32.to_be_bytes());
+            video.extend_from_slice(name);
+            video.push(1);
+        }
+        let mut body = [&video[..], b"tail"].concat();
+        let mut received = Vec::new();
+        read_direct_motion_prefix(&mut body.as_slice(), &mut received).unwrap();
+        assert_eq!(received, video);
+        body.truncate(video.len() - 1);
+        assert!(read_direct_motion_prefix(&mut body.as_slice(), &mut Vec::new()).is_err());
+        assert!(read_direct_motion_prefix(&mut b"not an MP4".as_slice(), &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn preview_requires_bounded_contiguous_ranges_on_the_same_asset() {
