@@ -66,7 +66,7 @@ enum LyricsFollowTarget {
 struct LyricsTrackTransition {
     last_track_id: Option<String>,
     started_at: Option<Instant>,
-    content_ready: bool,
+    content_id: Option<usize>,
     applied_scroll: Option<f32>,
     follow_stagger: follow_stagger::FollowStagger,
     smooth_playhead: Option<Duration>,
@@ -265,18 +265,30 @@ fn render_lyrics_body(
     });
     let transition = transition_state.read(cx);
     let changed_track = transition.last_track_id != track_id;
-    let content_ready = !lyrics.is_empty();
-    if changed_track || transition.content_ready != content_ready {
+    let content_id = (!lyrics.is_empty()).then_some(lyrics.as_ptr() as usize);
+    if changed_track || transition.content_id != content_id {
+        let preserve_scroll =
+            !changed_track && transition.content_id.is_some() && content_id.is_some();
         transition_state.update(cx, |st, _| {
+            // New timing invalidates the row layout without rejoining auto-follow.
+            let previous = if preserve_scroll {
+                std::mem::take(st)
+            } else {
+                LyricsTrackTransition::default()
+            };
             *st = LyricsTrackTransition {
                 last_track_id: track_id,
-                content_ready,
+                content_id,
                 started_at: Some(Instant::now()),
-                smooth_playhead: Some(playhead),
+                smooth_playhead: previous.smooth_playhead.or(Some(playhead)),
+                user_detached: previous.user_detached,
+                last_user_scroll_at: previous.last_user_scroll_at,
                 ..Default::default()
             };
         });
-        lyrics_scroll.set_offset(point(px(0.), px(0.)));
+        if !preserve_scroll {
+            lyrics_scroll.set_offset(point(px(0.), px(0.)));
+        }
     }
     let playhead = {
         let prev = transition_state.read(cx).smooth_playhead;

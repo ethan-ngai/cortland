@@ -99,6 +99,15 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Synced lyrics"))
     }
 
+    /// Publish usable lyrics while a provider is still resolving timing variants.
+    fn lyrics_progressively(
+        &self,
+        track_id: &str,
+        _publish: &mut (dyn FnMut(&[LyricLine]) + Send),
+    ) -> CoreResult<Vec<LyricLine>> {
+        self.fetch_lyrics(track_id)
+    }
+
     fn fetch_collection_of_kind(&self, id: &str, _kind: CollectionKind) -> CoreResult<Collection> {
         self.fetch_collection(id)
     }

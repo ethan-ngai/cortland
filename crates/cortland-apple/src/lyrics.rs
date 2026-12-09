@@ -4,6 +4,7 @@ use roxmltree::{Document, Node};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -27,7 +28,11 @@ struct LyricsAttributes {
 }
 
 impl AppleCatalog {
-    pub(crate) fn synced_lyrics(&self, track_id: &str) -> CoreResult<Vec<LyricLine>> {
+    pub(crate) fn synced_lyrics(
+        &self,
+        track_id: &str,
+        publish: &mut (dyn FnMut(&[LyricLine]) + Send),
+    ) -> CoreResult<Vec<LyricLine>> {
         let user = self.tokens.media_user_token()?.ok_or_else(|| {
             CoreError::AuthRequired("Apple Music subscriber sign-in required for lyrics".into())
         })?;
@@ -37,12 +42,10 @@ impl AppleCatalog {
         base.query_pairs_mut()
             .append_pair("extend", "ttmlLocalizations");
 
-        let mut failure = None;
-        for relationship in ["syllable-lyrics", "lyrics"] {
+        let fetch_relationship = |relationship: &str| {
             let mut url = base.clone();
             url.path_segments_mut().unwrap().push(relationship);
-            let result = self
-                .agent
+            self.agent
                 .get(url.as_str())
                 .header("Authorization", format!("Bearer {developer}"))
                 .header("Origin", "https://music.apple.com")
@@ -51,15 +54,52 @@ impl AppleCatalog {
                 .header("Cookie", format!("media-user-token={user}"))
                 .call()
                 .map_err(map_http_error)
-                .and_then(read_lyrics);
-            match result {
-                Ok(lines) if !lines.is_empty() => return Ok(lines),
-                Ok(_) | Err(CoreError::NotFound(_)) => {}
-                Err(error) => failure = Some(error),
-            }
-        }
-        failure.map_or_else(|| Ok(Vec::new()), Err)
+                .and_then(read_lyrics)
+        };
+
+        fetch_lyric_variants(fetch_relationship, publish)
     }
+}
+
+fn fetch_lyric_variants(
+    fetch: impl Fn(&str) -> CoreResult<Vec<LyricLine>> + Sync,
+    publish: &mut (dyn FnMut(&[LyricLine]) + Send),
+) -> CoreResult<Vec<LyricLine>> {
+    let publisher = Mutex::new(Some(publish));
+    let (syllable, line) = std::thread::scope(|scope| {
+        let fallback = scope.spawn(|| {
+            let line = fetch("lyrics");
+            if let Ok(lines) = &line
+                && !lines.is_empty()
+                && let Some(publish) = publisher.lock().unwrap().as_mut()
+            {
+                publish(lines);
+            }
+            line
+        });
+        let syllable = fetch("syllable-lyrics");
+        if let Ok(lines) = &syllable
+            && !lines.is_empty()
+        {
+            // Close publication before the fallback can overwrite word timing.
+            let publish = publisher.lock().unwrap().take().unwrap();
+            publish(lines);
+        }
+        let line = fallback
+            .join()
+            .unwrap_or_else(|_| Err(CoreError::Network("Lyrics worker failed".into())));
+        (syllable, line)
+    });
+
+    let mut failure = None;
+    for result in [syllable, line] {
+        match result {
+            Ok(lines) if !lines.is_empty() => return Ok(lines),
+            Ok(_) | Err(CoreError::NotFound(_)) => {}
+            Err(error) => failure = Some(error),
+        }
+    }
+    failure.map_or_else(|| Ok(Vec::new()), Err)
 }
 
 fn read_lyrics(response: ureq::http::Response<ureq::Body>) -> CoreResult<Vec<LyricLine>> {
@@ -443,6 +483,42 @@ fn time(value: Option<&str>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishes_available_lyrics_before_waiting_for_the_other_variant() {
+        for delayed in ["lyrics", "syllable-lyrics"] {
+            let (release, gate) = std::sync::mpsc::sync_channel(1);
+            let gate = Mutex::new(gate);
+            let mut published = Vec::new();
+            let result = fetch_lyric_variants(
+                |variant| {
+                    if variant == delayed {
+                        gate.lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(2))
+                            .expect("the ready variant must publish before the delayed one");
+                    }
+                    parse_ttml(&format!(
+                        "<tt><body><div><p begin='1s'>{variant}</p></div></body></tt>"
+                    ))
+                },
+                &mut |lines| {
+                    if published.is_empty() {
+                        release.send(()).unwrap();
+                    }
+                    published.push(lines[0].text.clone());
+                },
+            )
+            .unwrap();
+            assert_eq!(result[0].text, "syllable-lyrics");
+            let expected = if delayed == "lyrics" {
+                vec!["syllable-lyrics"]
+            } else {
+                vec!["lyrics", "syllable-lyrics"]
+            };
+            assert_eq!(published, expected);
+        }
+    }
 
     #[test]
     fn parses_apple_spans_background_voices_agents_and_supporting_languages() {

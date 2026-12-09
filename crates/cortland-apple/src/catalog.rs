@@ -692,7 +692,15 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {
-        self.synced_lyrics(track_id)
+        self.synced_lyrics(track_id, &mut |_| {})
+    }
+
+    fn lyrics_progressively(
+        &self,
+        track_id: &str,
+        publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
+    ) -> CoreResult<Vec<cortland_core::LyricLine>> {
+        self.synced_lyrics(track_id, publish)
     }
 
     fn recording_album(&self, isrc: &str) -> CoreResult<Option<Collection>> {

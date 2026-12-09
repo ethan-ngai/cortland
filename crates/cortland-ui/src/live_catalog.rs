@@ -22,14 +22,11 @@ use cortland_core::{
 use std::{
     cell::Cell,
     collections::VecDeque,
-    future::{Future, poll_fn},
     ops::ControlFlow,
-    pin::pin,
     sync::{
         Weak,
         atomic::{AtomicBool, Ordering},
     },
-    task::Poll,
 };
 
 const BACKGROUND_ARTWORK_CONCURRENCY: usize = 3;
@@ -37,7 +34,6 @@ const ARTWORK_CONCURRENCY: usize = 5;
 const ARTWORK_INTENT_DWELL: Duration = Duration::from_millis(150);
 const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
-const LYRICS_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const MAX_SEARCH_QUERIES: usize = 32;
 const COVER_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
 const COVER_COMPACTION_LIMIT: usize = 3;
@@ -49,24 +45,6 @@ const WORDMARK_ARTWORK_BUDGET: usize = 4 * 1024 * 1024;
 const COLD_WORDMARK_BUDGET: usize = 4 * 1024 * 1024;
 const ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
 const COLD_ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
-
-async fn catalog_result_before_deadline<T>(
-    request: impl Future<Output = CoreResult<T>>,
-    deadline: impl Future<Output = ()>,
-) -> CoreResult<T> {
-    let mut request = pin!(request);
-    let mut deadline = pin!(deadline);
-    poll_fn(|cx| {
-        if let Poll::Ready(result) = request.as_mut().poll(cx) {
-            return Poll::Ready(result);
-        }
-        deadline
-            .as_mut()
-            .poll(cx)
-            .map(|()| Err(CoreError::Network("Catalog request timed out".into())))
-    })
-    .await
-}
 
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
@@ -843,12 +821,26 @@ impl CortlandApp {
         }
         live.lyrics.insert(id.clone(), None);
         let requested = id.clone();
-        self.catalog_request_with_timeout(
+        let preview_id = id.clone();
+        self.catalog_request_progressively(
             cx,
-            Some(LYRICS_REQUEST_TIMEOUT),
-            move |provider| provider.fetch_lyrics(&requested),
+            None,
+            move |provider, publish| {
+                provider.lyrics_progressively(&requested, &mut |lines| publish(lines.to_vec()))
+            },
+            move |app, lines, _| {
+                app.live
+                    .as_mut()
+                    .unwrap()
+                    .lyrics
+                    .insert(preview_id.clone(), Some(Ok(lines)));
+            },
             move |app, result, _| {
-                app.live.as_mut().unwrap().lyrics.insert(id, Some(result));
+                let entry = app.live.as_mut().unwrap().lyrics.entry(id).or_default();
+                // Keep the published lyrics even if the remaining request fails.
+                if entry.is_none() {
+                    *entry = Some(result);
+                }
             },
         );
     }
@@ -887,26 +879,12 @@ impl CortlandApp {
         request: impl FnOnce(&dyn CatalogProvider) -> CoreResult<T> + Send + 'static,
         complete: impl FnOnce(&mut Self, CoreResult<T>, &mut Context<Self>) + 'static,
     ) {
-        self.catalog_request_with_timeout(cx, None, request, complete);
-    }
-
-    fn catalog_request_with_timeout<T: Send + 'static>(
-        &self,
-        cx: &mut Context<Self>,
-        timeout: Option<Duration>,
-        request: impl FnOnce(&dyn CatalogProvider) -> CoreResult<T> + Send + 'static,
-        complete: impl FnOnce(&mut Self, CoreResult<T>, &mut Context<Self>) + 'static,
-    ) {
         let provider = self.live.as_ref().unwrap().provider.clone();
         cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor();
-            let task = executor.spawn(async move { request(provider.as_ref()) });
-            let result = match timeout {
-                Some(timeout) => {
-                    catalog_result_before_deadline(task, executor.timer(timeout)).await
-                }
-                None => task.await,
-            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { request(provider.as_ref()) })
+                .await;
             let _ = this.update(cx, |app, cx| {
                 complete(app, result, cx);
                 cx.notify();
@@ -919,7 +897,9 @@ impl CortlandApp {
         &self,
         cx: &mut Context<Self>,
         active: Option<Weak<()>>,
-        request: impl FnOnce(&dyn CatalogProvider, &mut dyn FnMut(T)) -> CoreResult<U> + Send + 'static,
+        request: impl FnOnce(&dyn CatalogProvider, &mut (dyn FnMut(T) + Send)) -> CoreResult<U>
+        + Send
+        + 'static,
         mut preview: impl FnMut(&mut Self, T, &mut Context<Self>) + 'static,
         complete: impl FnOnce(&mut Self, CoreResult<U>, &mut Context<Self>) + 'static,
     ) {
@@ -3989,36 +3969,5 @@ mod search_tests {
         live.update_search_preview("next", "submitted");
         assert!(submitted.active());
         assert!(live.current_search("submitted", &submitted).is_some());
-    }
-}
-
-#[cfg(test)]
-mod deadline_tests {
-    use super::catalog_result_before_deadline;
-    use cortland_core::{CoreError, CoreResult};
-    use std::{
-        future::{Future, pending, ready},
-        pin::pin,
-        task::{Context, Poll, Waker},
-    };
-
-    #[test]
-    fn stalled_catalog_result_resolves_to_a_retryable_error_at_deadline() {
-        let mut result = pin!(catalog_result_before_deadline(
-            pending::<CoreResult<()>>(),
-            ready(())
-        ));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(matches!(
-            result.as_mut().poll(&mut cx),
-            Poll::Ready(Err(CoreError::Network(_)))
-        ));
-    }
-
-    #[test]
-    fn ready_catalog_result_wins_at_deadline() {
-        let mut result = pin!(catalog_result_before_deadline(ready(Ok(42)), ready(())));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(matches!(result.as_mut().poll(&mut cx), Poll::Ready(Ok(42))));
     }
 }
