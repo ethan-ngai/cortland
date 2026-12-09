@@ -538,23 +538,20 @@ impl MetalRenderer {
             layer.setOpaque(self.opaque && !shows_native_views);
         }
         let drawable = match &mut self.display_link_mode {
-            DisplayLinkMode::Attached { drawable } => {
-                let Some(drawable) = drawable.take() else {
-                    log::error!("skipped a frame drawn outside its display link's update");
-                    return;
-                };
-                drawable
-            }
-            DisplayLinkMode::Detached => {
-                let Some(drawable) = layer.nextDrawable() else {
-                    log::error!(
-                        "failed to retrieve next drawable, drawable size: {:?}",
-                        layer.drawableSize()
-                    );
-                    return;
-                };
-                drawable
-            }
+            // AppKit requests a synchronous draw during resize with the display link paused.
+            DisplayLinkMode::Attached { drawable } => drawable.take().or_else(|| {
+                self.presents_with_transaction
+                    .then(|| layer.nextDrawable())
+                    .flatten()
+            }),
+            DisplayLinkMode::Detached => layer.nextDrawable(),
+        };
+        let Some(drawable) = drawable else {
+            log::error!(
+                "failed to retrieve next drawable, drawable size: {:?}",
+                layer.drawableSize()
+            );
+            return;
         };
         // A display link's drawable was sized when the link handed it out,
         // which can be before a resize the layer has since taken.
@@ -564,7 +561,7 @@ impl MetalRenderer {
             (texture.height() as i32).into(),
         );
 
-        let command_buffer = match self.render_frame(scene, &drawable.texture(), viewport_size) {
+        let command_buffer = match self.render_frame(scene, &texture, viewport_size) {
             Ok(command_buffer) => command_buffer,
             Err(error) => {
                 log::error!("failed to render: {error:#}");
