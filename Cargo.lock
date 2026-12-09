@@ -1231,6 +1231,7 @@ name = "cortland-platform"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "cc",
  "cortland-core",
  "dispatch2",
  "objc2 0.6.5",
@@ -1254,6 +1255,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "cortland-core",
+ "cortland-platform",
  "gpui-kit",
  "html5ever",
  "icu_casemap",

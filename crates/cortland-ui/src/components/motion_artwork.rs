@@ -8,6 +8,7 @@ use cortland_core::{
     CatalogProvider,
     traits::{HD_ARTWORK_VIDEO_SIZE, UHD_ARTWORK_VIDEO_SIZE, artwork_video_dimensions_supported},
 };
+use cortland_platform::hevc::{self as platform_hevc, SampleTime, StreamConfig};
 use gpui_kit::{
     base::{Spring, spring},
     *,
@@ -15,7 +16,7 @@ use gpui_kit::{
 use hevc::{Hevc, HevcColor};
 use image::{Frame, RgbaImage};
 use mp4_demux::{
-    boxes::SampleEntry,
+    boxes::{HvccBox, SampleEntry, UnknownBox},
     demux::{DemuxError, Fmp4FileDemuxer, Input},
 };
 use openh264::{
@@ -89,7 +90,11 @@ impl MotionArtwork {
             for _ in 0..BUFFERED_FRAMES {
                 return_slot.try_send(()).unwrap();
             }
-            let frames = Frames { frames, slots };
+            let frames = Frames {
+                frames,
+                slots,
+                return_slot: return_slot.clone(),
+            };
             let (downloaded, downloads) = async_channel::bounded(2);
             let _download = cx.background_executor().spawn(async move {
                 let mut notified = false;
@@ -114,7 +119,15 @@ impl MotionArtwork {
                     fullscreen,
                     ..FrameImages::default()
                 };
-                while decode_loop(&mut video, &frames, &mut images, squircle)
+                let mut prefer_system = true;
+                let mut output = FrameOutput {
+                    frames: &frames,
+                    images: &mut images,
+                    squircle,
+                    skip: 0,
+                    shown: 0,
+                };
+                while decode_with_fallback(&mut video, &mut output, &mut prefer_system)
                     .await
                     .is_some()
                 {}
@@ -323,6 +336,7 @@ struct ArtworkFrame {
 struct Frames {
     frames: async_channel::Sender<(ArtworkFrame, Duration)>,
     slots: async_channel::Receiver<()>,
+    return_slot: async_channel::Sender<()>,
 }
 
 enum MotionBytes {
@@ -412,13 +426,68 @@ enum MotionDecoder {
         length_size: usize,
     },
     Hevc(Box<Hevc>),
+    System(Box<dyn platform_hevc::Decoder>),
+}
+
+impl MotionDecoder {
+    fn hevc(
+        hvcc: &HvccBox,
+        boxes: &[UnknownBox],
+        fullscreen: bool,
+        timescale: u32,
+        prefer_system: &mut bool,
+    ) -> Option<Self> {
+        if *prefer_system {
+            let parameter_sets: Vec<_> = hvcc
+                .nalu_arrays
+                .iter()
+                .filter(|array| matches!(array.nal_unit_type.get(), 32..=34))
+                .flat_map(|array| array.nalus.iter().map(Vec::as_slice))
+                .collect();
+            let max_dimensions = if fullscreen {
+                UHD_ARTWORK_VIDEO_SIZE
+            } else {
+                HD_ARTWORK_VIDEO_SIZE
+            };
+            if let Ok(timescale) = i32::try_from(timescale)
+                && let Some(decoder) = platform_hevc::system_decoder(StreamConfig {
+                    parameter_sets: &parameter_sets,
+                    nal_length: hvcc.length_size_minus_one.get() + 1,
+                    max_dimensions,
+                    timescale,
+                })
+            {
+                return Some(Self::System(decoder));
+            }
+            *prefer_system = false;
+        }
+        Hevc::new(hvcc, boxes, fullscreen).map(|decoder| Self::Hevc(Box::new(decoder)))
+    }
+}
+
+async fn decode_with_fallback(
+    video: &mut MotionVideo,
+    output: &mut FrameOutput<'_>,
+    prefer_system: &mut bool,
+) -> Option<()> {
+    output.shown = 0;
+    output.skip = 0;
+    let mut used_system = false;
+    let result = decode_loop(video, output, prefer_system, &mut used_system).await;
+    if result.is_some() || !used_system || output.frames.frames.is_closed() {
+        return result;
+    }
+    // Restart from a keyframe in the same bytes. Skip frames already queued.
+    *prefer_system = false;
+    output.skip = output.shown;
+    decode_loop(video, output, prefer_system, &mut used_system).await
 }
 
 async fn decode_loop(
     video: &mut MotionVideo,
-    frames: &Frames,
-    images: &mut FrameImages,
-    squircle: bool,
+    output: &mut FrameOutput<'_>,
+    prefer_system: &mut bool,
+    used_system: &mut bool,
 ) -> Option<()> {
     let mut demux = Fmp4FileDemuxer::new();
     let mut decoder = None;
@@ -443,6 +512,10 @@ async fn decode_loop(
         let data = video.sample(sample.data_offset, sample.data_size).await?;
         packet.clear();
         if let Some(entry) = sample.sample_entry {
+            if matches!(decoder, Some(MotionDecoder::System(_))) {
+                // Restart in software if a mid-stream format change invalidates this session.
+                return None;
+            }
             decoder = Some(match entry {
                 SampleEntry::Avc1(avc) => {
                     let avcc = &avc.avcc_box;
@@ -457,18 +530,23 @@ async fn decode_loop(
                         length_size: usize::from(avcc.length_size_minus_one.get()) + 1,
                     }
                 }
-                SampleEntry::Hvc1(hevc) => MotionDecoder::Hevc(Box::new(Hevc::new(
+                SampleEntry::Hvc1(hevc) => MotionDecoder::hevc(
                     &hevc.hvcc_box,
                     &hevc.unknown_boxes,
-                    images.fullscreen,
-                )?)),
-                SampleEntry::Hev1(hevc) => MotionDecoder::Hevc(Box::new(Hevc::new(
+                    output.images.fullscreen,
+                    sample.track.timescale.get(),
+                    prefer_system,
+                )?,
+                SampleEntry::Hev1(hevc) => MotionDecoder::hevc(
                     &hevc.hvcc_box,
                     &hevc.unknown_boxes,
-                    images.fullscreen,
-                )?)),
+                    output.images.fullscreen,
+                    sample.track.timescale.get(),
+                    prefer_system,
+                )?,
                 _ => return None,
             });
+            *used_system = matches!(decoder, Some(MotionDecoder::System(_)));
         }
         duration = Duration::from_secs_f64(
             f64::from(sample.duration) / f64::from(sample.track.timescale.get()),
@@ -481,34 +559,54 @@ async fn decode_loop(
             } => {
                 append_annex_b(data, *length_size, &mut packet)?;
                 if let Some(frame) = decoder.decode(&packet).ok()? {
-                    send_avc(&frame, duration, frames, images, squircle).await?;
+                    output.avc(&frame, duration).await?;
                     decoded = true;
                 }
             }
             MotionDecoder::Hevc(hevc) => {
                 hevc.decode(data)?;
                 while let Some(frame) = hevc.decoder.next_output() {
-                    send_hevc(hevc.color, &frame, duration, frames, images, squircle).await?;
+                    output.hevc(hevc.color, &frame, duration).await?;
                     decoded = true;
                 }
+            }
+            MotionDecoder::System(system) => {
+                let decode = i64::try_from(sample.timestamp).ok()?;
+                let presentation =
+                    decode.checked_add(sample.composition_time_offset.unwrap_or(0))?;
+                system
+                    .submit(
+                        data,
+                        SampleTime {
+                            decode,
+                            presentation,
+                            duration: sample.duration,
+                        },
+                    )
+                    .ok()?;
+                decoded |= output.system(system.as_mut()).await?;
             }
         }
     }
     match decoder? {
         MotionDecoder::Avc { mut decoder, .. } => {
             for frame in decoder.flush_remaining().ok()? {
-                send_avc(&frame, duration, frames, images, squircle).await?;
+                output.avc(&frame, duration).await?;
                 decoded = true;
             }
         }
         MotionDecoder::Hevc(mut hevc) => {
             while let Some(frame) = hevc.decoder.flush() {
-                send_hevc(hevc.color, &frame, duration, frames, images, squircle).await?;
+                output.hevc(hevc.color, &frame, duration).await?;
                 decoded = true;
             }
             if hevc.decoder.next_error().is_some() {
                 return None;
             }
+        }
+        MotionDecoder::System(mut system) => {
+            system.finish().ok()?;
+            decoded |= output.system(system.as_mut()).await?;
         }
     }
     decoded.then_some(())
@@ -532,74 +630,90 @@ fn append_annex_b(mut data: &[u8], length_size: usize, packet: &mut Vec<u8>) -> 
     Some(())
 }
 
-async fn send_avc(
-    frame: &DecodedYUV<'_>,
-    duration: Duration,
-    frames: &Frames,
-    images: &mut FrameImages,
+struct FrameOutput<'a> {
+    frames: &'a Frames,
+    images: &'a mut FrameImages,
     squircle: bool,
-) -> Option<()> {
-    let (width, height) = frame.dimensions();
-    send_frame(
-        (width as u32, height as u32),
-        duration,
-        frames,
-        images,
-        squircle,
-        |pixels| write_bgra(frame, pixels),
-    )
-    .await
+    skip: usize,
+    shown: usize,
 }
 
-async fn send_hevc(
-    color: HevcColor,
-    frame: &rust_h265::Frame,
-    duration: Duration,
-    frames: &Frames,
-    images: &mut FrameImages,
-    squircle: bool,
-) -> Option<()> {
-    if frame.chroma_format_idc != 1 {
-        return None;
+impl FrameOutput<'_> {
+    async fn avc(&mut self, frame: &DecodedYUV<'_>, duration: Duration) -> Option<()> {
+        let (width, height) = frame.dimensions();
+        self.send((width as u32, height as u32), duration, |pixels| {
+            write_bgra(frame, pixels)
+        })
+        .await
     }
-    send_frame(
-        (frame.width, frame.height),
-        duration,
-        frames,
-        images,
-        squircle,
-        |pixels| color.write_bgra(frame, pixels),
-    )
-    .await
-}
 
-async fn send_frame(
-    (width, height): (u32, u32),
-    duration: Duration,
-    frames: &Frames,
-    images: &mut FrameImages,
-    squircle: bool,
-    write: impl FnOnce(&mut [u8]) -> Result<(), yuv::YuvError>,
-) -> Option<()> {
-    let limit = if images.fullscreen {
-        UHD_ARTWORK_VIDEO_SIZE
-    } else {
-        HD_ARTWORK_VIDEO_SIZE
-    };
-    if !artwork_video_dimensions_supported((width, height), limit) || (squircle && width != height)
-    {
-        return None;
+    async fn hevc(
+        &mut self,
+        color: HevcColor,
+        frame: &rust_h265::Frame,
+        duration: Duration,
+    ) -> Option<()> {
+        if frame.chroma_format_idc != 1 {
+            return None;
+        }
+        self.send((frame.width, frame.height), duration, |pixels| {
+            color.write_bgra(frame, pixels)
+        })
+        .await
     }
-    // Wait before converting so a full queue does not retain another BGRA frame.
-    frames.slots.recv().await.ok()?;
-    images
-        .pixels
-        .resize(width as usize * height as usize * 4, 0);
-    write(&mut images.pixels).ok()?;
-    frames
-        .frames
-        .try_send((images.frame(width, height)?, duration))
-        .ok()
+
+    async fn system(&mut self, decoder: &mut dyn platform_hevc::Decoder) -> Option<bool> {
+        let mut decoded = false;
+        while let Some(frame) = decoder.next_frame().ok()? {
+            let dimensions = frame.dimensions();
+            let duration = frame
+                .duration()
+                .clamp(Duration::from_millis(16), Duration::from_millis(100));
+            self.send(dimensions, duration, move |pixels| frame.write_bgra(pixels))
+                .await?;
+            decoded = true;
+        }
+        Some(decoded)
+    }
+
+    async fn send<E>(
+        &mut self,
+        (width, height): (u32, u32),
+        duration: Duration,
+        write: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Option<()> {
+        let limit = if self.images.fullscreen {
+            UHD_ARTWORK_VIDEO_SIZE
+        } else {
+            HD_ARTWORK_VIDEO_SIZE
+        };
+        if !artwork_video_dimensions_supported((width, height), limit)
+            || (self.squircle && width != height)
+        {
+            return None;
+        }
+        if self.skip > 0 {
+            self.skip -= 1;
+            return Some(());
+        }
+        // Wait before converting so a full queue does not retain another BGRA frame.
+        self.frames.slots.recv().await.ok()?;
+        self.images
+            .pixels
+            .resize(width as usize * height as usize * 4, 0);
+        let frame = write(&mut self.images.pixels)
+            .ok()
+            .and_then(|()| self.images.frame(width, height));
+        let sent =
+            frame.is_some_and(|frame| self.frames.frames.try_send((frame, duration)).is_ok());
+        if sent {
+            self.shown += 1;
+            Some(())
+        } else {
+            let _ = self.frames.return_slot.try_send(());
+            None
+        }
+    }
 }
 
 fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) -> Result<(), yuv::YuvError> {
