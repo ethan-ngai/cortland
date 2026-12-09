@@ -558,7 +558,7 @@ pub(crate) fn transport_controls(
     };
     let [back_steps, forward_steps] = app.transport_slide_steps();
 
-    let pending = app.playback_pending();
+    let pending = app.live_play_is_pending();
     let pending_t = spring(
         "dock-playback-pending",
         if pending { 1.0_f32 } else { 0.0 },

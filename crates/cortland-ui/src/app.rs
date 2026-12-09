@@ -2074,7 +2074,6 @@ impl CortlandApp {
             return;
         }
         let position = position.min(self.playback.duration);
-        let previous = self.playback.position;
         if self.live.is_some() {
             self.send_player(PlayerCommand::Seek(position), cx);
             if self.live_player.is_some() {
@@ -2083,7 +2082,6 @@ impl CortlandApp {
         } else {
             self.playback.position = position;
         }
-        self.record_transport_slide(self.playback.position.cmp(&previous));
         cx.notify();
     }
 

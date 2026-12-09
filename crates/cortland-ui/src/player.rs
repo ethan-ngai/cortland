@@ -647,7 +647,7 @@ impl CortlandApp {
                 .is_some_and(|player| player.seek_pending)
     }
 
-    fn live_play_is_pending(&self) -> bool {
+    pub(crate) fn live_play_is_pending(&self) -> bool {
         self.playback.is_buffering
             || self
                 .live_player
