@@ -15,8 +15,8 @@ assets = Path(__file__).resolve().parents[1] / "crates/cortland-ui/assets"
 icon = ElementTree.parse(assets / "icons/explicit.svg")
 outline, cutout = next(iter(icon.getroot())).attrib["d"].strip().split("M")[1:]
 glyph = TTGlyphPen(None)
-# Set the badge to 0.55em high and align it to the middle of the title's capitals.
-pen = TransformPen(Cu2QuPen(glyph, max_err=1), (27.5, 0, 0, -27.5, 170, 640))
+# Center the 0.55em badge on the display face's lowercase height.
+pen = TransformPen(Cu2QuPen(glyph, max_err=1), (27.5, 0, 0, -27.5, 170, 539))
 parse_path("M" + outline, pen)
 parse_path("M" + cutout, ReverseContourPen(pen))
 
