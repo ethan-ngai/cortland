@@ -206,6 +206,10 @@ impl PlaybackEngine for NativePlaybackEngine {
         self.request(Command::Resume)
     }
 
+    fn stop(&mut self) -> CoreResult<()> {
+        Self::stop(self)
+    }
+
     fn seek(&mut self, position: Duration) -> CoreResult<()> {
         self.request(Command::Seek(position))
     }

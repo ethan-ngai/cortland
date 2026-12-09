@@ -47,6 +47,9 @@ impl CortlandApp {
     pub(super) fn request_autoplay_advance(&mut self, cx: &mut Context<Self>) {
         self.autoplay.waiting = true;
         self.play_autoplay_candidate(cx);
+        if self.autoplay.waiting && self.autoplay.request.is_none() {
+            self.clear_finished_track(cx);
+        }
     }
 
     pub(super) fn autoplay_is_waiting(&self) -> bool {
@@ -185,7 +188,9 @@ impl CortlandApp {
     ) {
         let Ok(tracks) = result else {
             self.autoplay.unavailable = true;
-            self.autoplay.waiting = false;
+            if self.cancel_autoplay_waiting() && !self.playback_pending() {
+                self.clear_finished_track(cx);
+            }
             return;
         };
         let mut chosen = VecDeque::<Track>::new();
@@ -208,10 +213,13 @@ impl CortlandApp {
         self.autoplay.upcoming = chosen;
         if self.autoplay.waiting
             && self.playback.repeat == RepeatMode::Off
-            && !self.autoplay.exhausted
             && !self.playback_pending()
         {
-            self.play_autoplay_candidate(cx);
+            if self.autoplay.exhausted {
+                self.clear_finished_track(cx);
+            } else {
+                self.play_autoplay_candidate(cx);
+            }
         }
     }
 }

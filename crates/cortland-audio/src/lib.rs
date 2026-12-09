@@ -4,6 +4,11 @@ pub mod streaming;
 use cortland_core::{AudioQuality, CoreResult, PlaybackEngine, PlaybackState};
 use std::time::Duration;
 
+const MOCK_QUALITY: AudioQuality = AudioQuality::Lossless {
+    sample_rate_hz: Some(48_000),
+    bit_depth: Some(24),
+};
+
 #[derive(Debug, Default)]
 pub struct MockPlaybackEngine {
     state: PlaybackState,
@@ -14,10 +19,7 @@ impl MockPlaybackEngine {
         Self {
             state: PlaybackState {
                 volume: 80,
-                active_quality: Some(AudioQuality::Lossless {
-                    sample_rate_hz: Some(48_000),
-                    bit_depth: Some(24),
-                }),
+                active_quality: Some(MOCK_QUALITY),
                 ..PlaybackState::default()
             },
         }
@@ -29,6 +31,7 @@ impl PlaybackEngine for MockPlaybackEngine {
         self.state.current_track_id = Some(track_id.to_owned());
         self.state.is_playing = true;
         self.state.position = Duration::ZERO;
+        self.state.active_quality = Some(MOCK_QUALITY);
         Ok(())
     }
 
@@ -41,6 +44,14 @@ impl PlaybackEngine for MockPlaybackEngine {
         if self.state.current_track_id.is_some() {
             self.state.is_playing = true;
         }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> CoreResult<()> {
+        self.state = PlaybackState {
+            volume: self.state.volume,
+            ..PlaybackState::default()
+        };
         Ok(())
     }
 
@@ -75,5 +86,18 @@ mod tests {
 
         engine.set_volume(140).expect("volume clamps");
         assert_eq!(engine.state().volume, 100);
+
+        engine.stop().expect("stop succeeds");
+        assert_eq!(
+            engine.state(),
+            PlaybackState {
+                volume: 100,
+                ..PlaybackState::default()
+            }
+        );
+        engine
+            .play_track("track-2")
+            .expect("play after stop succeeds");
+        assert_eq!(engine.state().active_quality, Some(MOCK_QUALITY));
     }
 }

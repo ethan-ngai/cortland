@@ -268,7 +268,12 @@ impl CortlandApp {
                         }
                     }
                     Ok(_) => {
-                        app.playback_error = Some("The station returned no more songs.".into())
+                        if queue.waiting && !app.playback_pending() && !app.has_upcoming_tracks() {
+                            app.stations.reset();
+                            app.clear_finished_track(cx);
+                        } else {
+                            app.playback_error = Some("The station returned no more songs.".into());
+                        }
                     }
                     Err(error) if queue.waiting => app.playback_error = Some(error.to_string()),
                     Err(_) => {}

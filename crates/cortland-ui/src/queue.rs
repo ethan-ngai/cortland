@@ -564,6 +564,8 @@ impl CortlandApp {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Waiting);
         } else if self.playback.repeat == RepeatMode::Off && self.autoplay_enabled() {
             self.request_autoplay_advance(cx);
+        } else {
+            self.clear_finished_track(cx);
         }
     }
 }

@@ -378,6 +378,8 @@ pub trait PlaybackEngine: Send + Sync {
     }
     fn pause(&mut self) -> CoreResult<()>;
     fn resume(&mut self) -> CoreResult<()>;
+    /// Unloads the current track and preserves the output volume.
+    fn stop(&mut self) -> CoreResult<()>;
     fn seek(&mut self, position: Duration) -> CoreResult<()>;
     fn set_volume(&mut self, volume: u8) -> CoreResult<()>;
     fn state(&self) -> PlaybackState;

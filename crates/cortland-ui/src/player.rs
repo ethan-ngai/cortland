@@ -23,6 +23,7 @@ pub(super) enum PlayerCommand {
     Pause,
     Resume,
     Stop,
+    ClearTrack,
     Seek(Duration),
     Volume(u8),
     Settings {
@@ -36,6 +37,13 @@ pub(super) enum PlayerCommand {
 impl PlayerCommand {
     fn is_transport(&self) -> bool {
         matches!(self, Self::Pause | Self::Resume | Self::Stop)
+    }
+
+    fn changes_track(&self) -> bool {
+        matches!(
+            self,
+            Self::Play { .. } | Self::Restore { .. } | Self::ClearTrack
+        )
     }
 }
 
@@ -97,6 +105,7 @@ impl LivePlayer {
                     PlayerCommand::Stop => {
                         engine.pause().and_then(|()| engine.seek(Duration::ZERO))
                     }
+                    PlayerCommand::ClearTrack => engine.stop(),
                     PlayerCommand::Seek(position) => engine.seek(*position),
                     PlayerCommand::Volume(volume) => engine.set_volume(*volume),
                     PlayerCommand::Settings { previous, next } => {
@@ -516,15 +525,12 @@ impl CortlandApp {
                 Some("Apple Music playback is unavailable on this device.".into());
             return;
         };
-        let playing = matches!(
-            command,
-            PlayerCommand::Play { .. } | PlayerCommand::Restore { .. }
-        );
+        let changes_track = command.changes_track();
         let seeking = matches!(command, PlayerCommand::Seek(_));
         let transport = command.is_transport();
         if player.commands.send(command).is_err() {
             self.player_disconnected();
-        } else if playing {
+        } else if changes_track {
             player.play_pending += 1;
             self.playback_error = None;
         } else if seeking {
@@ -564,10 +570,7 @@ impl CortlandApp {
             player.transport_pending -= 1;
             cx.notify();
         }
-        if matches!(
-            command,
-            PlayerCommand::Play { .. } | PlayerCommand::Restore { .. }
-        ) {
+        if command.changes_track() {
             player.play_pending -= 1;
             cx.notify();
         }
@@ -648,7 +651,7 @@ impl CortlandApp {
                         _ if changed_track => self.playing_collection = None,
                         _ => {}
                     }
-                    if matches!(command, PlayerCommand::Stop) {
+                    if matches!(command, PlayerCommand::Stop | PlayerCommand::ClearTrack) {
                         self.history_pending = true;
                     }
                     self.record_playback_history();
@@ -713,6 +716,25 @@ impl CortlandApp {
         self.playback.is_buffering = false;
         self.playback.active_quality = None;
         self.playback.pcm_rate = None;
+    }
+
+    pub(super) fn clear_finished_track(&mut self, cx: &mut Context<Self>) {
+        if self.playback.current_track_id.is_none() {
+            return;
+        }
+        self.replace_queue(Vec::new(), None);
+        if self.live_player.is_some() {
+            self.send_player(PlayerCommand::ClearTrack, cx);
+        } else {
+            self.restart_track_position();
+            self.clear_live_playback();
+            self.playback.current_track_id = None;
+            self.playback.duration = Duration::ZERO;
+            self.playing_collection = None;
+            self.history_pending = true;
+            self.load_fullscreen_artwork(cx);
+        }
+        cx.notify();
     }
 
     fn player_disconnected(&mut self) {
