@@ -17,7 +17,7 @@ use crate::{
         viewport_visual::{viewport_element_with_style, viewport_elements},
     },
     theme::{
-        COMPACT_SCROLL_EDGE_LENGTHS, COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font,
+        COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, FULLSCREEN_LYRIC_EDGE_LENGTH, display_font,
         tabular_sans_font,
     },
 };
@@ -188,7 +188,7 @@ pub(crate) fn render_companion_content(
     });
 
     let lyric_fade_lengths = if fullscreen.is_some() {
-        std::array::from_fn(|i| fade_lengths[i].min(COMPACT_SCROLL_EDGE_LENGTHS[i]))
+        fade_lengths.map(|length| length.min(FULLSCREEN_LYRIC_EDGE_LENGTH))
     } else {
         fade_lengths
     };
