@@ -1,4 +1,3 @@
-#[cfg(not(target_os = "macos"))]
 use super::fullscreen_backdrop::FullscreenEdgeColors;
 use crate::theme::AMBIENT_GRADIENT_ANGLE;
 use gpui_kit::*;
@@ -10,7 +9,7 @@ const INACTIVE_EDGE_FRACTION: f32 = 0.44;
 #[derive(Clone)]
 pub(crate) enum ScrollEdgeSurface {
     Ambient([Hsla; 2]),
-    Fullscreen(#[cfg(not(target_os = "macos"))] FullscreenEdgeColors),
+    Fullscreen(Rc<FullscreenEdgeColors>),
     Solid(Hsla),
     Sheet {
         stops: [Hsla; 2],
@@ -121,6 +120,18 @@ fn edge_blur(
         },
         move |_, edges, window, _| {
             for (leading, edge) in edges.into_iter().flatten() {
+                #[cfg(target_os = "macos")]
+                if let ScrollEdgeSurface::Fullscreen(surface) = &surface
+                    && axis == Axis::Vertical
+                    && if leading {
+                        edge.top() <= px(1.)
+                    } else {
+                        edge.bottom() >= window.viewport_size().height - px(1.)
+                    }
+                {
+                    paint_fullscreen_window_edge(edge, leading, surface, window);
+                    continue;
+                }
                 window.paint_quad(fill(
                     edge,
                     edge_background(axis, leading, &surface, edge, window),
@@ -130,6 +141,45 @@ fn edge_blur(
     )
     .absolute()
     .inset_0()
+}
+
+#[cfg(target_os = "macos")]
+fn paint_fullscreen_window_edge(
+    edge: Bounds<Pixels>,
+    leading: bool,
+    surface: &FullscreenEdgeColors,
+    window: &mut Window,
+) {
+    // Sampling past the window repeats the clipped glyphs. Reconstruct the
+    // underlying artwork spill in short spans so the fade leaves no color seam.
+    let viewport = window.viewport_size();
+    let y = if leading { edge.top() } else { edge.bottom() };
+    let sentinel = if leading { -7335. } else { -7336. };
+    let spill_end = surface.spill_right().min(edge.right());
+    let mut left = edge.left();
+    let mut color = surface.at(viewport, point(left, y));
+    while left < edge.right() {
+        let right = if left < spill_end {
+            (left + px(32.)).min(spill_end)
+        } else {
+            edge.right()
+        };
+        let next_color = surface.at(viewport, point(right, y));
+        let band = Bounds::new(
+            point(left, edge.top()),
+            size(right - left, edge.size.height),
+        );
+        window.paint_quad(fill(
+            band,
+            linear_gradient(
+                sentinel,
+                linear_color_stop(color, -1.),
+                linear_color_stop(next_color, 1.),
+            ),
+        ));
+        left = right;
+        color = next_color;
+    }
 }
 
 fn edge_bounds(
@@ -166,8 +216,7 @@ fn edge_background(
     let (stops, placement) = match surface {
         ScrollEdgeSurface::Ambient(stops) => (*stops, 1.),
         #[cfg(target_os = "macos")]
-        // The backdrop pass samples the live artwork field beyond the edge.
-        ScrollEdgeSurface::Fullscreen() => ([hsla(0., 0., 1., 1.); 2], 0.),
+        ScrollEdgeSurface::Fullscreen(_) => ([hsla(0., 0., 1., 1.); 2], 0.),
         #[cfg(not(target_os = "macos"))]
         ScrollEdgeSurface::Fullscreen(surface) => {
             let center = edge.center();

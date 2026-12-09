@@ -129,6 +129,7 @@ pub(crate) struct FullscreenCompanion {
     pub(crate) padding: Pixels,
     pub(crate) text_scale: f32,
     pub(crate) follow_anchor: Option<f32>,
+    pub(crate) viewport_extension: Pixels,
 }
 
 pub(crate) fn render_companion_content(
@@ -247,8 +248,10 @@ pub(crate) fn render_companion_content(
                 div()
                     .absolute()
                     .inset_0()
-                    .when(fullscreen.is_some(), |pane| {
-                        pane.max_w(crate::theme::FULLSCREEN_QUEUE_MAX_WIDTH)
+                    .when_some(fullscreen, |pane, style| {
+                        pane.top(style.viewport_extension)
+                            .bottom(style.viewport_extension)
+                            .max_w(crate::theme::FULLSCREEN_QUEUE_MAX_WIDTH)
                     })
                     .flex()
                     .flex_col()
@@ -427,11 +430,17 @@ fn render_lyrics_body(
     let gap = if compact { 16.0 } else { 20.0 };
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
     let compact_anchor = fullscreen.and_then(|style| style.follow_anchor);
-    let follow_anchor = viewport * compact_anchor.unwrap_or(0.30);
+    let viewport_extension = fullscreen.map_or(0., |style| f32::from(style.viewport_extension));
+    // Preserve the reading position while letting lyrics scroll to the window edges.
+    let reading_height = (viewport - 2. * viewport_extension).max(0.);
+    let reading_anchor = reading_height * compact_anchor.unwrap_or(0.30);
+    let follow_anchor = reading_anchor + viewport_extension;
     let top_padding = fullscreen
         .map_or(56., |style| f32::from(style.padding))
-        .max(compact_anchor.map_or(0., |fraction| viewport * fraction));
-    let bottom_padding = (viewport - follow_anchor - active_line_h).max(120.0);
+        .max(compact_anchor.map_or(0., |fraction| reading_height * fraction))
+        + viewport_extension;
+    let bottom_padding =
+        (reading_height - reading_anchor - active_line_h).max(120.0) + viewport_extension;
     let mut line_top = top_padding;
     let mut follow_top = top_padding;
     let mut follow_h = active_line_h;

@@ -467,7 +467,6 @@ impl CoverImage {
         self.0.image.size(0)
     }
 
-    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn render_image(&self) -> &Arc<RenderImage> {
         &self.0.image
     }

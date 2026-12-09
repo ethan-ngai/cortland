@@ -3,7 +3,6 @@ mod layout;
 
 use self::layout::FullscreenLayout;
 use super::CortlandApp;
-#[cfg(not(target_os = "macos"))]
 use crate::components::fullscreen_backdrop::FullscreenEdgeColors;
 use crate::{
     artwork::FullscreenCover,
@@ -36,7 +35,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
 
@@ -296,16 +295,13 @@ impl CortlandApp {
                 field.clone()
             });
             let motion_field = motion_cover.as_ref().map(|cover| cover.backdrop.clone());
-            let companion_surface = ScrollEdgeSurface::Fullscreen(
-                #[cfg(not(target_os = "macos"))]
-                FullscreenEdgeColors {
-                    still: still_field.clone().filter(|_| ambient),
-                    motion: motion_field.clone().filter(|_| ambient),
-                    artwork: layout.artwork,
-                    motion_opacity,
-                    theme,
-                },
-            );
+            let companion_surface = ScrollEdgeSurface::Fullscreen(Rc::new(FullscreenEdgeColors {
+                still: still_field.clone().filter(|_| ambient),
+                motion: motion_field.clone().filter(|_| ambient),
+                artwork: layout.artwork,
+                motion_opacity,
+                theme,
+            }));
             let backdrop = fade_detail(
                 "fullscreen-field",
                 still_field.filter(|_| ambient),
@@ -397,12 +393,17 @@ impl CortlandApp {
                     } else {
                         (layout.panel.size.height * 0.12).min(px(108.))
                     };
+                    let viewport_extension = if layout.portrait {
+                        Pixels::ZERO
+                    } else {
+                        layout.panel.top()
+                    };
                     scene.child(
                         div()
                             .absolute()
                             .left(layout.panel.left())
-                            .top(layout.panel.top())
-                            .h(layout.panel.size.height)
+                            .top(layout.panel.top() - viewport_extension)
+                            .h(layout.panel.size.height + viewport_extension * 2.)
                             .w(layout.panel.size.width)
                             .overflow_hidden()
                             .opacity(panel_t.powi(2))
@@ -415,6 +416,7 @@ impl CortlandApp {
                                     padding,
                                     text_scale: layout.text_scale,
                                     follow_anchor: layout.lyric_anchor,
+                                    viewport_extension,
                                 }),
                                 window,
                                 cx,

@@ -53,8 +53,6 @@ pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels, portrait: 
     img(image.clone()).size(side).object_fit(ObjectFit::Contain)
 }
 
-#[cfg(not(target_os = "macos"))]
-#[derive(Clone)]
 pub(crate) struct FullscreenEdgeColors {
     pub(crate) still: Option<FullscreenField>,
     pub(crate) motion: Option<FullscreenField>,
@@ -63,8 +61,12 @@ pub(crate) struct FullscreenEdgeColors {
     pub(crate) theme: CortlandTheme,
 }
 
-#[cfg(not(target_os = "macos"))]
 impl FullscreenEdgeColors {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn spill_right(&self) -> Pixels {
+        spill_bounds(self.artwork).right()
+    }
+
     pub(crate) fn at(&self, viewport: Size<Pixels>, point: Point<Pixels>) -> Hsla {
         let spill = spill_bounds(self.artwork);
         let y = point.y / viewport.height.max(px(1.));
