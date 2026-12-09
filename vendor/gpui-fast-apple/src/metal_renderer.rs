@@ -214,7 +214,9 @@ impl MetalRenderer {
         layer.setMaximumDrawableCount(3);
         // Liquid Glass samples the backbuffer on both debug and release drawables.
         layer.setFramebufferOnly(false);
-        layer.setAllowsNextDrawableTimeout(false);
+        // AppKit sometimes requests a synchronous frame without a display-link drawable.
+        // Bound the pool wait so a stalled compositor cannot hold the input thread indefinitely.
+        layer.setAllowsNextDrawableTimeout(cfg!(target_os = "macos"));
         layer.setNeedsDisplayOnBoundsChange(true);
         // UIKit sizes a view's backing layer itself; only AppKit-hosted
         // layers need to track their superlayer's bounds.
