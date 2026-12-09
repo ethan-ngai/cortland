@@ -1020,7 +1020,7 @@ pub struct HairlineSlider {
     hit_height: Pixels,
     scroll_epoch: Option<Rc<Cell<u64>>>,
     on_scroll_change: Option<Box<SliderScrollChange>>,
-    display_ratio: Option<f32>,
+    linear_progress: Option<(f32, bool)>,
 }
 
 type SliderScrollChange = dyn Fn(&f32, &mut Window, &mut App);
@@ -1046,7 +1046,7 @@ impl HairlineSlider {
             hit_height,
             scroll_epoch: None,
             on_scroll_change: None,
-            display_ratio: None,
+            linear_progress: None,
         }
     }
 
@@ -1060,8 +1060,8 @@ impl HairlineSlider {
         self
     }
 
-    pub(crate) fn display_ratio(mut self, ratio: Option<f32>) -> Self {
-        self.display_ratio = ratio;
+    pub(crate) fn linear_progress(mut self, progress: Option<(f32, bool)>) -> Self {
+        self.linear_progress = progress;
         self
     }
 
@@ -1152,12 +1152,9 @@ impl RenderOnce for HairlineSlider {
         // lyric to seek, or skipping tracks glides crisply without overshoot.
         let ratio = spring(
             ("sl-val", self.id.clone()),
-            self.display_ratio.unwrap_or(target_ratio),
-            if self.display_ratio.is_some() {
-                SLIDER_VALUE_SPRING.with_epsilon(0.000_001)
-            } else {
-                SLIDER_VALUE_SPRING
-            },
+            self.linear_progress
+                .map_or(target_ratio, |(ratio, _)| ratio),
+            SLIDER_VALUE_SPRING.with_travel(self.linear_progress.is_none()),
             window,
             cx,
         )
@@ -1182,7 +1179,13 @@ impl RenderOnce for HairlineSlider {
             .alpha((self.thumb_color.a * hover_t).min(0.99));
 
         let bar_canvas = canvas(
-            |bounds, _, _| bounds,
+            move |bounds, window, _| {
+                if self.linear_progress.is_some_and(|(_, moving)| moving)
+                    && !bounds.intersect(&window.content_mask().bounds).is_empty()
+                {
+                    window.request_animation_frame();
+                }
+            },
             move |bounds, _, window, _| {
                 let cy = (f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5).round();
                 let left = f32::from(bounds.origin.x);
@@ -1199,33 +1202,24 @@ impl RenderOnce for HairlineSlider {
                     .corner_radii(px(track_r)),
                 );
 
-                // Active fill
-                let fill_w = (w * ratio).max(0.0);
-                if fill_w > 0.5 {
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(px(left), px(track_y)),
-                                size(px(fill_w), px(track_h)),
-                            ),
-                            fill_color,
-                        )
-                        .corner_radii(px(track_r)),
+                let fill_w = w * ratio;
+                if fill_w > 0. {
+                    paint_slider_capsule(
+                        window,
+                        Bounds::new(point(px(left), px(track_y)), size(px(fill_w), px(track_h))),
+                        fill_color,
                     );
                 }
 
-                // Fixed-size playhead thumb fading in cleanly on hover (zero resize jitter)
                 if hover_t > 0.01 {
                     let cx = left + w * ratio;
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(px(cx - THUMB_D * 0.5), px(cy - THUMB_D * 0.5)),
-                                size(px(THUMB_D), px(THUMB_D)),
-                            ),
-                            thumb_color,
-                        )
-                        .corner_radii(px(THUMB_D * 0.5)),
+                    paint_slider_capsule(
+                        window,
+                        Bounds::new(
+                            point(px(cx - THUMB_D * 0.5), px(cy - THUMB_D * 0.5)),
+                            size(px(THUMB_D), px(THUMB_D)),
+                        ),
+                        thumb_color,
                     );
                 }
             },
@@ -1350,6 +1344,25 @@ impl RenderOnce for HairlineSlider {
                             ),
                     ),
             )
+    }
+}
+
+fn paint_slider_capsule(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
+    // Paths preserve the fractional position of the moving edge through paint.
+    let radius_y = bounds.size.height / 2.;
+    let radius_x = radius_y.min(bounds.size.width / 2.);
+    let radii = point(radius_x, radius_y);
+    let left = bounds.left() + radius_x;
+    let right = bounds.right() - radius_x;
+    let mut path = PathBuilder::fill();
+    path.move_to(point(left, bounds.top()));
+    path.line_to(point(right, bounds.top()));
+    path.arc_to(radii, px(0.), false, true, point(right, bounds.bottom()));
+    path.line_to(point(left, bounds.bottom()));
+    path.arc_to(radii, px(0.), false, true, point(left, bounds.top()));
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 

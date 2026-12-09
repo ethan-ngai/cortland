@@ -36,7 +36,7 @@ use crate::{
     components::{
         item_menu::{ItemMenu, render_item_menu},
         lyrics_panel::{CompanionTab, render_companion_panel},
-        now_playing_dock::render_now_playing_dock,
+        now_playing_dock::{ScrubSample, render_now_playing_dock},
         sidebar::{SidebarNav, render_sidebar},
         toolbar::render_toolbar,
         tooltip::Tooltips,
@@ -1141,44 +1141,48 @@ impl CortlandApp {
     }
 
     pub(crate) fn lyrics_playhead(&self) -> Duration {
-        self.playback_playhead().0
+        self.playback_playhead()
     }
 
-    pub(crate) fn scrub_playhead(&self) -> Option<(f32, bool)> {
-        if self.scrub_active || self.seek_task.is_some() || self.playback.duration.is_zero() {
+    pub(crate) fn scrub_sample(&self) -> Option<ScrubSample> {
+        let interval = self.playback_interpolation_interval()?;
+        if self.playback.duration.is_zero() {
             return None;
         }
-        let (position, advancing) = self.playback_playhead();
-        Some((
-            position.as_secs_f32() / self.playback.duration.as_secs_f32(),
-            advancing,
-        ))
+        Some(ScrubSample {
+            ratio: (self.playback.position.as_secs_f32() / self.playback.duration.as_secs_f32())
+                .clamp(0., 1.),
+            sampled_at: self.playback_sampled_at,
+            interval,
+            epoch: self.playback_position_epoch,
+        })
     }
 
-    fn playback_playhead(&self) -> (Duration, bool) {
-        let position = self.playback.position;
+    fn playback_interpolation_interval(&self) -> Option<Duration> {
         if !self.playback.is_playing
             || self.playback_pending()
             || self.transport_pending()
             || self.scrub_active
             || self.seek_task.is_some()
         {
-            return (position, false);
+            return None;
         }
-        let interval = if self.live_player.is_some() {
-            Duration::from_millis(LIVE_PLAYBACK_TICK_MS + 20)
-        } else if self.live.is_none() {
-            DEMO_PLAYBACK_TICK
-        } else {
-            return (position, false);
+        self.playback_tick()
+    }
+
+    fn playback_playhead(&self) -> Duration {
+        let position = self.playback.position;
+        let Some(interval) = self.playback_interpolation_interval() else {
+            return position;
         };
-        // Bound projection so a delayed or stalled engine cannot run the UI clock ahead.
+        // Lyrics and demo transport follow the current playback time.
         let elapsed = self.playback_sampled_at.elapsed();
-        let projected = (position + elapsed.min(interval)).min(self.playback.duration);
-        (
-            projected,
-            elapsed < interval && projected < self.playback.duration,
-        )
+        let interval = if self.live_player.is_some() {
+            interval + Duration::from_millis(20)
+        } else {
+            interval
+        };
+        (position + elapsed.min(interval)).min(self.playback.duration)
     }
 
     pub fn upcoming_queue(&self) -> Vec<Track> {

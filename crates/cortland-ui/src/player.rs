@@ -757,7 +757,7 @@ impl CortlandApp {
                 self.restart_track_position();
             }
             if self.playback.is_playing {
-                self.playback.position = self.playback_playhead().0;
+                self.playback.position = self.playback_playhead();
             }
             self.playback.is_playing = !self.playback.is_playing;
             self.playback_sampled_at = std::time::Instant::now();

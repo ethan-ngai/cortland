@@ -29,7 +29,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 const TRACK_DETAILS_SPRING: Spring = Spring::new(Duration::from_millis(240));
 const DOCK_LINK_SPRING: Spring = Spring::new(Duration::from_millis(160));
@@ -679,7 +682,11 @@ pub(crate) fn scrub_slider(
     let app = cx.weak_entity();
     let state = window.use_keyed_state(id, cx, |_, cx| {
         // Keep frame-rate updates in the slider view while playback samples refresh the app.
-        cx.new(|_| PlaybackScrubber { app, height })
+        cx.new(|_| PlaybackScrubber {
+            app,
+            height,
+            interpolation: None,
+        })
     });
     state
         .read(cx)
@@ -690,6 +697,56 @@ pub(crate) fn scrub_slider(
 struct PlaybackScrubber {
     app: WeakEntity<CortlandApp>,
     height: Pixels,
+    interpolation: Option<ScrubInterpolation>,
+}
+
+pub(crate) struct ScrubSample {
+    pub ratio: f32,
+    pub sampled_at: Instant,
+    pub interval: Duration,
+    pub epoch: u64,
+}
+
+struct ScrubInterpolation {
+    sample: ScrubSample,
+    start: Instant,
+    from: f32,
+    duration: Duration,
+}
+
+impl ScrubInterpolation {
+    fn new(sample: ScrubSample, now: Instant) -> Self {
+        Self {
+            from: sample.ratio,
+            sample,
+            start: now,
+            duration: Duration::ZERO,
+        }
+    }
+
+    fn retarget(&mut self, sample: ScrubSample, now: Instant) {
+        if self.sample.epoch != sample.epoch || sample.ratio < self.sample.ratio {
+            *self = Self::new(sample, now);
+        } else if sample.ratio > self.sample.ratio {
+            // Start at the visible position if a new sample arrives mid-segment.
+            self.from = self.position(now).0;
+            self.start = now;
+            self.duration = sample
+                .sampled_at
+                .saturating_duration_since(self.sample.sampled_at)
+                .min(sample.interval);
+            self.sample = sample;
+        }
+    }
+
+    fn position(&self, now: Instant) -> (f32, bool) {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= self.duration {
+            return (self.sample.ratio, false);
+        }
+        let t = (elapsed.as_secs_f64() / self.duration.as_secs_f64()) as f32;
+        (self.from + (self.sample.ratio - self.from) * t, true)
+    }
 }
 
 impl Render for PlaybackScrubber {
@@ -699,12 +756,25 @@ impl Render for PlaybackScrubber {
         };
         let app_state = app.read(cx);
         let theme = app_state.theme();
-        let playhead = (!theme.reduce_motion && !cx.reduce_motion())
-            .then(|| app_state.scrub_playhead())
+        let sample = (!theme.reduce_motion && !cx.reduce_motion())
+            .then(|| app_state.scrub_sample())
             .flatten();
-        if playhead.is_some_and(|(_, advancing)| advancing) && window.is_visible() {
-            window.request_animation_frame();
-        }
+        let linear_progress = if let Some(sample) = sample {
+            let now = Instant::now();
+            let interpolation = match &mut self.interpolation {
+                Some(interpolation) => {
+                    interpolation.retarget(sample, now);
+                    interpolation
+                }
+                None => self
+                    .interpolation
+                    .insert(ScrubInterpolation::new(sample, now)),
+            };
+            Some(interpolation.position(now))
+        } else {
+            self.interpolation = None;
+            None
+        };
         div().size_full().child(
             HairlineSlider::new(
                 "playback-scrub-slider",
@@ -715,7 +785,7 @@ impl Render for PlaybackScrubber {
                 3.,
                 self.height,
             )
-            .display_ratio(playhead.map(|(ratio, _)| ratio))
+            .linear_progress(linear_progress)
             .accessibility_label("Playback Position")
             .scroll_epoch(app_state.scrub_epoch())
             .on_scroll_change(window.listener_for(&app, |app, ratio, _, cx| {
@@ -757,4 +827,36 @@ pub(crate) fn volume_controls(
                 .accessibility_label("Volume"),
             ),
         )
+}
+
+#[cfg(test)]
+mod scrub_interpolation_tests {
+    use super::{ScrubInterpolation, ScrubSample};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn interpolates_at_constant_speed_and_retargets_without_jumping() {
+        let start = Instant::now();
+        let interval = Duration::from_millis(100);
+        let sample = |ratio, elapsed, epoch| ScrubSample {
+            ratio,
+            sampled_at: start + Duration::from_millis(elapsed),
+            interval,
+            epoch,
+        };
+        let at = |elapsed| start + Duration::from_millis(elapsed);
+        let mut scrub = ScrubInterpolation::new(sample(0.125, 0, 1), at(0));
+
+        scrub.retarget(sample(0.25, 100, 1), at(100));
+        assert_eq!(scrub.position(at(125)), (0.15625, true));
+        assert_eq!(scrub.position(at(150)), (0.1875, true));
+
+        scrub.retarget(sample(0.3125, 150, 1), at(150));
+        assert_eq!(scrub.position(at(150)), (0.1875, true));
+        assert_eq!(scrub.position(at(175)), (0.25, true));
+        assert_eq!(scrub.position(at(300)), (0.3125, false));
+
+        scrub.retarget(sample(0.75, 310, 2), at(310));
+        assert_eq!(scrub.position(at(310)), (0.75, false));
+    }
 }
