@@ -14,6 +14,7 @@ pub(super) struct StationPlayback {
 
 struct StationQueue {
     id: String,
+    source: Option<DiscoveryLink>,
     tracks: HashMap<String, Track>,
     next_index: usize,
     fetching: bool,
@@ -43,6 +44,10 @@ impl StationPlayback {
         self.queue.as_ref().map(|queue| queue.id.as_str())
     }
 
+    pub(super) fn queue_source(&self) -> Option<&DiscoveryLink> {
+        self.queue.as_ref()?.source.as_ref()
+    }
+
     pub(super) fn broadcast_track(&self) -> Option<&Track> {
         self.broadcast.as_ref()
     }
@@ -62,6 +67,7 @@ impl StationPlayback {
             .map_or(0, |index| index.saturating_add(1));
         self.queue = Some(StationQueue {
             id,
+            source: None,
             tracks: HashMap::new(),
             next_index,
             fetching: false,
@@ -139,7 +145,7 @@ impl CortlandApp {
                 }
                 match result {
                     Ok(StationStart::Tracks(tracks)) => {
-                        app.start_station_queue(station.id, tracks, cx)
+                        app.start_station_queue(station, tracks, cx)
                     }
                     Ok(StationStart::Broadcast(url)) => app.start_broadcast(station, url, cx),
                     Ok(StationStart::ProtectedStream) => {
@@ -185,7 +191,12 @@ impl CortlandApp {
         );
     }
 
-    fn start_station_queue(&mut self, id: String, tracks: Vec<Track>, cx: &mut Context<Self>) {
+    fn start_station_queue(
+        &mut self,
+        source: DiscoveryLink,
+        tracks: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
         if tracks.is_empty() {
             return;
         }
@@ -199,7 +210,8 @@ impl CortlandApp {
         order.splice(1..1, self.take_upcoming_manual());
         self.replace_queue(order, None);
         self.stations.queue = Some(StationQueue {
-            id,
+            id: source.id.clone(),
+            source: Some(source),
             next_index: tracks.len(),
             tracks: tracks
                 .into_iter()

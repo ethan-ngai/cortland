@@ -44,6 +44,10 @@ pub struct CortlandAssets;
 
 const CUSTOM_ICONS: &[(&str, &[u8])] = &[
     (
+        "cortland/infinity.svg",
+        include_bytes!("../assets/icons/infinity.svg"),
+    ),
+    (
         "cortland/play-filled.svg",
         include_bytes!("../assets/icons/play-filled.svg"),
     ),
@@ -161,6 +165,7 @@ pub enum CortlandIcon {
     Shuffle,
     Repeat,
     RepeatOne,
+    Infinity,
     DolbyAtmos,
     DolbyMark,
     AppleDigitalMaster,
@@ -279,6 +284,7 @@ impl CortlandIcon {
             Self::NewGrid => "cortland/new-grid.svg".into(),
             Self::HeartOutline => "cortland/heart-outline.svg".into(),
             Self::HeartFilled => "cortland/heart-filled.svg".into(),
+            Self::Infinity => "cortland/infinity.svg".into(),
             Self::Shuffle => IconName::Shuffle.path(),
             Self::Repeat => IconName::Repeat.path(),
             Self::RepeatOne => IconName::Repeat1.path(),
@@ -355,6 +361,7 @@ mod tests {
             CortlandIcon::Shuffle,
             CortlandIcon::Repeat,
             CortlandIcon::RepeatOne,
+            CortlandIcon::Infinity,
             CortlandIcon::DolbyAtmos,
             CortlandIcon::DolbyMark,
             CortlandIcon::AppleDigitalMaster,

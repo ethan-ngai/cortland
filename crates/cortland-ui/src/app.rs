@@ -75,8 +75,8 @@ use gpui_kit::{
 };
 use live_catalog::LiveCatalog;
 use player::{LivePlayer, PlayerCommand};
-pub(crate) use queue::QueueEnding;
 use queue::{HistoryEntry, QueuePlayback, merge_manual_picks, shuffle_upcoming};
+pub(crate) use queue::{QueueEnding, QueueSection};
 use rand::seq::SliceRandom as _;
 use serde::{Deserialize, Serialize};
 use settings::{SaveSettings, SettingsState, SettingsWriter};
@@ -2708,6 +2708,7 @@ mod ambient_gradient_tests {
 
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        Tooltips::bind_window(window, cx);
         self.sync_fullscreen_player(window, cx);
         self.begin_stage_artwork_draw(window, cx);
         self.sync_sliders(window, cx);
@@ -2716,7 +2717,6 @@ impl Render for CortlandApp {
             .live
             .as_mut()
             .is_some_and(|live| live.set_artwork_scale(window.scale_factor()))
-        Tooltips::bind_window(window, cx);
             || first_render && (self.is_live() || self.stage_view == StageView::Collection)
         {
             let app = cx.weak_entity();

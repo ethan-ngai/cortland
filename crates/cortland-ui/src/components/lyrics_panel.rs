@@ -2,15 +2,15 @@ mod follow_stagger;
 mod vocal_lift;
 
 use crate::{
-    app::{CortlandApp, QueueEnding},
+    app::{CortlandApp, QueueEnding, QueueSection},
     artwork::{CoverArt, CoverImage},
+    assets::CortlandIcon,
     components::{
-        glass::format_duration,
+        glass::{ArtworkReveal, SpringIconButton, format_duration, icon},
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         loading_indicator::loading_indicator,
         playback_glyph::PlaybackGlyph,
         scroll_edge_blur::{ScrollEdgeSurface, scroll_edge_blur},
-        settings_controls::SettingsActionButton,
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
@@ -22,7 +22,8 @@ use crate::{
     },
 };
 use cortland_core::{
-    LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricVocalist, LyricsSettings, Track,
+    LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricVocalist, LyricsSettings,
+    RepeatMode, Track,
 };
 use gpui_kit::{
     base::{Spring, spring},
@@ -50,6 +51,7 @@ const QUEUE_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_
 const QUEUE_ROW_H: f32 = 50.0;
 const QUEUE_ROW_STRIDE: f32 = 54.0;
 const QUEUE_ARTWORK_SIZE: Pixels = px(36.);
+const QUEUE_SOURCE_ARTWORK_SIZE: Pixels = px(17.);
 const LYRICS_STAGGER_STEP_SECS: f32 = 0.032;
 const LYRICS_LINE_ENTER_SECS: f32 = 0.30;
 const LYRICS_TOTAL_ENTER_SECS: f32 = 0.62;
@@ -1766,37 +1768,59 @@ fn render_queue_body(
             .min(available / f32::from(SongRowText::two_line_height(window)))
     });
     let generation = app.queue_generation();
-    let source = app.play_after_source_title();
-    let queue_label: SharedString = "Queue".into();
-    let continue_label: SharedString = source.map_or_else(
-        || "Continue Playing".into(),
-        |title| format!("Continue Playing from {title}").into(),
-    );
-    let after_label: SharedString = source.map_or_else(
-        || "Queued After".into(),
-        |title| format!("Queued After {title}").into(),
-    );
-    let heading_h = f32::from(rems(1.625).to_pixels(window.rem_size()));
+    let source = app.queue_panel_source();
+    let source_demand = source.as_ref().and_then(|source| {
+        app.demand_cover(source.id, source.artwork_url, QUEUE_SOURCE_ARTWORK_SIZE, cx)
+    });
+    let labels = QueueSectionLabels {
+        source: source.map(|source| QueueSourceLabel {
+            title: source.title.into(),
+            cover: app.cover_for(source.id),
+            placeholder: app.placeholder_cover(),
+        }),
+        has_queue: app.has_upcoming_tracks_outside_source(),
+    };
+    let repeat_count = app.queue_repeat_count();
+    let repeat_one = repeat_count.is_some() && app.playback_state().repeat == RepeatMode::One;
+    let heading_h = f32::from(window.pixel_snap(rems(1.75).to_pixels(window.rem_size())));
+    let reorder_motion = QUEUE_REORDER_SPRING.with_travel(!theme.reduce_motion);
+    let has_source = !repeat_one
+        && app
+            .upcoming_queue_entries()
+            .any(|(entry, _)| entry.placement.is_none());
+    let repeat_summary = repeat_count.filter(|_| !has_source);
+    let repeated_track = app.current_track().filter(|_| repeat_one);
+    let repeat_height = repeat_summary.map_or(0., |_| {
+        heading_h
+            + f32::from(rems(1.5).to_pixels(window.rem_size()))
+            + if repeated_track.is_some() {
+                QUEUE_ROW_STRIDE
+            } else {
+                0.
+            }
+    });
+    let mut repeat_top = None;
     let mut target_y = 0.;
     let mut previous_section = None;
     let mut rows: Vec<_> = app
         .upcoming_queue_entries()
+        .filter(|(entry, _)| !repeat_one || entry.placement.is_some())
         .map(|(entry, track)| {
-            let section = match entry.placement {
-                None => &continue_label,
-                Some(cortland_core::QueuePlacement::AfterSource) => &after_label,
-                Some(_) => &queue_label,
-            };
+            let section = QueueSection::for_placement(entry.placement);
+            if repeat_summary.is_some() && repeat_top.is_none() && section != QueueSection::Manual {
+                repeat_top = Some(target_y);
+                target_y += repeat_height;
+            }
             let heading = (previous_section != Some(section)).then(|| {
                 target_y += heading_h;
-                section.clone()
+                section
             });
             previous_section = Some(section);
             let id = queue_row_id(entry.source_index, track);
             let slot_y = spring(
                 ("queue-y", id.clone()),
                 target_y,
-                QUEUE_REORDER_SPRING,
+                reorder_motion,
                 window,
                 cx,
             );
@@ -1814,14 +1838,26 @@ fn render_queue_body(
             }
         })
         .collect();
-    let list_h = spring(
-        "queue-list-height",
-        target_y,
-        QUEUE_REORDER_SPRING,
+    if repeat_summary.is_some() && repeat_top.is_none() {
+        repeat_top = Some(target_y);
+        target_y += repeat_height;
+    }
+    let repeat_top = spring(
+        "queue-repeat-top",
+        repeat_top.unwrap_or(target_y),
+        reorder_motion,
+        window,
+        cx,
+    );
+    let repeat_alpha = spring(
+        "queue-repeat-opacity",
+        f32::from(repeat_summary.is_some()),
+        TAB_SPRING.with_travel(!theme.reduce_motion),
         window,
         cx,
     )
-    .max(0.);
+    .clamp(0., 1.);
+    let list_h = spring("queue-list-height", target_y, reorder_motion, window, cx).max(0.);
     // Even a clipped row can travel across the viewport or constrain the reveal above it.
     let mut min_below = f32::INFINITY;
     for row in rows.iter_mut().rev() {
@@ -1852,83 +1888,117 @@ fn render_queue_body(
     let app_entity = cx.entity();
     let drag_scroll = (rows.len() > 1).then(|| scroll.clone());
 
-    let can_clear = !rows.is_empty() || app.autoplay_tracks().next().is_some();
-    let can_clear_manual = app.has_manual_queue();
+    let app_ref = app_entity.downgrade();
     let autoplay_on = app.app_settings().playback_behavior.autoplay_similar;
     let autoplay = app
         .autoplay_tracks()
-        .map(|track| queue_secondary_track(track, theme))
+        .map(|track| (track, FixedQueueAction::Autoplay))
         .collect::<Vec<_>>();
     let history = app
         .playback_history()
-        .rev()
-        .map(|(index, track)| {
-            let label = format!("{} · {}", track.title, track.artist);
-            SettingsActionButton::new(
-                format!("queue-history-{index}"),
-                label,
-                theme,
-                cx.listener(move |app, _, _, cx| app.play_history_entry(index, cx)),
-            )
-        })
+        .map(|(index, track)| (track, FixedQueueAction::History(index)))
         .collect::<Vec<_>>();
-
-    div()
-        .id("queue-scroll")
-        .flex_1()
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
-        .track_scroll(scroll)
-        .pl_5()
-        .pr_6()
-        .pt(fullscreen.map_or(px(56.), |style| style.padding))
+    let top_padding = window.pixel_snap(fullscreen.map_or(px(56.), |style| style.padding));
+    let history_height = if history.is_empty() {
+        0.
+    } else {
+        f32::from(top_padding) + heading_h + history.len() as f32 * QUEUE_ROW_STRIDE
+    };
+    let history_gesture = window
+        .use_keyed_state("queue-history-scroll", cx, |_, _| {
+            Rc::new(RefCell::new(QueueHistoryScroll::default()))
+        })
+        .read(cx)
+        .clone();
+    update_queue_history_scroll(&history_gesture, history_height, scroll, theme, window, cx);
+    let history_input = history_gesture.clone();
+    let history_scroll = scroll.clone();
+    let repeat = repeat_summary.map(|count| {
+        div()
+            .absolute()
+            .top(px(repeat_top))
+            .left_0()
+            .right_0()
+            .opacity(repeat_alpha)
+            .child(labels.header(
+                QueueSection::Source,
+                0,
+                heading_h,
+                generation,
+                theme,
+                &app_ref,
+            ))
+            .when_some(repeated_track, |panel, track| {
+                panel.child(fixed_queue_rows(
+                    vec![(track, FixedQueueAction::RepeatOne)],
+                    theme,
+                    text_scale,
+                    &app_ref,
+                ))
+            })
+            .child(queue_repeat_status(count, repeat_one, theme))
+    });
+    let upcoming_labels = labels.clone();
+    let next = div()
+        .id("queue-upcoming-content")
+        .min_h(relative(1.))
+        .flex_none()
+        .pt(top_padding)
         .pb(fullscreen.map_or(px(120.), |style| style.padding))
         .flex()
         .flex_col()
-        .child(
-            div()
-                .px_2()
-                .pb_1()
-                .text_size(px(15. * text_scale))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_primary)
-                .child("Playing Next"),
-        )
+        .children(source_demand)
+        .on_scroll(move |event, window, cx| {
+            if !theme.reduce_motion
+                && !cx.reduce_motion()
+                && !cx.has_active_drag()
+                && history_input
+                    .borrow_mut()
+                    .scroll(event, &history_scroll, window)
+            {
+                cx.stop_propagation();
+            }
+        })
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .gap_1()
-                .px_2()
-                .pb_1()
-                .when(can_clear_manual, |row| {
-                    row.child(SettingsActionButton::new(
-                        "queue-clear-manual",
-                        "Clear Manual",
+                .items_center()
+                .justify_between()
+                .pl_2()
+                .text_size(px(15. * text_scale))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_primary)
+                .child("Playing Next")
+                .child(
+                    SpringIconButton::new(
+                        "queue-autoplay-toggle",
+                        CortlandIcon::Infinity,
+                        28.,
+                        21.,
+                        autoplay_on,
+                        if autoplay_on {
+                            theme.accent_text
+                        } else {
+                            theme.text_secondary
+                        },
+                        theme.accent_soft,
+                        theme.row_hover,
+                        cx.listener(|app, _, _, cx| app.toggle_queue_autoplay(cx)),
+                    )
+                    .tooltip(
+                        if autoplay_on {
+                            "Autoplay On"
+                        } else {
+                            "Autoplay Off"
+                        },
                         theme,
-                        cx.listener(|app, _, _, cx| app.clear_upcoming(true, cx)),
-                    ))
-                })
-                .when(can_clear, |row| {
-                    row.child(SettingsActionButton::new(
-                        "queue-clear-all",
-                        "Clear Upcoming",
-                        theme,
-                        cx.listener(|app, _, _, cx| app.clear_upcoming(false, cx)),
-                    ))
-                })
-                .child(SettingsActionButton::new(
-                    "queue-autoplay-toggle",
-                    if autoplay_on {
-                        "AutoPlay On"
-                    } else {
-                        "AutoPlay Off"
-                    },
-                    theme,
-                    cx.listener(|app, _, _, cx| app.toggle_queue_autoplay(cx)),
-                )),
+                    ),
+                ),
         )
-        .child(queue_ending_status(app, theme, text_scale, window, cx))
+        .when(
+            repeat_summary.is_none() || app.queue_waiting_on_playlist(),
+            |panel| panel.child(queue_ending_status(app, theme, text_scale, window, cx)),
+        )
         .child(viewport_elements(
             size(relative(1.).into(), px(list_h).into()),
             move |bounds, window, cx| {
@@ -1950,15 +2020,25 @@ fn render_queue_body(
                     div()
                         .relative()
                         .size_full()
-                        .children(headings.into_iter().map(|(title, top, opacity)| {
-                            queue_section_label(title, theme)
-                                .absolute()
-                                .top(px(top))
-                                .left_0()
-                                .right_0()
-                                .px_2()
-                                .opacity(opacity)
-                        }))
+                        .children(repeat)
+                        .children(headings.into_iter().enumerate().map(
+                            |(index, (section, top, opacity))| {
+                                div()
+                                    .absolute()
+                                    .top(px(top))
+                                    .left_0()
+                                    .right_0()
+                                    .opacity(opacity)
+                                    .child(upcoming_labels.header(
+                                        section,
+                                        index,
+                                        heading_h,
+                                        generation,
+                                        theme,
+                                        &context.entity,
+                                    ))
+                            },
+                        ))
                         .children(rows.into_iter().filter_map(|slot| {
                             let top = bounds.top() + px(slot.top());
                             (eager
@@ -1977,56 +2057,177 @@ fn render_queue_body(
             },
         ))
         .when(!autoplay.is_empty(), |panel| {
-            panel.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_2()
-                    .pt_3()
-                    .child(queue_section_label("AutoPlay", theme))
-                    .children(autoplay),
-            )
-        })
+            panel
+                .child(labels.header(
+                    QueueSection::Autoplay,
+                    0,
+                    heading_h,
+                    generation,
+                    theme,
+                    &app_ref,
+                ))
+                .child(fixed_queue_rows(autoplay, theme, text_scale, &app_ref))
+        });
+
+    div()
+        .id("queue-scroll")
+        .flex_1()
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .track_scroll(scroll)
+        .pl_5()
+        .pr_6()
+        .flex()
+        .flex_col()
         .when(!history.is_empty(), |panel| {
             panel.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_2()
-                    .pt_3()
-                    .child(queue_section_label("History", theme))
-                    .children(history),
+                    .flex_none()
+                    .pt(top_padding)
+                    .child(labels.header(
+                        QueueSection::History,
+                        0,
+                        heading_h,
+                        generation,
+                        theme,
+                        &app_ref,
+                    ))
+                    .child(fixed_queue_rows(history, theme, text_scale, &app_ref)),
             )
         })
+        .child(next)
         .into_any_element()
 }
 
-fn queue_section_label(label: impl Into<SharedString>, theme: CortlandTheme) -> Div {
-    div()
-        .text_size(rems(0.875))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.text_secondary)
-        .truncate()
-        .child(label.into())
+#[derive(Clone)]
+struct QueueSectionLabels {
+    source: Option<QueueSourceLabel>,
+    has_queue: bool,
 }
 
-fn queue_secondary_track(track: &Track, theme: CortlandTheme) -> impl IntoElement {
-    SongRowText {
-        title: track.title.clone().into(),
-        title_weight: FontWeight::MEDIUM,
-        title_color: theme.text_primary,
-        explicit: false,
-        title_accessory: None,
-        subtitle: Some(song_row_subtitle(track.artist.clone(), &theme).into_any_element()),
+#[derive(Clone)]
+struct QueueSourceLabel {
+    title: SharedString,
+    cover: CoverImage,
+    placeholder: CoverImage,
+}
+
+impl QueueSectionLabels {
+    fn header(
+        &self,
+        section: QueueSection,
+        index: usize,
+        height: f32,
+        generation: u64,
+        theme: CortlandTheme,
+        app: &WeakEntity<CortlandApp>,
+    ) -> Div {
+        let (label, clear_label) = match section {
+            QueueSection::Manual => ("Queue", "Clear queue"),
+            QueueSection::Source => (
+                if self.has_queue {
+                    "Continue Playing"
+                } else {
+                    "Playing"
+                },
+                "Clear playback source",
+            ),
+            QueueSection::AfterSource => ("Queued After", "Clear queued after"),
+            QueueSection::Last => ("Queued Last", "Clear queued last"),
+            QueueSection::Autoplay => ("Autoplay", "Clear autoplay"),
+            QueueSection::History => ("History", "Clear history"),
+        };
+        let app = app.clone();
+        div()
+            .h(px(height))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .pl_2()
+            .text_size(rems(0.875))
+            .text_color(theme.text_secondary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .when_some(
+                        self.source.as_ref().filter(|_| {
+                            matches!(section, QueueSection::Source | QueueSection::AfterSource)
+                        }),
+                        |row, source| {
+                            row.child(div().flex_none().child(ArtworkReveal::new(
+                                format!("queue-source-art-{label}-{index}"),
+                                source.cover.clone(),
+                                source.placeholder.clone(),
+                                QUEUE_SOURCE_ARTWORK_SIZE,
+                                px(3.),
+                                theme,
+                            )))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .child(source.title.clone()),
+                            )
+                        },
+                    ),
+            )
+            .child(
+                SpringIconButton::new(
+                    format!("queue-{clear_label}-{index}"),
+                    CortlandIcon::Trash,
+                    height,
+                    14.,
+                    false,
+                    theme.destructive_text,
+                    theme.accent_soft,
+                    theme.row_hover,
+                    move |_, _, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.clear_queue_section(section, generation, cx)
+                        });
+                    },
+                )
+                .tooltip(clear_label, theme),
+            )
     }
-    .into_div(&theme)
+}
+
+fn queue_repeat_status(count: usize, one: bool, theme: CortlandTheme) -> impl IntoElement {
+    let noun = if count == 1 { "song" } else { "songs" };
+    let glyph = if one {
+        CortlandIcon::RepeatOne
+    } else {
+        CortlandIcon::Repeat
+    };
+    div()
+        .id("queue-repeat-status")
+        .role(Role::Status)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .h(rems(1.5))
+        .text_sm()
+        .text_color(theme.text_secondary)
+        .child(icon(glyph, px(14.), theme.text_secondary))
+        .child(format!("Repeating {count} {noun}"))
 }
 
 struct QueueRowSlot {
     id: SharedString,
-    heading: Option<SharedString>,
+    heading: Option<QueueSection>,
     track_id: String,
     entry: QueueDrag,
     slot_y: f32,
@@ -2081,37 +2282,260 @@ impl QueueRowContext<'_> {
         });
         let app = self.entity.clone();
         let top = slot.top();
-        Some(SpringQueueRow {
-            swipe,
-            entry,
+        let mut row = self.track_row(
+            track,
+            slot.id,
+            false,
+            MenuTarget::queue_song(&track.id, entry.generation, entry.source_index),
+            Box::new(move |_, _, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    app.play_queue_entry(entry.source_index, &slot.track_id, cx);
+                });
+            }),
+        );
+        row.swipe = swipe;
+        row.drag = self.drag_scroll.cloned().map(|scroll| (entry, scroll));
+        row.top = top;
+        row.reveal_alpha = slot.reveal_alpha;
+        Some(row)
+    }
+
+    fn track_row(
+        &self,
+        track: &Track,
+        id: SharedString,
+        current: bool,
+        menu: MenuTarget,
+        on_play: ClickHandler,
+    ) -> SpringQueueRow {
+        SpringQueueRow {
+            swipe: None,
+            drag: None,
             app: self.entity.clone(),
             pins: self.pins.clone(),
-            drag_scroll: self.drag_scroll.cloned(),
-            id: slot.id,
+            id,
             cover: self.app.track_cover_art(track).clone(),
             demand: self
                 .app
                 .demand_track_cover(track, QUEUE_ARTWORK_SIZE, self.entity.clone()),
             placeholder: self.app.placeholder_cover(),
-            current: false,
+            current,
             playing: self.app.playback_state().is_playing,
             title: track.title.clone().into(),
             artist: track.artist.clone(),
             duration: track.duration.as_secs(),
-            top,
-            reveal_alpha: slot.reveal_alpha,
+            top: 0.,
+            reveal_alpha: 1.,
             theme: self.theme,
             text_scale: self.text_scale,
-            on_menu: menu_trigger(
-                self.entity.clone(),
-                MenuTarget::queue_song(&track.id, entry.generation, entry.source_index),
-            ),
-            on_play: Box::new(move |_, _, cx| {
-                let _ = app.update(cx, |app, cx| {
-                    app.play_queue_entry(entry.source_index, &slot.track_id, cx);
-                });
-            }),
-        })
+            on_menu: menu_trigger(self.entity.clone(), menu),
+            on_play,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FixedQueueAction {
+    History(usize),
+    Autoplay,
+    RepeatOne,
+}
+
+fn fixed_queue_rows(
+    tracks: Vec<(&Track, FixedQueueAction)>,
+    theme: CortlandTheme,
+    text_scale: f32,
+    app_ref: &WeakEntity<CortlandApp>,
+) -> impl IntoElement {
+    let tracks = tracks
+        .into_iter()
+        .map(|(track, action)| (track.id.clone(), action))
+        .collect::<Vec<_>>();
+    let height = tracks.len() as f32 * QUEUE_ROW_STRIDE;
+    let app_ref = app_ref.clone();
+    viewport_elements(
+        size(relative(1.).into(), px(height).into()),
+        move |bounds, window, cx| {
+            let Some(entity) = app_ref.upgrade() else {
+                return [None];
+            };
+            let app = entity.read(cx);
+            let context = QueueRowContext {
+                app,
+                entity: app_ref,
+                pins: Rc::new(QueueInteractionPins::default()),
+                drag_scroll: None,
+                theme,
+                text_scale,
+            };
+            let mask = window.content_mask().bounds;
+            let eager = window.is_a11y_active();
+            if !eager && !mask.intersects(&bounds) {
+                return [None];
+            }
+            let visible = mask.intersect(&bounds);
+            let first = ((f32::from(visible.top() - bounds.top()) / QUEUE_ROW_STRIDE).floor()
+                as usize)
+                .saturating_sub(1);
+            let end = ((f32::from(visible.bottom() - bounds.top()) / QUEUE_ROW_STRIDE).ceil()
+                as usize
+                + 1)
+            .min(tracks.len());
+            let range = if eager {
+                0..tracks.len()
+            } else {
+                first.min(end)..end
+            };
+            let rows = range.filter_map(|index| {
+                let (id, action) = &tracks[index];
+                let action = *action;
+                let (key, track, current) = match action {
+                    FixedQueueAction::History(index) => (
+                        format!("history-{index}-{id}"),
+                        app.history_track(index).filter(|track| track.id == *id)?,
+                        false,
+                    ),
+                    FixedQueueAction::Autoplay => {
+                        (format!("autoplay-{id}"), app.autoplay_track(id)?, false)
+                    }
+                    FixedQueueAction::RepeatOne => (
+                        format!("repeat-{id}"),
+                        app.current_track().filter(|track| track.id == *id)?,
+                        true,
+                    ),
+                };
+                let app = context.entity.clone();
+                let id = id.clone();
+                let mut row = context.track_row(
+                    track,
+                    key.into(),
+                    current,
+                    MenuTarget::song(&id),
+                    Box::new(move |_, _, cx| {
+                        let _ = app.update(cx, |app, cx| match action {
+                            FixedQueueAction::History(index) => {
+                                if app.history_track(index).is_some_and(|track| track.id == id) {
+                                    app.play_history_entry(index, cx);
+                                }
+                            }
+                            FixedQueueAction::Autoplay => app.play_autoplay_entry(&id, cx),
+                            FixedQueueAction::RepeatOne => app.toggle_play_pause(cx),
+                        });
+                    }),
+                );
+                row.top = index as f32 * QUEUE_ROW_STRIDE;
+                Some(row)
+            });
+            [Some(
+                div()
+                    .relative()
+                    .size_full()
+                    .children(rows)
+                    .into_any_element(),
+            )]
+        },
+    )
+}
+
+const HISTORY_SCROLL_THRESHOLD: f32 = 16.;
+const HISTORY_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(225))
+    .with_damping(0.78)
+    .with_epsilon(0.1);
+
+#[derive(Default)]
+struct QueueHistoryScroll {
+    height: f32,
+    pull: f32,
+    settle: Option<f32>,
+}
+
+impl QueueHistoryScroll {
+    fn scroll(&mut self, event: &ScrollEvent, scroll: &ScrollHandle, window: &mut Window) -> bool {
+        if self.height <= 0. {
+            return false;
+        }
+        let delta = event.delta.pixel_delta(window.line_height());
+        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) && self.pull > 0.
+        {
+            self.pull = 0.;
+            self.settle = Some(0.);
+            window.refresh();
+            return true;
+        }
+        if delta.y == Pixels::ZERO || delta.x.abs() > delta.y.abs() {
+            return false;
+        }
+        let offset = f32::from(scroll.offset().y) + self.height;
+        let dy = f32::from(delta.y);
+        let settling = self.settle.take();
+        if dy > 0.
+            && let Some(target) = settling.filter(|&target| target > 0.)
+        {
+            self.settle = Some((target + dy).min(self.height));
+            window.refresh();
+            return true;
+        }
+        if dy > 0. && offset > HISTORY_SCROLL_THRESHOLD * 0.25 && offset < self.height {
+            scroll.set_offset(point(px(0.), px((offset + dy - self.height).min(0.))));
+            window.refresh();
+            return true;
+        }
+        if dy < 0. || offset >= self.height || offset + dy <= 0. {
+            self.pull = 0.;
+            return false;
+        }
+
+        // Only damp the part of a gesture that crosses the Playing Next boundary.
+        self.pull += (dy + offset.min(0.)).max(0.);
+        let resisted = self.pull.min(HISTORY_SCROLL_THRESHOLD) * 0.25;
+        scroll.set_offset(point(px(0.), px(resisted - self.height)));
+        if self.pull >= HISTORY_SCROLL_THRESHOLD {
+            self.settle = Some(
+                (self.pull - HISTORY_SCROLL_THRESHOLD)
+                    .max(24.)
+                    .min(self.height),
+            );
+            self.pull = 0.;
+        } else if !event.delta.precise() {
+            self.pull = 0.;
+            self.settle = Some(0.);
+        }
+        window.refresh();
+        true
+    }
+}
+
+fn update_queue_history_scroll(
+    state: &RefCell<QueueHistoryScroll>,
+    height: f32,
+    scroll: &ScrollHandle,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut state = state.borrow_mut();
+    let mut offset = f32::from(scroll.offset().y);
+    if state.height != height {
+        // An arriving history row shouldn't move Playing Next under the pointer.
+        offset = (offset + state.height - height).min(0.);
+        scroll.set_offset(point(px(0.), px(offset)));
+        state.height = height;
+        state.pull = 0.;
+        state.settle = None;
+    }
+    let relative = offset + height;
+    let value = spring(
+        "queue-history-settle",
+        state.settle.unwrap_or(relative),
+        HISTORY_SCROLL_SPRING.with_travel(state.settle.is_some() && !theme.reduce_motion),
+        window,
+        cx,
+    );
+    if let Some(target) = state.settle {
+        scroll.set_offset(point(px(0.), px((value - height).min(0.))));
+        if (value - target).abs() <= 0.1 {
+            state.settle = None;
+        }
     }
 }
 
@@ -2330,10 +2754,9 @@ fn queue_row_id(source_index: usize, track: &Track) -> SharedString {
 #[derive(IntoElement)]
 struct SpringQueueRow {
     swipe: Option<SongQueueSwipe>,
-    entry: QueueDrag,
+    drag: Option<(QueueDrag, ScrollHandle)>,
     app: WeakEntity<CortlandApp>,
     pins: Rc<QueueInteractionPins>,
-    drag_scroll: Option<ScrollHandle>,
     id: SharedString,
     title: SharedString,
     artist: String,
@@ -2364,7 +2787,7 @@ impl RenderOnce for SpringQueueRow {
         let hover_t = spring(
             ("queue-hover", key.clone()),
             if snap.hovered { 1.0_f32 } else { 0.0 },
-            QUEUE_HOVER_SPRING,
+            QUEUE_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -2372,7 +2795,7 @@ impl RenderOnce for SpringQueueRow {
         let press_t = spring(
             ("queue-press", key),
             if snap.pressed { 1.0_f32 } else { 0.0 },
-            QUEUE_PRESS_SPRING,
+            QUEUE_PRESS_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -2382,7 +2805,7 @@ impl RenderOnce for SpringQueueRow {
         let drag_t = spring(
             ("queue-drag-over", self.id.clone()),
             f32::from(snap.drag_over && cx.has_active_drag()),
-            QUEUE_HOVER_SPRING,
+            QUEUE_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -2390,7 +2813,7 @@ impl RenderOnce for SpringQueueRow {
         let source_t = spring(
             ("queue-drag-source", self.id.clone()),
             f32::from(snap.drag_source && cx.has_active_drag()),
-            QUEUE_HOVER_SPRING,
+            QUEUE_HOVER_SPRING.with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -2456,8 +2879,8 @@ impl RenderOnce for SpringQueueRow {
             })
             .on_mouse_down(MouseButton::Right, self.on_menu)
             .on_click(self.on_play)
-            .when(self.drag_scroll.is_some(), |row| {
-                let entry = self.entry;
+            .when_some(self.drag.as_ref(), |row, (entry, _)| {
+                let entry = *entry;
                 row.on_drop(move |drag: &QueueDrag, _, cx| {
                     let _ = self.app.update(cx, |app, cx| {
                         app.move_upcoming_track(
@@ -2484,7 +2907,7 @@ impl RenderOnce for SpringQueueRow {
                     }
                 })
             })
-            .when_some(self.drag_scroll, |row, scroll| {
+            .when_some(self.drag, |row, (entry, scroll)| {
                 let width = Rc::new(Cell::new(Pixels::ZERO));
                 let width_at_layout = width.clone();
                 row.child(
@@ -2503,13 +2926,13 @@ impl RenderOnce for SpringQueueRow {
                         .on_click(|_, _, cx| cx.stop_propagation()),
                 )
                 // Starting the drag on the row makes GPUI retain the full row's grab offset.
-                .on_drag(self.entry, move |_, _, window, cx| {
+                .on_drag(entry, move |_, _, window, cx| {
                     interact.update(cx, |state, cx| {
                         state.drag_source = true;
                         state.pressed = false;
                         cx.notify();
                     });
-                    self.pins.drag.set(Some(self.entry));
+                    self.pins.drag.set(Some(entry));
                     let pins = self.pins.clone();
                     let source = interact.clone();
                     let scroll = scroll.clone();

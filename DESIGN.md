@@ -187,6 +187,12 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - The outline favorite icon appears beside the title on dock hover. A favorited song keeps its filled icon visible. Apply feedback to the glyph on a clear background. A compact badge before the utility controls identifies active Dolby Atmos or Lossless playback.
 - Leave the dock’s track area blank when no song is loaded. Show artwork, metadata, scrubber, timestamps, and the playback-quality badge only for a loaded song.
 
+## Playing Next
+
+- Use the infinity toggle beside the panel title. Put destructive trash icons at the trailing edge of each section heading.
+- Pair the regular-weight source name with its artwork. Show the active repeat count when the source runs out of upcoming rows. Repeat One shows the current song with a repeat-one status below it.
+- Open at Playing Next. Scroll upward through a short resisted spring to reveal History, with the same artwork rows and no reorder controls. Reduce Motion scrolls directly.
+
 ## Animation
 - **Lyrics:** Ordinary words rise about 0.085em on a shared baseline throughout the timing sweep. During a sustained note, letters rise and grow gradually in singing order, with a soft glow. Auto-follow settles the active lyric 70% up the viewport with a soft focus crossfade and a 16ms row stagger. Instrumental dots spring open in the lyric flow and collapse completely as vocals return. Reduce Motion removes lift and layout travel.
 - **Album and playlist loading:** Wait 180 ms before showing the spinner. Fade newly loaded songs in quickly from top to bottom, preserving the positions of rows already visible. With Reduce Motion, show songs immediately.

@@ -72,6 +72,29 @@ impl CortlandApp {
             .filter(|_| self.autoplay_enabled() && self.playback.repeat == RepeatMode::Off)
     }
 
+    pub(crate) fn autoplay_track(&self, id: &str) -> Option<&Track> {
+        self.autoplay_tracks().find(|track| track.id == id)
+    }
+
+    pub(crate) fn play_autoplay_entry(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.playback_pending()
+            || !self.autoplay_enabled()
+            || self.playback.repeat != RepeatMode::Off
+        {
+            return;
+        }
+        if let Some(index) = self
+            .autoplay
+            .upcoming
+            .iter()
+            .position(|track| track.id == id)
+        {
+            self.autoplay.upcoming.drain(..index);
+            self.play_autoplay_candidate(cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn toggle_queue_autoplay(&mut self, cx: &mut Context<Self>) {
         let mut settings = self.app_settings().clone();
         settings.playback_behavior.autoplay_similar = !settings.playback_behavior.autoplay_similar;
