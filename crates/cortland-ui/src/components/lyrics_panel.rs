@@ -1884,7 +1884,13 @@ fn render_queue_body(
 
     let app_ref = app_entity.downgrade();
     let availability = app.queue_availability();
-    let autoplay_loading = app.autoplay_is_loading();
+    let autoplay_loading = queue_loading_status(
+        "Finding related songs",
+        app.autoplay_is_loading(),
+        theme,
+        window,
+        cx,
+    );
     let autoplay_toggle = queue_autoplay_toggle(app, heading_h, theme, cx);
     let empty_alpha = spring(
         "queue-empty-opacity",
@@ -1975,7 +1981,8 @@ fn render_queue_body(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .h(px(heading_h))
-                .child("Playing Next"),
+                .child("Playing Next")
+                .child(autoplay_toggle),
         )
         .children(queue_loading_status(
             "Loading playlist songs",
@@ -2041,38 +2048,42 @@ fn render_queue_body(
                 )]
             },
         ))
-        .child(
-            queue_heading_row(heading_h, theme)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child("Autoplay")
-                        .child(autoplay_toggle),
-                )
-                .when(!autoplay.is_empty(), |row| {
-                    row.child(queue_clear_button(
-                        QueueSection::Autoplay,
-                        "Clear autoplay",
-                        0,
-                        heading_h,
-                        generation,
-                        theme,
-                        &app_ref,
-                    ))
-                }),
+        .when(
+            !autoplay.is_empty() || autoplay_loading.is_some(),
+            |panel| {
+                panel
+                    .child(
+                        queue_heading_row(heading_h, theme)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(icon(
+                                        CortlandIcon::Infinity,
+                                        px(16.),
+                                        theme.text_secondary,
+                                    ))
+                                    .child("Autoplay"),
+                            )
+                            .when(!autoplay.is_empty(), |row| {
+                                row.child(queue_clear_button(
+                                    QueueSection::Autoplay,
+                                    "Clear autoplay",
+                                    0,
+                                    heading_h,
+                                    generation,
+                                    theme,
+                                    &app_ref,
+                                ))
+                            }),
+                    )
+                    .children(autoplay_loading)
+                    .when(!autoplay.is_empty(), |panel| {
+                        panel.child(fixed_queue_rows(autoplay, theme, text_scale, &app_ref))
+                    })
+            },
         )
-        .children(queue_loading_status(
-            "Finding related songs",
-            autoplay_loading,
-            theme,
-            window,
-            cx,
-        ))
-        .when(!autoplay.is_empty(), |panel| {
-            panel.child(fixed_queue_rows(autoplay, theme, text_scale, &app_ref))
-        })
         .when(empty_alpha > 0.01, |panel| {
             panel.child(
                 div()
