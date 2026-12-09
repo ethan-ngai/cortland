@@ -156,8 +156,9 @@ impl CortlandApp {
         }
     }
 
-    pub(crate) fn favorite_write_pending(&self, id: &str) -> bool {
-        self.item_feedback_pending(&SearchResultId::Song(id.to_owned()))
+    pub(crate) fn can_favorite_track(&self, id: &str) -> bool {
+        let item = SearchResultId::Song(id.to_owned());
+        !self.item_feedback_pending(&item) && !self.is_broadcast_item(&item)
     }
 
     pub(crate) fn toggle_favorite_track(&mut self, id: &str, cx: &mut Context<Self>) {

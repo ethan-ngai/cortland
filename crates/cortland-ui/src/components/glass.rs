@@ -117,7 +117,7 @@ struct PressState {
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Spring-animated icon button with tactile press compress + bouncy overshoot release.
-type IconRenderer = Box<dyn FnOnce(Pixels, &mut Window, &mut App) -> Div>;
+type IconRenderer = Box<dyn FnOnce(Pixels, bool, &mut Window, &mut App) -> Div>;
 
 pub enum SpringButtonGlyph {
     Icon(CortlandIcon),
@@ -341,9 +341,12 @@ impl RenderOnce for SpringIconButton {
                 (self.on_click)(event, window, cx);
             })
             .map(|button| match self.glyph {
-                SpringButtonGlyph::Custom(render) => {
-                    button.child(render(px(animated_icon), window, cx))
-                }
+                SpringButtonGlyph::Custom(render) => button.child(render(
+                    px(animated_icon),
+                    snap.hovered && !self.disabled,
+                    window,
+                    cx,
+                )),
                 SpringButtonGlyph::Icon(asset) => {
                     let active_t = self.active_glyph.map_or(0.0, |_| pop_t.clamp(0.0, 1.0));
                     let glyph = |offset: f32, opacity: f32| {

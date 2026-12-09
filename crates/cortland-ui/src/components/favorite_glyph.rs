@@ -12,25 +12,23 @@ const FAVORITE_GLYPH_SPRING: Spring = Spring::new(Duration::from_millis(180)).wi
 pub(crate) fn favorite_glyph(
     id: impl Into<ElementId>,
     filled: bool,
+    target_hovered: bool,
     size: Pixels,
     theme: CortlandTheme,
     window: &mut Window,
     cx: &mut App,
-) -> Stateful<Div> {
-    let id = id.into();
+) -> Div {
     let motion = FAVORITE_GLYPH_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion());
-    let (hovered, tint, heart, fill) = window.with_id(id.clone(), |window| {
-        let hovered = window.use_keyed_state("favorite-hover", cx, |_, _| false);
+    let (tint, heart, fill) = window.with_id(id.into(), |window| {
         let tint = spring(
             "favorite-tint",
-            f32::from(*hovered.read(cx)),
+            f32::from(target_hovered),
             motion,
             window,
             cx,
         )
         .clamp(0., 1.);
         (
-            hovered,
             tint,
             spring(
                 "favorite-shape",
@@ -44,18 +42,7 @@ pub(crate) fn favorite_glyph(
         )
     });
 
-    let mut glyph =
-        div()
-            .id(id)
-            .relative()
-            .flex_none()
-            .size(size)
-            .on_hover(move |entered, _, cx| {
-                hovered.update(cx, |hover, cx| {
-                    *hover = *entered;
-                    cx.notify();
-                });
-            });
+    let mut glyph = div().relative().flex_none().size(size);
     for (style, shape_opacity) in [
         (FavoriteIconStyle::Star, 1. - heart),
         (FavoriteIconStyle::Heart, heart),

@@ -142,6 +142,9 @@ pub fn render_artist_stage(
     )
     .clamp(0., 1.);
     let is_fav_artist = app.is_artist_favorited(&artist.id);
+    let can_favorite = app.can_favorite_artist(&artist.id);
+    let favorite_hover = window.use_keyed_state("artist-favorite-hover", cx, |_, _| false);
+    let favorite_hovered = can_favorite && *favorite_hover.read(cx);
     let metrics = app.viewport_metrics(window);
     let stage_w = metrics.stage_w;
 
@@ -544,7 +547,13 @@ pub fn render_artist_stage(
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .when(app.can_favorite_artist(&artist.id), |button| {
+                                            .on_hover(move |entered, _, cx| {
+                                                favorite_hover.update(cx, |hover, cx| {
+                                                    *hover = *entered;
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .when(can_favorite, |button| {
                                                 button.on_click(cx.listener(|this, _, _, cx| {
                                                     this.toggle_favorite_artist(cx)
                                                 }))
@@ -552,6 +561,7 @@ pub fn render_artist_stage(
                                             .child(favorite_glyph(
                                                 "artist-hero-favorite-glyph",
                                                 is_fav_artist,
+                                                favorite_hovered,
                                                 px(16.),
                                                 theme,
                                                 window,

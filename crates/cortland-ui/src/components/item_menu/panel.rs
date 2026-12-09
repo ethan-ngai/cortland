@@ -1,4 +1,9 @@
 use super::*;
+use crate::components::{
+    favorite_glyph::favorite_glyph,
+    glass::icon,
+    playback_glyph::{queue_action_emphasis, queue_action_glyph},
+};
 
 pub(crate) fn render_item_menu(
     app: &CortlandApp,
@@ -441,6 +446,54 @@ struct ItemMenuRow {
     on_hover: Option<HoverHandler>,
 }
 
+impl ItemMenuRow {
+    fn render_icon(
+        &self,
+        size: Pixels,
+        color: Hsla,
+        target_hovered: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let glyph = match &self.command {
+            MenuAction::ToggleMedia { playing: true } => CortlandIcon::Pause,
+            MenuAction::Play | MenuAction::ToggleMedia { playing: false } => CortlandIcon::Play,
+            MenuAction::GoToAlbum(_) => CortlandIcon::Albums,
+            MenuAction::GoToArtist { .. } => CortlandIcon::Artists,
+            MenuAction::ShowPlayingContext => CortlandIcon::Songs,
+            MenuAction::Share => CortlandIcon::Share,
+            MenuAction::CopyLink => CortlandIcon::Link,
+            MenuAction::OpenInAppleMusic => CortlandIcon::ExternalLink,
+            MenuAction::Queue(placement) | MenuAction::MoveQueue(placement) => {
+                return queue_action_glyph(size, queue_action_emphasis(*placement), color)
+                    .into_any_element();
+            }
+            MenuAction::Shuffle => CortlandIcon::Shuffle,
+            MenuAction::AddToLibrary => CortlandIcon::AddToLibrary,
+            MenuAction::Playlists => CortlandIcon::AddToPlaylist,
+            MenuAction::AppendTo(_) => CortlandIcon::AllPlaylists,
+            MenuAction::RemoveFromPlaylist | MenuAction::RemoveFromQueue => CortlandIcon::ListMinus,
+            MenuAction::PinPlaylist(true) => CortlandIcon::Pin,
+            MenuAction::PinPlaylist(false) => CortlandIcon::PinOff,
+            MenuAction::SuggestLess(_) => CortlandIcon::ThumbsDown,
+            MenuAction::Favorite(favorite) => {
+                return favorite_glyph(
+                    self.id.clone(),
+                    !favorite,
+                    target_hovered,
+                    size,
+                    self.theme,
+                    window,
+                    cx,
+                )
+                .into_any_element();
+            }
+            MenuAction::Settings => CortlandIcon::Settings,
+        };
+        icon(glyph, size, color).flex_none().into_any_element()
+    }
+}
+
 impl RenderOnce for ItemMenuRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(
@@ -484,14 +537,7 @@ impl RenderOnce for ItemMenuRow {
         .clamp(0., 1.);
         let hover_state = state.clone();
         let down_state = state.clone();
-        let glyph = self.command.render_icon(
-            self.id.clone(),
-            icon_size,
-            foreground,
-            self.theme,
-            window,
-            cx,
-        );
+        let glyph = self.render_icon(icon_size, foreground, enabled && hovered, window, cx);
         let leading = if let Some(art) = self.artwork {
             div()
                 .relative()

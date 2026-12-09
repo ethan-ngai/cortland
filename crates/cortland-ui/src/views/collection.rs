@@ -982,6 +982,7 @@ impl TracklistRows {
                     this.play_active_collection_track(idx, cx);
                 })) as ClickHandler
             }),
+            can_favorite: app.can_favorite_track(&track.id),
             on_fav: Box::new(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_favorite_track(&track_id_fav, cx);
@@ -1257,6 +1258,7 @@ struct SpringTrackRow {
     theme: CortlandTheme,
     on_menu: MenuTrigger,
     on_play: Option<ClickHandler>,
+    can_favorite: bool,
     on_fav: ClickHandler,
 }
 
@@ -1365,6 +1367,7 @@ impl RenderOnce for SpringTrackRow {
         let title_nudge = row_hover_t * (1.0 - active_t * 0.5) * 1.5;
 
         let row_hover_st = interact.clone();
+        let favorite_target_hovered = self.can_favorite && snap.favorite_hovered;
         let favorite_hover_st = interact.clone();
         let favorite_down_st = interact.clone();
         let favorite_up_st = interact.clone();
@@ -1559,7 +1562,6 @@ impl RenderOnce for SpringTrackRow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
                             .on_hover(move |entered, _, cx| {
                                 let entered = *entered;
                                 favorite_hover_st.update(cx, |s, cx| {
@@ -1596,10 +1598,12 @@ impl RenderOnce for SpringTrackRow {
                                     cx.notify();
                                 });
                             })
+                            .when(self.can_favorite, |button| button.cursor_pointer())
                             .on_click(self.on_fav)
                             .child(favorite_glyph(
                                 track_key.clone(),
                                 self.is_fav,
+                                favorite_target_hovered,
                                 px(favorite_size),
                                 theme,
                                 window,

@@ -3,10 +3,7 @@ use crate::{
     artwork::CoverImage,
     assets::CortlandIcon,
     components::{
-        favorite_glyph::favorite_glyph,
-        glass::icon,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
-        playback_glyph::{queue_action_emphasis, queue_action_glyph},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
     },
@@ -141,46 +138,6 @@ pub(crate) enum MenuAction {
     SuggestLess(bool),
     Favorite(bool),
     Settings,
-}
-
-impl MenuAction {
-    fn render_icon(
-        &self,
-        id: SharedString,
-        size: Pixels,
-        color: Hsla,
-        theme: CortlandTheme,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let glyph = match self {
-            Self::ToggleMedia { playing: true } => CortlandIcon::Pause,
-            Self::Play | Self::ToggleMedia { playing: false } => CortlandIcon::Play,
-            Self::GoToAlbum(_) => CortlandIcon::Albums,
-            Self::GoToArtist { .. } => CortlandIcon::Artists,
-            Self::ShowPlayingContext => CortlandIcon::Songs,
-            Self::Share => CortlandIcon::Share,
-            Self::CopyLink => CortlandIcon::Link,
-            Self::OpenInAppleMusic => CortlandIcon::ExternalLink,
-            Self::Queue(placement) | Self::MoveQueue(placement) => {
-                return queue_action_glyph(size, queue_action_emphasis(*placement), color)
-                    .into_any_element();
-            }
-            Self::Shuffle => CortlandIcon::Shuffle,
-            Self::AddToLibrary => CortlandIcon::AddToLibrary,
-            Self::Playlists => CortlandIcon::AddToPlaylist,
-            Self::AppendTo(_) => CortlandIcon::AllPlaylists,
-            Self::RemoveFromPlaylist | Self::RemoveFromQueue => CortlandIcon::ListMinus,
-            Self::PinPlaylist(true) => CortlandIcon::Pin,
-            Self::PinPlaylist(false) => CortlandIcon::PinOff,
-            Self::SuggestLess(_) => CortlandIcon::ThumbsDown,
-            Self::Favorite(favorite) => {
-                return favorite_glyph(id, !favorite, size, theme, window, cx).into_any_element();
-            }
-            Self::Settings => CortlandIcon::Settings,
-        };
-        icon(glyph, size, color).flex_none().into_any_element()
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

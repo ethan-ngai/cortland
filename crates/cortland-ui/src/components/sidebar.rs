@@ -621,7 +621,7 @@ struct SpringNavRow {
     active: bool,
     theme: CortlandTheme,
     labels: f32,
-    on_click: ClickHandler,
+    on_click: Option<ClickHandler>,
     disclosure: Option<f32>,
 }
 
@@ -642,7 +642,7 @@ impl SpringNavRow {
             active,
             theme,
             labels,
-            on_click: Box::new(on_click),
+            on_click: Some(Box::new(on_click)),
             disclosure: None,
         }
     }
@@ -663,7 +663,7 @@ impl SpringNavRow {
         .clamp(0.0, 1.0);
         (progress > 0.001).then(|| {
             if !visible {
-                self.on_click = Box::new(|_, _, _| {});
+                self.on_click = None;
             }
             div()
                 .max_h(rems(2.25 * progress))
@@ -718,6 +718,7 @@ impl RenderOnce for SpringNavRow {
             NavGlyph::Favorite => favorite_glyph(
                 "sidebar-favorites-glyph",
                 true,
+                hovered && self.on_click.is_some(),
                 px(15.),
                 self.theme,
                 window,
@@ -755,7 +756,7 @@ impl RenderOnce for SpringNavRow {
                     },
                 )
             })
-            .on_click(self.on_click)
+            .when_some(self.on_click, |row, click| row.on_click(click))
             .when_some(self.disclosure, |row, open| {
                 row.relative().child(
                     div()

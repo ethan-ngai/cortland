@@ -207,15 +207,16 @@ pub(crate) fn favorite_button(
         div().flex_none().opacity(favorite_alpha).child(
             SpringIconButton::new(
                 "dock-favorite",
-                SpringButtonGlyph::Custom(Box::new(move |size, window, cx| {
-                    div().child(favorite_glyph(
+                SpringButtonGlyph::Custom(Box::new(move |size, hovered, window, cx| {
+                    favorite_glyph(
                         "dock-favorite-glyph",
                         favorite,
+                        hovered,
                         size,
                         theme,
                         window,
                         cx,
-                    ))
+                    )
                 })),
                 22.,
                 14.,
@@ -230,7 +231,7 @@ pub(crate) fn favorite_button(
             } else {
                 "Add to favorites"
             })
-            .disabled(!show_favorite || app.favorite_write_pending(&track.id)),
+            .disabled(!show_favorite || !app.can_favorite_track(&track.id)),
         )
     })
 }
