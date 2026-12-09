@@ -14,18 +14,18 @@ pub(super) struct Autoplay {
 }
 
 impl CortlandApp {
-    pub(super) fn autoplay_ending(&self) -> QueueEnding {
-        if !self.autoplay_enabled() {
-            QueueEnding::Stop
-        } else if self.autoplay.request.is_some() {
-            QueueEnding::FindingSongs
-        } else if self.autoplay.unavailable {
-            QueueEnding::AutoplayUnavailable
-        } else if self.autoplay.exhausted {
-            QueueEnding::NoRelatedSongs
-        } else {
-            QueueEnding::Autoplay
-        }
+    pub(crate) fn autoplay_is_loading(&self) -> bool {
+        self.autoplay_enabled()
+            && self.playback.repeat == RepeatMode::Off
+            && self.autoplay.request.is_some()
+    }
+
+    pub(super) fn autoplay_can_continue(&self) -> bool {
+        self.autoplay_enabled()
+            && self.playback.repeat == RepeatMode::Off
+            && self.playback.current_track_id.is_some()
+            && !self.autoplay.exhausted
+            && !self.autoplay.unavailable
     }
 
     pub(super) fn clear_autoplay(&mut self) {

@@ -103,44 +103,10 @@ pub(crate) struct QueuePanelSource<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QueueEnding {
-    Stop,
-    Song,
-    Album,
-    Playlist,
-    Station,
-    Autoplay,
-    FindingSongs,
-    NoRelatedSongs,
-    AutoplayUnavailable,
-}
-
-impl QueueEnding {
-    pub(crate) const ALL: [Self; 9] = [
-        Self::Stop,
-        Self::Song,
-        Self::Album,
-        Self::Playlist,
-        Self::Station,
-        Self::Autoplay,
-        Self::FindingSongs,
-        Self::NoRelatedSongs,
-        Self::AutoplayUnavailable,
-    ];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Stop => "Playback ends here",
-            Self::Song => "Repeats song",
-            Self::Album => "Repeats album",
-            Self::Playlist => "Repeats playlist",
-            Self::Station => "Radio continues",
-            Self::Autoplay => "Autoplays related songs",
-            Self::FindingSongs => "Finding related songs",
-            Self::NoRelatedSongs => "No related songs found",
-            Self::AutoplayUnavailable => "Autoplay unavailable",
-        }
-    }
+pub(crate) enum QueueAvailability {
+    Available,
+    LoadingPlaylist,
+    Empty,
 }
 
 impl CortlandApp {
@@ -261,33 +227,30 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub(crate) fn queue_ending(&self) -> QueueEnding {
-        if self.stations.has_queue() || self.stations.broadcast_track().is_some() {
-            return QueueEnding::Station;
+    pub(crate) fn queue_availability(&self) -> QueueAvailability {
+        if self.playlist_queue_progress == Some(PlaylistQueueProgress::Waiting) {
+            return QueueAvailability::LoadingPlaylist;
         }
-        if self.playback.current_track_id.is_none() {
-            return QueueEnding::Stop;
+        if self.playlist_queue_progress.is_some()
+            || self.has_upcoming_tracks()
+            || self.queue_repeat_count().is_some()
+            || self.stations.has_queue()
+            || self.stations.broadcast_track().is_some()
+            || self
+                .history_cursor
+                .is_some_and(|index| index + 1 < self.playback_history.len())
+        {
+            return QueueAvailability::Available;
         }
-        match self.playback.repeat {
-            RepeatMode::One => QueueEnding::Song,
-            RepeatMode::All => match self.queue_collection.as_ref().map(|source| source.kind) {
-                Some(CollectionKind::Album) => QueueEnding::Album,
-                Some(CollectionKind::Playlist) => QueueEnding::Playlist,
-                _ if self
-                    .playback_order
-                    .iter()
-                    .any(|entry| entry.placement.is_none()) =>
-                {
-                    QueueEnding::Song
-                }
-                _ => QueueEnding::Stop,
-            },
-            RepeatMode::Off => self.autoplay_ending(),
+        if self.autoplay_is_loading()
+            || self.autoplay_tracks().next().is_some()
+            || self.autoplay_can_continue()
+            || self.live_play_is_pending()
+        {
+            QueueAvailability::Available
+        } else {
+            QueueAvailability::Empty
         }
-    }
-
-    pub(crate) fn queue_waiting_on_playlist(&self) -> bool {
-        self.playlist_queue_progress == Some(PlaylistQueueProgress::Waiting)
     }
 
     pub(crate) fn queue_generation(&self) -> u64 {

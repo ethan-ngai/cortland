@@ -76,7 +76,7 @@ use gpui_kit::{
 use live_catalog::LiveCatalog;
 use player::{LivePlayer, PlayerCommand};
 use queue::{HistoryEntry, QueuePlayback, merge_manual_picks, shuffle_upcoming};
-pub(crate) use queue::{QueueEnding, QueueSection};
+pub(crate) use queue::{QueueAvailability, QueueSection};
 use rand::seq::SliceRandom as _;
 use serde::{Deserialize, Serialize};
 use settings::{SaveSettings, SettingsState, SettingsWriter};

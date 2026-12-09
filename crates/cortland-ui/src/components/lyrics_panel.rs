@@ -2,11 +2,11 @@ mod follow_stagger;
 mod vocal_lift;
 
 use crate::{
-    app::{CortlandApp, QueueEnding, QueueSection},
+    app::{CortlandApp, QueueAvailability, QueueSection},
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
     components::{
-        glass::{ArtworkReveal, SpringIconButton, format_duration, icon},
+        glass::{ArtworkReveal, SpringButtonGlyph, SpringIconButton, format_duration, icon},
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         loading_indicator::loading_indicator,
         playback_glyph::PlaybackGlyph,
@@ -1889,7 +1889,17 @@ fn render_queue_body(
     let drag_scroll = (rows.len() > 1).then(|| scroll.clone());
 
     let app_ref = app_entity.downgrade();
-    let autoplay_on = app.app_settings().playback_behavior.autoplay_similar;
+    let availability = app.queue_availability();
+    let autoplay_loading = app.autoplay_is_loading();
+    let autoplay_toggle = queue_autoplay_toggle(app, heading_h, theme, cx);
+    let empty_alpha = spring(
+        "queue-empty-opacity",
+        f32::from(availability == QueueAvailability::Empty),
+        TAB_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
     let autoplay = app
         .autoplay_tracks()
         .map(|track| (track, FixedQueueAction::Autoplay))
@@ -1968,37 +1978,16 @@ fn render_queue_body(
                 .text_size(px(15. * text_scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
-                .child("Playing Next")
-                .child(
-                    SpringIconButton::new(
-                        "queue-autoplay-toggle",
-                        CortlandIcon::Infinity,
-                        28.,
-                        21.,
-                        autoplay_on,
-                        if autoplay_on {
-                            theme.accent_text
-                        } else {
-                            theme.text_secondary
-                        },
-                        theme.accent_soft,
-                        theme.row_hover,
-                        cx.listener(|app, _, _, cx| app.toggle_queue_autoplay(cx)),
-                    )
-                    .tooltip(
-                        if autoplay_on {
-                            "Autoplay On"
-                        } else {
-                            "Autoplay Off"
-                        },
-                        theme,
-                    ),
-                ),
+                .h(px(heading_h))
+                .child("Playing Next"),
         )
-        .when(
-            repeat_summary.is_none() || app.queue_waiting_on_playlist(),
-            |panel| panel.child(queue_ending_status(app, theme, text_scale, window, cx)),
-        )
+        .children(queue_loading_status(
+            "Loading playlist songs",
+            availability == QueueAvailability::LoadingPlaylist,
+            theme,
+            window,
+            cx,
+        ))
         .child(viewport_elements(
             size(relative(1.).into(), px(list_h).into()),
             move |bounds, window, cx| {
@@ -2056,17 +2045,54 @@ fn render_queue_body(
                 )]
             },
         ))
+        .child(
+            queue_heading_row(heading_h, theme)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child("Autoplay")
+                        .child(autoplay_toggle),
+                )
+                .when(!autoplay.is_empty(), |row| {
+                    row.child(queue_clear_button(
+                        QueueSection::Autoplay,
+                        "Clear autoplay",
+                        0,
+                        heading_h,
+                        generation,
+                        theme,
+                        &app_ref,
+                    ))
+                }),
+        )
+        .children(queue_loading_status(
+            "Finding related songs",
+            autoplay_loading,
+            theme,
+            window,
+            cx,
+        ))
         .when(!autoplay.is_empty(), |panel| {
-            panel
-                .child(labels.header(
-                    QueueSection::Autoplay,
-                    0,
-                    heading_h,
-                    generation,
-                    theme,
-                    &app_ref,
-                ))
-                .child(fixed_queue_rows(autoplay, theme, text_scale, &app_ref))
+            panel.child(fixed_queue_rows(autoplay, theme, text_scale, &app_ref))
+        })
+        .when(empty_alpha > 0.01, |panel| {
+            panel.child(
+                div()
+                    .id("queue-empty")
+                    .role(Role::Status)
+                    .flex_1()
+                    .min_h(rems(3.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_center()
+                    .text_size(rems(0.875 * text_scale))
+                    .text_color(theme.text_secondary)
+                    .opacity(empty_alpha)
+                    .child("There's no music in the queue."),
+            )
         });
 
     div()
@@ -2137,21 +2163,12 @@ impl QueueSectionLabels {
             QueueSection::Autoplay => ("Autoplay", "Clear autoplay"),
             QueueSection::History => ("History", "Clear history"),
         };
-        let app = app.clone();
-        div()
-            .h(px(height))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .pl_2()
-            .text_size(rems(0.875))
-            .text_color(theme.text_secondary)
+        queue_heading_row(height, theme)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .min_w_0()
                     .child(
                         div()
@@ -2165,43 +2182,176 @@ impl QueueSectionLabels {
                             matches!(section, QueueSection::Source | QueueSection::AfterSource)
                         }),
                         |row, source| {
-                            row.child(div().flex_none().child(ArtworkReveal::new(
-                                format!("queue-source-art-{label}-{index}"),
-                                source.cover.clone(),
-                                source.placeholder.clone(),
-                                QUEUE_SOURCE_ARTWORK_SIZE,
-                                px(3.),
-                                theme,
-                            )))
-                            .child(
+                            row.child(
                                 div()
+                                    .flex()
+                                    .items_center()
                                     .min_w_0()
-                                    .truncate()
+                                    .gap_1p5()
                                     .font_weight(FontWeight::NORMAL)
-                                    .child(source.title.clone()),
+                                    .text_color(theme.text_primary)
+                                    .child(div().flex_none().child(ArtworkReveal::new(
+                                        format!("queue-source-art-{label}-{index}"),
+                                        source.cover.clone(),
+                                        source.placeholder.clone(),
+                                        QUEUE_SOURCE_ARTWORK_SIZE,
+                                        px(3.),
+                                        theme,
+                                    )))
+                                    .child(div().min_w_0().truncate().child(source.title.clone())),
                             )
                         },
                     ),
             )
-            .child(
-                SpringIconButton::new(
-                    format!("queue-{clear_label}-{index}"),
-                    CortlandIcon::Trash,
-                    height,
-                    14.,
-                    false,
-                    theme.destructive_text,
-                    theme.accent_soft,
-                    theme.row_hover,
-                    move |_, _, cx| {
-                        let _ = app.update(cx, |app, cx| {
-                            app.clear_queue_section(section, generation, cx)
-                        });
-                    },
-                )
-                .tooltip(clear_label, theme),
-            )
+            .child(queue_clear_button(
+                section,
+                clear_label,
+                index,
+                height,
+                generation,
+                theme,
+                app,
+            ))
     }
+}
+
+fn queue_heading_row(height: f32, theme: CortlandTheme) -> Div {
+    div()
+        .h(px(height))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .pl_2()
+        .text_size(rems(0.875))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text_secondary)
+}
+
+fn queue_clear_button(
+    section: QueueSection,
+    label: &'static str,
+    index: usize,
+    height: f32,
+    generation: u64,
+    theme: CortlandTheme,
+    app: &WeakEntity<CortlandApp>,
+) -> SpringIconButton {
+    let app = app.clone();
+    SpringIconButton::new(
+        format!("queue-{label}-{index}"),
+        CortlandIcon::Trash,
+        height,
+        14.,
+        false,
+        theme.destructive_text,
+        theme.accent_soft,
+        theme.row_hover,
+        move |_, _, cx| {
+            let _ = app.update(cx, |app, cx| {
+                app.clear_queue_section(section, generation, cx)
+            });
+        },
+    )
+    .tooltip(label, theme)
+}
+
+fn queue_autoplay_toggle(
+    app: &CortlandApp,
+    height: f32,
+    theme: CortlandTheme,
+    cx: &mut Context<CortlandApp>,
+) -> SpringIconButton {
+    let enabled = app.app_settings().playback_behavior.autoplay_similar;
+    SpringIconButton::new(
+        "queue-autoplay-toggle",
+        SpringButtonGlyph::Custom(Box::new(move |size, _, window, cx| {
+            let slash = spring(
+                "queue-autoplay-slash",
+                f32::from(!enabled),
+                TAB_SPRING.with_travel(!theme.reduce_motion),
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            div()
+                .relative()
+                .size(size)
+                .child(icon(CortlandIcon::Infinity, size, theme.text_secondary))
+                .when(slash > 0.001, |glyph| {
+                    glyph.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
+                                let side = bounds.size.width;
+                                let start = bounds.origin + point(side * 0.22, side * 0.18);
+                                let end = start + point(side * 0.56, side * 0.64) * slash;
+                                let width = side * 0.083;
+                                let mut mark = PathBuilder::stroke(width).with_style(
+                                    PathStyle::Stroke(StrokeOptions {
+                                        line_width: f32::from(width),
+                                        line_cap: LineCap::Round,
+                                        ..StrokeOptions::default()
+                                    }),
+                                );
+                                mark.move_to(start);
+                                mark.line_to(end);
+                                if let Ok(mark) = mark.build() {
+                                    window.paint_path(mark, theme.text_secondary);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                })
+        })),
+        height,
+        19.,
+        false,
+        theme.text_secondary,
+        theme.accent_soft,
+        theme.row_hover,
+        cx.listener(|app, _, _, cx| app.toggle_queue_autoplay(cx)),
+    )
+    .tooltip(
+        if enabled {
+            "Turn Autoplay off"
+        } else {
+            "Turn Autoplay on"
+        },
+        theme,
+    )
+}
+
+fn queue_loading_status(
+    label: &'static str,
+    loading: bool,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Stateful<Div>> {
+    let alpha = spring(
+        ("queue-loading", label),
+        f32::from(loading),
+        TAB_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    (alpha > 0.01).then(|| {
+        div()
+            .id(label)
+            .role(Role::Status)
+            .aria_label(label)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(rems(1.6 * alpha))
+            .opacity(alpha)
+            .child(loading_indicator(&theme, theme.text_secondary))
+    })
 }
 
 fn queue_repeat_status(count: usize, one: bool, theme: CortlandTheme) -> impl IntoElement {
@@ -2216,6 +2366,7 @@ fn queue_repeat_status(count: usize, one: bool, theme: CortlandTheme) -> impl In
         .role(Role::Status)
         .flex()
         .items_center()
+        .justify_center()
         .gap_2()
         .px_2()
         .h(rems(1.5))
@@ -2537,63 +2688,6 @@ fn update_queue_history_scroll(
             state.settle = None;
         }
     }
-}
-
-fn queue_ending_status(
-    app: &CortlandApp,
-    theme: CortlandTheme,
-    text_scale: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let ending = app.queue_ending();
-    let waiting = app.queue_waiting_on_playlist();
-    let selected = if waiting {
-        "Loading playlist songs"
-    } else {
-        ending.label()
-    };
-    let states = QueueEnding::ALL
-        .map(|state| (state.label(), state == QueueEnding::FindingSongs))
-        .into_iter()
-        .chain([("Loading playlist songs", true)]);
-    div()
-        .id("queue-ending")
-        .role(Role::Status)
-        .aria_label(selected)
-        .relative()
-        .h(rems(1.6 * text_scale))
-        .mb_2()
-        .flex_none()
-        .text_sm()
-        .when(text_scale != 1., |status| {
-            status.text_size(rems(0.875 * text_scale))
-        })
-        .text_color(theme.text_secondary)
-        .children(states.filter_map(|(label, loading)| {
-            let alpha = spring(
-                ("queue-ending-opacity", label),
-                f32::from(label == selected),
-                TAB_SPRING.with_travel(!theme.reduce_motion),
-                window,
-                cx,
-            )
-            .clamp(0., 1.);
-            (alpha > 0.01).then(|| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_2()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .opacity(alpha)
-                    .when(loading, |status| {
-                        status.child(loading_indicator(&theme, theme.text_secondary))
-                    })
-                    .when(!loading, |status| status.child(label))
-            })
-        }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

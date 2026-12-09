@@ -189,8 +189,8 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 
 ## Playing Next
 
-- Use the infinity toggle beside the panel title. Put destructive trash icons at the trailing edge of each section heading.
-- Pair the regular-weight source name with its artwork. Show the active repeat count when the source runs out of upcoming rows. Repeat One shows the current song with a repeat-one status below it.
+- Put the infinity toggle beside the Autoplay heading. Draw and retract its diagonal slash as Autoplay switches off and on. Put destructive trash icons at the trailing edge of sections with rows.
+- Group the regular-weight source name with its artwork. Center the repeat count when the source runs out of upcoming rows. Repeat One shows the current song with a centered status below it. Center the empty-state message when there is no continuation.
 - Open at Playing Next. Scroll upward through a short resisted spring to reveal History, with the same artwork rows and no reorder controls. Reduce Motion scrolls directly.
 
 ## Animation
