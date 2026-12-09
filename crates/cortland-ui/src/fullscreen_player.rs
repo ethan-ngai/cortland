@@ -31,7 +31,6 @@ use gpui_kit::{
 use std::time::Duration;
 
 const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
-const MOTION_ARTWORK_GRACE: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ArtworkReveal {
@@ -49,21 +48,14 @@ enum MotionAvailability {
 }
 
 impl ArtworkReveal {
-    fn resolve(&mut self, motion: MotionAvailability, elapsed: bool) {
+    fn resolve(&mut self, motion: MotionAvailability) {
         use MotionAvailability::*;
         *self = match (*self, motion) {
             (Self::Waiting, Ready) => Self::Motion,
             (Self::Waiting | Self::Motion, Unavailable) => Self::Still,
-            (Self::Waiting, Pending) if elapsed => Self::Still,
             (choice, _) => choice,
         };
     }
-}
-
-struct ArtworkRevealState {
-    choice: ArtworkReveal,
-    elapsed: bool,
-    _deadline: Task<()>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -268,29 +260,14 @@ impl CortlandApp {
                     "fullscreen-artwork-entry",
                     self.fullscreen_player.scene_epoch as usize,
                 ),
-                |window| {
-                    window.use_keyed_state(track_key, cx, |_, cx| ArtworkRevealState {
-                        choice: ArtworkReveal::Waiting,
-                        elapsed: false,
-                        _deadline: cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(MOTION_ARTWORK_GRACE).await;
-                            let _ = this.update(cx, |state: &mut ArtworkRevealState, cx| {
-                                if state.choice == ArtworkReveal::Waiting {
-                                    state.elapsed = true;
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                    })
-                },
+                |window| window.use_keyed_state(track_key, cx, |_, _| ArtworkReveal::default()),
             );
             let motion_enabled = self.is_live() && !theme.reduce_motion && !cx.reduce_motion();
             let source = album.and_then(|album| self.album_motion_source(album, cx));
-            let motion_pending = motion_enabled
-                && track.is_some()
-                && album.is_none_or(|album| self.album_presentation_pending(album));
+            let motion_pending =
+                motion_enabled && album.is_some_and(|album| self.album_presentation_pending(album));
             let motion = source
-                .filter(|_| reveal.read(cx).choice != ArtworkReveal::Still)
+                .filter(|_| *reveal.read(cx) != ArtworkReveal::Still)
                 .map(|(provider, url)| {
                     let backdrop = window.use_keyed_state(
                         (
@@ -323,8 +300,8 @@ impl CortlandApp {
             };
             // Lock the first visible source so a late clip cannot replace the fallback cover.
             let choice = reveal.update(cx, |state, _| {
-                state.choice.resolve(availability, state.elapsed);
-                state.choice
+                state.resolve(availability);
+                *state
             });
             let motion_opacity = spring(
                 "fullscreen-motion-reveal",
@@ -724,24 +701,20 @@ mod tests {
     #[test]
     fn artwork_waits_for_motion_before_revealing() {
         let mut reveal = ArtworkReveal::default();
-        reveal.resolve(MotionAvailability::Pending, false);
+        reveal.resolve(MotionAvailability::Pending);
         assert_eq!(reveal, ArtworkReveal::Waiting);
-        reveal.resolve(MotionAvailability::Ready, false);
+        reveal.resolve(MotionAvailability::Ready);
         assert_eq!(reveal, ArtworkReveal::Motion);
     }
 
     #[test]
-    fn fallback_stays_visible_when_motion_arrives_late() {
-        for (motion, elapsed) in [
-            (MotionAvailability::Pending, true),
-            (MotionAvailability::Unavailable, false),
-        ] {
-            let mut reveal = ArtworkReveal::default();
-            reveal.resolve(motion, elapsed);
-            assert_eq!(reveal, ArtworkReveal::Still);
-            reveal.resolve(MotionAvailability::Ready, true);
-            assert_eq!(reveal, ArtworkReveal::Still);
-        }
+    fn fallback_stays_visible_after_motion_is_unavailable() {
+        let mut reveal = ArtworkReveal::default();
+        reveal.resolve(MotionAvailability::Pending);
+        reveal.resolve(MotionAvailability::Unavailable);
+        assert_eq!(reveal, ArtworkReveal::Still);
+        reveal.resolve(MotionAvailability::Ready);
+        assert_eq!(reveal, ArtworkReveal::Still);
     }
 
     #[test]
