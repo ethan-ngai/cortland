@@ -205,15 +205,23 @@ pub struct CortlandTheme {
 }
 
 impl CortlandTheme {
-    pub(crate) fn fullscreen_ambient(self, artwork: [Hsla; 3]) -> [Hsla; 3] {
+    pub(crate) fn fullscreen_ambient(self, artwork: [Hsla; 2]) -> [Hsla; 2] {
         if !self.ambient_backdrop {
-            return [self.background; 3];
+            return [self.background; 2];
         }
         let weights = match self.mode {
-            AppearanceMode::Dark => [0.31, 0.33, 0.90],
-            AppearanceMode::Light => [0.23, 0.28, 0.41],
+            AppearanceMode::Dark => [0.31, 0.33],
+            AppearanceMode::Light => [0.23, 0.28],
         };
         std::array::from_fn(|i| self.background.blend(artwork[i].alpha(weights[i])))
+    }
+
+    pub(crate) fn fullscreen_spill_opacity(self) -> f32 {
+        match (self.ambient_backdrop, self.mode) {
+            (false, _) => 0.,
+            (true, AppearanceMode::Dark) => 0.76,
+            (true, AppearanceMode::Light) => 0.48,
+        }
     }
 
     pub(crate) fn queue_swipe_background(self, play_next: f32) -> Hsla {

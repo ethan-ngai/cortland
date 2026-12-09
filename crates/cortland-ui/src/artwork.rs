@@ -185,9 +185,10 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
+#[derive(Clone)]
 pub(crate) struct FullscreenCover {
     pub(crate) image: CoverImage,
-    pub(crate) ambient: [Hsla; 3],
+    pub(crate) atmosphere: FullscreenAtmosphere,
 }
 
 pub(crate) fn load_fullscreen_artwork(id: &str) -> Option<FullscreenCover> {
@@ -200,22 +201,50 @@ pub(crate) fn bake_remote_fullscreen_artwork(bytes: &[u8]) -> Option<FullscreenC
 
 fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
     const SIDE: u32 = 1024;
-    const BLUR_SIDE: u32 = SIDE / 4;
     let mut pixels = resize_artwork_to_fill(decoded, SIDE, SIDE).into_rgba8();
-    let reduced = image::imageops::resize(&pixels, BLUR_SIDE, BLUR_SIDE, FilterType::Triangle);
-    let soft = image::imageops::blur(&reduced, 3.);
-    let diffuse = image::imageops::blur(&soft, 10.);
-    let ambient = sample_fullscreen_ambient(SIDE, SIDE, |x, y| {
+    let atmosphere = fullscreen_atmosphere(SIDE, SIDE, |x, y| {
         let [r, g, b, _] = pixels.get_pixel(x, y).0;
         [r, g, b]
     });
-    let soft = image::imageops::resize(&soft, SIDE, SIDE, FilterType::Triangle);
-    let diffuse = image::imageops::resize(&diffuse, SIDE, SIDE, FilterType::Triangle);
+    feather_fullscreen_cover(&mut pixels);
+    FullscreenCover {
+        image: CoverImage::from_rgba(pixels),
+        atmosphere,
+    }
+}
+
+pub(crate) fn bake_fullscreen_motion(source: &image::RgbaImage) -> FullscreenCover {
+    let (width, height) = source.dimensions();
+    let atmosphere = fullscreen_atmosphere(width, height, |x, y| {
+        let [b, g, r, _] = source.get_pixel(x, y).0;
+        [r, g, b]
+    });
+    let side = width.min(height);
+    let mut crop =
+        image::imageops::crop_imm(source, (width - side) / 2, (height - side) / 2, side, side)
+            .to_image();
+    feather_fullscreen_cover(&mut crop);
+    FullscreenCover {
+        image: CoverImage::from_bgra(crop),
+        atmosphere,
+    }
+}
+
+fn feather_fullscreen_cover(pixels: &mut image::RgbaImage) {
+    let side = pixels.width();
+    let blur_side = (side / 4).max(1);
+    let sigma = blur_side as f32 / 256.;
+    let reduced = image::imageops::resize(pixels, blur_side, blur_side, FilterType::Triangle);
+    let soft = image::imageops::blur(&reduced, 3. * sigma);
+    let diffuse = image::imageops::blur(&soft, 10. * sigma);
+    let soft = image::imageops::resize(&soft, side, side, FilterType::Triangle);
+    let diffuse = image::imageops::resize(&diffuse, side, side, FilterType::Triangle);
+    let span = side.saturating_sub(1).max(1) as f32;
     let edge = |index: usize, start: f32, end: f32| {
-        let p = index as f32 / (SIDE - 1) as f32;
+        let p = index as f32 / span;
         ((p - start) / (end - start)).clamp(0., 1.)
     };
-    let right_edges: [_; SIDE as usize] = std::array::from_fn(|x| edge(x, 0.71, 0.87));
+    let right_edges: Vec<_> = (0..side as usize).map(|x| edge(x, 0.71, 0.87)).collect();
     // Lose detail before dissolving into the color continuation on the right and bottom.
     for (y, ((row, soft), diffuse)) in pixels
         .rows_mut()
@@ -224,7 +253,7 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
         .enumerate()
     {
         let bottom = edge(y, 0.76, 1.);
-        let row_position = y as f32 / (SIDE - 1) as f32;
+        let row_position = y as f32 / span;
         let bottom_alpha = 1. - smootherstep(0.58, 1., row_position);
         for (((pixel, soft), diffuse), &right) in row.zip(soft).zip(diffuse).zip(&right_edges) {
             let depth = right.max(bottom);
@@ -246,34 +275,66 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
             }
         }
     }
-    FullscreenCover {
-        image: CoverImage::from_rgba(pixels),
-        ambient,
-    }
 }
 
-pub(crate) fn sample_fullscreen_ambient(
+#[derive(Clone)]
+pub(crate) struct FullscreenAtmosphere {
+    pub(crate) tones: [Hsla; 2],
+    pub(crate) spill: CoverImage,
+}
+
+pub(crate) fn fullscreen_atmosphere(
     width: u32,
     height: u32,
     rgb_at: impl Fn(u32, u32) -> [u8; 3],
-) -> [Hsla; 3] {
-    let side = width.min(height);
-    // Use the centered square shown on stage. Broad patches avoid picking up
-    // lettering and keep individual details from flashing in the backdrop.
-    [23, 85, 40].map(|center_y| {
-        let mut rgb = [0u32; 3];
-        for offset in [-9, -4, 0, 4, 9] {
-            let y = (height - side) / 2 + side * (center_y + offset) as u32 / 100;
-            for x in [66, 71, 76, 81, 86, 91] {
-                let x = (width - side) / 2 + side * x / 100;
-                for (sum, color) in rgb.iter_mut().zip(rgb_at(x, y)) {
-                    *sum += u32::from(color);
+) -> FullscreenAtmosphere {
+    const SIDE: usize = 112;
+    const SOURCE_LEFT_PERCENT: u32 = 36;
+    let grid = 4 * SIDE as u32;
+    let crop = width.min(height);
+    let origin = ((width - crop) / 2, (height - crop) / 2);
+    let mut field = Vec::with_capacity(SIDE * SIDE);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let mut color = [0.; 3];
+            for (dx, dy) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                // Stretch the right side outward from underneath the cover.
+                // Stretching the whole square would double the subject.
+                let tx =
+                    SOURCE_LEFT_PERCENT * grid + (100 - SOURCE_LEFT_PERCENT) * (4 * x + dx) as u32;
+                let sx = origin.0 + tx * crop / (100 * grid);
+                let sy = origin.1 + (4 * y + dy) as u32 * crop / grid;
+                for (sum, value) in color.iter_mut().zip(rgb_at(sx, sy)) {
+                    *sum += f32::from(value) * (0.25 / 255.);
                 }
             }
+            field.push(color);
         }
-        let [r, g, b] = rgb.map(|sum| sum as f32 / (30. * 255.));
+    }
+    blur_field(&mut field, (SIDE, SIDE), (6, 5), 2);
+    let mut diffuse = field.clone();
+    blur_field(&mut diffuse, (SIDE, SIDE), (12, 9), 2);
+    let tones = [0.22, 0.84].map(|y| {
+        let [r, g, b] = bicubic_sample(&diffuse, SIDE, SIDE, 0.72, y);
         Hsla::from(Rgba { r, g, b, a: 1. })
-    })
+    });
+
+    let spill = image::RgbaImage::from_fn(SIDE as u32, SIDE as u32, |x, y| {
+        let u = x as f32 / (SIDE - 1) as f32;
+        let v = y as f32 / (SIDE - 1) as f32;
+        let i = y as usize * SIDE + x as usize;
+        // Let broad color shapes survive by the cover and dissolve further out.
+        let diffusion = smootherstep(0.48, 0.95, u.max(v));
+        let opacity = (1. - smootherstep(0.48, 0.89, u)) * (1. - smootherstep(0.42, 1., v));
+        let [r, g, b] = std::array::from_fn(|c| {
+            (255. * lerp(field[i][c], diffuse[i][c], diffusion)).round() as u8
+        });
+        image::Rgba([b, g, r, (255. * opacity).round() as u8])
+    });
+    FullscreenAtmosphere {
+        tones,
+        spill: CoverImage::from_bgra(spill),
+    }
 }
 
 /// Baked artwork pixels and the lifetime of their uploaded atlas entries.
@@ -1265,6 +1326,31 @@ pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use gpui_kit::{Image, ImageFormat};
+
+    #[test]
+    fn fullscreen_spill_preserves_local_color_and_feathers_its_bounds() {
+        let atmosphere = fullscreen_atmosphere(256, 256, |_, y| {
+            if y < 128 {
+                [210, 32, 44]
+            } else {
+                [29, 94, 211]
+            }
+        });
+        let field = atmosphere.spill.0.image.as_bytes(0).unwrap();
+        let size = atmosphere.spill.size().width.0 as usize;
+        let pixel = |x, y| -> [u8; 4] {
+            let start = (y * size + x) * 4;
+            field[start..start + 4].try_into().unwrap()
+        };
+        let [blue_top, _, red_top, top_alpha] = pixel(size * 2 / 3, size / 4);
+        let [blue_bottom, _, red_bottom, bottom_alpha] = pixel(size * 2 / 3, size * 2 / 3);
+        assert!(atmosphere.tones.iter().all(|tone| tone.l > 0.15));
+        assert!(red_top > blue_top.saturating_add(100));
+        assert!(blue_bottom > red_bottom.saturating_add(100));
+        assert!(top_alpha > bottom_alpha && bottom_alpha > 0);
+        assert_eq!(pixel(size - 1, size / 4)[3], 0);
+        assert_eq!(pixel(size / 4, size - 1)[3], 0);
+    }
 
     #[test]
     fn fullscreen_artwork_only_softens_the_right_and_bottom_edges() {

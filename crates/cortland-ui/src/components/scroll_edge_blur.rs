@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone)]
 pub(crate) enum ScrollEdgeSurface {
     Ambient([Hsla; 2]),
-    Fullscreen(Rc<Cell<FullscreenBackdrop>>),
+    Fullscreen(FullscreenBackdrop),
     Solid(Hsla),
     Sheet {
         stops: [Hsla; 2],
@@ -91,20 +91,6 @@ pub(crate) fn fixed_edge_blur(
     })
 }
 
-pub(crate) fn relative_edge_blur(
-    axis: Axis,
-    surface: ScrollEdgeSurface,
-    trailing: f32,
-) -> impl IntoElement {
-    edge_blur(axis, surface, [Pixels::ZERO, px(f32::MAX)], move |bounds| {
-        let extent = match axis {
-            Axis::Horizontal => bounds.size.width,
-            Axis::Vertical => bounds.size.height,
-        };
-        (bounds, [Pixels::ZERO, extent * trailing])
-    })
-}
-
 fn edge_blur(
     axis: Axis,
     surface: ScrollEdgeSurface,
@@ -174,22 +160,17 @@ fn edge_background(
             #[cfg(not(target_os = "macos"))]
             let color = {
                 let viewport = _window.viewport_size();
-                let mut sample = edge.center();
-                match (axis, leading) {
-                    (Axis::Horizontal, true) => sample.x = edge.origin.x,
-                    (Axis::Horizontal, false) => sample.x = edge.right(),
-                    (Axis::Vertical, true) => sample.y = edge.origin.y,
-                    (Axis::Vertical, false) => sample.y = edge.bottom(),
-                }
-                surface.get().color_at(
-                    sample.x / viewport.width.max(px(1.)),
-                    sample.y / viewport.height.max(px(1.)),
-                )
+                let y = match (axis, leading) {
+                    (Axis::Vertical, true) => edge.origin.y,
+                    (Axis::Vertical, false) => edge.bottom(),
+                    (Axis::Horizontal, _) => edge.center().y,
+                };
+                surface.color_at(y / viewport.height.max(px(1.)))
             };
             // On Metal, the glass edge pass samples the actual stage just
             // beyond the edge. It only needs opacity from the supplied color.
             #[cfg(target_os = "macos")]
-            let color = surface.get().colors[0];
+            let color = surface.0[0];
             ([color; 2], 0.)
         }
         // Rounded settings clips use an offscreen pass without framebuffer blur.

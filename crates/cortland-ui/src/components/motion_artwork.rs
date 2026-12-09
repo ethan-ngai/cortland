@@ -1,9 +1,7 @@
-use super::{
-    fullscreen_backdrop::FullscreenBackdrop,
-    scroll_edge_blur::{ScrollEdgeSurface, relative_edge_blur},
+use crate::{
+    artwork::{FullscreenAtmosphere, FullscreenCover, bake_fullscreen_motion},
+    theme::ARTWORK_CORNER_FRACTION,
 };
-use crate::artwork::sample_fullscreen_ambient;
-use crate::theme::{ARTWORK_CORNER_FRACTION, CortlandTheme};
 use cortland_core::CatalogProvider;
 use gpui_kit::{
     base::{Spring, spring},
@@ -20,7 +18,7 @@ use openh264::{
     formats::YUVSource,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -28,7 +26,7 @@ use std::{
 use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix, yuv420_to_bgra};
 
 const BUFFERED_FRAMES: usize = 2;
-const MOTION_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(90));
+pub(crate) const MOTION_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(90));
 
 #[derive(Clone)]
 pub(crate) enum MotionArtworkShape {
@@ -37,54 +35,15 @@ pub(crate) enum MotionArtworkShape {
     Fullscreen(Rc<FullscreenMotion>),
 }
 
+#[derive(Default)]
 pub(crate) struct FullscreenMotion {
-    still: Cell<(CortlandTheme, FullscreenBackdrop)>,
-    frame: Cell<Option<([Hsla; 3], f32)>>,
-    surface: Rc<Cell<FullscreenBackdrop>>,
-}
-
-impl FullscreenMotion {
-    pub(crate) fn new(theme: CortlandTheme, still: FullscreenBackdrop) -> Self {
-        Self {
-            still: Cell::new((theme, still)),
-            frame: Cell::new(None),
-            surface: Rc::new(Cell::new(still)),
-        }
-    }
-
-    pub(crate) fn set_still(&self, theme: CortlandTheme, surface: FullscreenBackdrop) {
-        self.still.set((theme, surface));
-        self.update_stops();
-    }
-
-    pub(crate) fn surface(&self) -> Rc<Cell<FullscreenBackdrop>> {
-        self.surface.clone()
-    }
-
-    fn set_frame(&self, palette: Option<[Hsla; 3]>, opacity: f32) {
-        self.frame.set(palette.map(|palette| (palette, opacity)));
-        self.update_stops();
-    }
-
-    fn update_stops(&self) {
-        let (theme, mut surface) = self.still.get();
-        if let Some((palette, opacity)) = self.frame.get() {
-            for (stop, color) in surface
-                .colors
-                .iter_mut()
-                .zip(theme.fullscreen_ambient(palette))
-            {
-                *stop = stop.blend(color.alpha(opacity));
-            }
-        }
-        self.surface.set(surface);
-    }
+    pub(crate) atmosphere: RefCell<Option<FullscreenAtmosphere>>,
+    pub(crate) playing: Cell<bool>,
 }
 
 pub(crate) struct MotionArtwork {
-    frame: Option<Arc<RenderImage>>,
+    frame: Option<ArtworkFrame>,
     playing: bool,
-    frame_palette: Option<[Hsla; 3]>,
     shape: MotionArtworkShape,
     _playback: Task<()>,
     _visibility: Subscription,
@@ -111,6 +70,7 @@ impl MotionArtwork {
             }
         });
         let squircle = matches!(shape, MotionArtworkShape::Squircle);
+        let fullscreen = matches!(shape, MotionArtworkShape::Fullscreen(_));
         let playback = cx.spawn_in(window, async move |this, cx| {
             wait_until_visible(&visible, &resumed).await;
             let (frames, incoming) = async_channel::bounded(BUFFERED_FRAMES);
@@ -137,7 +97,10 @@ impl MotionArtwork {
                     return;
                 };
                 let mut video = MotionVideo { bytes, downloads };
-                let mut images = FrameImages::default();
+                let mut images = FrameImages {
+                    fullscreen,
+                    ..FrameImages::default()
+                };
                 while decode_loop(&mut video, &frames, &mut images, squircle)
                     .await
                     .is_some()
@@ -167,15 +130,23 @@ impl MotionArtwork {
                         if motion
                             .frame
                             .as_ref()
-                            .is_some_and(|old| Arc::ptr_eq(old, &frame))
+                            .is_some_and(|old| Arc::ptr_eq(&old.image, &frame.image))
                         {
                             return;
                         }
-                        if matches!(motion.shape, MotionArtworkShape::Fullscreen(_)) {
-                            motion.frame_palette = Some(fullscreen_frame_palette(&frame));
+                        if let MotionArtworkShape::Fullscreen(backdrop) = &motion.shape {
+                            backdrop.atmosphere.replace(
+                                frame
+                                    .fullscreen
+                                    .as_ref()
+                                    .map(|cover| cover.atmosphere.clone()),
+                            );
+                            backdrop.playing.set(true);
                         }
-                        if let Some(old) = motion.frame.replace(frame) {
-                            cx.drop_image(old, Some(window));
+                        if let Some(old) = motion.frame.replace(frame)
+                            && old.fullscreen.is_none()
+                        {
+                            cx.drop_image(old.image, Some(window));
                         }
                         motion.playing = true;
                         cx.notify();
@@ -189,18 +160,22 @@ impl MotionArtwork {
             }
             let _ = this.update_in(cx, |motion, _, cx| {
                 motion.playing = false;
+                if let MotionArtworkShape::Fullscreen(backdrop) = &motion.shape {
+                    backdrop.playing.set(false);
+                }
                 cx.notify();
             });
         });
         let release = cx.on_release_in(window, |motion, window, cx| {
-            if let Some(frame) = motion.frame.take() {
-                cx.drop_image(frame, Some(window));
+            if let Some(frame) = motion.frame.take()
+                && frame.fullscreen.is_none()
+            {
+                cx.drop_image(frame.image, Some(window));
             }
         });
         Self {
             frame: None,
             playing: false,
-            frame_palette: None,
             shape,
             _playback: playback,
             _visibility: visibility,
@@ -269,31 +244,26 @@ impl Render for MotionArtwork {
             cx,
         )
         .clamp(0., 1.);
-        if let MotionArtworkShape::Fullscreen(backdrop) = &self.shape {
-            backdrop.set_frame(self.frame_palette, opacity);
-        }
         div()
             .size_full()
             .opacity(opacity)
             .children(self.frame.iter().map(|frame| {
                 match &self.shape {
-                    MotionArtworkShape::Rounded(radius) => img(frame.clone())
+                    MotionArtworkShape::Rounded(radius) => img(frame.image.clone())
                         .size_full()
                         .rounded(*radius)
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
-                    MotionArtworkShape::Fullscreen(backdrop) => {
-                        let surface = ScrollEdgeSurface::Fullscreen(backdrop.surface());
-                        div()
-                            .size_full()
-                            .relative()
-                            .child(img(frame.clone()).size_full().object_fit(ObjectFit::Cover))
-                            .child(relative_edge_blur(Axis::Horizontal, surface.clone(), 0.29))
-                            .child(relative_edge_blur(Axis::Vertical, surface, 0.42))
-                            .into_any_element()
-                    }
+                    MotionArtworkShape::Fullscreen(_) => div()
+                        .size_full()
+                        .children(frame.fullscreen.as_ref().map(|cover| {
+                            img(cover.image.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                        }))
+                        .into_any_element(),
                     MotionArtworkShape::Squircle => {
-                        let frame = frame.clone();
+                        let frame = frame.image.clone();
                         canvas(
                             |_, _, _| (),
                             move |bounds, (), window, _| {
@@ -319,18 +289,14 @@ impl Render for MotionArtwork {
     }
 }
 
-fn fullscreen_frame_palette(frame: &RenderImage) -> [Hsla; 3] {
-    let size = frame.size(0);
-    let (width, height) = (u32::from(size.width), u32::from(size.height));
-    let pixels = frame.as_bytes(0).expect("decoded BGRA frame");
-    sample_fullscreen_ambient(width, height, |x, y| {
-        let offset = ((y * width + x) * 4) as usize;
-        [pixels[offset + 2], pixels[offset + 1], pixels[offset]]
-    })
+#[derive(Clone)]
+struct ArtworkFrame {
+    image: Arc<RenderImage>,
+    fullscreen: Option<FullscreenCover>,
 }
 
 struct Frames {
-    frames: async_channel::Sender<(Arc<RenderImage>, Duration)>,
+    frames: async_channel::Sender<(ArtworkFrame, Duration)>,
     slots: async_channel::Receiver<()>,
 }
 
@@ -384,20 +350,25 @@ impl MotionVideo {
 #[derive(Default)]
 struct FrameImages {
     pixels: Vec<u8>,
-    previous: Option<Arc<RenderImage>>,
+    previous: Option<ArtworkFrame>,
+    fullscreen: bool,
 }
 
 impl FrameImages {
-    fn image(&mut self, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    fn frame(&mut self, width: u32, height: u32) -> Option<ArtworkFrame> {
         // Reuse the image ID so a repeated frame keeps its atlas entry.
         if let Some(previous) = &self.previous
-            && previous.size(0) == size(width.into(), height.into())
-            && previous.as_bytes(0) == Some(self.pixels.as_slice())
+            && previous.image.size(0) == size(width.into(), height.into())
+            && previous.image.as_bytes(0) == Some(self.pixels.as_slice())
         {
             return Some(previous.clone());
         }
         let image = RgbaImage::from_raw(width, height, std::mem::take(&mut self.pixels))?;
-        let next = Arc::new(RenderImage::new([Frame::new(image)]));
+        let fullscreen = self.fullscreen.then(|| bake_fullscreen_motion(&image));
+        let next = ArtworkFrame {
+            fullscreen,
+            image: Arc::new(RenderImage::new([Frame::new(image)])),
+        };
         self.previous = Some(next.clone());
         Some(next)
     }
@@ -500,7 +471,7 @@ async fn send_frame(
     write_bgra(frame, &mut images.pixels).ok()?;
     frames
         .frames
-        .try_send((images.image(width as u32, height as u32)?, duration))
+        .try_send((images.frame(width as u32, height as u32)?, duration))
         .ok()
 }
 
@@ -606,16 +577,16 @@ mod tests {
     fn consecutive_frames_reuse_an_image_only_when_size_and_pixels_match() {
         let mut images = FrameImages::default();
         images.pixels.extend([0; 16]);
-        let first = images.image(2, 2).unwrap();
+        let first = images.frame(2, 2).unwrap().image;
 
         images.pixels.extend([0; 16]);
-        assert!(Arc::ptr_eq(&first, &images.image(2, 2).unwrap()));
-        assert!(!Arc::ptr_eq(&first, &images.image(1, 4).unwrap()));
+        assert!(Arc::ptr_eq(&first, &images.frame(2, 2).unwrap().image));
+        assert!(!Arc::ptr_eq(&first, &images.frame(1, 4).unwrap().image));
 
         images.pixels.extend([1; 16]);
-        let second = images.image(2, 2).unwrap();
+        let second = images.frame(2, 2).unwrap().image;
         images.pixels.extend([0; 16]);
-        assert!(!Arc::ptr_eq(&second, &images.image(2, 2).unwrap()));
+        assert!(!Arc::ptr_eq(&second, &images.frame(2, 2).unwrap().image));
     }
 
     #[test]

@@ -4,12 +4,14 @@ use crate::{
     assets::CortlandIcon,
     components::{
         explicit_badge::explicit_badge,
-        fullscreen_backdrop::FullscreenBackdrop,
+        fullscreen_backdrop::{FullscreenBackdrop, artwork_spill},
         glass::{SpringIconButton, format_duration},
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::{CompanionTab, render_companion_content},
-        motion_artwork::{FullscreenMotion, MotionArtwork, MotionArtworkShape},
+        motion_artwork::{
+            FullscreenMotion, MOTION_REVEAL_SPRING, MotionArtwork, MotionArtworkShape,
+        },
         now_playing_dock::{
             TransportSize, fade_detail, favorite_button, scrub_slider, transport_controls,
             volume_controls,
@@ -26,7 +28,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
 
@@ -223,10 +225,7 @@ impl CortlandApp {
             let left_width = px(stage_width - panel_width * panel_t);
             let artwork_size = (viewport.width * (0.51 + 0.15 * (1. - panel_t)))
                 .min(viewport.height * (0.79 + 0.21 * (1. - panel_t)));
-            let surface = FullscreenBackdrop {
-                colors: self.fullscreen_surface(window, cx),
-                artwork_fraction: artwork_size / viewport.width.max(px(1.)),
-            };
+            let still_surface = FullscreenBackdrop(self.fullscreen_surface(window, cx));
             let motion = self.current_track().and_then(|track| {
                 let album = self.track_album_id(track)?;
                 let (provider, url) = self.album_motion_source(album, cx)?;
@@ -237,11 +236,10 @@ impl CortlandApp {
                             SharedString::from(url),
                         ),
                         cx,
-                        |_, _| Rc::new(FullscreenMotion::new(theme, surface)),
+                        |_, _| Rc::new(FullscreenMotion::default()),
                     )
                     .read(cx)
                     .clone();
-                backdrop.set_still(theme, surface);
                 let artwork = MotionArtwork::in_viewport(
                     "fullscreen-motion".into(),
                     provider,
@@ -251,19 +249,53 @@ impl CortlandApp {
                     window,
                     cx,
                 );
-                Some((artwork, backdrop.surface()))
+                Some((artwork, backdrop))
             });
-            let live_surface = motion
+            let motion_backdrop = motion.as_ref().map(|(_, backdrop)| backdrop);
+            let motion_atmosphere =
+                motion_backdrop.and_then(|backdrop| backdrop.atmosphere.borrow().clone());
+            let motion_opacity = spring(
+                "fullscreen-spill-reveal",
+                f32::from(motion_backdrop.is_some_and(|backdrop| backdrop.playing.get())),
+                MOTION_REVEAL_SPRING,
+                window,
+                cx,
+            )
+            .clamp(0., f32::from(motion_atmosphere.is_some()));
+            let surface = motion_atmosphere
                 .as_ref()
-                .map(|(_, surface)| surface.clone())
-                .unwrap_or_else(|| Rc::new(Cell::new(surface)));
-            let companion_surface = ScrollEdgeSurface::Fullscreen(live_surface.clone());
+                .map_or(still_surface, |atmosphere| {
+                    let target = theme.fullscreen_ambient(atmosphere.tones);
+                    FullscreenBackdrop(std::array::from_fn(|i| {
+                        still_surface.0[i].blend(target[i].alpha(motion_opacity))
+                    }))
+                });
+            let companion_surface = ScrollEdgeSurface::Fullscreen(surface);
             let backdrop = canvas(
                 |_, _, _| (),
-                move |bounds, (), window, _| live_surface.get().paint(bounds, window),
+                move |bounds, (), window, _| surface.paint(bounds, window),
             )
             .absolute()
             .inset_0();
+            let spill_opacity = theme.fullscreen_spill_opacity();
+            let still_spill = fade_detail(
+                "fullscreen-still-spill",
+                self.fullscreen_player
+                    .artwork
+                    .as_ref()
+                    .map(|cover| cover.atmosphere.spill.clone()),
+                PartialEq::eq,
+                !theme.reduce_motion,
+                window,
+                cx,
+                |spill, _, _, _| {
+                    div().size(artwork_size).children(
+                        spill
+                            .clone()
+                            .map(|image| artwork_spill(image, artwork_size)),
+                    )
+                },
+            );
             let controls_width = (left_width * 0.84).min(px(640.));
             let controls_bottom = (viewport.height * 0.07).clamp(px(24.), px(72.))
                 + fullscreen_chrome_height(window.rem_size());
@@ -294,13 +326,33 @@ impl CortlandApp {
                 .flex()
                 .flex_col()
                 .child(backdrop)
+                .when(spill_opacity > 0., |stage| {
+                    stage
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .opacity(spill_opacity * (1. - motion_opacity))
+                                .child(still_spill),
+                        )
+                        .children(motion_atmosphere.map(|atmosphere| {
+                            artwork_spill(atmosphere.spill, artwork_size)
+                                .opacity(spill_opacity * motion_opacity)
+                        }))
+                })
                 .child(
                     div()
                         .absolute()
                         .top_0()
                         .left_0()
                         .size(artwork_size)
-                        .child(artwork)
+                        .child(
+                            div()
+                                .size_full()
+                                .opacity(1. - motion_opacity)
+                                .child(artwork),
+                        )
                         .children(motion.map(|(artwork, _)| artwork)),
                 )
                 .child(
@@ -401,13 +453,13 @@ impl CortlandApp {
         })
     }
 
-    fn fullscreen_surface(&self, window: &mut Window, cx: &mut Context<Self>) -> [Hsla; 3] {
-        let neutral = [self.theme.background; 3];
+    fn fullscreen_surface(&self, window: &mut Window, cx: &mut Context<Self>) -> [Hsla; 2] {
+        let neutral = [self.theme.background; 2];
         let target = self
             .fullscreen_player
             .artwork
             .as_ref()
-            .map(|cover| self.theme.fullscreen_ambient(cover.ambient));
+            .map(|cover| self.theme.fullscreen_ambient(cover.atmosphere.tones));
         let ambient = window.use_keyed_state("fullscreen-ambient", cx, |_, _| {
             AmbientGradient::new(target.unwrap_or(neutral))
         });

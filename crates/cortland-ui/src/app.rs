@@ -226,7 +226,7 @@ pub struct CortlandApp {
     cover_cache: HashMap<String, CoverArt>,
     artist_portrait_cache: HashMap<String, CoverImage>,
     backdrop_cache: HashMap<PaletteBackdropKey, BackdropAsset>,
-    ambient_gradient: Option<AmbientGradient<2>>,
+    ambient_gradient: Option<AmbientGradient>,
     stage_view: StageView,
     active_collection_id: String,
     active_artist_id: String,
@@ -2545,17 +2545,17 @@ fn stable_backdrop_id(collection_id: &str, mode: AppearanceMode, field_id: u64) 
     hasher.finish()
 }
 
-struct AmbientGradient<const N: usize> {
-    from: [Hsla; N],
-    target: [Hsla; N],
-    displayed: [Hsla; N],
+struct AmbientGradient {
+    from: [Hsla; 2],
+    target: [Hsla; 2],
+    displayed: [Hsla; 2],
     position: f32,
     from_position: f32,
     epoch: u64,
 }
 
-impl<const N: usize> AmbientGradient<N> {
-    fn new(stops: [Hsla; N]) -> Self {
+impl AmbientGradient {
+    fn new(stops: [Hsla; 2]) -> Self {
         Self {
             from: stops,
             target: stops,
@@ -2566,7 +2566,7 @@ impl<const N: usize> AmbientGradient<N> {
         }
     }
 
-    fn retarget(&mut self, stops: [Hsla; N]) {
+    fn retarget(&mut self, stops: [Hsla; 2]) {
         if stops != self.target {
             // An artwork update can interrupt navigation while its backdrop is still fading.
             self.from = self.displayed;
@@ -2576,7 +2576,7 @@ impl<const N: usize> AmbientGradient<N> {
         }
     }
 
-    fn sample(&mut self, position: f32) -> [Hsla; N] {
+    fn sample(&mut self, position: f32) -> [Hsla; 2] {
         let position = position.max(self.position).min(self.epoch as f32);
         self.position = position;
         let progress = if self.epoch == 0 {
