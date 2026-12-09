@@ -403,6 +403,7 @@ pub fn render_now_playing_dock(
         .justify_center()
         .child(
             LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
+                .with_individual_icon_hover()
                 .on_hover(move |entered, _, cx| {
                     dock_hover.update(cx, |hover, cx| {
                         if *hover != *entered {

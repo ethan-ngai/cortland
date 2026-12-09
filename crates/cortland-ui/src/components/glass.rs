@@ -2,6 +2,7 @@ use crate::{
     artwork::CoverImage,
     assets::CortlandIcon,
     components::{
+        liquid_glass::LiquidGlass,
         playback_glyph::{PlaybackGlyph, PlaybackIndicator},
         scroll_edge_blur::ScrollEdgeSurface,
         tooltip::{TooltipHint, hover_with_tooltip},
@@ -129,7 +130,7 @@ pub struct SpringIconButton {
     active: bool,
     fg: Hsla,
     active_bg: Hsla,
-    hover_bg: Option<Hsla>,
+    hover_bg: Hsla,
     pop_key: bool,
     slide_distance: Pixels,
     slide_steps: u32,
@@ -161,7 +162,7 @@ impl SpringIconButton {
             active,
             fg,
             active_bg,
-            hover_bg: Some(hover_bg),
+            hover_bg,
             pop_key: active,
             slide_distance: Pixels::ZERO,
             slide_steps: 0,
@@ -193,12 +194,6 @@ impl SpringIconButton {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    /// Let the surrounding glass provide hover feedback while keeping tooltips.
-    pub(crate) fn without_hover_feedback(mut self) -> Self {
-        self.hover_bg = None;
         self
     }
 
@@ -240,7 +235,9 @@ impl RenderOnce for SpringIconButton {
             window,
             cx,
         );
-        let hover_t = self.hover_bg.map_or(0.0, |_| {
+        let hover_bg =
+            LiquidGlass::allows_individual_icon_hover(window, &self.id).then_some(self.hover_bg);
+        let hover_t = hover_bg.map_or(0.0, |_| {
             spring(
                 ("sb-hover", self.id.clone()),
                 f32::from(snap.hovered && !self.disabled),
@@ -264,7 +261,7 @@ impl RenderOnce for SpringIconButton {
         let bg = if self.active {
             Some(self.active_bg)
         } else {
-            self.hover_bg.map(|color| color.alpha(color.a * hover_t))
+            hover_bg.map(|color| color.alpha(color.a * hover_t))
         };
 
         let tooltip =

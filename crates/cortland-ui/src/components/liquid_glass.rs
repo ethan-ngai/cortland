@@ -32,6 +32,20 @@ const TOUCH_IN_SPRING: Spring = Spring::new(Duration::from_millis(90)).with_damp
 const TOUCH_OUT_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(1.0);
 const BUTTON_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(160)).with_damping(1.0);
 
+const ICON_HOVER_SCOPE: &str = "liquid-glass-icon-hover";
+
+fn individual_icon_hover_allowed(path: &[ElementId]) -> bool {
+    path.iter()
+        .rev()
+        .find_map(|id| match id {
+            ElementId::NamedInteger(name, enabled) if name.as_ref() == ICON_HOVER_SCOPE => {
+                Some(*enabled != 0)
+            }
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassKind {
     Pill,
@@ -83,6 +97,7 @@ pub struct LiquidGlass {
     kind: GlassKind,
     clarity: GlassClarity,
     active: bool,
+    individual_icon_hover: bool,
     embedded_button: Option<EmbeddedButton>,
     radius: Pixels,
     width: f32,
@@ -110,6 +125,7 @@ impl LiquidGlass {
             kind,
             clarity: GlassClarity::default(),
             active: false,
+            individual_icon_hover: false,
             embedded_button: None,
             radius,
             width,
@@ -132,6 +148,24 @@ impl LiquidGlass {
     pub fn clarity(mut self, clarity: GlassClarity) -> Self {
         self.clarity = clarity;
         self
+    }
+
+    pub(crate) fn with_individual_icon_hover(mut self) -> Self {
+        self.individual_icon_hover = true;
+        self
+    }
+
+    fn content_id(&self) -> ElementId {
+        ElementId::NamedInteger(
+            ICON_HOVER_SCOPE.into(),
+            u64::from(self.individual_icon_hover),
+        )
+    }
+
+    pub(crate) fn allows_individual_icon_hover(window: &mut Window, id: &SharedString) -> bool {
+        window.with_global_id(id.clone().into(), |path, _| {
+            individual_icon_hover_allowed(path)
+        })
     }
 
     pub(crate) fn embedded_button(
@@ -449,6 +483,7 @@ impl RenderOnce for LiquidGlass {
         .inset_0();
 
         let standalone = self.embedded_button.is_none();
+        let content_id = self.content_id();
         let button = div()
             .id(self.id)
             .relative()
@@ -688,7 +723,9 @@ impl RenderOnce for LiquidGlass {
                     }),
             );
 
+        // GPUI keeps ancestor IDs in scope while laying out descendant components.
         let mut content = div()
+            .id(content_id)
             .relative()
             .size_full()
             .left(px(shift_x * 0.55))
@@ -699,5 +736,48 @@ impl RenderOnce for LiquidGlass {
         button
             .child(visual_surface.when(!standalone, |el| el.opacity(opacity)))
             .child(content.when(!standalone, |el| el.opacity(opacity)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AppearanceMode, CortlandTheme, GlassKind, LiquidGlass, individual_icon_hover_allowed,
+    };
+    use gpui_kit::ElementId;
+
+    #[test]
+    fn nested_icon_buttons_follow_the_nearest_glass_surface() {
+        let theme = CortlandTheme::from_palette(AppearanceMode::Dark, Default::default());
+        let toolbar = LiquidGlass::new("toolbar", GlassKind::Pill, theme).content_id();
+        let dock = LiquidGlass::new("dock", GlassKind::Dock, theme)
+            .with_individual_icon_hover()
+            .content_id();
+        let wrapper = ElementId::from("wrapper");
+        let button = ElementId::from("button");
+
+        assert!(individual_icon_hover_allowed(&[
+            wrapper.clone(),
+            button.clone()
+        ]));
+        assert!(!individual_icon_hover_allowed(&[
+            toolbar.clone(),
+            wrapper.clone(),
+            button.clone()
+        ]));
+        assert!(individual_icon_hover_allowed(&[
+            dock.clone(),
+            wrapper.clone(),
+            button.clone()
+        ]));
+        assert!(individual_icon_hover_allowed(&[
+            toolbar.clone(),
+            dock.clone(),
+            wrapper.clone(),
+            button.clone()
+        ]));
+        assert!(!individual_icon_hover_allowed(&[
+            dock, toolbar, wrapper, button
+        ]));
     }
 }
