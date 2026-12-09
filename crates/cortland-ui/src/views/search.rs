@@ -473,6 +473,7 @@ pub(crate) fn render_search_box(
                     }
                 }),
             )
+            .without_hover_feedback()
             .accessibility_label(if can_submit {
                 "Show search results"
             } else {

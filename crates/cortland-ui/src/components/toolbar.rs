@@ -91,6 +91,7 @@ pub fn render_toolbar(
             theme.row_hover,
             cx.listener(move |this, _, window, cx| navigate(this, window, cx)),
         )
+        .without_hover_feedback()
         .tooltip(label, theme, Placement::Bottom)
         .disabled(!enabled)
     });
@@ -127,6 +128,7 @@ pub fn render_toolbar(
                             theme.row_hover,
                             cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
                         )
+                        .without_hover_feedback()
                         .tooltip(
                             if app.sidebar_expanded() {
                                 "Hide sidebar"
@@ -170,6 +172,7 @@ pub fn render_toolbar(
                                         app.share_page(event.position(), window, cx);
                                     }),
                                 )
+                                .without_hover_feedback()
                                 .tooltip(
                                     "Share",
                                     theme,
@@ -197,6 +200,7 @@ pub fn render_toolbar(
                                     );
                                 }),
                             )
+                            .without_hover_feedback()
                             .tooltip(
                                 "More actions",
                                 theme,

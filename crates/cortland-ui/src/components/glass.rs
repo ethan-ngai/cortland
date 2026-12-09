@@ -129,7 +129,7 @@ pub struct SpringIconButton {
     active: bool,
     fg: Hsla,
     active_bg: Hsla,
-    hover_bg: Hsla,
+    hover_bg: Option<Hsla>,
     pop_key: bool,
     slide_distance: Pixels,
     slide_steps: u32,
@@ -161,7 +161,7 @@ impl SpringIconButton {
             active,
             fg,
             active_bg,
-            hover_bg,
+            hover_bg: Some(hover_bg),
             pop_key: active,
             slide_distance: Pixels::ZERO,
             slide_steps: 0,
@@ -193,6 +193,12 @@ impl SpringIconButton {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Let the surrounding glass provide hover feedback while keeping tooltips.
+    pub(crate) fn without_hover_feedback(mut self) -> Self {
+        self.hover_bg = None;
         self
     }
 
@@ -234,18 +240,16 @@ impl RenderOnce for SpringIconButton {
             window,
             cx,
         );
-        let hover_t = spring(
-            ("sb-hover", self.id.clone()),
-            if snap.hovered && !self.disabled {
-                1.0_f32
-            } else {
-                0.0
-            },
-            Spring::new(Duration::from_millis(160)).with_damping(0.88),
-            window,
-            cx,
-        )
-        .clamp(0.0, 1.0);
+        let hover_t = self.hover_bg.map_or(0.0, |_| {
+            spring(
+                ("sb-hover", self.id.clone()),
+                f32::from(snap.hovered && !self.disabled),
+                Spring::new(Duration::from_millis(160)).with_damping(0.88),
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.0)
+        });
         let pop_t = spring(
             ("sb-pop", self.id.clone()),
             if self.pop_key { 1.0_f32 } else { 0.0 },
@@ -258,9 +262,9 @@ impl RenderOnce for SpringIconButton {
             * (1.0 + hover_t * 0.06 - press_t * 0.16 + (pop_t - 0.5).abs().mul_add(-0.08, 0.06)))
         .clamp(self.icon_size * 0.72, self.icon_size * 1.24);
         let bg = if self.active {
-            self.active_bg
+            Some(self.active_bg)
         } else {
-            self.hover_bg.alpha(self.hover_bg.a * hover_t)
+            self.hover_bg.map(|color| color.alpha(color.a * hover_t))
         };
 
         let tooltip =
@@ -296,7 +300,7 @@ impl RenderOnce for SpringIconButton {
             .size(px(self.size))
             .flex_none()
             .rounded(RADIUS_FULL)
-            .bg(bg)
+            .when_some(bg, |element, bg| element.bg(bg))
             .flex()
             .items_center()
             .justify_center()

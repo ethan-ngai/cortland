@@ -469,6 +469,7 @@ impl CortlandApp {
                                             app.toggle_fullscreen_player(window, cx)
                                         }),
                                     )
+                                    .without_hover_feedback()
                                     .tooltip(
                                         "Exit Fullscreen Player",
                                         theme,
