@@ -361,6 +361,15 @@ pub fn render_now_playing_dock(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
+    render_now_playing_dock_with_bounds(app, window.viewport_size().width, window, cx).0
+}
+
+pub(crate) fn render_now_playing_dock_with_bounds(
+    app: &CortlandApp,
+    stage_right: Pixels,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> (Div, Bounds<Pixels>) {
     let theme = app.theme();
     let (backdrop, backdrop_id) = app.active_backdrop();
     let playback = app.playback_state();
@@ -381,6 +390,20 @@ pub fn render_now_playing_dock(
     // and the dock never overflows the center stage even at 960px with the companion panel open.
     let raw_dock_w = (metrics.stage_w - 28.0).clamp(420.0, 700.0);
     let dock_w = ((raw_dock_w / 24.0).floor() * 24.0).clamp(420.0, 700.0);
+    let dock_height = px(68.);
+    let dock_bottom = px(18.);
+    let stage_left = px(metrics.sidebar_w);
+    let stage_width = stage_right - stage_left;
+    let side_inset = rems(0.75);
+    let visible_width =
+        px(dock_w).min((stage_width - 2. * side_inset.to_pixels(window.rem_size())).max(px(0.)));
+    let bounds = Bounds::new(
+        point(
+            stage_left + (stage_width - visible_width) / 2.,
+            window.viewport_size().height - dock_bottom - dock_height,
+        ),
+        size(visible_width, dock_height),
+    );
     let compact = dock_w < 580.0;
     let track_gap = if compact { 0.625 } else { 1.0 };
     let utility_gap = if compact { 0.1875 } else { 0.4375 };
@@ -456,11 +479,11 @@ pub fn render_now_playing_dock(
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
 
-    div()
+    let dock = div()
         .absolute()
-        .left_3()
-        .right_3()
-        .bottom(px(18.))
+        .left(side_inset)
+        .right(side_inset)
+        .bottom(dock_bottom)
         .flex()
         .justify_center()
         .child(
@@ -475,7 +498,7 @@ pub fn render_now_playing_dock(
                         }
                     });
                 })
-                .glass_size(dock_w, 68.0)
+                .glass_size(dock_w, dock_height.into())
                 .radius(DOCK_RADIUS)
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
@@ -541,7 +564,8 @@ pub fn render_now_playing_dock(
                             controls.child(volume_controls(app, &theme, px(vol_w), cx))
                         })
                 ),
-        )
+        );
+    (dock, bounds)
 }
 
 #[derive(Clone, Copy)]
