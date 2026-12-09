@@ -16,7 +16,10 @@ use crate::{
         song_row_text::{SongRowText, song_row_subtitle},
         viewport_visual::{viewport_element_with_style, viewport_elements},
     },
-    theme::{COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font, tabular_sans_font},
+    theme::{
+        COMPACT_SCROLL_EDGE_LENGTHS, COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font,
+        tabular_sans_font,
+    },
 };
 use cortland_core::{
     LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricVocalist, LyricsSettings, Track,
@@ -184,6 +187,12 @@ pub(crate) fn render_companion_content(
         ]
     });
 
+    let lyric_fade_lengths = if fullscreen.is_some() {
+        std::array::from_fn(|i| fade_lengths[i].min(COMPACT_SCROLL_EDGE_LENGTHS[i]))
+    } else {
+        fade_lengths
+    };
+
     let lyrics_scroll = window
         .use_keyed_state("lyrics-scroll-handle", cx, |_, _| ScrollHandle::new())
         .read(cx)
@@ -228,7 +237,7 @@ pub(crate) fn render_companion_content(
                             &lyrics_scroll,
                             Axis::Vertical,
                             surface.clone(),
-                            fade_lengths,
+                            lyric_fade_lengths,
                         ))
                     }),
             )
