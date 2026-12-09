@@ -205,13 +205,13 @@ pub struct CortlandTheme {
 }
 
 impl CortlandTheme {
-    pub(crate) fn fullscreen_ambient(self, artwork: [Hsla; 2]) -> [Hsla; 2] {
+    pub(crate) fn fullscreen_ambient(self, artwork: [Hsla; 3]) -> [Hsla; 3] {
         if !self.ambient_backdrop {
-            return [self.background; 2];
+            return [self.background; 3];
         }
         let weights = match self.mode {
-            AppearanceMode::Dark => [0.38, 0.45],
-            AppearanceMode::Light => [0.23, 0.28],
+            AppearanceMode::Dark => [0.31, 0.33, 0.90],
+            AppearanceMode::Light => [0.23, 0.28, 0.41],
         };
         std::array::from_fn(|i| self.background.blend(artwork[i].alpha(weights[i])))
     }

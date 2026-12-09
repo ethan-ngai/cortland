@@ -187,7 +187,7 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 
 pub(crate) struct FullscreenCover {
     pub(crate) image: CoverImage,
-    pub(crate) ambient: [Hsla; 2],
+    pub(crate) ambient: [Hsla; 3],
 }
 
 pub(crate) fn load_fullscreen_artwork(id: &str) -> Option<FullscreenCover> {
@@ -205,16 +205,9 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
     let reduced = image::imageops::resize(&pixels, BLUR_SIDE, BLUR_SIDE, FilterType::Triangle);
     let soft = image::imageops::blur(&reduced, 3.);
     let diffuse = image::imageops::blur(&soft, 10.);
-    let ambient = [0.22, 0.84].map(|v| {
-        let [r, g, b, _] = diffuse
-            .get_pixel(BLUR_SIDE * 7 / 8, (v * BLUR_SIDE as f32) as u32)
-            .0;
-        Hsla::from(Rgba {
-            r: f32::from(r) / 255.,
-            g: f32::from(g) / 255.,
-            b: f32::from(b) / 255.,
-            a: 1.,
-        })
+    let ambient = sample_fullscreen_ambient(SIDE, SIDE, |x, y| {
+        let [r, g, b, _] = pixels.get_pixel(x, y).0;
+        [r, g, b]
     });
     let soft = image::imageops::resize(&soft, SIDE, SIDE, FilterType::Triangle);
     let diffuse = image::imageops::resize(&diffuse, SIDE, SIDE, FilterType::Triangle);
@@ -257,6 +250,30 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
         image: CoverImage::from_rgba(pixels),
         ambient,
     }
+}
+
+pub(crate) fn sample_fullscreen_ambient(
+    width: u32,
+    height: u32,
+    rgb_at: impl Fn(u32, u32) -> [u8; 3],
+) -> [Hsla; 3] {
+    let side = width.min(height);
+    // Use the centered square shown on stage. Broad patches avoid picking up
+    // lettering and keep individual details from flashing in the backdrop.
+    [23, 85, 40].map(|center_y| {
+        let mut rgb = [0u32; 3];
+        for offset in [-9, -4, 0, 4, 9] {
+            let y = (height - side) / 2 + side * (center_y + offset) as u32 / 100;
+            for x in [66, 71, 76, 81, 86, 91] {
+                let x = (width - side) / 2 + side * x / 100;
+                for (sum, color) in rgb.iter_mut().zip(rgb_at(x, y)) {
+                    *sum += u32::from(color);
+                }
+            }
+        }
+        let [r, g, b] = rgb.map(|sum| sum as f32 / (30. * 255.));
+        Hsla::from(Rgba { r, g, b, a: 1. })
+    })
 }
 
 /// Baked artwork pixels and the lifetime of their uploaded atlas entries.

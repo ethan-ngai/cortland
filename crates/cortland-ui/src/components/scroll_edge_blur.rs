@@ -1,3 +1,4 @@
+use super::fullscreen_backdrop::FullscreenBackdrop;
 use crate::theme::AMBIENT_GRADIENT_ANGLE;
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
@@ -5,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone)]
 pub(crate) enum ScrollEdgeSurface {
     Ambient([Hsla; 2]),
-    LiveAmbient(Rc<Cell<[Hsla; 2]>>),
+    Fullscreen(Rc<Cell<FullscreenBackdrop>>),
     Solid(Hsla),
     Sheet {
         stops: [Hsla; 2],
@@ -169,7 +170,28 @@ fn edge_background(
 ) -> Background {
     let (stops, placement) = match surface {
         ScrollEdgeSurface::Ambient(stops) => (*stops, 1.),
-        ScrollEdgeSurface::LiveAmbient(stops) => (stops.get(), 1.),
+        ScrollEdgeSurface::Fullscreen(surface) => {
+            #[cfg(not(target_os = "macos"))]
+            let color = {
+                let viewport = _window.viewport_size();
+                let mut sample = edge.center();
+                match (axis, leading) {
+                    (Axis::Horizontal, true) => sample.x = edge.origin.x,
+                    (Axis::Horizontal, false) => sample.x = edge.right(),
+                    (Axis::Vertical, true) => sample.y = edge.origin.y,
+                    (Axis::Vertical, false) => sample.y = edge.bottom(),
+                }
+                surface.get().color_at(
+                    sample.x / viewport.width.max(px(1.)),
+                    sample.y / viewport.height.max(px(1.)),
+                )
+            };
+            // On Metal, the glass edge pass samples the actual stage just
+            // beyond the edge. It only needs opacity from the supplied color.
+            #[cfg(target_os = "macos")]
+            let color = surface.get().colors[0];
+            ([color; 2], 0.)
+        }
         // Rounded settings clips use an offscreen pass without framebuffer blur.
         ScrollEdgeSurface::Solid(color) => return edge_fade(axis, leading, color.alpha(1.)),
         ScrollEdgeSurface::Sheet {

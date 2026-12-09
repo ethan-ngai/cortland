@@ -1,9 +1,10 @@
-use super::{AMBIENT_GRADIENT_ANGLE, AmbientGradient, BACKDROP_SPRING, CortlandApp};
+use super::{AmbientGradient, BACKDROP_SPRING, CortlandApp};
 use crate::{
     artwork::FullscreenCover,
     assets::CortlandIcon,
     components::{
         explicit_badge::explicit_badge,
+        fullscreen_backdrop::FullscreenBackdrop,
         glass::{SpringIconButton, format_duration},
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
@@ -25,7 +26,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
 
@@ -204,7 +205,28 @@ impl CortlandApp {
     ) -> Div {
         window.with_id("fullscreen-player", |window| {
             let theme = self.theme;
-            let surface = self.fullscreen_surface(window, cx);
+            let viewport = window.viewport_size();
+            let stage_width = f32::from(viewport.width).min(1680.);
+            let panel_width = stage_width * 0.49;
+            let panel_t = spring(
+                "fullscreen-companion",
+                if self.fullscreen_player.tab.is_some() {
+                    1.
+                } else {
+                    0.
+                },
+                SCENE_SPRING.with_travel(!theme.reduce_motion),
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            let left_width = px(stage_width - panel_width * panel_t);
+            let artwork_size = (viewport.width * (0.51 + 0.15 * (1. - panel_t)))
+                .min(viewport.height * (0.79 + 0.21 * (1. - panel_t)));
+            let surface = FullscreenBackdrop {
+                colors: self.fullscreen_surface(window, cx),
+                artwork_fraction: artwork_size / viewport.width.max(px(1.)),
+            };
             let motion = self.current_track().and_then(|track| {
                 let album = self.track_album_id(track)?;
                 let (provider, url) = self.album_motion_source(album, cx)?;
@@ -229,48 +251,19 @@ impl CortlandApp {
                     window,
                     cx,
                 );
-                Some((artwork, backdrop.stops()))
+                Some((artwork, backdrop.surface()))
             });
-            let live_stops = motion.as_ref().map(|(_, stops)| stops.clone());
-            let companion_surface = live_stops.clone().map_or(
-                ScrollEdgeSurface::Ambient(surface),
-                ScrollEdgeSurface::LiveAmbient,
-            );
-            // The motion view supplies the same stops to the stage and the scroll edges.
+            let live_surface = motion
+                .as_ref()
+                .map(|(_, surface)| surface.clone())
+                .unwrap_or_else(|| Rc::new(Cell::new(surface)));
+            let companion_surface = ScrollEdgeSurface::Fullscreen(live_surface.clone());
             let backdrop = canvas(
                 |_, _, _| (),
-                move |bounds, (), window, _| {
-                    let [top, bottom] = live_stops.as_ref().map_or(surface, |stops| stops.get());
-                    window.paint_quad(fill(
-                        bounds,
-                        linear_gradient(
-                            AMBIENT_GRADIENT_ANGLE,
-                            linear_color_stop(top, 0.),
-                            linear_color_stop(bottom, 1.),
-                        ),
-                    ));
-                },
+                move |bounds, (), window, _| live_surface.get().paint(bounds, window),
             )
             .absolute()
             .inset_0();
-            let viewport = window.viewport_size();
-            let stage_width = f32::from(viewport.width).min(1680.);
-            let panel_width = stage_width * 0.49;
-            let panel_t = spring(
-                "fullscreen-companion",
-                if self.fullscreen_player.tab.is_some() {
-                    1.
-                } else {
-                    0.
-                },
-                SCENE_SPRING.with_travel(!theme.reduce_motion),
-                window,
-                cx,
-            )
-            .clamp(0., 1.);
-            let left_width = px(stage_width - panel_width * panel_t);
-            let artwork_size = (viewport.width * (0.51 + 0.15 * (1. - panel_t)))
-                .min(viewport.height * (0.79 + 0.21 * (1. - panel_t)));
             let controls_width = (left_width * 0.84).min(px(640.));
             let controls_bottom = (viewport.height * 0.07).clamp(px(24.), px(72.))
                 + fullscreen_chrome_height(window.rem_size());
@@ -408,8 +401,8 @@ impl CortlandApp {
         })
     }
 
-    fn fullscreen_surface(&self, window: &mut Window, cx: &mut Context<Self>) -> [Hsla; 2] {
-        let neutral = [self.theme.background; 2];
+    fn fullscreen_surface(&self, window: &mut Window, cx: &mut Context<Self>) -> [Hsla; 3] {
+        let neutral = [self.theme.background; 3];
         let target = self
             .fullscreen_player
             .artwork

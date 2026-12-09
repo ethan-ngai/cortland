@@ -1,4 +1,8 @@
-use super::scroll_edge_blur::{ScrollEdgeSurface, relative_edge_blur};
+use super::{
+    fullscreen_backdrop::FullscreenBackdrop,
+    scroll_edge_blur::{ScrollEdgeSurface, relative_edge_blur},
+};
+use crate::artwork::sample_fullscreen_ambient;
 use crate::theme::{ARTWORK_CORNER_FRACTION, CortlandTheme};
 use cortland_core::CatalogProvider;
 use gpui_kit::{
@@ -34,49 +38,53 @@ pub(crate) enum MotionArtworkShape {
 }
 
 pub(crate) struct FullscreenMotion {
-    still: Cell<(CortlandTheme, [Hsla; 2])>,
-    frame: Cell<Option<([Hsla; 2], f32)>>,
-    stops: Rc<Cell<[Hsla; 2]>>,
+    still: Cell<(CortlandTheme, FullscreenBackdrop)>,
+    frame: Cell<Option<([Hsla; 3], f32)>>,
+    surface: Rc<Cell<FullscreenBackdrop>>,
 }
 
 impl FullscreenMotion {
-    pub(crate) fn new(theme: CortlandTheme, still: [Hsla; 2]) -> Self {
+    pub(crate) fn new(theme: CortlandTheme, still: FullscreenBackdrop) -> Self {
         Self {
             still: Cell::new((theme, still)),
             frame: Cell::new(None),
-            stops: Rc::new(Cell::new(still)),
+            surface: Rc::new(Cell::new(still)),
         }
     }
 
-    pub(crate) fn set_still(&self, theme: CortlandTheme, stops: [Hsla; 2]) {
-        self.still.set((theme, stops));
+    pub(crate) fn set_still(&self, theme: CortlandTheme, surface: FullscreenBackdrop) {
+        self.still.set((theme, surface));
         self.update_stops();
     }
 
-    pub(crate) fn stops(&self) -> Rc<Cell<[Hsla; 2]>> {
-        self.stops.clone()
+    pub(crate) fn surface(&self) -> Rc<Cell<FullscreenBackdrop>> {
+        self.surface.clone()
     }
 
-    fn set_frame(&self, palette: Option<[Hsla; 2]>, opacity: f32) {
+    fn set_frame(&self, palette: Option<[Hsla; 3]>, opacity: f32) {
         self.frame.set(palette.map(|palette| (palette, opacity)));
         self.update_stops();
     }
 
     fn update_stops(&self) {
-        let (theme, mut stops) = self.still.get();
+        let (theme, mut surface) = self.still.get();
         if let Some((palette, opacity)) = self.frame.get() {
-            for (stop, color) in stops.iter_mut().zip(theme.fullscreen_ambient(palette)) {
+            for (stop, color) in surface
+                .colors
+                .iter_mut()
+                .zip(theme.fullscreen_ambient(palette))
+            {
                 *stop = stop.blend(color.alpha(opacity));
             }
         }
-        self.stops.set(stops);
+        self.surface.set(surface);
     }
 }
 
 pub(crate) struct MotionArtwork {
     frame: Option<Arc<RenderImage>>,
     playing: bool,
-    frame_palette: Option<[Hsla; 2]>,
+    frame_palette: Option<[Hsla; 3]>,
     shape: MotionArtworkShape,
     _playback: Task<()>,
     _visibility: Subscription,
@@ -275,7 +283,7 @@ impl Render for MotionArtwork {
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
                     MotionArtworkShape::Fullscreen(backdrop) => {
-                        let surface = ScrollEdgeSurface::LiveAmbient(backdrop.stops());
+                        let surface = ScrollEdgeSurface::Fullscreen(backdrop.surface());
                         div()
                             .size_full()
                             .relative()
@@ -311,33 +319,13 @@ impl Render for MotionArtwork {
     }
 }
 
-fn fullscreen_frame_palette(frame: &RenderImage) -> [Hsla; 2] {
+fn fullscreen_frame_palette(frame: &RenderImage) -> [Hsla; 3] {
     let size = frame.size(0);
     let (width, height) = (u32::from(size.width), u32::from(size.height));
-    let side = width.min(height);
     let pixels = frame.as_bytes(0).expect("decoded BGRA frame");
-    // Sample broad patches inside the centered square crop so detail in a
-    // single frame cannot flash across the lyrics.
-    [22, 84].map(|center_y| {
-        let mut rgb = [0u32; 3];
-        for y in [
-            center_y - 10,
-            center_y - 5,
-            center_y,
-            center_y + 5,
-            center_y + 10,
-        ] {
-            let y = (height - side) / 2 + side * y / 100;
-            for x in [68, 74, 80, 86, 92, 98] {
-                let x = (width - side) / 2 + side * x / 100;
-                let offset = ((y * width + x) * 4) as usize;
-                rgb[0] += u32::from(pixels[offset + 2]);
-                rgb[1] += u32::from(pixels[offset + 1]);
-                rgb[2] += u32::from(pixels[offset]);
-            }
-        }
-        let [r, g, b] = rgb.map(|sum| sum as f32 / (30. * 255.));
-        Hsla::from(Rgba { r, g, b, a: 1. })
+    sample_fullscreen_ambient(width, height, |x, y| {
+        let offset = ((y * width + x) * 4) as usize;
+        [pixels[offset + 2], pixels[offset + 1], pixels[offset]]
     })
 }
 
