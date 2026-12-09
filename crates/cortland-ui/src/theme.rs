@@ -82,8 +82,9 @@ pub(crate) const SONG_ROW_SUBTITLE_SIZE: f32 = 0.75;
 pub(crate) const SONG_ROW_TEXT_LINE_HEIGHT: f32 = 1.15;
 pub(crate) const SONG_ROW_TEXT_TOP_PADDING: f32 = 0.25;
 pub(crate) const EXPLICIT_BADGE_SIZE: Rems = rems(0.625);
-// The bundled glyph's visible outline occupies 0.55em.
-pub(crate) const EXPLICIT_BADGE_FONT_SIZE: Rems = rems(EXPLICIT_BADGE_SIZE.0 / 0.55);
+pub(crate) const EXPLICIT_BADGE_GAP: Rems = rems(0.375);
+// The bundled glyph's visible outline occupies 0.68em.
+pub(crate) const EXPLICIT_BADGE_FONT_SIZE: Rems = rems(EXPLICIT_BADGE_SIZE.0 / 0.68);
 pub(crate) const RADIUS_FULL: Pixels = px(9999.);
 pub(crate) const TOOLTIP_RADIUS: Rems = rems(0.5);
 pub(crate) const TOOLTIP_TEXT_SIZE: Pixels = px(12.0);
@@ -395,7 +396,6 @@ impl CortlandTheme {
         let text_primary = oklch(pick(0.95, 0.16), pick(0.004, 0.008), 260.);
         let text_secondary = oklch(pick(0.68, 0.45), pick(0.006, 0.008), 260.);
         let text_muted = oklch(pick(0.54, 0.56), pick(0.006, 0.008), 260.);
-        let explicit_badge_fill = hsla(0., 0., pick(0.68, 0.40), 0.86);
 
         let accent = vivid.color(pick(0.75, 0.52), pick(0.14, 0.17));
         let accent_text = vivid.color(pick(0.84, 0.42), pick(0.13, 0.15));
@@ -459,7 +459,7 @@ impl CortlandTheme {
             text_secondary,
             text_muted,
             destructive_text: oklch(pick(0.77, 0.48), 0.17, 24.),
-            explicit_badge_fill,
+            explicit_badge_fill: edge.grayscale(),
             accent,
             accent_soft,
             accent_text,
@@ -502,6 +502,7 @@ impl CortlandTheme {
     pub fn with_accessibility(mut self, reduce_transparency: bool, reduce_motion: bool) -> Self {
         self.reduce_transparency = reduce_transparency;
         self.reduce_motion = reduce_motion;
+        self.explicit_badge_fill.a = if reduce_transparency { 1. } else { 0.59 };
 
         let surfaces = [
             (&mut self.sidebar_surface, 0.56, 0.72),

@@ -1,7 +1,7 @@
 use crate::{
     components::explicit_badge::explicit_badge,
     theme::{
-        CortlandTheme, SONG_ROW_SUBTITLE_SIZE, SONG_ROW_TEXT_LINE_HEIGHT,
+        CortlandTheme, EXPLICIT_BADGE_GAP, SONG_ROW_SUBTITLE_SIZE, SONG_ROW_TEXT_LINE_HEIGHT,
         SONG_ROW_TEXT_TOP_PADDING, SONG_ROW_TITLE_SIZE,
     },
 };
@@ -44,7 +44,7 @@ impl SongRowText {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(EXPLICIT_BADGE_GAP)
                     .min_w_0()
                     .max_w_full()
                     .child(

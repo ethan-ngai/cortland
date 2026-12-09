@@ -1,6 +1,6 @@
 use crate::{
     assets::INLINE_BADGE_FONT,
-    theme::{CortlandTheme, EXPLICIT_BADGE_FONT_SIZE, EXPLICIT_BADGE_SIZE},
+    theme::{CortlandTheme, EXPLICIT_BADGE_FONT_SIZE, EXPLICIT_BADGE_GAP, EXPLICIT_BADGE_SIZE},
 };
 use gpui_kit::*;
 
@@ -10,7 +10,7 @@ pub(crate) fn title_with_explicit_badge(title: Div, explicit: bool, theme: Cortl
     div()
         .flex()
         .items_center()
-        .gap_1p5()
+        .gap(EXPLICIT_BADGE_GAP)
         .min_w_0()
         .child(title.min_w_0())
         .children(explicit.then(|| explicit_badge(theme)))

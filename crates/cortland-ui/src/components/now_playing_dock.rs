@@ -21,7 +21,7 @@ use crate::{
         CortlandTheme, DOCK_ARTIST_LINE_HEIGHT, DOCK_ARTIST_SIZE, DOCK_COVER_RADIUS,
         DOCK_COVER_SIZE, DOCK_PLAY_ICON_SIZE, DOCK_RADIUS, DOCK_RIGHT_ICON_SIZE,
         DOCK_SKIP_ICON_SIZE, DOCK_SKIP_TRAVEL, DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE,
-        tabular_sans_font,
+        EXPLICIT_BADGE_GAP, tabular_sans_font,
     },
 };
 use cortland_core::{AudioQuality, PcmRate, RepeatMode};
@@ -102,7 +102,7 @@ fn render_track_details(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(EXPLICIT_BADGE_GAP)
                     .child(
                         div()
                             .min_w_0()

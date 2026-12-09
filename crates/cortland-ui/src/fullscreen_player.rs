@@ -24,10 +24,10 @@ use crate::{
         scroll_edge_blur::ScrollEdgeSurface,
     },
     theme::{
-        AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON,
-        FULLSCREEN_CHROME_INSET, FULLSCREEN_COMPACT_ARTIST_SIZE, FULLSCREEN_COMPACT_COVER_SIZE,
-        FULLSCREEN_COMPACT_TITLE_SIZE, FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_TIME_SIZE,
-        FULLSCREEN_TITLE_SIZE, tabular_sans_font,
+        AUDIO_QUALITY_LINE_HEIGHT, EXPLICIT_BADGE_GAP, FULLSCREEN_ARTIST_SIZE,
+        FULLSCREEN_CHROME_BUTTON, FULLSCREEN_CHROME_INSET, FULLSCREEN_COMPACT_ARTIST_SIZE,
+        FULLSCREEN_COMPACT_COVER_SIZE, FULLSCREEN_COMPACT_TITLE_SIZE, FULLSCREEN_PORTRAIT_TARGET,
+        FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE, tabular_sans_font,
     },
 };
 use gpui_kit::{
@@ -542,7 +542,7 @@ impl CortlandApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(EXPLICIT_BADGE_GAP)
                             .child(
                                 div()
                                     .min_w_0()
