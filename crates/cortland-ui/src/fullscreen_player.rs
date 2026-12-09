@@ -6,6 +6,7 @@ use crate::{
         explicit_badge::explicit_badge,
         glass::{SpringIconButton, format_duration},
         item_menu::MenuTarget,
+        liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::{CompanionTab, render_companion_content},
         now_playing_dock::{
             TransportSize, fade_detail, favorite_button, scrub_slider, transport_controls,
@@ -251,24 +252,31 @@ impl CortlandApp {
                 .child(div().absolute().top_0().left(artwork_left).child(artwork))
                 .child(
                     div().flex().flex_none().justify_end().px_5().pt_4().child(
-                        SpringIconButton::new(
-                            "exit-fullscreen-player",
-                            CortlandIcon::Minimize,
-                            36.,
-                            19.,
-                            false,
-                            theme.text_primary,
-                            theme.accent_soft,
-                            theme.row_hover,
-                            cx.listener(|app, _, window, cx| {
-                                app.toggle_fullscreen_player(window, cx)
-                            }),
-                        )
-                        .tooltip(
-                            "Exit Fullscreen Player",
-                            theme,
-                            Placement::Bottom,
-                        ),
+                        LiquidGlass::new("fullscreen-exit-glass", GlassKind::Pill, theme)
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                SpringIconButton::new(
+                                    "exit-fullscreen-player",
+                                    CortlandIcon::Minimize,
+                                    36.,
+                                    19.,
+                                    false,
+                                    theme.text_primary,
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(|app, _, window, cx| {
+                                        app.toggle_fullscreen_player(window, cx)
+                                    }),
+                                )
+                                .tooltip(
+                                    "Exit Fullscreen Player",
+                                    theme,
+                                    Placement::Bottom,
+                                ),
+                            ),
                     ),
                 )
                 .child(
