@@ -18,7 +18,8 @@ use crate::{
     },
     theme::{
         ARTWORK_CAPTION_INSET, ARTWORK_CAPTION_LINE_HEIGHT, ARTWORK_CAPTION_LINES,
-        ARTWORK_CORNER_FRACTION, CortlandTheme, MIX_ARTWORK_SIZE, MUSIC_VIDEO_ARTWORK_SIZE,
+        ARTWORK_CORNER_FRACTION, BROWSE_COVER_CAPTION_GAP, BROWSE_COVER_SUBTITLE_SIZE,
+        BROWSE_COVER_TITLE_SIZE, CortlandTheme, MIX_ARTWORK_SIZE, MUSIC_VIDEO_ARTWORK_SIZE,
         browse_page_inset, display_font,
     },
 };
@@ -700,6 +701,7 @@ impl CortlandApp {
             DiscoveryItem::Song(track) => track.explicit,
             _ => false,
         };
+        let compact_caption = discovery_layout == Some(DiscoveryLayout::Covers) && mix.is_none();
         let label = if matches!(item, DiscoveryItem::Song(_)) {
             SongRowText {
                 title: title.to_owned().into(),
@@ -719,6 +721,7 @@ impl CortlandApp {
                 .min_w_0()
                 .w_full()
                 .gap_0p5()
+                .when(compact_caption, |label| label.gap(BROWSE_COVER_CAPTION_GAP))
                 .when_some(
                     feature.and_then(|feature| feature.heading.clone()),
                     |label, heading| {
@@ -736,6 +739,9 @@ impl CortlandApp {
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
                         .child(title.to_owned())
+                        .when(compact_caption, |title| {
+                            title.text_size(BROWSE_COVER_TITLE_SIZE)
+                        })
                         .when(
                             discovery_layout == Some(DiscoveryLayout::Feature),
                             |label| label.font(display_font()).text_size(rems(1.25)),
@@ -747,6 +753,9 @@ impl CortlandApp {
                     label.child(
                         div()
                             .text_sm()
+                            .when(compact_caption, |subtitle| {
+                                subtitle.text_size(BROWSE_COVER_SUBTITLE_SIZE)
+                            })
                             .text_color(theme.text_secondary)
                             .truncate()
                             .child(subtitle.to_owned()),
