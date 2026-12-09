@@ -572,7 +572,10 @@ impl CortlandApp {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .truncate()
+                                    .when(layout.portrait, |title| {
+                                        title.line_clamp(2).line_height(relative(1.1))
+                                    })
+                                    .when(!layout.portrait, |title| title.truncate())
                                     .text_size(title_size.to_pixels(rem) * text_scale)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title.to_owned()),
@@ -583,6 +586,7 @@ impl CortlandApp {
                         div()
                             .truncate()
                             .text_size(artist_size.to_pixels(rem) * text_scale)
+                            .when(layout.portrait, |artist| artist.line_height(relative(1.1)))
                             .text_color(theme.text_secondary)
                             .child(artist.to_owned()),
                     )

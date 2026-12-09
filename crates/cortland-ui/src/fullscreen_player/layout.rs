@@ -3,9 +3,9 @@ use crate::{
     theme::{
         AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_CHROME_BUTTON, FULLSCREEN_CHROME_INSET,
         FULLSCREEN_LYRICS_MAX_WIDTH, FULLSCREEN_LYRICS_MIN_WIDTH, FULLSCREEN_PORTRAIT_SCRUB_HEIGHT,
-        FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_SCRUB_HEIGHT, FULLSCREEN_STAGE_ASPECT,
-        FULLSCREEN_TRACK_HEIGHT, FULLSCREEN_TRANSPORT_MAX_WIDTH, fullscreen_chrome_height,
-        lyric_text_scale,
+        FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_PORTRAIT_TRACK_HEIGHT, FULLSCREEN_SCRUB_HEIGHT,
+        FULLSCREEN_STAGE_ASPECT, FULLSCREEN_TRACK_HEIGHT, FULLSCREEN_TRANSPORT_MAX_WIDTH,
+        fullscreen_chrome_height, lyric_text_scale,
     },
 };
 use cortland_core::LyricTextSize;
@@ -44,7 +44,6 @@ impl FullscreenLayout {
         let text_scale = (f32::from(height) / f32::from(rem * 56.25))
             .sqrt()
             .clamp(0.9, 1.45);
-        let track_height = FULLSCREEN_TRACK_HEIGHT.to_pixels(rem) * text_scale;
         let min_panel = FULLSCREEN_LYRICS_MIN_WIDTH.to_pixels(rem) * lyric_text_scale(lyric_size);
         let min_transport = TransportSize::Fullscreen(1.).width(rem).max(rem * 17.);
         let min_play_width = (height * 0.56)
@@ -52,6 +51,13 @@ impl FullscreenLayout {
             .max(min_transport);
         let side_width = min_play_width + min_panel + gutter * 3.;
         let stacked = width < side_width;
+        let track_height = if stacked {
+            FULLSCREEN_PORTRAIT_TRACK_HEIGHT
+        } else {
+            FULLSCREEN_TRACK_HEIGHT
+        }
+        .to_pixels(rem)
+            * text_scale;
         let expanded_gap = (height * 0.016).clamp(px(8.), px(18.));
         let scrub_row =
             FULLSCREEN_SCRUB_HEIGHT + AUDIO_QUALITY_LINE_HEIGHT.to_pixels(rem) * text_scale;
@@ -89,7 +95,7 @@ impl FullscreenLayout {
             let free_space =
                 height - safe_area.bottom - portrait_gutter - width - fixed_height - rem;
             // Distribute surplus height between rows so the title stays close to the cover.
-            let minimum = (usable_height * 0.024).clamp(rem * 0.5, rem * 1.25);
+            let minimum = (usable_height * 0.024).clamp(rem * 0.5, rem);
             (free_space / (2. + utility_rows)).clamp(minimum, rem * 2.5)
         } else if short {
             rem * 0.375
