@@ -204,24 +204,43 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                     let soft_warp = 4.0 * scale * (1.0 - smoothstep(0.0, 23.0, depth / scale));
                     warp = warp.min(6.0 * scale).max(soft_warp);
                 }
-                let px = px - nx * warp;
-                let py = py - ny * warp;
+                let refracted_x = px - nx * warp;
+                let refracted_y = py - ny * warp;
                 let row = |y| {
                     mix3(
                         mix3(
-                            sample_bg(px - tint_scatter, y),
-                            sample_bg(px + tint_scatter, y),
+                            sample_bg(refracted_x - tint_scatter, y),
+                            sample_bg(refracted_x + tint_scatter, y),
                             0.5,
                         ),
-                        sample_bg(px, y),
+                        sample_bg(refracted_x, y),
                         0.5,
                     )
                 };
-                mix3(
-                    mix3(row(py - tint_scatter), row(py + tint_scatter), 0.5),
-                    row(py),
+                let diffuse = mix3(
+                    mix3(
+                        row(refracted_y - tint_scatter),
+                        row(refracted_y + tint_scatter),
+                        0.5,
+                    ),
+                    row(refracted_y),
                     0.5,
-                )
+                );
+                let point_depth = depth / scale;
+                let bottom = ny.max(0.0);
+                let rim_width = 3.0 + 2.0 * bottom;
+                if point_depth < rim_width {
+                    let reach = (4.5 + 2.0 * bottom - 0.5 * point_depth) * scale;
+                    let rim_mix = (0.50 + 0.16 * bottom - 0.20 * (-ny).max(0.0))
+                        * (1.0 - smoothstep(0.35, rim_width, point_depth));
+                    mix3(
+                        diffuse,
+                        sample_bg(px + nx * reach, py + ny * reach),
+                        rim_mix,
+                    )
+                } else {
+                    diffuse
+                }
             } else {
                 average5(
                     sample_bg(px, py),
@@ -356,9 +375,10 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let spec_gain = if params.dark { 0.46 } else { 0.68 };
             let specular = if tinted {
                 let top = (-ny).max(0.0).powf(2.2);
-                let quiet_bottom = 1.0 - 0.55 * ny.max(0.0);
+                let quiet_bottom = 1.0 - 0.35 * ny.max(0.0);
                 if params.dark {
-                    let rim_depth = depth * 1.5 / scale;
+                    let point_depth = depth / scale;
+                    let rim_depth = 1.5 * point_depth;
                     let horizontal = lx / half_w;
                     let reflected = smoothstep(-0.90, -0.52, horizontal)
                         * (1.0 - smoothstep(0.31, 0.94, horizontal));
@@ -372,7 +392,13 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                         * 0.382
                         * (-1.05 * rim_depth).exp()
                         * (1.0 - smoothstep(1.18, 2.16, rim_depth));
-                    lip * (0.055 + 0.016 * (-nx).max(0.0)) * quiet_bottom + shoulder + specular
+                    let bottom = ny.max(0.0);
+                    let counterlight =
+                        0.27 * bottom * bottom * (1.0 - smoothstep(0.05, 1.68, point_depth));
+                    lip * (0.055 + 0.016 * (-nx).max(0.0)) * quiet_bottom
+                        + shoulder
+                        + specular
+                        + counterlight
                 } else {
                     let outer_hair =
                         (1.0 - smoothstep(0.0, 0.95 * scale, depth)) * (0.10 - 0.04 * top);

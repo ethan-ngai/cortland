@@ -1557,6 +1557,16 @@ fragment float4 lg_glass_fragment(
     }
     float2 uv_t = clamp(base_uv - n * warp * inv_vp, float2(0.001), float2(0.999));
     float3 base = backdrop_diffuse.sample(linear_clamp, uv_t).rgb;
+    float point_depth = depth / device_scale;
+    float bottom = max(n.y, 0.0);
+    float rim_width = 3.0 + 2.0 * bottom;
+    if (point_depth < rim_width) {
+      // The rim catches nearby artwork before the more diffuse body takes over.
+      float2 rim_uv = base_uv + n * (4.5 + 2.0 * bottom - 0.5 * point_depth) * device_scale * inv_vp;
+      float rim_mix = (0.50 + 0.16 * bottom - 0.20 * max(-n.y, 0.0)) *
+                      (1.0 - smoothstep(0.35, rim_width, point_depth));
+      base = mix(base, backdrop_blur.sample(linear_clamp, rim_uv).rgb, rim_mix);
+    }
     float3 color;
     if (tint_strength >= 0.94) {
       color = mix(base, tint_rgba.rgb, tint_strength);
@@ -1584,9 +1594,9 @@ fragment float4 lg_glass_fragment(
     }
 
     float top = pow(max(-n.y, 0.0), 2.2);
-    float quiet_bottom = 1.0 - 0.55 * max(n.y, 0.0);
+    float quiet_bottom = 1.0 - 0.35 * max(n.y, 0.0);
     if (dark) {
-      float rim_depth = depth * 1.5 / device_scale;
+      float rim_depth = 1.5 * point_depth;
       float horizontal = local_p.x / max(half_size.x, 1.0);
       // A finite overhead reflection tapers before it reaches the sidewalls.
       float reflected = smoothstep(-0.90, -0.52, horizontal) * (1.0 - smoothstep(0.31, 0.94, horizontal));
@@ -1595,7 +1605,8 @@ fragment float4 lg_glass_fragment(
       float shoulder = (1.0 - smoothstep(0.0, 11.0, rim_depth)) * (0.008 * quiet_bottom + 0.049 * top * key);
       float specular = top * key * 0.382 * exp(-1.05 * rim_depth) *
                        (1.0 - smoothstep(1.18, 2.16, rim_depth));
-      float rim = lip * (0.055 + 0.016 * max(-n.x, 0.0)) * quiet_bottom + shoulder + specular;
+      float counterlight = 0.27 * bottom * bottom * (1.0 - smoothstep(0.05, 1.68, point_depth));
+      float rim = lip * (0.055 + 0.016 * max(-n.x, 0.0)) * quiet_bottom + shoulder + specular + counterlight;
       color = color + (1.0 - color) * rim;
     } else {
       float outer_hair = (1.0 - smoothstep(0.0, 1.9, depth)) * (0.10 - 0.04 * top);
