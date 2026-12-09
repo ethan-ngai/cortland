@@ -218,11 +218,11 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
     });
     let soft = image::imageops::resize(&soft, SIDE, SIDE, FilterType::Triangle);
     let diffuse = image::imageops::resize(&diffuse, SIDE, SIDE, FilterType::Triangle);
-    let edge = |index: usize, start: f32| {
+    let edge = |index: usize, start: f32, end: f32| {
         let p = index as f32 / (SIDE - 1) as f32;
-        ((p - start) / (1.0_f32 - start)).clamp(0., 1.)
+        ((p - start) / (end - start)).clamp(0., 1.)
     };
-    let right_edges: [_; SIDE as usize] = std::array::from_fn(|x| edge(x, 0.71));
+    let right_edges: [_; SIDE as usize] = std::array::from_fn(|x| edge(x, 0.71, 0.87));
     // Lose detail before dissolving into the color continuation on the right and bottom.
     for (y, ((row, soft), diffuse)) in pixels
         .rows_mut()
@@ -230,7 +230,7 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
         .zip(diffuse.rows())
         .enumerate()
     {
-        let bottom = edge(y, 0.76);
+        let bottom = edge(y, 0.76, 1.);
         let row_position = y as f32 / (SIDE - 1) as f32;
         let bottom_alpha = 1. - smootherstep(0.58, 1., row_position);
         for (((pixel, soft), diffuse), &right) in row.zip(soft).zip(diffuse).zip(&right_edges) {
@@ -1267,6 +1267,7 @@ mod tests {
         assert_eq!(alpha(0, side - 1), 0);
         assert_eq!(contrast(200, 0), 255);
         assert_eq!(contrast(0, 200), 255);
+        assert!((1..64).contains(&alpha(850, 0)));
         assert_eq!(alpha(850, 0), alpha(850, 400));
         assert_eq!(contrast(850, 0), contrast(850, 400));
         assert!(contrast(920, 0) < 64);
