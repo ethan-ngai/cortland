@@ -16,10 +16,7 @@ use crate::{
         song_row_text::{SongRowText, song_row_subtitle},
         viewport_visual::{viewport_element_with_style, viewport_elements},
     },
-    theme::{
-        COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, FULLSCREEN_LYRIC_EDGE_LENGTH, display_font,
-        tabular_sans_font,
-    },
+    theme::{COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font, tabular_sans_font},
 };
 use cortland_core::{
     LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricVocalist, LyricsSettings, Track,
@@ -181,18 +178,12 @@ pub(crate) fn render_companion_content(
         window.request_animation_frame();
     }
     let queue_alpha = tab_t;
-    let fade_lengths = fullscreen.map_or(COMPANION_SCROLL_EDGE_LENGTHS, |style| {
+    let queue_fade_lengths = fullscreen.map_or(COMPANION_SCROLL_EDGE_LENGTHS, |style| {
         [
             (style.padding * 0.5).min(px(42.)),
             (style.padding * 0.8).min(px(72.)),
         ]
     });
-
-    let lyric_fade_lengths = if fullscreen.is_some() {
-        fade_lengths.map(|length| length.min(FULLSCREEN_LYRIC_EDGE_LENGTH))
-    } else {
-        fade_lengths
-    };
 
     let lyrics_scroll = window
         .use_keyed_state("lyrics-scroll-handle", cx, |_, _| ScrollHandle::new())
@@ -238,7 +229,7 @@ pub(crate) fn render_companion_content(
                             &lyrics_scroll,
                             Axis::Vertical,
                             surface.clone(),
-                            lyric_fade_lengths,
+                            COMPANION_SCROLL_EDGE_LENGTHS,
                         ))
                     }),
             )
@@ -268,7 +259,7 @@ pub(crate) fn render_companion_content(
                         &queue_scroll,
                         Axis::Vertical,
                         surface,
-                        fade_lengths,
+                        queue_fade_lengths,
                     )),
             )
         })
