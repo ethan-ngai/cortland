@@ -311,15 +311,7 @@ impl Resource {
         let mut collection = Collection {
             id: self.id.clone(),
             playlist_editable: a.can_edit,
-            playlist_share_url: match self.kind.as_str() {
-                "playlists" => self.apple_music_url(),
-                "library-playlists" if a.is_public => self.apple_music_url().or_else(|| {
-                    self.related("catalog")
-                        .find(|item| item.kind == "playlists")?
-                        .apple_music_url()
-                }),
-                _ => None,
-            },
+            playlist_share_url: self.playlist_share_url(),
             kind: if playlist {
                 CollectionKind::Playlist
             } else {
@@ -429,6 +421,25 @@ impl Resource {
 
     fn apple_music_url(&self) -> Option<String> {
         apple_music_url(&self.attributes.url).map(Into::into)
+    }
+
+    fn playlist_share_url(&self) -> Option<String> {
+        match self.kind.as_str() {
+            "playlists"
+                if self.attributes.playlist_type != "personal-mix"
+                    && !self.id.starts_with("pl.pm-") =>
+            {
+                self.apple_music_url()
+            }
+            "library-playlists" if self.attributes.is_public => {
+                self.apple_music_url().or_else(|| {
+                    self.related("catalog")
+                        .find(|item| item.kind == "playlists")?
+                        .playlist_share_url()
+                })
+            }
+            _ => None,
+        }
     }
 
     fn album_details(&self) -> AlbumDetails {
@@ -663,15 +674,17 @@ mod tests {
     #[test]
     fn playlist_links_require_catalog_or_public_library_metadata() {
         let url = "https://music.apple.com/us/playlist/example/pl.example";
-        for (kind, public, expected) in [
-            ("playlists", false, Some(url)),
-            ("library-playlists", true, Some(url)),
-            ("library-playlists", false, None),
+        for (kind, id, playlist_type, public, expected) in [
+            ("playlists", "pl.example", "editorial", false, Some(url)),
+            ("playlists", "pl.pm-example", "", false, None),
+            ("playlists", "pl.example", "personal-mix", false, None),
+            ("library-playlists", "p.example", "", true, Some(url)),
+            ("library-playlists", "p.example", "", false, None),
         ] {
             let item: Resource = serde_json::from_value(serde_json::json!({
-                "id": "playlist",
+                "id": id,
                 "type": kind,
-                "attributes": { "url": url, "isPublic": public },
+                "attributes": { "url": url, "isPublic": public, "playlistType": playlist_type },
             }))
             .unwrap();
             assert_eq!(
