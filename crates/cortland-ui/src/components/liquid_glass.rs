@@ -338,11 +338,21 @@ impl RenderOnce for LiquidGlass {
                             s.bounds = bounds;
                             s.window_size = viewport;
                         });
+                        if menu
+                            && (cur.bounds.size.width == px(0.)
+                                || cur.bounds.origin != bounds.origin
+                                || cur.window_size != viewport)
+                        {
+                            window.request_animation_frame();
+                        }
                     }
                     bounds
                 }
             },
             move |_, _, window, _| {
+                if menu {
+                    return;
+                }
                 let move_st = tracker.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if !phase.bubble() {
@@ -463,7 +473,9 @@ impl RenderOnce for LiquidGlass {
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)
             })
-            .child(tracker_canvas);
+            .when(!menu || !cfg!(target_os = "macos"), |el| {
+                el.child(tracker_canvas)
+            });
 
         if opacity <= 0. {
             return button;
@@ -524,12 +536,16 @@ impl RenderOnce for LiquidGlass {
                 } else {
                     0.22
                 };
-                let active_flag = if self.active { 1.0_f32 } else { 0.0_f32 };
+                let material_parameter = if self.clarity == GlassClarity::Tinted {
+                    window.scale_factor()
+                } else {
+                    f32::from(self.active)
+                };
                 Some(linear_gradient(
                     sentinel_angle,
                     // Keep material density separate from element opacity in Metal.
                     linear_color_stop(glass_tint.alpha(1.0), tint_strength),
-                    linear_color_stop(self.theme.accent, active_flag),
+                    linear_color_stop(self.theme.accent, material_parameter),
                 ))
             } else {
                 None

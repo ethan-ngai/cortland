@@ -70,6 +70,12 @@ static LENS_CACHE: OnceLock<Mutex<HashMap<GlassLensKey, Arc<Image>>>> = OnceLock
 
 pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>) -> Arc<Image> {
     let Rgba { r, g, b, a } = params.tint.into();
+    // Keep nearby menu anchors from reusing a sample from another backdrop region.
+    let region_steps = if params.clarity == GlassClarity::Tinted {
+        4096.0
+    } else {
+        2.0
+    };
     let key = GlassLensKey {
         width: params.width.max(4),
         height: params.height.max(4),
@@ -81,7 +87,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         tint_rgba: [r, g, b, a].map(|channel| (channel * 255.0).round() as u8),
         region: params
             .uv_rect
-            .map(|v| (v.clamp(0.0, 1.0) * 2.0).round() as u16),
+            .map(|v| (v.clamp(0.0, 1.0) * region_steps).round() as u16),
         backdrop_id: params.backdrop_id,
     };
 
@@ -286,15 +292,7 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             };
             if tinted && !params.reduce_transparency {
                 let mut base_luma = luma;
-                if params.dark && base_luma > 0.22 {
-                    let excess = base_luma - 0.22;
-                    let target = 0.22 + (excess / (1.0 + excess * 3.8)) * 0.52;
-                    let gain = target / base_luma.max(1e-4);
-                    for c in &mut color {
-                        *c *= gain;
-                    }
-                    base_luma = target;
-                } else if !params.dark && base_luma < 0.62 {
+                if !params.dark && base_luma < 0.62 {
                     let deficit = 0.62 - base_luma;
                     let target = 0.62 - (deficit / (1.0 + deficit * 3.5)) * 0.55;
                     let shift = target - base_luma;
@@ -305,15 +303,19 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 }
                 let chroma =
                     color[0].max(color[1]).max(color[2]) - color[0].min(color[1]).min(color[2]);
-                let sat_scale = lerp(1.16, 0.88, smoothstep(0.10, 0.45, chroma));
+                let (body_luma, sat_scale) = if params.dark {
+                    let shadow_chroma = lerp(0.60, 1.0, smoothstep(0.08, 0.32, base_luma));
+                    (
+                        0.083 + 0.72 * base_luma / (1.0 + 0.42 * base_luma),
+                        shadow_chroma * lerp(0.70, 0.22, smoothstep(0.20, 0.62, chroma)),
+                    )
+                } else {
+                    (base_luma, lerp(1.16, 0.88, smoothstep(0.10, 0.45, chroma)))
+                };
                 for (channel, tint) in color.iter_mut().zip(tint_rgb) {
-                    let vibrant = lerp(base_luma, *channel, sat_scale).clamp(0.0, 1.0);
-                    let mixed = lerp(vibrant, tint, base_tint_strength);
-                    *channel = if params.dark {
-                        mixed + (1.0 - mixed) * 0.036
-                    } else {
-                        mixed
-                    };
+                    let transmitted =
+                        (body_luma + (*channel - base_luma) * sat_scale).clamp(0.0, 1.0);
+                    *channel = lerp(transmitted, tint, base_tint_strength);
                 }
             } else {
                 color = mix3(color, adaptive_tint, base_tint_strength);
@@ -341,11 +343,11 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let spec_gain = if params.dark { 0.46 } else { 0.68 };
             let specular = if tinted {
                 let top = (-ny).max(0.0).powf(2.2);
-                let quiet_bottom = 1.0 - 0.60 * ny.max(0.0);
+                let quiet_bottom = 1.0 - 0.55 * ny.max(0.0);
                 if params.dark {
                     let lip = 1.0 - smoothstep(0.25 * scale, 1.15 * scale, depth);
-                    let shoulder = (1.0 - smoothstep(0.0, 5.5 * scale, depth)) * top * 0.042;
-                    lip * (0.012 * quiet_bottom + 0.27 * top) + shoulder
+                    let shoulder = (1.0 - smoothstep(0.0, 5.5 * scale, depth)) * top * 0.026;
+                    lip * (0.042 * quiet_bottom + 0.031 * top) + shoulder
                 } else {
                     let outer_hair =
                         (1.0 - smoothstep(0.0, 0.95 * scale, depth)) * (0.10 - 0.04 * top);
@@ -369,13 +371,14 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 *c = (1.0 - (1.0 - *c) * (1.0 - specular.clamp(0.0, 0.85))).clamp(0.0, 1.0);
             }
 
-            let out_alpha = if params.reduce_transparency {
+            let out_alpha = if tinted {
+                // Unfiltered scene pixels would show through the baked artwork field.
+                aa_alpha
+            } else if params.reduce_transparency {
                 aa_alpha * 0.96
             } else {
                 let base_a = if frosted {
                     0.92
-                } else if tinted {
-                    0.89
                 } else if params.dark {
                     0.72
                 } else {
@@ -520,11 +523,11 @@ mod tests {
         ));
         assert!(red > green);
         assert!(alpha > center_pixel(&clear)[3]);
-        assert!(alpha < center_pixel(&frosted)[3]);
+        assert_eq!(alpha, 255);
     }
 
     #[test]
-    fn tinted_glass_keeps_deep_body_directional_top_rim_and_light_readability() {
+    fn tinted_glass_keeps_backdrop_fields_and_a_quiet_rim() {
         let luma = |px: [u8; 4]| {
             (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
                 / 255.0
@@ -541,6 +544,18 @@ mod tests {
         );
         let dark_backdrop =
             crate::artwork::generate_ambient_backdrop("tinted-vivid-dark", vivid_palette, true);
+        let swatches = BackdropAsset {
+            width: 12,
+            height: 1,
+            rgb: Arc::new(
+                [[0.07; 3]; 4]
+                    .into_iter()
+                    .chain([[0.63, 0.43, 0.22]; 4])
+                    .chain([[0.75; 3]; 4])
+                    .collect(),
+            ),
+            ..dark_backdrop.clone()
+        };
         let dark_lens = bake_glass_lens(
             GlassLensParams {
                 width: 240,
@@ -554,7 +569,7 @@ mod tests {
                 uv_rect: [0.1, 0.1, 0.8, 0.8],
                 backdrop_id: 2,
             },
-            Some(&dark_backdrop),
+            Some(&swatches),
         );
         let img = image::load_from_memory(dark_lens.bytes())
             .expect("dark tinted lens decodes")
@@ -562,11 +577,14 @@ mod tests {
         let (w, h) = img.dimensions();
         let cx = w / 2;
         let cy = h / 2;
-        let center_l = luma(img.get_pixel(cx, cy).0);
+        let dark = luma(img.get_pixel(w / 5, cy).0);
+        let bright = luma(img.get_pixel(w * 4 / 5, cy).0);
+        let [red, green, blue, _] = img.get_pixel(cx, cy).0;
         assert!(
-            (0.11..=0.25).contains(&center_l),
-            "dark tinted center luma {center_l:.3} should stay deep and readable"
+            dark < 0.18 && (0.38..0.53).contains(&bright),
+            "dark field {dark:.3} should stay charcoal and bright field {bright:.3} should show through"
         );
+        assert!(red > green && green > blue && red - blue >= 20);
 
         let top_ref = luma(img.get_pixel(cx, 20).0);
         let bot_ref = luma(img.get_pixel(cx, h - 21).0);
@@ -584,11 +602,11 @@ mod tests {
             .fold(0.0f32, f32::max)
             - side_ref;
         assert!(
-            top_lift > 0.14,
-            "expected crisp top rim lift, got {top_lift:.3}"
+            (0.035..0.095).contains(&top_lift),
+            "expected subtle top rim lift, got {top_lift:.3}"
         );
         assert!(
-            top_lift > side_lift.max(0.001) * 4.0 && top_lift > bot_lift.max(0.001) * 4.0,
+            top_lift > side_lift.max(0.001) * 2.0 && top_lift > bot_lift.max(0.001) * 2.0,
             "top rim ({top_lift:.3}) must dominate quiet side ({side_lift:.3}) and bottom ({bot_lift:.3})"
         );
 

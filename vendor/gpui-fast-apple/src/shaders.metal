@@ -1553,32 +1553,29 @@ fragment float4 lg_glass_fragment(
       color = mix(base, tint_rgba.rgb, tint_strength);
     } else {
       float base_luma = dot(base, float3(0.2126, 0.7152, 0.0722));
-      if (dark && base_luma > 0.22) {
-        float excess = base_luma - 0.22;
-        float target = 0.22 + (excess / (1.0 + excess * 3.8)) * 0.52;
-        base *= target / max(base_luma, 1e-4);
-        base_luma = target;
-      } else if (!dark && base_luma < 0.62) {
+      if (!dark && base_luma < 0.62) {
         float deficit = 0.62 - base_luma;
         float target = 0.62 - (deficit / (1.0 + deficit * 3.5)) * 0.55;
         base = clamp(base + float3(target - base_luma), 0.0, 1.0);
         base_luma = target;
       }
       float chroma = max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b));
-      float sat_scale = mix(1.16, 0.88, smoothstep(0.10, 0.45, chroma));
-      float3 vibrant = clamp(mix(float3(base_luma), base, sat_scale), 0.0, 1.0);
-      color = mix(vibrant, tint_rgba.rgb, tint_strength);
-      if (dark) {
-        color += (1.0 - color) * 0.036;
-      }
+      // Roll off bright backdrop fields without flattening the midtones.
+      float body_luma = dark ? 0.083 + 0.72 * base_luma / (1.0 + 0.42 * base_luma) : base_luma;
+      float shadow_chroma = mix(0.60, 1.0, smoothstep(0.08, 0.32, base_luma));
+      float sat_scale = dark ? shadow_chroma * mix(0.70, 0.22, smoothstep(0.20, 0.62, chroma))
+                             : mix(1.16, 0.88, smoothstep(0.10, 0.45, chroma));
+      float3 transmitted = clamp(float3(body_luma) + (base - float3(base_luma)) * sat_scale, 0.0, 1.0);
+      color = mix(transmitted, tint_rgba.rgb, tint_strength);
     }
 
     float top = pow(max(-n.y, 0.0), 2.2);
-    float quiet_bottom = 1.0 - 0.60 * max(n.y, 0.0);
+    float quiet_bottom = 1.0 - 0.55 * max(n.y, 0.0);
+    float point_depth = depth / max(quad.background.colors[1].percentage, 1e-4);
     if (dark) {
-      float lip = 1.0 - smoothstep(0.5, 2.3, depth);
-      float shoulder = (1.0 - smoothstep(0.0, 11.0, depth)) * top * 0.042;
-      float rim = lip * (0.012 * quiet_bottom + 0.27 * top) + shoulder;
+      float lip = 1.0 - smoothstep(0.25, 1.15, point_depth);
+      float shoulder = (1.0 - smoothstep(0.0, 5.5, point_depth)) * top * 0.026;
+      float rim = lip * (0.042 * quiet_bottom + 0.031 * top) + shoulder;
       color = color + (1.0 - color) * rim;
     } else {
       float outer_hair = (1.0 - smoothstep(0.0, 1.9, depth)) * (0.10 - 0.04 * top);
