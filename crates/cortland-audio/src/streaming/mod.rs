@@ -37,8 +37,9 @@ use source::{
 
 // Warm the software renderer's overlap and headphone filters before exposing PCM.
 const ATMOS_PREROLL: Duration = Duration::from_millis(256);
-const RECENT_SEGMENTS: usize = 2;
+const MAX_CACHED_SEGMENTS: usize = 48;
 const MAX_CACHED_SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TRACK_SEGMENT_CACHE_BYTES: usize = 24 * 1024 * 1024;
 struct BinauralPreparation {
     result: Receiver<CoreResult<OpenJocSession>>,
     cancelled: Arc<AtomicBool>,
@@ -544,9 +545,12 @@ impl PreparedStream {
     }
 
     fn cached_segment<T>(&self, index: usize, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        let recent = self.recent_segments.lock().ok()?;
-        let (_, bytes) = recent.iter().find(|(cached, _)| *cached == index)?;
-        Some(f(bytes))
+        let mut recent = self.recent_segments.lock().ok()?;
+        let pos = recent.iter().position(|(cached, _)| *cached == index)?;
+        let entry = recent.remove(pos)?;
+        let result = f(&entry.1);
+        recent.push_back(entry);
+        Some(result)
     }
 
     fn remember_segment(
@@ -563,8 +567,14 @@ impl PreparedStream {
                 return Err(stopped());
             }
             recent.retain(|(cached, _)| *cached != index);
-            if recent.len() == RECENT_SEGMENTS {
-                recent.pop_front();
+            let mut total_bytes: usize = recent.iter().map(|(_, data)| data.len()).sum();
+            while !recent.is_empty()
+                && (recent.len() >= MAX_CACHED_SEGMENTS
+                    || total_bytes.saturating_add(bytes.len()) > MAX_TRACK_SEGMENT_CACHE_BYTES)
+            {
+                if let Some((_, evicted)) = recent.pop_front() {
+                    total_bytes = total_bytes.saturating_sub(evicted.len());
+                }
             }
             recent.push_back((index, bytes.to_vec()));
         }
@@ -870,8 +880,9 @@ impl Producer {
             init.read_samples(&bytes, offset, &mut tables)?;
             let FragmentSamples { samples, protected } = &mut tables;
             // At EOF, inspect a packet for the output format before skipping audio.
-            let skip = if first && init.codec() == Codec::Eac3 && start < duration {
-                let (skip, skipped) = whole_packets_before(
+            let skip = if first && start < duration {
+                let (skip, skipped) = initial_packet_skip(
+                    init.codec(),
                     samples,
                     decode_from.saturating_sub(first_start),
                     init.timescale(),
@@ -1086,11 +1097,22 @@ impl Producer {
     }
 }
 
-fn whole_packets_before(samples: &[Sample], limit: Duration, timescale: u32) -> (usize, Duration) {
+fn initial_packet_skip(
+    codec: Codec,
+    samples: &[Sample],
+    limit: Duration,
+    timescale: u32,
+) -> (usize, Duration) {
+    let preroll_packets = match codec {
+        // ALAC frames are self-contained; E-AC-3 preroll is already accounted for in `decode_from`.
+        Codec::Alac | Codec::Eac3 => 0,
+        // AAC MDCT overlap requires one prior packet to reconstruct the target frame accurately.
+        Codec::Aac => 1,
+    };
     let timescale = u128::from(timescale);
     let limit_ticks = limit.as_nanos() * timescale / 1_000_000_000;
     let mut ticks = 0;
-    let skip = samples
+    let raw_skip = samples
         .iter()
         .take_while(|sample| {
             let end = ticks + u128::from(sample.duration);
@@ -1101,6 +1123,13 @@ fn whole_packets_before(samples: &[Sample], limit: Duration, timescale: u32) -> 
             true
         })
         .count();
+    let skip = raw_skip.saturating_sub(preroll_packets);
+    if skip < raw_skip {
+        ticks = samples[..skip]
+            .iter()
+            .map(|sample| u128::from(sample.duration))
+            .sum();
+    }
     (
         skip,
         Duration::new(
@@ -1253,10 +1282,30 @@ mod seek_tests {
             duration,
             protected: 0..0,
         });
-        let skip = |ms| whole_packets_before(&samples, Duration::from_millis(ms), 48_000);
+        let skip =
+            |ms| initial_packet_skip(Codec::Eac3, &samples, Duration::from_millis(ms), 48_000);
         assert_eq!(skip(31), (0, Duration::ZERO));
         assert_eq!(skip(32), (1, Duration::from_millis(32)));
         assert_eq!(skip(63), (1, Duration::from_millis(32)));
         assert_eq!(skip(96), (3, Duration::from_millis(96)));
+    }
+
+    #[test]
+    fn alac_skips_exact_packets_and_aac_keeps_one_preroll_packet() {
+        let samples = [1024; 5].map(|duration| Sample {
+            range: 0..0,
+            duration,
+            protected: 0..0,
+        });
+        // 3 packets at 48 kHz = 64 ms (3072 ticks).
+        let target = Duration::from_millis(65);
+        let (alac_skip, alac_skipped) = initial_packet_skip(Codec::Alac, &samples, target, 48_000);
+        assert_eq!(alac_skip, 3);
+        assert_eq!(alac_skipped, Duration::from_millis(64));
+
+        // AAC retains 1 prior packet for MDCT overlap reconstruction.
+        let (aac_skip, aac_skipped) = initial_packet_skip(Codec::Aac, &samples, target, 48_000);
+        assert_eq!(aac_skip, 2);
+        assert_eq!(aac_skipped, Duration::from_nanos(42_666_666));
     }
 }
