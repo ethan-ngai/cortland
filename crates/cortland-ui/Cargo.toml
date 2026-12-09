@@ -26,4 +26,5 @@ serde.workspace = true
 unicode-segmentation = "1"
 mp4-demux = { package = "shiguredo_mp4", version = "2026.3" }
 openh264 = "0.9"
+rust_h265 = "0.4.1"
 yuv = "0.8.21"

@@ -1,5 +1,8 @@
 use crate::AppleCatalog;
-use cortland_core::traits::{ArtworkVideoPreview, artwork_video_dimensions_supported};
+use cortland_core::traits::{
+    ArtworkVideoPreview, HD_ARTWORK_VIDEO_SIZE, UHD_ARTWORK_VIDEO_SIZE,
+    artwork_video_dimensions_supported,
+};
 use cortland_core::{CoreError, CoreResult};
 use m3u8_rs::{MediaPlaylist, parse_master_playlist_res, parse_media_playlist_res};
 use serde::Deserialize;
@@ -13,6 +16,7 @@ const UNAVAILABLE: CoreError = CoreError::Unavailable("Motion artwork");
 const MANIFEST_LIMIT: u64 = 128 * 1024;
 const VIDEO_LIMIT: u64 = 48 * 1024 * 1024;
 const PREVIEW_LIMIT: u64 = 5 * 1024 * 1024;
+const UHD_PREVIEW_LIMIT: u64 = 8 * 1024 * 1024;
 // Leave room for container overhead in Apple's 35-second maximum album loop.
 const MAX_AVERAGE_BANDWIDTH: u64 = (VIDEO_LIMIT * 8) / 40;
 
@@ -28,13 +32,18 @@ impl AppleCatalog {
         let manifest = parse_master_playlist_res(&master).map_err(|_| UNAVAILABLE)?;
         let variant = motion_variant(&manifest.variants, display_size).ok_or(UNAVAILABLE)?;
 
+        let preview_limit = if display_size == UHD_ARTWORK_VIDEO_SIZE {
+            UHD_PREVIEW_LIMIT
+        } else {
+            PREVIEW_LIMIT
+        };
         let media_url = master_url.join(&variant.uri).map_err(|_| UNAVAILABLE)?;
         if variant
             .resolution
             .as_ref()
             .is_some_and(|size| size.width == size.height)
             && let Some(asset) = direct_motion_asset(&media_url)
-            && let Some((mut body, mut bytes)) = self.open_direct_motion(&asset)
+            && let Some((mut body, mut bytes)) = self.open_direct_motion(&asset, preview_limit)
         {
             if let Some(publish) = preview {
                 publish(&bytes);
@@ -48,7 +57,8 @@ impl AppleCatalog {
         let playlist = parse_media_playlist_res(&media).map_err(|_| UNAVAILABLE)?;
         let file = byte_range_asset(&playlist).ok_or(UNAVAILABLE)?;
         let asset = media_url.join(file).map_err(|_| UNAVAILABLE)?;
-        let Some((preview_end, publish)) = preview_end(&playlist).zip(preview) else {
+        let Some((preview_end, publish)) = preview_end(&playlist, preview_limit).zip(preview)
+        else {
             return self.motion_bytes(&asset, VIDEO_LIMIT);
         };
         if !motion_host(&asset) {
@@ -66,7 +76,11 @@ impl AppleCatalog {
             .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
     }
 
-    fn open_direct_motion(&self, asset: &Url) -> Option<(impl Read + use<>, Vec<u8>)> {
+    fn open_direct_motion(
+        &self,
+        asset: &Url,
+        preview_limit: u64,
+    ) -> Option<(impl Read + use<>, Vec<u8>)> {
         let body = self
             .agent
             .get(asset.as_str())
@@ -78,7 +92,7 @@ impl AppleCatalog {
             .into_body();
         let mut bytes = crate::catalog::artwork_body_buffer(&body, VIDEO_LIMIT);
         let mut body = body.into_with_config().limit(VIDEO_LIMIT).reader();
-        read_direct_motion_prefix(&mut body, &mut bytes).ok()?;
+        read_direct_motion_prefix(&mut body, &mut bytes, preview_limit).ok()?;
         Some((body, bytes))
     }
 
@@ -94,6 +108,12 @@ fn motion_variant(
     variants: &[m3u8_rs::VariantStream],
     display_size: (u32, u32),
 ) -> Option<&m3u8_rs::VariantStream> {
+    let fullscreen = display_size == UHD_ARTWORK_VIDEO_SIZE;
+    let limit = if fullscreen {
+        UHD_ARTWORK_VIDEO_SIZE
+    } else {
+        HD_ARTWORK_VIDEO_SIZE
+    };
     variants
         .iter()
         .filter_map(|variant| {
@@ -103,12 +123,17 @@ fn motion_variant(
                 u32::try_from(size.height).ok()?,
             );
             let bitrate = variant.average_bandwidth.unwrap_or(variant.bandwidth);
+            let codec = variant.codecs.as_deref()?;
+            let hevc = codec.starts_with("hvc1.") || codec.starts_with("hev1.");
+            let video_range = variant
+                .other_attributes
+                .as_ref()
+                .and_then(|attrs| attrs.get("VIDEO-RANGE"));
+            let codec_limit = if hevc { limit } else { HD_ARTWORK_VIDEO_SIZE };
             if variant.is_i_frame
-                || !variant
-                    .codecs
-                    .as_deref()
-                    .is_some_and(|codec| codec.starts_with("avc1."))
-                || !artwork_video_dimensions_supported(width, height)
+                || !(hevc || codec.starts_with("avc1."))
+                || video_range.is_some_and(|range| range.as_str() != "SDR")
+                || !artwork_video_dimensions_supported((width, height), codec_limit)
                 || bitrate > MAX_AVERAGE_BANDWIDTH
             {
                 return None;
@@ -117,10 +142,13 @@ fn motion_variant(
             // Protect detail at the layout's device-pixel size. Among equal sizes, favor bit rate.
             let scale = (f64::from(display_size.0) / f64::from(width))
                 .max(f64::from(display_size.1) / f64::from(height));
-            Some((scale, bitrate, variant))
+            // About 4 Mbps is enough for most 1080p HEVC loops. UHD gets the full budget.
+            let over_target = !fullscreen && hevc && bitrate > 4_000_000;
+            Some((scale, hevc, over_target, bitrate, variant))
         })
         .min_by(
-            |(left_scale, left_bitrate, _), (right_scale, right_bitrate, _)| {
+            |(left_scale, left_hevc, left_over, left_bitrate, _),
+             (right_scale, right_hevc, right_over, right_bitrate, _)| {
                 (left_scale > &1.0)
                     .cmp(&(right_scale > &1.0))
                     .then_with(|| {
@@ -128,10 +156,12 @@ fn motion_variant(
                             .abs()
                             .total_cmp(&(right_scale - 1.0).abs())
                     })
+                    .then_with(|| right_hevc.cmp(left_hevc))
+                    .then_with(|| left_over.cmp(right_over))
                     .then_with(|| right_bitrate.cmp(left_bitrate))
             },
         )
-        .map(|(_, _, variant)| variant)
+        .map(|(_, _, _, _, variant)| variant)
 }
 
 fn motion_host(url: &Url) -> bool {
@@ -150,7 +180,7 @@ fn direct_motion_asset(media: &Url) -> Option<Url> {
     if !file.contains("_Anull_video_") {
         return None;
     }
-    // Apple's square AVC renditions often put the single MP4 beside the media playlist.
+    // Apple's square renditions often put the single MP4 beside the media playlist.
     let separator = if file.ends_with('-') { "" } else { "-" };
     let mut asset = media.clone();
     asset
@@ -161,13 +191,17 @@ fn direct_motion_asset(media: &Url) -> Option<Url> {
     Some(asset)
 }
 
-fn read_direct_motion_prefix(body: &mut impl Read, bytes: &mut Vec<u8>) -> io::Result<()> {
+fn read_direct_motion_prefix(
+    body: &mut impl Read,
+    bytes: &mut Vec<u8>,
+    limit: u64,
+) -> io::Result<()> {
     // Confirm the expected fragmented MP4 before committing to the direct URL.
     for expected in [b"ftyp", b"moov", b"moof", b"mdat"] {
         let mut header = [0_u8; 8];
         body.read_exact(&mut header)?;
         let size = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
-        if &header[4..] != expected || size <= 8 || bytes.len() as u64 + size > PREVIEW_LIMIT {
+        if &header[4..] != expected || size <= 8 || bytes.len() as u64 + size > limit {
             return Err(io::ErrorKind::InvalidData.into());
         }
         bytes.extend_from_slice(&header);
@@ -192,7 +226,7 @@ fn byte_range_asset(playlist: &MediaPlaylist) -> Option<&str> {
     .then_some(init.uri.as_str())
 }
 
-fn preview_end(playlist: &MediaPlaylist) -> Option<u64> {
+fn preview_end(playlist: &MediaPlaylist, limit: u64) -> Option<u64> {
     let first = playlist.segments.first()?;
     let init_range = first.map.as_ref()?.byte_range.as_ref()?;
     let media_range = first.byte_range.as_ref()?;
@@ -204,7 +238,7 @@ fn preview_end(playlist: &MediaPlaylist) -> Option<u64> {
         init_range
             .length
             .checked_add(media_range.length)
-            .filter(|&end| end <= PREVIEW_LIMIT)
+            .filter(|&end| end <= limit)
     } else {
         None
     }
@@ -304,22 +338,44 @@ soft-cover.m3u8
 fullscreen.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1080x1080,CODECS="hvc1.2.4.L123.B0"
 hevc.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1080x1080,CODECS="hvc1.2.4.L123.B0"
+hevc-high.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=2160x2160,CODECS="hev1.2.4.L150.B0",VIDEO-RANGE=SDR
+uhd.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=9900000,RESOLUTION=2160x2160,CODECS="hvc1.2.4.L150.B0",VIDEO-RANGE=PQ
+hdr.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=1080x1080,CODECS="avc1.640020"
 over-budget.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=2160x2160,CODECS="avc1.640020"
 over-limit.m3u8
 "#;
         let master = super::parse_master_playlist_res(master).unwrap();
-        let select = |side| {
-            super::motion_variant(&master.variants, (side, side))
+        let select = |size| {
+            super::motion_variant(&master.variants, size)
                 .unwrap()
                 .uri
                 .as_str()
         };
-        assert_eq!(select(320), "small.m3u8");
-        assert_eq!(select(472), "sharp-cover.m3u8");
-        assert_eq!(select(900), "fullscreen.m3u8");
-        assert_eq!(select(1440), "fullscreen.m3u8");
+        assert_eq!(select((320, 320)), "small.m3u8");
+        assert_eq!(select((472, 472)), "sharp-cover.m3u8");
+        assert_eq!(select(super::HD_ARTWORK_VIDEO_SIZE), "hevc.m3u8");
+        assert_eq!(select(super::UHD_ARTWORK_VIDEO_SIZE), "uhd.m3u8");
+        let avc = master
+            .variants
+            .into_iter()
+            .filter(|variant| {
+                variant
+                    .codecs
+                    .as_deref()
+                    .is_some_and(|codec| codec.starts_with("avc1."))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            super::motion_variant(&avc, super::UHD_ARTWORK_VIDEO_SIZE)
+                .unwrap()
+                .uri,
+            "fullscreen.m3u8"
+        );
     }
 
     #[test]
@@ -351,11 +407,21 @@ over-limit.m3u8
         }
         let mut body = [&video[..], b"tail"].concat();
         let mut received = Vec::new();
-        read_direct_motion_prefix(&mut body.as_slice(), &mut received).unwrap();
+        read_direct_motion_prefix(&mut body.as_slice(), &mut received, PREVIEW_LIMIT).unwrap();
         assert_eq!(received, video);
         body.truncate(video.len() - 1);
-        assert!(read_direct_motion_prefix(&mut body.as_slice(), &mut Vec::new()).is_err());
-        assert!(read_direct_motion_prefix(&mut b"not an MP4".as_slice(), &mut Vec::new()).is_err());
+        assert!(
+            read_direct_motion_prefix(&mut body.as_slice(), &mut Vec::new(), PREVIEW_LIMIT)
+                .is_err()
+        );
+        assert!(
+            read_direct_motion_prefix(
+                &mut b"not an MP4".as_slice(),
+                &mut Vec::new(),
+                PREVIEW_LIMIT
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -381,15 +447,19 @@ over-limit.m3u8
             ..MediaPlaylist::default()
         };
         assert_eq!(byte_range_asset(&playlist), Some("motion.mp4"));
-        assert_eq!(preview_end(&playlist), Some(350));
+        assert_eq!(preview_end(&playlist, PREVIEW_LIMIT), Some(350));
 
         let range = playlist.segments[0].byte_range.as_mut().unwrap();
         range.offset = None;
-        assert_eq!(preview_end(&playlist), None);
+        assert_eq!(preview_end(&playlist, PREVIEW_LIMIT), None);
         let range = playlist.segments[0].byte_range.as_mut().unwrap();
         range.offset = Some(100);
         range.length = PREVIEW_LIMIT;
-        assert_eq!(preview_end(&playlist), None);
+        assert_eq!(preview_end(&playlist, PREVIEW_LIMIT), None);
+        assert_eq!(
+            preview_end(&playlist, super::UHD_PREVIEW_LIMIT),
+            Some(PREVIEW_LIMIT + 100)
+        );
         playlist.segments[0].uri = "another.mp4".into();
         assert_eq!(byte_range_asset(&playlist), None);
     }

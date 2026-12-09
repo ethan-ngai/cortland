@@ -1,15 +1,18 @@
+mod hevc;
+
 use crate::{
     artwork::{FullscreenAtmosphere, FullscreenMotionCover, bake_fullscreen_motion},
     theme::ARTWORK_CORNER_FRACTION,
 };
 use cortland_core::{
     CatalogProvider,
-    traits::{MAX_ARTWORK_VIDEO_LONG_EDGE, artwork_video_dimensions_supported},
+    traits::{HD_ARTWORK_VIDEO_SIZE, UHD_ARTWORK_VIDEO_SIZE, artwork_video_dimensions_supported},
 };
 use gpui_kit::{
     base::{Spring, spring},
     *,
 };
+use hevc::{Hevc, HevcColor};
 use image::{Frame, RgbaImage};
 use mp4_demux::{
     boxes::SampleEntry,
@@ -58,7 +61,6 @@ impl MotionArtwork {
         provider: Arc<dyn CatalogProvider>,
         url: String,
         shape: MotionArtworkShape,
-        display_size: (u32, u32),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -75,6 +77,11 @@ impl MotionArtwork {
         });
         let squircle = matches!(shape, MotionArtworkShape::Squircle);
         let fullscreen = matches!(shape, MotionArtworkShape::Fullscreen(_));
+        let display_size = if fullscreen {
+            UHD_ARTWORK_VIDEO_SIZE
+        } else {
+            HD_ARTWORK_VIDEO_SIZE
+        };
         let playback = cx.spawn_in(window, async move |this, cx| {
             wait_until_visible(&visible, &resumed).await;
             let (frames, incoming) = async_channel::bounded(BUFFERED_FRAMES);
@@ -212,15 +219,10 @@ impl MotionArtwork {
                 if play != running {
                     let (state, provider, url) = (state.clone(), provider.clone(), url.clone());
                     let shape = shape.clone();
-                    let display_size =
-                        artwork_video_display_size(bounds.size, window.scale_factor());
                     window.defer(cx, move |window, cx| {
                         state.update(cx, |motion, cx| {
-                            let next = play.then(|| {
-                                cx.new(|cx| {
-                                    Self::new(provider, url, shape, display_size, window, cx)
-                                })
-                            });
+                            let next = play
+                                .then(|| cx.new(|cx| Self::new(provider, url, shape, window, cx)));
                             *motion = next;
                             cx.notify();
                         });
@@ -237,34 +239,6 @@ impl MotionArtwork {
             .child(visibility)
             .children(motion)
     }
-}
-
-fn artwork_video_display_size(bounds: Size<Pixels>, scale: f32) -> (u32, u32) {
-    let tier = |side| {
-        let pixels = (f32::from(side) * scale).ceil() as u32;
-        // Nearby layout sizes share a download and a cache entry.
-        [
-            360,
-            408,
-            456,
-            486,
-            540,
-            640,
-            720,
-            768,
-            864,
-            960,
-            1080,
-            1280,
-            1440,
-            1600,
-            MAX_ARTWORK_VIDEO_LONG_EDGE,
-        ]
-        .into_iter()
-        .find(|&side| side >= pixels)
-        .unwrap_or(MAX_ARTWORK_VIDEO_LONG_EDGE)
-    };
-    (tier(bounds.width), tier(bounds.height))
 }
 
 async fn wait_until_visible(visible: &Cell<bool>, resumed: &async_channel::Receiver<()>) -> bool {
@@ -408,21 +382,36 @@ struct FrameImages {
 impl FrameImages {
     fn frame(&mut self, width: u32, height: u32) -> Option<ArtworkFrame> {
         // Reuse the image ID so a repeated frame keeps its atlas entry.
-        if let Some(previous) = &self.previous
+        if !self.fullscreen
+            && let Some(previous) = &self.previous
             && previous.image.size(0) == size(width.into(), height.into())
             && previous.image.as_bytes(0) == Some(self.pixels.as_slice())
         {
             return Some(previous.clone());
         }
         let image = RgbaImage::from_raw(width, height, std::mem::take(&mut self.pixels))?;
-        let fullscreen = self.fullscreen.then(|| bake_fullscreen_motion(&image));
-        let next = ArtworkFrame {
-            fullscreen,
+        if self.fullscreen {
+            let cover = bake_fullscreen_motion(image);
+            return Some(ArtworkFrame {
+                image: cover.image.render_image().clone(),
+                fullscreen: Some(cover),
+            });
+        }
+        let frame = ArtworkFrame {
+            fullscreen: None,
             image: Arc::new(RenderImage::new([Frame::new(image)])),
         };
-        self.previous = Some(next.clone());
-        Some(next)
+        self.previous = Some(frame.clone());
+        Some(frame)
     }
+}
+
+enum MotionDecoder {
+    Avc {
+        decoder: Decoder,
+        length_size: usize,
+    },
+    Hevc(Box<Hevc>),
 }
 
 async fn decode_loop(
@@ -432,10 +421,8 @@ async fn decode_loop(
     squircle: bool,
 ) -> Option<()> {
     let mut demux = Fmp4FileDemuxer::new();
-    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
-    let mut decoder = Decoder::with_api_config(OpenH264API::from_source(), config).ok()?;
+    let mut decoder = None;
     let mut packet = Vec::new();
-    let mut length_size = None;
     let mut duration = Duration::from_millis(33);
     let mut decoded = false;
 
@@ -456,40 +443,88 @@ async fn decode_loop(
         let data = video.sample(sample.data_offset, sample.data_size).await?;
         packet.clear();
         if let Some(entry) = sample.sample_entry {
-            let SampleEntry::Avc1(avc) = entry else {
-                return None;
-            };
-            let avcc = &avc.avcc_box;
-            length_size = Some(usize::from(avcc.length_size_minus_one.get()) + 1);
-            for nal in avcc.sps_list.iter().chain(&avcc.pps_list) {
-                packet.extend_from_slice(&[0, 0, 0, 1]);
-                packet.extend_from_slice(nal);
-            }
+            decoder = Some(match entry {
+                SampleEntry::Avc1(avc) => {
+                    let avcc = &avc.avcc_box;
+                    for nal in avcc.sps_list.iter().chain(&avcc.pps_list) {
+                        packet.extend_from_slice(&[0, 0, 0, 1]);
+                        packet.extend_from_slice(nal);
+                    }
+                    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+                    MotionDecoder::Avc {
+                        decoder: Decoder::with_api_config(OpenH264API::from_source(), config)
+                            .ok()?,
+                        length_size: usize::from(avcc.length_size_minus_one.get()) + 1,
+                    }
+                }
+                SampleEntry::Hvc1(hevc) => MotionDecoder::Hevc(Box::new(Hevc::new(
+                    &hevc.hvcc_box,
+                    &hevc.unknown_boxes,
+                    images.fullscreen,
+                )?)),
+                SampleEntry::Hev1(hevc) => MotionDecoder::Hevc(Box::new(Hevc::new(
+                    &hevc.hvcc_box,
+                    &hevc.unknown_boxes,
+                    images.fullscreen,
+                )?)),
+                _ => return None,
+            });
         }
-        append_annex_b(data, length_size?, &mut packet)?;
         duration = Duration::from_secs_f64(
             f64::from(sample.duration) / f64::from(sample.track.timescale.get()),
         )
         .clamp(Duration::from_millis(16), Duration::from_millis(100));
-        if let Some(frame) = decoder.decode(&packet).ok()? {
-            send_frame(&frame, duration, frames, images, squircle).await?;
-            decoded = true;
+        match decoder.as_mut()? {
+            MotionDecoder::Avc {
+                decoder,
+                length_size,
+            } => {
+                append_annex_b(data, *length_size, &mut packet)?;
+                if let Some(frame) = decoder.decode(&packet).ok()? {
+                    send_avc(&frame, duration, frames, images, squircle).await?;
+                    decoded = true;
+                }
+            }
+            MotionDecoder::Hevc(hevc) => {
+                hevc.decode(data)?;
+                while let Some(frame) = hevc.decoder.next_output() {
+                    send_hevc(hevc.color, &frame, duration, frames, images, squircle).await?;
+                    decoded = true;
+                }
+            }
         }
     }
-    for frame in decoder.flush_remaining().ok()? {
-        send_frame(&frame, duration, frames, images, squircle).await?;
-        decoded = true;
+    match decoder? {
+        MotionDecoder::Avc { mut decoder, .. } => {
+            for frame in decoder.flush_remaining().ok()? {
+                send_avc(&frame, duration, frames, images, squircle).await?;
+                decoded = true;
+            }
+        }
+        MotionDecoder::Hevc(mut hevc) => {
+            while let Some(frame) = hevc.decoder.flush() {
+                send_hevc(hevc.color, &frame, duration, frames, images, squircle).await?;
+                decoded = true;
+            }
+            if hevc.decoder.next_error().is_some() {
+                return None;
+            }
+        }
     }
     decoded.then_some(())
 }
 
+fn take_nal(data: &[u8], length_size: usize) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = data.split_at_checked(length_size)?;
+    let length = length
+        .iter()
+        .fold(0usize, |size, &byte| (size << 8) | usize::from(byte));
+    rest.split_at_checked(length)
+}
+
 fn append_annex_b(mut data: &[u8], length_size: usize, packet: &mut Vec<u8>) -> Option<()> {
     while !data.is_empty() {
-        let (length, rest) = data.split_at_checked(length_size)?;
-        let length = length
-            .iter()
-            .fold(0usize, |size, &byte| (size << 8) | usize::from(byte));
-        let (nal, next) = rest.split_at_checked(length)?;
+        let (nal, next) = take_nal(data, length_size)?;
         packet.extend_from_slice(&[0, 0, 0, 1]);
         packet.extend_from_slice(nal);
         data = next;
@@ -497,7 +532,7 @@ fn append_annex_b(mut data: &[u8], length_size: usize, packet: &mut Vec<u8>) -> 
     Some(())
 }
 
-async fn send_frame(
+async fn send_avc(
     frame: &DecodedYUV<'_>,
     duration: Duration,
     frames: &Frames,
@@ -505,22 +540,65 @@ async fn send_frame(
     squircle: bool,
 ) -> Option<()> {
     let (width, height) = frame.dimensions();
-    if !artwork_video_dimensions_supported(width as u32, height as u32)
-        || (squircle && width != height)
+    send_frame(
+        (width as u32, height as u32),
+        duration,
+        frames,
+        images,
+        squircle,
+        |pixels| write_bgra(frame, pixels),
+    )
+    .await
+}
+
+async fn send_hevc(
+    color: HevcColor,
+    frame: &rust_h265::Frame,
+    duration: Duration,
+    frames: &Frames,
+    images: &mut FrameImages,
+    squircle: bool,
+) -> Option<()> {
+    if frame.chroma_format_idc != 1 {
+        return None;
+    }
+    send_frame(
+        (frame.width, frame.height),
+        duration,
+        frames,
+        images,
+        squircle,
+        |pixels| color.write_bgra(frame, pixels),
+    )
+    .await
+}
+
+async fn send_frame(
+    (width, height): (u32, u32),
+    duration: Duration,
+    frames: &Frames,
+    images: &mut FrameImages,
+    squircle: bool,
+    write: impl FnOnce(&mut [u8]) -> Result<(), yuv::YuvError>,
+) -> Option<()> {
+    let limit = if images.fullscreen {
+        UHD_ARTWORK_VIDEO_SIZE
+    } else {
+        HD_ARTWORK_VIDEO_SIZE
+    };
+    if !artwork_video_dimensions_supported((width, height), limit) || (squircle && width != height)
     {
         return None;
     }
     // Wait before converting so a full queue does not retain another BGRA frame.
     frames.slots.recv().await.ok()?;
-    if images.pixels.is_empty() {
-        images.pixels = vec![0; width * height * 4];
-    } else {
-        images.pixels.resize(width * height * 4, 0);
-    }
-    write_bgra(frame, &mut images.pixels).ok()?;
+    images
+        .pixels
+        .resize(width as usize * height as usize * 4, 0);
+    write(&mut images.pixels).ok()?;
     frames
         .frames
-        .try_send((images.frame(width as u32, height as u32)?, duration))
+        .try_send((images.frame(width, height)?, duration))
         .ok()
 }
 

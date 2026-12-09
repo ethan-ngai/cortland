@@ -3,7 +3,7 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::traits::{
-    ArtworkVideoPreview, DEFAULT_ARTWORK_VIDEO_SIDE, MAX_ARTWORK_VIDEO_LONG_EDGE,
+    ArtworkVideoPreview, DEFAULT_ARTWORK_VIDEO_SIDE, UHD_ARTWORK_VIDEO_SIZE,
 };
 use cortland_core::{
     AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistPage,
@@ -1117,8 +1117,8 @@ impl CatalogProvider for AppleCatalog {
         preview: Option<ArtworkVideoPreview<'_>>,
     ) -> CoreResult<Arc<Vec<u8>>> {
         let (width, height) = (
-            display_size.0.clamp(1, MAX_ARTWORK_VIDEO_LONG_EDGE),
-            display_size.1.clamp(1, MAX_ARTWORK_VIDEO_LONG_EDGE),
+            display_size.0.clamp(1, UHD_ARTWORK_VIDEO_SIZE.0),
+            display_size.1.clamp(1, UHD_ARTWORK_VIDEO_SIZE.0),
         );
         let key = format!("{url}\n{width}x{height}");
         self.artwork.load_motion(&key, preview, |publish| {

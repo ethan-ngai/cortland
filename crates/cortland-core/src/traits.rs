@@ -69,13 +69,14 @@ pub enum LibraryUpdate {
 pub type ArtworkVideoPreview<'a> = &'a mut dyn FnMut(&[u8]);
 
 pub const DEFAULT_ARTWORK_VIDEO_SIDE: u32 = 486;
-pub const MAX_ARTWORK_VIDEO_SIDE: u32 = 1080;
-pub const MAX_ARTWORK_VIDEO_LONG_EDGE: u32 = 1920;
+pub const HD_ARTWORK_VIDEO_SIZE: (u32, u32) = (1920, 1080);
+pub const UHD_ARTWORK_VIDEO_SIZE: (u32, u32) = (3840, 2160);
 
-pub fn artwork_video_dimensions_supported(width: u32, height: u32) -> bool {
-    let short = width.min(height);
-    let long = width.max(height);
-    short > 0 && short <= MAX_ARTWORK_VIDEO_SIDE && long <= MAX_ARTWORK_VIDEO_LONG_EDGE
+pub fn artwork_video_dimensions_supported(
+    (width, height): (u32, u32),
+    (long, short): (u32, u32),
+) -> bool {
+    width.min(height) > 0 && width.min(height) <= short && width.max(height) <= long
 }
 
 pub trait CatalogProvider: Send + Sync {

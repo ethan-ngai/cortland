@@ -218,14 +218,14 @@ pub(crate) struct FullscreenMotionCover {
     pub(crate) atmosphere: FullscreenAtmosphere,
 }
 
-pub(crate) fn bake_fullscreen_motion(source: &image::RgbaImage) -> FullscreenMotionCover {
+pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage) -> FullscreenMotionCover {
     const BLUR_SIDE: u32 = 96;
     let (width, height) = source.dimensions();
     let side = width.min(height);
     let mut sharp = if width == height {
-        source.clone()
+        source
     } else {
-        image::imageops::crop_imm(source, (width - side) / 2, (height - side) / 2, side, side)
+        image::imageops::crop_imm(&source, (width - side) / 2, (height - side) / 2, side, side)
             .to_image()
     };
     let blur_side = BLUR_SIDE.min(side);
@@ -469,6 +469,10 @@ impl CoverImage {
 
     pub(crate) fn size(&self) -> Size<DevicePixels> {
         self.0.image.size(0)
+    }
+
+    pub(crate) fn render_image(&self) -> &Arc<RenderImage> {
+        &self.0.image
     }
 
     pub(crate) fn pixel_bytes(&self) -> usize {
@@ -1444,7 +1448,7 @@ mod tests {
         let source = image::RgbaImage::from_fn(256, 256, |x, _| {
             image::Rgba([if x % 2 == 0 { 0 } else { 255 }, 90, 120, 255])
         });
-        let cover = bake_fullscreen_motion(&source);
+        let cover = bake_fullscreen_motion(source.clone());
         assert_eq!(cover.image.size().width.0, 256);
         assert_eq!(cover.underlay.size().width.0, 96);
         let sharp = cover.image.0.image.as_bytes(0).unwrap();
