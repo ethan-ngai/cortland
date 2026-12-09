@@ -1268,6 +1268,12 @@ impl CortlandApp {
         Some((live.provider.clone(), presentation.motion_url.as_deref()?))
     }
 
+    pub(super) fn album_presentation_pending(&self, album_id: &str) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| matches!(live.album_presentations.get(album_id), Some(None)))
+    }
+
     fn load_album_discovery(&mut self, id: &str, cx: &mut Context<Self>) {
         let discovery = &mut self.live.as_mut().unwrap().album_discovery;
         if discovery.contains_key(id) {

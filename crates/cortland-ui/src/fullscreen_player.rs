@@ -10,9 +10,7 @@ use crate::{
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::{CompanionTab, render_companion_content},
-        motion_artwork::{
-            FullscreenMotion, MOTION_REVEAL_SPRING, MotionArtwork, MotionArtworkShape,
-        },
+        motion_artwork::{FullscreenMotion, MotionArtwork, MotionArtworkShape},
         now_playing_dock::{
             TransportSize, fade_detail, favorite_button, scrub_slider, transport_controls,
             volume_controls,
@@ -30,9 +28,43 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{rc::Rc, time::Duration};
+use std::time::Duration;
 
 const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
+const MOTION_ARTWORK_GRACE: Duration = Duration::from_millis(750);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ArtworkReveal {
+    #[default]
+    Waiting,
+    Still,
+    Motion,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MotionAvailability {
+    Pending,
+    Unavailable,
+    Ready,
+}
+
+impl ArtworkReveal {
+    fn resolve(&mut self, motion: MotionAvailability, elapsed: bool) {
+        use MotionAvailability::*;
+        *self = match (*self, motion) {
+            (Self::Waiting, Ready) => Self::Motion,
+            (Self::Waiting | Self::Motion, Unavailable) => Self::Still,
+            (Self::Waiting, Pending) if elapsed => Self::Still,
+            (choice, _) => choice,
+        };
+    }
+}
+
+struct ArtworkRevealState {
+    choice: ArtworkReveal,
+    elapsed: bool,
+    _deadline: Task<()>,
+}
 
 #[derive(Default, PartialEq, Eq)]
 enum NativeFullscreen {
@@ -228,42 +260,80 @@ impl CortlandApp {
             let artwork_size = (viewport.width * (0.51 + 0.15 * (1. - panel_t)))
                 .min(viewport.height * (0.79 + 0.21 * (1. - panel_t)));
             let still_surface = FullscreenBackdrop(self.fullscreen_surface(window, cx));
-            let motion = self.current_track().and_then(|track| {
-                let album = self.track_album_id(track)?;
-                let (provider, url) = self.album_motion_source(album, cx)?;
-                let backdrop = window
-                    .use_keyed_state(
+            let track = self.current_track();
+            let album = track.and_then(|track| self.track_album_id(track));
+            let track_key = SharedString::from(track.map_or("", |track| track.id.as_str()));
+            let reveal = window.with_id(
+                (
+                    "fullscreen-artwork-entry",
+                    self.fullscreen_player.scene_epoch as usize,
+                ),
+                |window| {
+                    window.use_keyed_state(track_key, cx, |_, cx| ArtworkRevealState {
+                        choice: ArtworkReveal::Waiting,
+                        elapsed: false,
+                        _deadline: cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(MOTION_ARTWORK_GRACE).await;
+                            let _ = this.update(cx, |state: &mut ArtworkRevealState, cx| {
+                                if state.choice == ArtworkReveal::Waiting {
+                                    state.elapsed = true;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    })
+                },
+            );
+            let motion_enabled = self.is_live() && !theme.reduce_motion && !cx.reduce_motion();
+            let source = album.and_then(|album| self.album_motion_source(album, cx));
+            let motion_pending = motion_enabled
+                && track.is_some()
+                && album.is_none_or(|album| self.album_presentation_pending(album));
+            let motion = source
+                .filter(|_| reveal.read(cx).choice != ArtworkReveal::Still)
+                .map(|(provider, url)| {
+                    let backdrop = window.use_keyed_state(
                         (
                             ElementId::from("fullscreen-motion-surface"),
                             SharedString::from(url),
                         ),
                         cx,
-                        |_, _| Rc::new(FullscreenMotion::default()),
-                    )
-                    .read(cx)
-                    .clone();
-                let artwork = MotionArtwork::in_viewport(
-                    "fullscreen-motion".into(),
-                    provider,
-                    url.to_owned(),
-                    MotionArtworkShape::Fullscreen(backdrop.clone()),
-                    0.5,
-                    window,
-                    cx,
-                );
-                Some((artwork, backdrop))
-            });
-            let motion_backdrop = motion.as_ref().map(|(_, backdrop)| backdrop);
+                        |_, _| FullscreenMotion::default(),
+                    );
+                    let artwork = MotionArtwork::in_viewport(
+                        "fullscreen-motion".into(),
+                        provider,
+                        url.to_owned(),
+                        MotionArtworkShape::Fullscreen(backdrop.clone()),
+                        0.5,
+                        window,
+                        cx,
+                    );
+                    (artwork, backdrop)
+                });
+            let motion_backdrop = motion.as_ref().map(|(_, backdrop)| backdrop.read(cx));
             let motion_atmosphere =
-                motion_backdrop.and_then(|backdrop| backdrop.atmosphere.borrow().clone());
+                motion_backdrop.and_then(|backdrop| backdrop.atmosphere.clone());
+            let availability = if motion_atmosphere.is_some() {
+                MotionAvailability::Ready
+            } else if motion_backdrop.is_some_and(|backdrop| !backdrop.failed) || motion_pending {
+                MotionAvailability::Pending
+            } else {
+                MotionAvailability::Unavailable
+            };
+            // Lock the first visible source so a late clip cannot replace the fallback cover.
+            let choice = reveal.update(cx, |state, _| {
+                state.choice.resolve(availability, state.elapsed);
+                state.choice
+            });
             let motion_opacity = spring(
-                "fullscreen-spill-reveal",
-                f32::from(motion_backdrop.is_some_and(|backdrop| backdrop.playing.get())),
-                MOTION_REVEAL_SPRING,
+                "fullscreen-motion-reveal",
+                f32::from(choice == ArtworkReveal::Motion && motion_atmosphere.is_some()),
+                SCENE_SPRING,
                 window,
                 cx,
             )
-            .clamp(0., f32::from(motion_atmosphere.is_some()));
+            .clamp(0., 1.);
             let surface = motion_atmosphere
                 .as_ref()
                 .map_or(still_surface, |atmosphere| {
@@ -280,12 +350,14 @@ impl CortlandApp {
             .absolute()
             .inset_0();
             let spill_opacity = theme.fullscreen_spill_opacity();
+            let still = self
+                .fullscreen_player
+                .artwork
+                .as_ref()
+                .filter(|_| choice == ArtworkReveal::Still);
             let still_spill = fade_detail(
                 "fullscreen-still-spill",
-                self.fullscreen_player
-                    .artwork
-                    .as_ref()
-                    .map(|cover| cover.atmosphere.spill.clone()),
+                still.map(|cover| cover.atmosphere.spill.clone()),
                 PartialEq::eq,
                 !theme.reduce_motion,
                 window,
@@ -304,10 +376,7 @@ impl CortlandApp {
             let controls_gap = (viewport.height * 0.016).clamp(px(8.), px(18.));
             let artwork = fade_detail(
                 "fullscreen-artwork",
-                self.fullscreen_player
-                    .artwork
-                    .as_ref()
-                    .map(|cover| cover.image.clone()),
+                still.map(|cover| cover.image.clone()),
                 PartialEq::eq,
                 !theme.reduce_motion,
                 window,
@@ -335,7 +404,7 @@ impl CortlandApp {
                                 .absolute()
                                 .top_0()
                                 .left_0()
-                                .opacity(spill_opacity * (1. - motion_opacity))
+                                .opacity(spill_opacity)
                                 .child(still_spill),
                         )
                         .children(motion_atmosphere.map(|atmosphere| {
@@ -349,13 +418,8 @@ impl CortlandApp {
                         .top_0()
                         .left_0()
                         .size(artwork_size)
-                        .child(
-                            div()
-                                .size_full()
-                                .opacity(1. - motion_opacity)
-                                .child(artwork),
-                        )
-                        .children(motion.map(|(artwork, _)| artwork)),
+                        .child(artwork)
+                        .children(motion.map(|(artwork, _)| artwork.opacity(motion_opacity))),
                 )
                 .child(
                     div()
@@ -655,7 +719,30 @@ impl CortlandApp {
 
 #[cfg(test)]
 mod tests {
-    use super::FullscreenPlayer;
+    use super::{ArtworkReveal, FullscreenPlayer, MotionAvailability};
+
+    #[test]
+    fn artwork_waits_for_motion_before_revealing() {
+        let mut reveal = ArtworkReveal::default();
+        reveal.resolve(MotionAvailability::Pending, false);
+        assert_eq!(reveal, ArtworkReveal::Waiting);
+        reveal.resolve(MotionAvailability::Ready, false);
+        assert_eq!(reveal, ArtworkReveal::Motion);
+    }
+
+    #[test]
+    fn fallback_stays_visible_when_motion_arrives_late() {
+        for (motion, elapsed) in [
+            (MotionAvailability::Pending, true),
+            (MotionAvailability::Unavailable, false),
+        ] {
+            let mut reveal = ArtworkReveal::default();
+            reveal.resolve(motion, elapsed);
+            assert_eq!(reveal, ArtworkReveal::Still);
+            reveal.resolve(MotionAvailability::Ready, true);
+            assert_eq!(reveal, ArtworkReveal::Still);
+        }
+    }
 
     #[test]
     fn closing_during_native_entry_reverses_once_fullscreen_is_observed() {

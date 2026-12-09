@@ -25,7 +25,7 @@ use openh264::{
     formats::YUVSource,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -33,19 +33,19 @@ use std::{
 use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix, yuv420_to_bgra};
 
 const BUFFERED_FRAMES: usize = 2;
-pub(crate) const MOTION_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(90));
+const MOTION_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(90));
 
 #[derive(Clone)]
 pub(crate) enum MotionArtworkShape {
     Rounded(Pixels),
     Squircle,
-    Fullscreen(Rc<FullscreenMotion>),
+    Fullscreen(Entity<FullscreenMotion>),
 }
 
 #[derive(Default)]
 pub(crate) struct FullscreenMotion {
-    pub(crate) atmosphere: RefCell<Option<FullscreenAtmosphere>>,
-    pub(crate) playing: Cell<bool>,
+    pub(crate) atmosphere: Option<FullscreenAtmosphere>,
+    pub(crate) failed: bool,
 }
 
 pub(crate) struct MotionArtwork {
@@ -161,10 +161,13 @@ impl MotionArtwork {
                             return;
                         }
                         if let MotionArtworkShape::Fullscreen(backdrop) = &motion.shape {
-                            backdrop
-                                .atmosphere
-                                .replace(frame.fullscreen_atmosphere.clone());
-                            backdrop.playing.set(true);
+                            backdrop.update(cx, |backdrop, cx| {
+                                let first_frame = backdrop.atmosphere.is_none();
+                                backdrop.atmosphere.clone_from(&frame.fullscreen_atmosphere);
+                                if first_frame {
+                                    cx.notify();
+                                }
+                            });
                         }
                         if let Some(old) = motion.frame.replace(frame)
                             && old.fullscreen_atmosphere.is_none()
@@ -184,7 +187,13 @@ impl MotionArtwork {
             let _ = this.update_in(cx, |motion, _, cx| {
                 motion.playing = false;
                 if let MotionArtworkShape::Fullscreen(backdrop) = &motion.shape {
-                    backdrop.playing.set(false);
+                    backdrop.update(cx, |backdrop, cx| {
+                        // Keep a displayed frame if playback ends after the reveal.
+                        if backdrop.atmosphere.is_none() {
+                            backdrop.failed = true;
+                            cx.notify();
+                        }
+                    });
                 }
                 cx.notify();
             });
@@ -259,14 +268,18 @@ async fn wait_until_visible(visible: &Cell<bool>, resumed: &async_channel::Recei
 
 impl Render for MotionArtwork {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let opacity = spring(
-            "motion-artwork",
-            f32::from(self.playing),
-            MOTION_REVEAL_SPRING,
-            window,
-            cx,
-        )
-        .clamp(0., 1.);
+        let opacity = if matches!(self.shape, MotionArtworkShape::Fullscreen(_)) {
+            1.
+        } else {
+            spring(
+                "motion-artwork",
+                f32::from(self.playing),
+                MOTION_REVEAL_SPRING,
+                window,
+                cx,
+            )
+            .clamp(0., 1.)
+        };
         div()
             .size_full()
             .opacity(opacity)
