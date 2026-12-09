@@ -351,6 +351,14 @@ pub struct PlaybackSession {
     pub collection: Option<PlaybackCollection>,
     #[serde(default)]
     pub loading_playlist_queue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_queue_loaded: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue_pins: Vec<usize>,
+    #[serde(default)]
+    pub queue_stopped: bool,
+    #[serde(default)]
+    pub autoplay_cleared: bool,
     #[serde(default)]
     pub queue_collection: Option<PlaybackCollection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

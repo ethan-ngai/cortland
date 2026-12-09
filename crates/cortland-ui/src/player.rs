@@ -12,6 +12,7 @@ pub(super) enum PlayerCommand {
         broadcast: Option<String>,
         source_index: usize,
         collection: Option<PlaybackCollection>,
+        location: QueuePlayback,
     },
     Restore {
         id: String,
@@ -191,6 +192,10 @@ struct PlaybackSessionKey {
     cursor: Option<usize>,
     collection: Option<PlaybackCollection>,
     loading_playlist_queue: bool,
+    playlist_queue_loaded: usize,
+    queue_pins: Vec<usize>,
+    queue_stopped: bool,
+    autoplay_cleared: bool,
     queue_collection: Option<PlaybackCollection>,
     station_id: Option<String>,
 }
@@ -218,7 +223,7 @@ impl CortlandApp {
         {
             return None;
         }
-        let track_id = self.playback.current_track_id.clone()?;
+        let track_id = self.playback.current_track_id.clone().unwrap_or_default();
         if self
             .stations
             .broadcast_track()
@@ -226,6 +231,8 @@ impl CortlandApp {
         {
             return None;
         }
+        let mut queue_pins = self.queue_pins.iter().copied().collect::<Vec<_>>();
+        queue_pins.sort_unstable();
         Some(PlaybackCheckpoint {
             session: PlaybackSessionKey {
                 track_id,
@@ -240,6 +247,10 @@ impl CortlandApp {
                     .as_ref()
                     .map(|(source, _)| source.clone()),
                 loading_playlist_queue: self.playlist_queue_progress.is_some(),
+                playlist_queue_loaded: self.playlist_queue_loaded,
+                queue_pins,
+                queue_stopped: self.queue_stopped || self.playback.finished,
+                autoplay_cleared: self.autoplay.cleared,
                 queue_collection: self.queue_collection.clone(),
                 station_id: self.stations.queue_id().map(str::to_owned),
             },
@@ -277,6 +288,10 @@ impl CortlandApp {
             cursor: session.cursor,
             collection: session.collection,
             loading_playlist_queue: session.loading_playlist_queue,
+            playlist_queue_loaded: Some(session.playlist_queue_loaded),
+            queue_pins: session.queue_pins,
+            queue_stopped: session.queue_stopped,
+            autoplay_cleared: session.autoplay_cleared,
             queue_collection: session.queue_collection,
             station_id: session.station_id,
             tracks,
@@ -284,62 +299,67 @@ impl CortlandApp {
     }
 
     pub fn restore_playback(&mut self, session: PlaybackSession, cx: &mut Context<Self>) {
-        let source_index = session
+        let cursor = session
             .cursor
-            .and_then(|index| session.queue.get(index))
+            .filter(|&index| index < session.queue.len())
             .or_else(|| {
                 session
                     .queue
                     .iter()
-                    .find(|track| track.id == session.track_id)
-            })
-            .map(|track| track.source_index);
+                    .position(|track| track.id == session.track_id)
+            });
+        let source_index = cursor
+            .and_then(|index| session.queue.get(index))
+            .filter(|entry| entry.id == session.track_id)
+            .map(|entry| entry.source_index);
         let collection = session.collection.clone().zip(source_index);
+        let track_id = session.track_id;
+        self.replace_queue(
+            session.queue,
+            session.queue_collection.or(session.collection),
+        );
+        self.queue_cursor = cursor;
+        self.history_pending = true;
+        self.queue_pins.extend(session.queue_pins);
+        self.queue_stopped = session.queue_stopped;
+        self.autoplay.cleared = session.autoplay_cleared;
+        self.playlist_queue_loaded = session.playlist_queue_loaded.unwrap_or_else(|| {
+            self.playback_order
+                .iter()
+                .filter(|entry| entry.placement.is_none())
+                .map(|entry| entry.source_index + 1)
+                .max()
+                .unwrap_or(0)
+        });
         if let Some(live) = &mut self.live {
-            if self.live_player.is_none() {
-                return;
-            }
             live.restore_queue_tracks(session.tracks);
-            self.send_player(
-                PlayerCommand::Restore {
-                    id: session.track_id,
-                    position: session.position,
-                    volume: session.volume.min(100),
-                    collection,
-                },
-                cx,
-            );
+            if !track_id.is_empty() {
+                self.send_player(
+                    PlayerCommand::Restore {
+                        id: track_id,
+                        position: session.position,
+                        volume: session.volume.min(100),
+                        collection,
+                    },
+                    cx,
+                );
+            }
         } else {
-            let Some(track) = self
-                .library_track(&session.track_id)
-                .or_else(|| {
-                    session
-                        .tracks
-                        .iter()
-                        .find(|track| track.id == session.track_id)
-                })
-                .cloned()
-            else {
-                return;
-            };
             self.queued_track_details.extend(
                 session
                     .tracks
                     .into_iter()
                     .map(|track| (track.id.clone(), track)),
             );
-            self.start_track(&track);
-            self.playing_collection = collection;
-            self.ad_hoc_playing_track = Some(track);
-            self.playback.position = session.position.min(self.playback.duration);
+            if let Some(track) = self.library_track(&track_id).cloned() {
+                self.start_track(&track);
+                self.playing_collection = collection;
+                self.playback.position = session.position.min(self.playback.duration);
+            } else {
+                self.playback.current_track_id = None;
+            }
             self.playback.is_playing = false;
         }
-        self.queue_generation = self.queue_generation.wrapping_add(1);
-        self.autoplay = Autoplay::Ready;
-        self.playback_order = Arc::new(session.queue);
-        self.queue_collection = session.queue_collection.or(session.collection);
-        self.playlist_queue_progress = None;
-        self.queue_cursor = session.cursor;
         if let Some(id) = session.station_id {
             self.stations.restore_queue(id, &self.playback_order);
             if let Some(cursor) = self.queue_cursor {
@@ -384,7 +404,15 @@ impl CortlandApp {
             volume: self.playback.volume,
             repeat: self.playback.repeat,
             shuffle: self.playback.shuffle,
-            can_skip: self.playback_order.len() > 1 && !self.playback_pending(),
+            can_skip: !self.playback_pending()
+                && self.stations.broadcast_track().is_none()
+                && (self.has_upcoming_tracks()
+                    || self.stations.has_queue()
+                    || self.playlist_queue_progress.is_some()
+                    || self.playback.repeat == RepeatMode::All
+                    || self.playback.repeat == RepeatMode::Off
+                        && self.autoplay_enabled()
+                        && track.is_some()),
             can_seek: self.can_seek() && !self.playback_pending(),
         }
     }
@@ -402,7 +430,11 @@ impl CortlandApp {
                 self.send_player(PlayerCommand::Pause, cx);
                 cx.notify();
             }
-            MediaCommand::Pause if self.playback.is_playing || self.waiting_on_playlist() => {
+            MediaCommand::Pause
+                if self.playback.is_playing
+                    || self.waiting_on_playlist()
+                    || self.autoplay_is_waiting() =>
+            {
                 self.toggle_transport(cx)
             }
             MediaCommand::Toggle => self.toggle_play_pause(cx),
@@ -411,6 +443,7 @@ impl CortlandApp {
                     && (self.playback.current_track_id.is_some()
                         || self.live_play_is_pending()) =>
             {
+                self.cancel_autoplay_waiting();
                 if self.waiting_on_playlist() {
                     self.toggle_transport(cx);
                 }
@@ -445,6 +478,7 @@ impl CortlandApp {
     pub(super) fn set_repeat(&mut self, repeat: RepeatMode, cx: &mut Context<Self>) {
         if self.playback.repeat != repeat {
             self.playback.repeat = repeat;
+            self.repeat_changed(cx);
             cx.notify();
         }
     }
@@ -576,33 +610,6 @@ impl CortlandApp {
                     self.scrub_active = false;
                     self.seek_task = None;
                 }
-                match &command {
-                    PlayerCommand::Play {
-                        id,
-                        source_index,
-                        collection,
-                        ..
-                    } if state.current_track_id.as_ref() == Some(id) => {
-                        self.playing_collection =
-                            collection.clone().map(|source| (source, *source_index));
-                        self.queue_cursor = self.playback_order.iter().position(|track| {
-                            let source = self
-                                .queue_collection
-                                .as_ref()
-                                .filter(|_| track.placement.is_none());
-                            source == collection.as_ref()
-                                && track.id == *id
-                                && track.source_index == *source_index
-                        });
-                    }
-                    PlayerCommand::Restore { id, collection, .. }
-                        if state.current_track_id.as_ref() == Some(id) =>
-                    {
-                        self.playing_collection.clone_from(collection);
-                    }
-                    _ if changed_track => self.playing_collection = None,
-                    _ => {}
-                }
                 state.repeat = self.playback.repeat;
                 state.shuffle = self.playback.shuffle;
                 if player.seek_pending {
@@ -616,6 +623,35 @@ impl CortlandApp {
                 }
                 if self.playback != state || !refresh {
                     self.playback = state;
+                    match &command {
+                        PlayerCommand::Play {
+                            id,
+                            source_index,
+                            collection,
+                            location,
+                            ..
+                        } if self.playback.current_track_id.as_ref() == Some(id) => {
+                            self.confirm_queue_play(
+                                id,
+                                *source_index,
+                                collection.clone(),
+                                *location,
+                            );
+                            self.prepare_autoplay(cx);
+                        }
+                        PlayerCommand::Restore { id, collection, .. }
+                            if self.playback.current_track_id.as_ref() == Some(id) =>
+                        {
+                            self.playing_collection.clone_from(collection);
+                            self.prepare_autoplay(cx);
+                        }
+                        _ if changed_track => self.playing_collection = None,
+                        _ => {}
+                    }
+                    if matches!(command, PlayerCommand::Stop) {
+                        self.history_pending = true;
+                    }
+                    self.record_playback_history();
                     if changed_track {
                         self.load_playing_artwork(cx);
                         self.load_playing_lyrics(false, cx);
@@ -729,6 +765,10 @@ impl CortlandApp {
     }
 
     pub(super) fn toggle_transport(&mut self, cx: &mut Context<Self>) {
+        if self.cancel_autoplay_waiting() {
+            cx.notify();
+            return;
+        }
         if self.stations.cancel_waiting() {
             cx.notify();
             return;
@@ -745,6 +785,7 @@ impl CortlandApp {
         if self.playback_pending() {
             return;
         }
+        self.queue_stopped = false;
         if self.live.is_some() {
             let command = if self.playback.is_playing {
                 PlayerCommand::Pause
@@ -760,6 +801,10 @@ impl CortlandApp {
                 self.playback.position = self.playback_playhead();
             }
             self.playback.is_playing = !self.playback.is_playing;
+            if self.playback.is_playing {
+                self.record_playback_history();
+                self.prepare_autoplay(cx);
+            }
             self.playback_sampled_at = std::time::Instant::now();
         }
         cx.notify();

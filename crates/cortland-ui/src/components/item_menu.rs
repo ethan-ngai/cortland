@@ -30,6 +30,7 @@ const WIDTH: Rems = rems(17.);
 #[derive(Clone)]
 pub(crate) struct MenuTarget {
     pub item: SearchResultId,
+    pub queue_row: Option<(u64, usize)>,
     pub playlist_row: Option<(String, usize)>,
     pub artist_song: Option<(String, ArtistTopSong)>,
     pub music_video: Option<DiscoveryLink>,
@@ -39,6 +40,7 @@ impl MenuTarget {
     pub fn new(item: SearchResultId) -> Self {
         Self {
             item,
+            queue_row: None,
             playlist_row: None,
             artist_song: None,
             music_video: None,
@@ -55,6 +57,12 @@ impl MenuTarget {
 
     pub fn song(id: &str) -> Self {
         Self::new(SearchResultId::Song(id.to_owned()))
+    }
+
+    pub fn queue_song(id: &str, generation: u64, occurrence: usize) -> Self {
+        let mut target = Self::song(id);
+        target.queue_row = Some((generation, occurrence));
+        target
     }
 
     pub fn artist_song(artist: &str, song: &ArtistTopSong) -> Self {
@@ -85,6 +93,8 @@ impl MenuTarget {
 pub(crate) enum MenuAction {
     ToggleVideo { playing: bool },
     Queue(QueuePlacement),
+    MoveQueue(QueuePlacement),
+    RemoveFromQueue,
     Shuffle,
     AddToLibrary,
     Playlists,
@@ -102,14 +112,18 @@ impl MenuAction {
         match self {
             Self::ToggleVideo { playing: true } => CortlandIcon::Pause,
             Self::ToggleVideo { playing: false } => CortlandIcon::Play,
-            Self::Queue(QueuePlacement::Next) => CortlandIcon::ListStart,
-            Self::Queue(QueuePlacement::Last) => CortlandIcon::ListEnd,
+            Self::Queue(QueuePlacement::Next) | Self::MoveQueue(QueuePlacement::Next) => {
+                CortlandIcon::ListStart
+            }
+            Self::Queue(QueuePlacement::Last) | Self::MoveQueue(QueuePlacement::Last) => {
+                CortlandIcon::ListEnd
+            }
             Self::Shuffle => CortlandIcon::Shuffle,
             Self::AddToLibrary => CortlandIcon::Plus,
             Self::Playlists => CortlandIcon::ListPlus,
             Self::AppendTo(_) => CortlandIcon::AllPlaylists,
             Self::Back => CortlandIcon::ChevronLeft,
-            Self::RemoveFromPlaylist => CortlandIcon::ListMinus,
+            Self::RemoveFromPlaylist | Self::RemoveFromQueue => CortlandIcon::ListMinus,
             Self::PinPlaylist(true) => CortlandIcon::Pin,
             Self::PinPlaylist(false) => CortlandIcon::PinOff,
             Self::SuggestLess => CortlandIcon::ThumbsDown,

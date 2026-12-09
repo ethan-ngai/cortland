@@ -10,6 +10,7 @@ use crate::{
         loading_indicator::loading_indicator,
         playback_glyph::PlaybackGlyph,
         scroll_edge_blur::{ScrollEdgeSurface, scroll_edge_blur},
+        settings_controls::SettingsActionButton,
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
@@ -1788,6 +1789,27 @@ fn render_queue_body(
     let app_entity = cx.entity();
     let drag_scroll = (rows.len() > 1).then(|| scroll.clone());
 
+    let can_clear = !rows.is_empty() || app.autoplay_tracks().next().is_some();
+    let can_clear_manual = app.has_manual_queue();
+    let autoplay_on = app.app_settings().playback_behavior.autoplay_similar;
+    let autoplay = app
+        .autoplay_tracks()
+        .map(|track| queue_secondary_track(track, theme))
+        .collect::<Vec<_>>();
+    let history = app
+        .playback_history()
+        .rev()
+        .map(|(index, track)| {
+            let label = format!("{} · {}", track.title, track.artist);
+            SettingsActionButton::new(
+                format!("queue-history-{index}"),
+                label,
+                theme,
+                cx.listener(move |app, _, _, cx| app.play_history_entry(index, cx)),
+            )
+        })
+        .collect::<Vec<_>>();
+
     div()
         .id("queue-scroll")
         .flex_1()
@@ -1808,6 +1830,40 @@ fn render_queue_body(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .child("Playing Next"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .px_2()
+                .pb_1()
+                .when(can_clear_manual, |row| {
+                    row.child(SettingsActionButton::new(
+                        "queue-clear-manual",
+                        "Clear Manual",
+                        theme,
+                        cx.listener(|app, _, _, cx| app.clear_upcoming(true, cx)),
+                    ))
+                })
+                .when(can_clear, |row| {
+                    row.child(SettingsActionButton::new(
+                        "queue-clear-all",
+                        "Clear Upcoming",
+                        theme,
+                        cx.listener(|app, _, _, cx| app.clear_upcoming(false, cx)),
+                    ))
+                })
+                .child(SettingsActionButton::new(
+                    "queue-autoplay-toggle",
+                    if autoplay_on {
+                        "AutoPlay On"
+                    } else {
+                        "AutoPlay Off"
+                    },
+                    theme,
+                    cx.listener(|app, _, _, cx| app.toggle_queue_autoplay(cx)),
+                )),
         )
         .child(queue_ending_status(app, theme, text_scale, window, cx))
         .child(viewport_elements(
@@ -1848,7 +1904,51 @@ fn render_queue_body(
                 )]
             },
         ))
+        .when(!autoplay.is_empty(), |panel| {
+            panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .pt_3()
+                    .child(queue_section_label("AutoPlay", theme))
+                    .children(autoplay),
+            )
+        })
+        .when(!history.is_empty(), |panel| {
+            panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .pt_3()
+                    .child(queue_section_label("History", theme))
+                    .children(history),
+            )
+        })
         .into_any_element()
+}
+
+fn queue_section_label(label: &'static str, theme: CortlandTheme) -> Div {
+    div()
+        .text_size(rems(0.875))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text_secondary)
+        .child(label)
+}
+
+fn queue_secondary_track(track: &Track, theme: CortlandTheme) -> impl IntoElement {
+    SongRowText {
+        title: track.title.clone().into(),
+        title_weight: FontWeight::MEDIUM,
+        title_color: theme.text_primary,
+        explicit: false,
+        title_accessory: None,
+        subtitle: Some(song_row_subtitle(track.artist.clone(), &theme).into_any_element()),
+    }
+    .into_div(&theme)
 }
 
 struct QueueRowSlot {
@@ -1919,7 +2019,7 @@ impl QueueRowContext<'_> {
                 .app
                 .demand_track_cover(track, QUEUE_ARTWORK_SIZE, self.entity.clone()),
             placeholder: self.app.placeholder_cover(),
-            current: self.app.is_current_track(&track.id),
+            current: false,
             playing: self.app.playback_state().is_playing,
             title: track.title.clone().into(),
             artist: track.artist.clone(),
@@ -1928,7 +2028,10 @@ impl QueueRowContext<'_> {
             reveal_alpha: slot.reveal_alpha,
             theme: self.theme,
             text_scale: self.text_scale,
-            on_menu: menu_trigger(self.entity.clone(), MenuTarget::song(&track.id)),
+            on_menu: menu_trigger(
+                self.entity.clone(),
+                MenuTarget::queue_song(&track.id, entry.generation, entry.source_index),
+            ),
             on_play: Box::new(move |_, _, cx| {
                 let _ = app.update(cx, |app, cx| {
                     app.play_queue_entry(entry.source_index, &slot.track_id, cx);

@@ -216,20 +216,26 @@ impl CortlandApp {
             item,
             SearchResultId::Album(_) | SearchResultId::Playlist(_) | SearchResultId::Song(_)
         );
-        if has_tracks {
+        if target.queue_row.is_some() {
+            rows.extend([
+                MenuRow::new("Move to Play Next", MoveQueue(QueuePlacement::Next)),
+                MenuRow::new("Move to End", MoveQueue(QueuePlacement::Last)),
+                MenuRow::new("Remove from Queue", RemoveFromQueue),
+            ]);
+        } else if has_tracks {
             let can_queue = tracks_ready && !self.playback_pending();
-            if self.contextual_queue_placement() == QueuePlacement::Next {
+            rows.push(MenuRow::action(
+                "Play Next",
+                Queue(QueuePlacement::Next),
+                can_queue,
+            ));
+            if self.has_upcoming_tracks() {
                 rows.push(MenuRow::action(
-                    "Play Next",
-                    Queue(QueuePlacement::Next),
+                    "Add to Queue",
+                    Queue(QueuePlacement::Last),
                     can_queue,
                 ));
             }
-            rows.push(MenuRow::action(
-                "Add to Queue",
-                Queue(QueuePlacement::Last),
-                can_queue,
-            ));
         }
         if !matches!(item, SearchResultId::Artist(_)) {
             let in_library = self.added_items.contains(item)
@@ -353,6 +359,16 @@ impl CortlandApp {
                 if !self.playback_pending() {
                     let tracks = self.menu_tracks(target);
                     self.enqueue_item_tracks(tracks, placement, cx);
+                }
+            }
+            MoveQueue(placement) => {
+                if let Some((generation, occurrence)) = target.queue_row {
+                    self.move_upcoming_track_to_edge(generation, occurrence, placement, cx);
+                }
+            }
+            RemoveFromQueue => {
+                if let Some((generation, occurrence)) = target.queue_row {
+                    self.remove_upcoming(generation, occurrence, cx);
                 }
             }
             Favorite if let SearchResultId::Song(id) = &target.item => {

@@ -149,11 +149,7 @@ impl CortlandApp {
 
     fn start_broadcast(&mut self, station: DiscoveryLink, url: String, cx: &mut Context<Self>) {
         self.stations.reset();
-        self.queue_generation = self.queue_generation.wrapping_add(1);
-        self.queue_collection = None;
-        self.playback_order = Arc::default();
-        self.playlist_queue_progress = None;
-        self.queue_cursor = None;
+        self.replace_queue(self.take_upcoming_manual(), None);
         self.stations.broadcast = Some(Track {
             id: station.id.clone(),
             isrc: None,
@@ -178,6 +174,7 @@ impl CortlandApp {
                 broadcast: Some(url),
                 source_index: 0,
                 collection: None,
+                location: QueuePlayback::Broadcast,
             },
             cx,
         );
@@ -193,11 +190,9 @@ impl CortlandApp {
             return;
         }
         self.stations.reset();
-        self.queue_generation = self.queue_generation.wrapping_add(1);
-        self.queue_collection = None;
-        self.playlist_queue_progress = None;
-        self.queue_cursor = None;
-        self.playback_order = Arc::new(collect_queue(&tracks));
+        let mut order = collect_queue(&tracks);
+        order.splice(1..1, self.take_upcoming_manual());
+        self.replace_queue(order, None);
         self.stations.queue = Some(StationQueue {
             id,
             next_index: tracks.len(),
@@ -264,7 +259,7 @@ impl CortlandApp {
                             }
                         }
                         if std::mem::take(&mut queue.waiting) {
-                            app.step_queue(true, false, cx);
+                            app.step_queue(false, cx);
                         }
                     }
                     Ok(_) => {

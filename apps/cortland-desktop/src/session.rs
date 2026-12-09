@@ -141,7 +141,7 @@ impl Checkpoints {
             return Ok(());
         }
         match update {
-            Update::Session(playback) => self.save_session(page, playback),
+            Update::Session(playback) => self.save_session(page, playback.map(|session| *session)),
             Update::Position { position, flush } => self.save_position(position, flush),
         }
     }
@@ -167,7 +167,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 enum Update {
-    Session(Option<PlaybackSession>),
+    Session(Option<Box<PlaybackSession>>),
     Position { position: Duration, flush: bool },
 }
 
@@ -192,7 +192,7 @@ impl SavedCheckpoint {
                     .is_none_or(|last| !last.same_session(current))
             })
         {
-            return Some(Update::Session(app.playback_session()));
+            return Some(Update::Session(app.playback_session().map(Box::new)));
         }
         let (current, last) = (playback?, self.playback.as_ref()?);
         let transport_changed =
@@ -313,6 +313,10 @@ mod tests {
             cursor: None,
             collection: None,
             loading_playlist_queue: false,
+            playlist_queue_loaded: None,
+            queue_pins: Vec::new(),
+            queue_stopped: false,
+            autoplay_cleared: false,
             queue_collection: None,
             station_id: None,
             tracks: Vec::new(),
@@ -360,7 +364,7 @@ mod tests {
 
         let mut writer = Checkpoints::open(path.clone());
         writer
-            .write(page(), Update::Session(Some(playback)))
+            .write(page(), Update::Session(Some(Box::new(playback))))
             .unwrap();
         writer
             .write(
@@ -421,7 +425,7 @@ mod tests {
         let mut writer = Checkpoints::open(path.clone());
         let playback = playback();
         writer
-            .write(page(), Update::Session(Some(playback.clone())))
+            .write(page(), Update::Session(Some(Box::new(playback.clone()))))
             .unwrap();
         writer
             .write(

@@ -1,3 +1,5 @@
+#[path = "autoplay.rs"]
+mod autoplay;
 #[path = "browse_page.rs"]
 mod browse_page;
 #[path = "discovery.rs"]
@@ -51,6 +53,7 @@ use crate::{
         search::{SearchSection, render_search_preview, render_search_results},
     },
 };
+use autoplay::Autoplay;
 use cortland_core::{
     AppSettings, Artist, ArtistTopSong, ArtworkPalette, CatalogCache, CatalogProvider, Collection,
     CollectionKind, CompanionDefaultTab, CoreResult, DiscoveryPage, LibrarySection, LyricLine,
@@ -70,8 +73,8 @@ use gpui_kit::{
 };
 use live_catalog::LiveCatalog;
 use player::{LivePlayer, PlayerCommand};
-use queue::Autoplay;
 pub(crate) use queue::QueueEnding;
+use queue::{HistoryEntry, QueuePlayback, merge_manual_picks, shuffle_upcoming};
 use rand::seq::SliceRandom as _;
 use serde::{Deserialize, Serialize};
 use settings::{SaveSettings, SettingsState, SettingsWriter};
@@ -276,6 +279,12 @@ pub struct CortlandApp {
     queue_cursor: Option<usize>,
     queue_generation: u64,
     autoplay: Autoplay,
+    queue_pins: HashSet<usize>,
+    playlist_queue_loaded: usize,
+    queue_stopped: bool,
+    playback_history: Vec<HistoryEntry>,
+    history_cursor: Option<usize>,
+    history_pending: bool,
     last_nonzero_volume: u8,
     scrub_slider: Entity<SliderState>,
     volume_slider: Entity<SliderState>,
@@ -296,27 +305,41 @@ fn collect_queue<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Vec<QueuedT
         .collect()
 }
 
+#[cfg(test)]
 fn append_playlist_tracks(queue: &mut Vec<QueuedTrack>, tracks: &[Track]) -> bool {
-    // Source positions still identify the playlist prefix after its queue rows move.
-    let source_entries = queue.iter().filter(|entry| entry.placement.is_none());
-    let count = source_entries.clone().count();
-    if tracks.len() < count
-        || source_entries
-            .clone()
-            .any(|entry| entry.source_index >= count || tracks[entry.source_index].id != entry.id)
+    let loaded = queue
+        .iter()
+        .filter(|entry| entry.placement.is_none())
+        .count();
+    append_playlist_page(queue, tracks, loaded, 0)
+}
+
+fn append_playlist_page(
+    queue: &mut Vec<QueuedTrack>,
+    tracks: &[Track],
+    loaded: usize,
+    upcoming_start: usize,
+) -> bool {
+    // Removed occurrences leave holes in the loaded prefix.
+    if tracks.len() < loaded
+        || queue
+            .iter()
+            .filter(|entry| entry.placement.is_none())
+            .any(|entry| entry.source_index >= loaded || tracks[entry.source_index].id != entry.id)
     {
         return false;
     }
     let insert_at = queue
         .iter()
         .rposition(|entry| entry.placement != Some(QueuePlacement::Last))
-        .map_or(0, |index| index + 1);
+        .map_or(0, |index| index + 1)
+        .max(upcoming_start);
     queue.splice(
         insert_at..insert_at,
         tracks
             .iter()
             .enumerate()
-            .skip(count)
+            .skip(loaded)
             .map(|(source_index, track)| QueuedTrack {
                 id: track.id.clone(),
                 source_index,
@@ -673,7 +696,13 @@ impl CortlandApp {
             playing_collection,
             queue_cursor: initial_index,
             queue_generation: 0,
-            autoplay: Autoplay::Ready,
+            autoplay: Autoplay::default(),
+            queue_pins: HashSet::new(),
+            playlist_queue_loaded: 0,
+            queue_stopped: false,
+            playback_history: Vec::new(),
+            history_cursor: None,
+            history_pending: true,
             last_nonzero_volume: 80,
             scrub_slider,
             volume_slider,
@@ -1603,27 +1632,12 @@ impl CortlandApp {
             self.play_or_toggle_track(track_id, cx);
             return;
         }
-        if self.is_current_track(song.playback_id()) {
-            self.toggle_transport(cx);
-            return;
-        }
         let Some(track) = self.artist_song_metadata(artist_id, song) else {
             return;
         };
-        self.start_track(&track);
-        self.queue_collection = None;
-        self.playlist_queue_progress = None;
-        self.playing_collection = None;
-        self.queue_generation = self.queue_generation.wrapping_add(1);
-        self.playback_order = Arc::new(vec![QueuedTrack {
-            id: track.id.clone(),
-            source_index: 0,
-            placement: None,
-        }]);
-        self.queue_cursor = Some(0);
-        self.ad_hoc_playing_track = Some(track);
-        self.load_fullscreen_artwork(cx);
-        cx.notify();
+        let id = track.id.clone();
+        self.queued_track_details.insert(id.clone(), track);
+        self.play_or_toggle_track(&id, cx);
     }
 
     fn artist_song_metadata(&self, artist_id: &str, song: &ArtistTopSong) -> Option<Track> {
@@ -1793,34 +1807,28 @@ impl CortlandApp {
             && !self.playback.shuffle
             && source.kind == CollectionKind::Playlist
             && !self.collection_load_complete(&source.id);
+        let loaded = queue.len();
         self.play_queue(queue, Some(source), current, cx);
         if progressive {
+            self.playlist_queue_loaded = loaded;
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
     }
 
     fn play_queue(
         &mut self,
-        queue: Vec<QueuedTrack>,
+        mut queue: Vec<QueuedTrack>,
         source: Option<PlaybackCollection>,
         current: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        if queue.is_empty() {
+        if queue.is_empty() || self.live.is_some() && self.live_player.is_none() {
             return;
         }
+        let index = reorder_playback(&mut queue, self.playback.shuffle, current).unwrap_or(0);
+        merge_manual_picks(&mut queue, index, self.take_upcoming_manual());
         self.stations.reset();
-        self.queue_generation = self.queue_generation.wrapping_add(1);
-        self.playback_order = Arc::new(queue);
-        self.queue_collection = source;
-        self.playlist_queue_progress = None;
-        self.queue_cursor = None;
-        let index = reorder_playback(
-            Arc::make_mut(&mut self.playback_order).as_mut_slice(),
-            self.playback.shuffle,
-            current,
-        )
-        .unwrap_or(0);
+        self.replace_queue(queue, source);
         self.start_queued_track(index, cx);
         cx.notify();
     }
@@ -1843,7 +1851,15 @@ impl CortlandApp {
     }
 
     pub fn play_or_toggle_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        if self.is_current_track(track_id) {
+        let standalone = self.queue_collection.is_none()
+            && !self.stations.has_queue()
+            && self
+                .queue_index()
+                .and_then(|index| self.playback_order.get(index))
+                .is_some_and(|entry| entry.placement.is_none() && entry.id == track_id)
+            && self.history_cursor.is_none()
+            && self.is_current_track(track_id);
+        if standalone {
             self.toggle_transport(cx);
         } else {
             self.play_track_by_id(track_id, cx);
@@ -1856,7 +1872,13 @@ impl CortlandApp {
         }) else {
             return;
         };
-        if self.is_current_track(&collection.tracks[index].id) {
+        if self
+            .playing_collection
+            .as_ref()
+            .is_some_and(|(source, occurrence)| {
+                source.id == collection.id && *occurrence == index && self.history_cursor.is_none()
+            })
+        {
             self.toggle_transport(cx);
         } else {
             let collection_id = collection.id.clone();
@@ -1886,32 +1908,33 @@ impl CortlandApp {
     }
 
     pub fn play_track_by_id(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        let contains_track = |collection: &&Collection| {
-            self.collection_load_complete(&collection.id)
-                && collection.tracks.iter().any(|track| track.id == track_id)
-        };
-        let collection = self
-            .active_collection()
-            .filter(contains_track)
-            .or_else(|| self.library.collections().iter().find(contains_track));
-        if let Some((collection, index)) = collection.and_then(|collection| {
-            let index = collection
-                .tracks
-                .iter()
-                .position(|track| track.id == track_id)?;
-            Some((collection.id.clone(), index))
-        }) {
-            self.play_collection_track(&collection, index, cx);
-        } else if let Some(track) = self.library_track(track_id) {
-            let queue = collect_queue(std::iter::once(track));
-            self.play_queue(queue, None, Some(0), cx);
+        if let Some(track) = self.library_track(track_id).cloned() {
+            self.play_single_track(track, cx);
         }
     }
 
+    fn play_single_track(&mut self, track: Track, cx: &mut Context<Self>) {
+        let queue = collect_queue(std::iter::once(&track));
+        self.queued_track_details.insert(track.id.clone(), track);
+        self.play_queue(queue, None, Some(0), cx);
+    }
+
     pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
+        if self.playback_pending() {
+            return;
+        }
+        if (self.queue_stopped
+            || self.playback.finished
+            || self.playback.current_track_id.is_none())
+            && self.stations.broadcast_track().is_none()
+            && self.step_queue(false, cx)
+        {
+            cx.notify();
+            return;
+        }
         if self.playback.current_track_id.is_some() {
             self.toggle_transport(cx);
-        } else if !self.playback_pending() {
+        } else {
             self.play_collection(cx);
         }
     }
@@ -1919,7 +1942,7 @@ impl CortlandApp {
     pub(crate) fn library_track(&self, id: &str) -> Option<&Track> {
         self.library
             .track(id)
-            .or_else(|| self.live.as_ref()?.track(id))
+            .or_else(|| self.live.as_ref().and_then(|live| live.track(id)))
             .or_else(|| self.queued_track_details.get(id))
             .or_else(|| self.stations.track(id))
     }
@@ -1938,22 +1961,20 @@ impl CortlandApp {
         let Some(playlist) = self.library.collection(id) else {
             return;
         };
-        if !complete
-            && playlist.tracks.len()
-                < self
-                    .playback_order
-                    .iter()
-                    .filter(|entry| entry.placement.is_none())
-                    .count()
-        {
-            return;
-        }
         let current = self
             .queue_index()
             .map(|index| self.playback_order[index].source_index);
-        if !append_playlist_tracks(Arc::make_mut(&mut self.playback_order), &playlist.tracks)
-            || complete
-        {
+        let start = self.upcoming_queue_start();
+        let extended = append_playlist_page(
+            Arc::make_mut(&mut self.playback_order),
+            &playlist.tracks,
+            self.playlist_queue_loaded,
+            start,
+        );
+        if extended {
+            self.playlist_queue_loaded = playlist.tracks.len();
+        }
+        if !extended || complete {
             self.playlist_queue_progress = None;
         }
         self.queue_cursor = current.and_then(|id| {
@@ -1961,63 +1982,35 @@ impl CortlandApp {
                 .iter()
                 .position(|entry| entry.source_index == id)
         });
-        if progress == PlaylistQueueProgress::Waiting && self.playback.finished {
+        if progress == PlaylistQueueProgress::Waiting
+            && (self.playback.finished || self.queue_stopped)
+        {
             self.advance_after_track(cx);
         }
     }
 
     fn queue_index(&self) -> Option<usize> {
-        let current = self.playback.current_track_id.as_ref()?;
         self.queue_cursor
-            .filter(|&index| {
-                self.playback_order
-                    .get(index)
-                    .is_some_and(|track| track.id == *current)
-            })
-            .or_else(|| {
-                self.playback_order
-                    .iter()
-                    .position(|track| track.id == *current)
-            })
+            .filter(|&index| index < self.playback_order.len())
     }
 
     fn start_queued_track(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(track) = self.playback_order.get(index) else {
             return;
         };
-        self.autoplay = Autoplay::Ready;
-        let id = track.id.clone();
-        let source_index = track.source_index;
         let source = self
             .queue_collection
             .as_ref()
             .filter(|_| track.placement.is_none())
             .cloned();
-        if self.playlist_queue_progress.is_some() {
-            self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
-        }
-        if self.live.is_some() {
-            self.send_player(
-                PlayerCommand::Play {
-                    id,
-                    broadcast: None,
-                    source_index,
-                    collection: source,
-                },
-                cx,
-            );
-            self.refill_station_queue(index, false, cx);
-            return;
-        }
-        self.queue_cursor = Some(index);
-        self.playing_collection = source.map(|source| (source, source_index));
-        if self.playback.current_track_id.as_deref() == Some(&id) {
-            self.restart_track_position();
-            self.playback.is_playing = true;
-        } else if let Some(track) = self.library_track(&id).cloned() {
-            self.start_track(&track);
-            self.load_fullscreen_artwork(cx);
-        }
+        self.start_queue_playback(
+            track.id.clone(),
+            track.source_index,
+            source,
+            QueuePlayback::Entry(self.queue_generation),
+            cx,
+        );
+        self.refill_station_queue(index, false, cx);
     }
 
     pub(crate) fn play_queue_entry(
@@ -2026,50 +2019,65 @@ impl CortlandApp {
         track_id: &str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self
-            .playback_order
+        if self.playback_pending() {
+            return;
+        }
+        if let Some(index) = self.playback_order[self.upcoming_queue_start()..]
             .iter()
             .position(|entry| entry.source_index == source_index && entry.id == track_id)
+            .map(|index| self.upcoming_queue_start() + index)
         {
             self.start_queued_track(index, cx);
             cx.notify();
         }
     }
 
-    fn step_queue(&mut self, forward: bool, wrap: bool, cx: &mut Context<Self>) -> bool {
-        let length = self.playback_order.len();
-        let index = match self.queue_index() {
-            Some(index) if forward && index + 1 < length => index + 1,
-            Some(index) if !forward && index > 0 => index - 1,
-            Some(_) if wrap && !forward => length - 1,
-            Some(_)
-                if !wrap
-                    || (forward
-                        && (self.playlist_queue_progress.is_some()
-                            || self.stations.has_queue())) =>
+    fn step_queue(&mut self, wrap: bool, cx: &mut Context<Self>) -> bool {
+        if let Some(history) = self.history_cursor
+            && history + 1 < self.playback_history.len()
+        {
+            self.play_history_entry(history + 1, cx);
+            return true;
+        }
+        let next = self.upcoming_queue_start();
+        if let Some(entry) = self.playback_order.get(next) {
+            if self.playlist_queue_progress.is_some()
+                && entry.placement == Some(QueuePlacement::Last)
             {
                 return false;
             }
-            _ => 0,
-        };
-        if index < length {
-            self.start_queued_track(index, cx);
-            true
-        } else {
-            false
+            self.start_queued_track(next, cx);
+            return true;
         }
+        if wrap && self.playlist_queue_progress.is_none() && !self.stations.has_queue() {
+            let order = Arc::make_mut(&mut self.playback_order);
+            order.retain(|entry| entry.placement.is_none());
+            if !order.is_empty() {
+                self.queue_cursor = None;
+                self.start_queued_track(0, cx);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
-        if self.step_queue(true, true, cx) {
+        if self.playback_pending() || self.stations.broadcast_track().is_some() {
+            return;
+        }
+        if self.step_queue(self.playback.repeat == RepeatMode::All, cx) {
             self.record_transport_slide(Ordering::Greater);
-        } else if let Some(index) = self.queue_index() {
-            self.refill_station_queue(index, true, cx);
+        } else {
+            self.stop_at_queue_end(cx);
+            self.continue_after_queue(cx);
         }
         cx.notify();
     }
 
     pub fn prev_track(&mut self, cx: &mut Context<Self>) {
+        if self.playback_pending() || self.stations.broadcast_track().is_some() {
+            return;
+        }
         if self
             .app_settings()
             .playback_behavior
@@ -2077,8 +2085,19 @@ impl CortlandApp {
             && self.playback.position >= Duration::from_secs(3)
         {
             self.seek_to(Duration::ZERO, cx);
-        } else if self.step_queue(false, true, cx) {
+        } else if let Some(index) = self
+            .history_cursor
+            .or_else(|| {
+                self.playback_history
+                    .len()
+                    .checked_sub(usize::from(!self.history_pending))
+            })
+            .and_then(|index| index.checked_sub(1))
+        {
+            self.play_history_entry(index, cx);
             self.record_transport_slide(Ordering::Less);
+        } else {
+            self.seek_to(Duration::ZERO, cx);
         }
         cx.notify();
     }
@@ -2144,17 +2163,15 @@ impl CortlandApp {
     }
 
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
-        if self.playlist_queue_progress.is_some() {
+        if self.playlist_queue_progress.is_some() || self.stations.has_queue() {
             return;
         }
         self.playback.shuffle = !self.playback.shuffle;
-        let current = self
-            .queue_index()
-            .map(|index| self.playback_order[index].source_index);
-        self.queue_cursor = reorder_playback(
-            Arc::make_mut(&mut self.playback_order).as_mut_slice(),
+        let start = self.upcoming_queue_start();
+        shuffle_upcoming(
+            &mut Arc::make_mut(&mut self.playback_order)[start..],
+            &self.queue_pins,
             self.playback.shuffle,
-            current,
         );
         cx.notify();
     }
@@ -2202,6 +2219,11 @@ impl CortlandApp {
     }
 
     fn apply_app_settings(&mut self, previous: &AppSettings, cx: &mut Context<Self>) {
+        if previous.playback_behavior.autoplay_similar
+            != self.app_settings().playback_behavior.autoplay_similar
+        {
+            self.reset_autoplay(cx);
+        }
         if previous.appearance != self.app_settings().appearance {
             self.apply_appearance(cx);
         }
@@ -2421,7 +2443,6 @@ impl CortlandApp {
     }
 
     fn restart_track_position(&mut self) {
-        self.autoplay = Autoplay::Ready;
         self.playback.finished = false;
         self.playback.position = Duration::ZERO;
         self.playback_sampled_at = std::time::Instant::now();
@@ -2826,6 +2847,21 @@ impl CortlandApp {
 #[cfg(test)]
 mod queue_tests {
     use super::{QueuedTrack, TrackJump, append_playlist_tracks, reorder_playback, sample_library};
+
+    #[test]
+    fn playlist_pagination_does_not_reinsert_removed_tail_occurrences() {
+        let library = sample_library();
+        let tracks = &library.collections()[0].tracks[..3];
+        let mut queue = super::collect_queue(tracks.iter().take(1));
+        assert!(super::append_playlist_page(&mut queue, tracks, 2, 1));
+        assert_eq!(
+            queue
+                .iter()
+                .map(|entry| entry.source_index)
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+    }
 
     #[test]
     fn later_playlist_pages_append_once_and_keep_duplicate_occurrences() {
