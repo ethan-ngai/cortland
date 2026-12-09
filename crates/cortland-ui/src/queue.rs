@@ -18,10 +18,10 @@ pub(super) fn merge_manual_picks(
     current: usize,
     manual: Vec<QueuedTrack>,
 ) {
-    let (next, after): (Vec<_>, Vec<_>) = manual
+    let (front, after): (Vec<_>, Vec<_>) = manual
         .into_iter()
-        .partition(|entry| entry.placement == Some(QueuePlacement::Next));
-    source.splice(current + 1..current + 1, next);
+        .partition(|entry| is_front_pick(entry.placement));
+    source.splice(current + 1..current + 1, front);
     let (after, last): (Vec<_>, Vec<_>) = after
         .into_iter()
         .partition(|entry| entry.placement == Some(QueuePlacement::AfterSource));
@@ -29,11 +29,25 @@ pub(super) fn merge_manual_picks(
     source.extend(last);
 }
 
+fn is_front_pick(placement: Option<QueuePlacement>) -> bool {
+    matches!(
+        placement,
+        Some(QueuePlacement::Next | QueuePlacement::Append)
+    )
+}
+
+fn manual_queue_end(upcoming: &[QueuedTrack]) -> usize {
+    upcoming
+        .iter()
+        .take_while(|entry| is_front_pick(entry.placement))
+        .count()
+}
+
 /// Playlist pages extend the source before either kind of tail pick.
 pub(super) fn collection_tail_start(queue: &[QueuedTrack]) -> usize {
     queue
         .iter()
-        .rposition(|entry| matches!(entry.placement, None | Some(QueuePlacement::Next)))
+        .rposition(|entry| entry.placement.is_none() || is_front_pick(entry.placement))
         .map_or(0, |index| index + 1)
 }
 
@@ -173,8 +187,15 @@ impl CortlandApp {
             }
         }
         let start = self.upcoming_queue_start();
+        let upcoming = &self.playback_order[start..];
+        let placement = if placement == QueuePlacement::Append && manual_queue_end(upcoming) == 0 {
+            QueuePlacement::Next
+        } else {
+            placement
+        };
         let insert_at = match placement {
             QueuePlacement::Next => start,
+            QueuePlacement::Append => start + manual_queue_end(upcoming),
             QueuePlacement::AfterSource => {
                 start + play_after_insert_at(&self.playback_order[start..])
             }
@@ -271,6 +292,10 @@ impl CortlandApp {
         self.upcoming_queue_start() < self.playback_order.len()
     }
 
+    pub(crate) fn has_manual_queue_before_source(&self) -> bool {
+        manual_queue_end(&self.playback_order[self.upcoming_queue_start()..]) > 0
+    }
+
     pub(super) fn upcoming_occurrence_position(
         &self,
         generation: u64,
@@ -290,7 +315,7 @@ impl CortlandApp {
         self.can_play_queue() && !self.playback_pending()
     }
 
-    pub(super) fn play_after_source_title(&self) -> Option<&str> {
+    pub(crate) fn play_after_source_title(&self) -> Option<&str> {
         let source = self.queue_collection.as_ref()?;
         let has_source_tracks = self.playback_order[self.upcoming_queue_start()..]
             .iter()
@@ -340,6 +365,10 @@ impl CortlandApp {
         let upcoming = &self.playback_order[self.upcoming_queue_start()..];
         let target = match placement {
             QueuePlacement::Next => upcoming.first(),
+            QueuePlacement::Append => {
+                let boundary = manual_queue_end(upcoming);
+                upcoming.get(boundary - usize::from(index < boundary))
+            }
             QueuePlacement::AfterSource => {
                 if upcoming[index].placement.is_none() || self.play_after_source_title().is_none() {
                     return;
@@ -593,6 +622,31 @@ mod tests {
     use super::{QueuedTrack, move_upcoming_occurrence};
 
     #[test]
+    fn manual_append_stays_before_the_source_and_play_after_picks() {
+        use cortland_core::QueuePlacement::{AfterSource, Append, Last, Next};
+        let queue = [
+            Some(Next),
+            Some(Append),
+            None,
+            None,
+            Some(AfterSource),
+            Some(Last),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(source_index, placement)| QueuedTrack {
+            id: source_index.to_string(),
+            source_index,
+            placement,
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(super::manual_queue_end(&queue), 2);
+        assert_eq!(super::manual_queue_end(&queue[2..]), 0);
+        assert_eq!(super::collection_tail_start(&queue), 4);
+        assert_eq!(super::play_after_insert_at(&queue), 5);
+    }
+
+    #[test]
     fn play_after_appends_to_the_collection_tail_before_the_general_queue() {
         use cortland_core::QueuePlacement::{AfterSource, Last, Next};
         let placements = [
@@ -619,7 +673,7 @@ mod tests {
 
     #[test]
     fn source_change_keeps_next_and_tail_in_their_respective_positions() {
-        use cortland_core::QueuePlacement::{AfterSource, Last, Next};
+        use cortland_core::QueuePlacement::{AfterSource, Append, Last, Next};
         let entry = |id: &str, source_index, placement| QueuedTrack {
             id: id.into(),
             source_index,
@@ -637,6 +691,7 @@ mod tests {
                 entry("newest-next", 99, Some(Next)),
                 entry("older-next", 98, Some(Next)),
                 entry("tail", 97, Some(Last)),
+                entry("append", 95, Some(Append)),
                 entry("after-source", 96, Some(AfterSource)),
             ],
         );
@@ -650,6 +705,7 @@ mod tests {
                 "selected",
                 "newest-next",
                 "older-next",
+                "append",
                 "after",
                 "after-source",
                 "tail"

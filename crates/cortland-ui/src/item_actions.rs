@@ -358,10 +358,10 @@ impl CortlandApp {
                         .subtitle(title),
                 );
             }
-            if self.has_upcoming_tracks() {
+            if self.has_manual_queue_before_source() {
                 rows.push(MenuRow::action(
                     "Add to Queue",
-                    Queue(QueuePlacement::Last),
+                    Queue(QueuePlacement::Append),
                     can_queue,
                 ));
             }

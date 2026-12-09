@@ -98,6 +98,7 @@ type SwipeCommit = dyn Fn(QueuePlacement, &mut App);
 
 pub(crate) struct SongQueueSwipe {
     two_stops: bool,
+    reorder: bool,
     commit: Rc<SwipeCommit>,
     pin: Option<Rc<dyn Fn(bool)>>,
 }
@@ -112,14 +113,20 @@ impl SongQueueSwipe {
         if app.playback_pending() {
             return None;
         }
-        let two_stops = app.has_upcoming_tracks();
+        let two_stops = app.has_manual_queue_before_source();
         let entity = cx.weak_entity();
         let id = id.to_owned();
         Some(Self {
             two_stops,
+            reorder: false,
             pin: None,
             commit: Rc::new(move |placement, cx| {
                 let _ = entity.update(cx, |app, cx| {
+                    let placement = if placement == QueuePlacement::Last {
+                        QueuePlacement::Append
+                    } else {
+                        placement
+                    };
                     app.enqueue_song(&id, artist_song.as_ref(), placement, cx)
                 });
             }),
@@ -129,6 +136,7 @@ impl SongQueueSwipe {
     pub(crate) fn reorder(commit: impl Fn(QueuePlacement, &mut App) + 'static) -> Self {
         Self {
             two_stops: true,
+            reorder: true,
             commit: Rc::new(commit),
             pin: None,
         }
@@ -191,6 +199,8 @@ impl SongQueueSwipe {
             let color = theme.queue_swipe_background(emphasis);
             let label = if placement == QueuePlacement::Next {
                 "Play Next"
+            } else if self.reorder {
+                "Move to End"
             } else {
                 "Add to Queue"
             };

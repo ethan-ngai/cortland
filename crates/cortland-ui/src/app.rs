@@ -1237,10 +1237,10 @@ impl CortlandApp {
             .collect()
     }
 
-    pub(crate) fn upcoming_queue_entries(&self) -> impl Iterator<Item = (usize, &Track)> {
+    pub(crate) fn upcoming_queue_entries(&self) -> impl Iterator<Item = (&QueuedTrack, &Track)> {
         self.playback_order[self.upcoming_queue_start()..]
             .iter()
-            .filter_map(|entry| Some((entry.source_index, self.library_track(&entry.id)?)))
+            .filter_map(|entry| Some((entry, self.library_track(&entry.id)?)))
     }
 
     fn upcoming_queue_start(&self) -> usize {

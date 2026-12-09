@@ -1751,24 +1751,49 @@ fn render_queue_body(
             .min(available / f32::from(SongRowText::two_line_height(window)))
     });
     let generation = app.queue_generation();
+    let source = app.play_after_source_title();
+    let queue_label: SharedString = "Queue".into();
+    let continue_label: SharedString = source.map_or_else(
+        || "Continue Playing".into(),
+        |title| format!("Continue Playing from {title}").into(),
+    );
+    let after_label: SharedString = source.map_or_else(
+        || "Queued After".into(),
+        |title| format!("Queued After {title}").into(),
+    );
+    let heading_h = f32::from(rems(1.625).to_pixels(window.rem_size()));
+    let mut target_y = 0.;
+    let mut previous_section = None;
     let mut rows: Vec<_> = app
         .upcoming_queue_entries()
-        .enumerate()
-        .map(|(idx, (source_index, track))| {
-            let id = queue_row_id(source_index, track);
+        .map(|(entry, track)| {
+            let section = match entry.placement {
+                None => &continue_label,
+                Some(cortland_core::QueuePlacement::AfterSource) => &after_label,
+                Some(_) => &queue_label,
+            };
+            let heading = (previous_section != Some(section)).then(|| {
+                target_y += heading_h;
+                section.clone()
+            });
+            previous_section = Some(section);
+            let id = queue_row_id(entry.source_index, track);
+            let slot_y = spring(
+                ("queue-y", id.clone()),
+                target_y,
+                QUEUE_REORDER_SPRING,
+                window,
+                cx,
+            );
+            target_y += QUEUE_ROW_STRIDE;
             QueueRowSlot {
-                slot_y: spring(
-                    ("queue-y", id.clone()),
-                    idx as f32 * QUEUE_ROW_STRIDE,
-                    QUEUE_REORDER_SPRING,
-                    window,
-                    cx,
-                ),
+                slot_y,
+                heading,
                 id,
                 track_id: track.id.clone(),
                 entry: QueueDrag {
                     generation,
-                    source_index,
+                    source_index: entry.source_index,
                 },
                 reveal_alpha: 1.,
             }
@@ -1776,7 +1801,7 @@ fn render_queue_body(
         .collect();
     let list_h = spring(
         "queue-list-height",
-        rows.len() as f32 * QUEUE_ROW_STRIDE,
+        target_y,
         QUEUE_REORDER_SPRING,
         window,
         cx,
@@ -1792,6 +1817,17 @@ fn render_queue_body(
         }
         min_below = min_below.min(row.slot_y);
     }
+    let mut previous_bottom = 0.;
+    let headings: Vec<_> = rows
+        .iter_mut()
+        .filter_map(|row| {
+            let gap = (row.slot_y - previous_bottom).clamp(0., heading_h);
+            previous_bottom = row.slot_y + QUEUE_ROW_STRIDE;
+            row.heading
+                .take()
+                .map(|title| (title, row.slot_y - gap, gap / heading_h))
+        })
+        .collect();
     let pins = window
         .use_keyed_state("queue-interaction-pins", cx, |_, _| {
             Rc::new(QueueInteractionPins::default())
@@ -1899,6 +1935,15 @@ fn render_queue_body(
                     div()
                         .relative()
                         .size_full()
+                        .children(headings.into_iter().map(|(title, top, opacity)| {
+                            queue_section_label(title, theme)
+                                .absolute()
+                                .top(px(top))
+                                .left_0()
+                                .right_0()
+                                .px_2()
+                                .opacity(opacity)
+                        }))
                         .children(rows.into_iter().filter_map(|slot| {
                             let top = bounds.top() + px(slot.top());
                             (eager
@@ -1943,12 +1988,13 @@ fn render_queue_body(
         .into_any_element()
 }
 
-fn queue_section_label(label: &'static str, theme: CortlandTheme) -> Div {
+fn queue_section_label(label: impl Into<SharedString>, theme: CortlandTheme) -> Div {
     div()
         .text_size(rems(0.875))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text_secondary)
-        .child(label)
+        .truncate()
+        .child(label.into())
 }
 
 fn queue_secondary_track(track: &Track, theme: CortlandTheme) -> impl IntoElement {
@@ -1965,6 +2011,7 @@ fn queue_secondary_track(track: &Track, theme: CortlandTheme) -> impl IntoElemen
 
 struct QueueRowSlot {
     id: SharedString,
+    heading: Option<SharedString>,
     track_id: String,
     entry: QueueDrag,
     slot_y: f32,
