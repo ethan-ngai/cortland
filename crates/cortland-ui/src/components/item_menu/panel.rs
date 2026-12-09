@@ -12,21 +12,26 @@ pub(crate) fn render_item_menu(
     cx: &mut Context<CortlandApp>,
 ) -> Option<AnyElement> {
     let menu = &app.item_menu;
+    let subject = menu.subject.as_ref()?;
     let theme = app.theme();
     let reduce_motion = theme.reduce_motion || cx.reduce_motion();
     let motion = if menu.open { OPEN_SPRING } else { CLOSE_SPRING };
+    let id = (("item-menu", menu.serial), "open");
+    if !menu.rendered.replace(true) && menu.open && !reduce_motion {
+        // A new spring adopts its first target immediately, so start it closed.
+        spring(id, 0., motion.with_travel(false), window, cx);
+    }
     let progress = spring(
-        "item-menu-open",
+        id,
         f32::from(menu.open),
         motion.with_travel(!reduce_motion),
         window,
         cx,
     )
     .clamp(0., 1.);
-    let subject = menu
-        .subject
-        .as_ref()
-        .filter(|_| menu.open || progress > 0.01)?;
+    if !menu.open && progress <= 0.01 {
+        return None;
+    }
     let mut bands = menu_bands(app.item_menu_rows(subject, cx));
     if bands.is_empty() {
         return None;
@@ -106,7 +111,7 @@ pub(crate) fn render_item_menu(
     let main = deferred(anchor.snap_to_window_with_margin(inset).child(main)).with_priority(3);
 
     let side_progress = spring(
-        "item-menu-playlists-open",
+        (("item-menu", menu.serial), "playlists-open"),
         f32::from(menu.playlists && menu.open),
         if menu.playlists {
             OPEN_SPRING

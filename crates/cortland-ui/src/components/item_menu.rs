@@ -308,6 +308,7 @@ pub(crate) struct ItemMenu {
     pub selected: Option<MenuAction>,
     pub serial: u64,
     pub scroll: ScrollHandle,
+    pub(crate) rendered: Cell<bool>,
     pub(crate) opens_up: Cell<bool>,
     pub(crate) playlist_scroll: ScrollHandle,
     pub(crate) panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
