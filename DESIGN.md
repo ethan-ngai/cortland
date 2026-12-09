@@ -160,6 +160,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 ## Shapes & Corners
 - **App-wide:** Use continuous squircles for softened rectangles, including cards, sheets, row states, controls, badges, tooltips, and onboarding. Fills, borders, shadows, clips, and glass refraction share a `p = 4.6` superellipse profile that eases to a circular arc as opposing corners meet. The GPUI `rounded` values specify corner extent. Use square edges for flush layout boundaries.
 - **Album & Playlist Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius) with no outline across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
+- **Artist Portraits:** Use the shared circular artwork treatment for artist rows, cards, recommendation headings, menus, and bio sheets. Use edge-feathered artwork for the artist page’s editorial hero.
 - Clip animated album covers to the same squircle in the renderer. Fade in the loop quickly over the static cover once a frame is ready.
 - Fill artwork frames edge to edge while preserving image proportions. Trim baked letterboxing before cropping to the frame.
 - **Album and Playlist Card Play:** Large clickable cards reveal a circular clear Liquid Glass play control at the lower-right of the artwork on hover or play-button focus. The glass stays visible while held and springs back on release.
@@ -223,5 +224,5 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - Render browsing backdrops as native full-Retina GPU linear gradients derived from the active album cover or artist portrait. Fullscreen Now Playing uses a spatial color field with continuous GPU sampling.
 - Use Clear Liquid Glass for controls, Tinted for context menus, and Frosted for search previews.
 - Keep the sidebar flush and full-height with no floating card wrapper, and float top toolbars seamlessly over full-height scrollable stages with progressive scroll-edge blur.
-- Pre-mask all album covers into true continuous Apple squircles (`p = 4.6`), and integrate artist portraits via edge-feathered atmospheric editorial framing rather than floating circular cutouts.
+- Pre-mask all album covers into true continuous Apple squircles (`p = 4.6`). Feather the artist page’s editorial hero artwork into the backdrop.
 - Animate visible changes with calibrated springs keyed by stable domain IDs. Keep unchanged parts steady and honor `Reduce Transparency` and `Reduce Motion`.

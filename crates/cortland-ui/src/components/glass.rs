@@ -866,6 +866,40 @@ pub fn cover_image(
         .child(img(image).size(size).object_fit(ObjectFit::Cover))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ArtworkShape {
+    Cover(Pixels),
+    Artist,
+}
+
+impl ArtworkShape {
+    pub(crate) fn radius(self, side: Pixels) -> Pixels {
+        match self {
+            Self::Cover(radius) => radius,
+            Self::Artist => side / 2.,
+        }
+    }
+
+    pub(crate) fn image(self, image: impl Into<ImageSource>, side: Pixels) -> Img {
+        // GPUI overflow clips are rectangular. Round the sprite itself.
+        img(image)
+            .size(side)
+            .object_fit(ObjectFit::Cover)
+            .when(matches!(self, Self::Artist), |image| {
+                image.rounded(self.radius(side))
+            })
+    }
+}
+
+pub(crate) fn artist_portrait(
+    image: impl Into<ImageSource>,
+    side: Pixels,
+    theme: &CortlandTheme,
+) -> Div {
+    let shape = ArtworkShape::Artist;
+    cover_frame(side, shape.radius(side), theme, true).child(shape.image(image, side))
+}
+
 fn cover_frame(size: Pixels, radius: Pixels, theme: &CortlandTheme, elevated: bool) -> Div {
     let shadow = if elevated {
         vec![
@@ -888,7 +922,7 @@ pub(crate) struct ArtworkReveal {
     placeholder: CoverImage,
     content: Option<AnyElement>,
     size: Pixels,
-    radius: Pixels,
+    shape: ArtworkShape,
     theme: CortlandTheme,
     elevated: bool,
     release_evicted: bool,
@@ -919,13 +953,31 @@ impl ArtworkReveal {
         radius: Pixels,
         theme: CortlandTheme,
     ) -> Self {
+        Self::with_shape(
+            id,
+            image,
+            placeholder,
+            size,
+            ArtworkShape::Cover(radius),
+            theme,
+        )
+    }
+
+    pub(crate) fn with_shape(
+        id: impl Into<SharedString>,
+        image: CoverImage,
+        placeholder: CoverImage,
+        size: Pixels,
+        shape: ArtworkShape,
+        theme: CortlandTheme,
+    ) -> Self {
         Self {
             id: id.into(),
             image,
             placeholder,
             content: None,
             size,
-            radius,
+            shape,
             theme,
             elevated: false,
             release_evicted: false,
@@ -988,19 +1040,19 @@ impl RenderOnce for ArtworkReveal {
         if previous.is_some() && progress == 1. {
             artwork.update(cx, |layers, _| layers.previous = None);
         }
-        // Both image layers already share the enclosing rounded clip.
-        let cover = |image| img(image).size(self.size).object_fit(ObjectFit::Cover);
+        let radius = self.shape.radius(self.size);
+        let cover = |image| self.shape.image(image, self.size);
         let content = if visible == self.image {
             self.content
         } else {
             None
         };
         let content = content.unwrap_or_else(|| cover(visible).into_any_element());
-        cover_frame(self.size, self.radius, &self.theme, self.elevated).child(
+        cover_frame(self.size, radius, &self.theme, self.elevated).child(
             div()
                 .relative()
                 .size_full()
-                .rounded(self.radius)
+                .rounded(radius)
                 .overflow_hidden()
                 .children(previous.filter(|_| progress < 1.).map(cover))
                 .child(div().absolute().inset_0().opacity(progress).child(content)),

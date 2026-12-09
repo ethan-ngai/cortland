@@ -1,7 +1,7 @@
 use super::*;
 use crate::components::{
     favorite_glyph::favorite_glyph,
-    glass::icon,
+    glass::{ArtworkShape, icon},
     playback_glyph::{queue_action_emphasis, queue_action_glyph},
 };
 
@@ -660,6 +660,7 @@ impl RenderOnce for ItemMenuRow {
             cx,
         );
         let leading = if let Some(art) = self.artwork {
+            let side = ITEM_MENU_ARTWORK_SIZE.to_pixels(window.rem_size());
             div()
                 .relative()
                 .flex_none()
@@ -668,17 +669,23 @@ impl RenderOnce for ItemMenuRow {
                 .items_center()
                 .justify_center()
                 .when(!art.round, |frame| frame.rounded_sm())
-                .when(art.round, |frame| frame.rounded_full())
+                .when(art.round, |frame| {
+                    frame.rounded(ArtworkShape::Artist.radius(side))
+                })
                 .overflow_hidden()
                 .bg(self.theme.row_hover)
                 .child(div().opacity(1. - image_opacity).child(glyph))
                 .when_some(art.image, |frame, image| {
+                    let shape = if art.round {
+                        ArtworkShape::Artist
+                    } else {
+                        ArtworkShape::Cover(Pixels::ZERO)
+                    };
                     frame.child(
-                        img(image)
+                        shape
+                            .image(image, side)
                             .absolute()
                             .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
                             .opacity(image_opacity),
                     )
                 })

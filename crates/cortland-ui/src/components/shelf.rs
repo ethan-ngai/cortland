@@ -1,6 +1,6 @@
 use super::{
     destination_link::{DestinationLinkAction, destination_link_with_hover},
-    glass::{ArtworkReveal, SpringIconButton, icon},
+    glass::{ArtworkReveal, ArtworkShape, SpringIconButton, icon},
     scroll_edge_blur::scroll_edge_blur,
     scroll_gesture::{SCROLL_GESTURE_GAP, dominant_axis},
 };
@@ -152,7 +152,7 @@ struct HeadingArtwork {
     cover: CoverImage,
     placeholder: CoverImage,
     size: Pixels,
-    radius: Pixels,
+    shape: ArtworkShape,
     demand: Option<AnyElement>,
 }
 
@@ -176,7 +176,7 @@ impl ShelfHeading {
         cx: &Context<CortlandApp>,
     ) -> Self {
         let name = subject.name.as_str();
-        let (title, eyebrow, size, corner_fraction) = match subject.kind {
+        let (title, eyebrow, size) = match subject.kind {
             RecommendationKind::Album => {
                 let label = catalog_title
                     .and_then(|title| title.strip_suffix(name))
@@ -187,19 +187,13 @@ impl ShelfHeading {
                     (_, Some(label)) => (name, Some(label)),
                     (Some(title), None) => (title, None),
                 };
-                (
-                    title.into(),
-                    eyebrow,
-                    SHELF_HEADING_ARTWORK_SIZE,
-                    ARTWORK_CORNER_FRACTION,
-                )
+                (title.into(), eyebrow, SHELF_HEADING_ARTWORK_SIZE)
             }
             RecommendationKind::Artist => (
                 catalog_title
                     .map_or_else(|| format!("{name} Fans Like").into(), SharedString::from),
                 None,
                 SHELF_HEADING_PORTRAIT_SIZE,
-                0.5,
             ),
         };
         let size = size.to_pixels(window.rem_size());
@@ -211,7 +205,12 @@ impl ShelfHeading {
                 cover: app.cover_for(&subject.artwork_id),
                 placeholder: app.placeholder_cover(),
                 size,
-                radius: size * corner_fraction,
+                shape: match subject.kind {
+                    RecommendationKind::Album => {
+                        ArtworkShape::Cover(size * ARTWORK_CORNER_FRACTION)
+                    }
+                    RecommendationKind::Artist => ArtworkShape::Artist,
+                },
                 demand: app.demand_cover(
                     &subject.artwork_id,
                     subject.artwork_url.as_deref(),
@@ -256,20 +255,19 @@ impl ShelfHeading {
         theme: CortlandTheme,
         chevron: Option<Svg>,
     ) -> Div {
-        let artwork = self.artwork.map(|artwork| {
-            div()
-                .relative()
-                .flex_none()
-                .children(artwork.demand)
-                .child(ArtworkReveal::new(
-                    format!("{id}-heading-cover"),
-                    artwork.cover,
-                    artwork.placeholder,
-                    artwork.size,
-                    artwork.radius,
-                    theme,
-                ))
-        });
+        let artwork =
+            self.artwork.map(|artwork| {
+                div().relative().flex_none().children(artwork.demand).child(
+                    ArtworkReveal::with_shape(
+                        format!("{id}-heading-cover"),
+                        artwork.cover,
+                        artwork.placeholder,
+                        artwork.size,
+                        artwork.shape,
+                        theme,
+                    ),
+                )
+            });
         let title = section_heading(self.title, &theme)
             .min_w_0()
             .truncate()

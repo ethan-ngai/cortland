@@ -7,7 +7,9 @@ use crate::{
         collection_play::CollectionPlay,
         explicit_badge::{title_with_explicit_badge, wrapped_title_with_explicit_badge},
         favorite_glyph::favorite_glyph,
-        glass::{SpringIconButton, cover_image, icon, opaque_sheet, sheet_progress},
+        glass::{
+            SpringIconButton, artist_portrait, cover_image, icon, opaque_sheet, sheet_progress,
+        },
         image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
@@ -808,7 +810,7 @@ pub fn render_artist_bio_sheet(
                                 .flex()
                                 .flex_col()
                                 .gap_2p5()
-                                .child(cover_image(portrait, px(152.), px(14.), &theme, true))
+                                .child(artist_portrait(portrait, px(152.), &theme))
                                 .children(metadata)
                                 .child(
                                     div()

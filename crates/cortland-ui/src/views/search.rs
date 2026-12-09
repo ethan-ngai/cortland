@@ -5,7 +5,7 @@ use crate::{
         artwork_intent::ArtworkIntentTarget,
         collection_play::CollectionPlay,
         explicit_badge::title_with_explicit_badge,
-        glass::{ArtworkReveal, SpringIconButton, icon},
+        glass::{ArtworkReveal, ArtworkShape, SpringIconButton, icon},
         item_menu::MenuTarget,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         loading_indicator::{centered_loading_indicator, sized_loading_indicator},
@@ -20,7 +20,7 @@ use crate::{
         viewport_visual::{viewport_elements, viewport_visual},
     },
     theme::{
-        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT, RADIUS_FULL,
+        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT,
         SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
         browse_page_inset, display_font,
     },
@@ -134,6 +134,13 @@ pub(crate) enum SearchHit<'a> {
 }
 
 impl<'a> SearchHit<'a> {
+    fn artwork_shape(self, radius: Pixels) -> ArtworkShape {
+        match self {
+            Self::Artist(_) => ArtworkShape::Artist,
+            _ => ArtworkShape::Cover(radius),
+        }
+    }
+
     pub(crate) fn artist(artist: &'a Artist) -> Self {
         Self::Artist(ArtistHit {
             id: &artist.id,
@@ -992,11 +999,6 @@ fn artwork_card(
     hovered: bool,
 ) -> Div {
     let theme = app.theme();
-    let radius = if matches!(hit, SearchHit::Artist(_)) {
-        RADIUS_FULL
-    } else {
-        px(9.)
-    };
     let size = (layout.width - px(16.)).max(px(1.));
     let placeholder = app.placeholder_cover();
     let artwork = if let Some(playback_id) = hit.playback_id() {
@@ -1014,12 +1016,12 @@ fn artwork_card(
         .revealed(placeholder)
         .into_any_element()
     } else {
-        ArtworkReveal::new(
+        ArtworkReveal::with_shape(
             id,
             app.cover_for(hit.artwork_id()),
             placeholder,
             size,
-            radius,
+            hit.artwork_shape(px(9.)),
             theme,
         )
         .release_evicted()
@@ -1529,12 +1531,12 @@ fn hit_row(
         .revealed(placeholder)
         .into_any_element()
     } else {
-        ArtworkReveal::new(
+        ArtworkReveal::with_shape(
             id,
             app.cover_for(hit.artwork_id()),
             placeholder,
             size,
-            px(7.),
+            hit.artwork_shape(px(7.)),
             theme,
         )
         .into_any_element()

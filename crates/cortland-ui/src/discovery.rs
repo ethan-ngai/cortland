@@ -7,7 +7,7 @@ use crate::{
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
         explicit_badge::title_with_explicit_badge,
-        glass::{SpringIconButton, icon},
+        glass::{ArtworkShape, SpringIconButton, icon},
         item_menu::{MenuSubject, MenuTarget, subject_menu_trigger},
         loading_indicator::loading_indicator,
         motion_artwork::{MotionArtwork, MotionArtworkShape},
@@ -481,6 +481,7 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let is_artist = matches!(item, DiscoveryItem::Artist(_));
         let is_video = matches!(item, DiscoveryItem::MusicVideo(_));
         let is_station = matches!(item, DiscoveryItem::Station { .. });
         let (id, title, subtitle, glyph, action): (
@@ -564,6 +565,7 @@ impl CortlandApp {
         let size = match (discovery_layout, is_video) {
             (Some(DiscoveryLayout::Rows), true) => size(px(46. * MUSIC_VIDEO_ASPECT), px(46.)),
             (Some(DiscoveryLayout::Rows), false) => size(px(46.), px(46.)),
+            _ if is_artist => size(px(width), px(width)),
             (_, true) => size(px(width), px(width / MUSIC_VIDEO_ASPECT)),
             _ if mix.is_some() => size(
                 px(width),
@@ -590,10 +592,11 @@ impl CortlandApp {
         };
         let feature_card = mix.is_some()
             || is_video
-            || matches!(
-                discovery_layout,
-                Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait)
-            );
+            || (!is_artist
+                && matches!(
+                    discovery_layout,
+                    Some(DiscoveryLayout::Feature | DiscoveryLayout::Portrait)
+                ));
         let feature = match item {
             DiscoveryItem::Collection { feature, .. }
             | DiscoveryItem::Station { feature, .. }
@@ -601,6 +604,7 @@ impl CortlandApp {
             _ => None,
         };
         let editorial_art = match (mix, discovery_layout) {
+            _ if is_artist => None,
             (Some((mix, _)), _) => mix
                 .artwork_url
                 .as_deref()
@@ -640,7 +644,13 @@ impl CortlandApp {
             cx,
         )
         .clamp(0., 1.);
-        let radius = size.width.min(size.height) * ARTWORK_CORNER_FRACTION;
+        let side = size.width.min(size.height);
+        let shape = if is_artist {
+            ArtworkShape::Artist
+        } else {
+            ArtworkShape::Cover(side * ARTWORK_CORNER_FRACTION)
+        };
+        let radius = shape.radius(side);
         let caption = mix.and_then(|(mix, collection)| {
             mix.description
                 .as_deref()
@@ -826,10 +836,14 @@ impl CortlandApp {
                     .h(image_size.height)
                     .when_some(artwork, |thumb, art| {
                         thumb.child(
-                            img(art.image.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Fill)
-                                .opacity(image_t),
+                            if is_artist {
+                                shape.image(art.image.clone(), side)
+                            } else {
+                                img(art.image.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Fill)
+                            }
+                            .opacity(image_t),
                         )
                     })
                     .children(indicator.map(|glyph| PlaybackArtworkOverlay {

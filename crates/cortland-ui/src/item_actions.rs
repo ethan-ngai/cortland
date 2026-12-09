@@ -497,10 +497,9 @@ impl CortlandApp {
                         .map(|credit| credit.id.as_str())
                 })?;
                 let artist = self.library.artist(id)?;
-                let image = self.artist_portrait(&artist.portrait_id).or_else(|| {
-                    self.cached_cover(&artist.portrait_id)
-                        .map(|art| art.image.clone())
-                });
+                let image = self
+                    .cached_cover(&artist.portrait_id)
+                    .map(|art| art.image.clone());
                 let demand =
                     self.demand_cover(&artist.portrait_id, artist.artwork_url.as_deref(), side, cx);
                 MenuArtwork {
