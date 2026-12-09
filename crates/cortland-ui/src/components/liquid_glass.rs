@@ -16,6 +16,7 @@ pub use crate::liquid_glass_optics::GlassClarity;
 use crate::liquid_glass_optics::{GlassLensParams, cached_glass_lens};
 use crate::{
     artwork::BackdropAsset,
+    components::pointer_region::pointer_region,
     theme::{AppearanceMode, CortlandTheme, RADIUS_FULL},
 };
 use gpui_kit::{
@@ -378,7 +379,7 @@ impl RenderOnce for LiquidGlass {
         .clamp(0.0, 1.0);
 
         let tracker = state.clone();
-        let tracker_canvas = canvas(
+        let tracker_canvas = pointer_region(
             {
                 let st = tracker.clone();
                 move |bounds, window, cx| {
@@ -397,15 +398,15 @@ impl RenderOnce for LiquidGlass {
                             window.request_animation_frame();
                         }
                     }
-                    bounds
                 }
             },
-            move |_, _, window, _| {
+            move |hitbox, window, _| {
                 if menu {
                     return;
                 }
                 let move_st = tracker.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                let hover_hitbox = hitbox.id;
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if !phase.bubble() {
                         return;
                     }
@@ -425,8 +426,8 @@ impl RenderOnce for LiquidGlass {
                         return;
                     }
 
-                    let inside = b.contains(&event.position);
-                    if inside || cur.hovered || cur.pressed {
+                    let inside = hover_hitbox.is_hovered(window);
+                    if inside || cur.pressed {
                         let u = ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
                         let v = ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
                         let drag_delta = if cur.pressed {
@@ -441,17 +442,13 @@ impl RenderOnce for LiquidGlass {
                         };
 
                         move_st.update(cx, |s, cx| {
-                            let changed = s.hovered != inside
-                                || (s.pressed
-                                    && ((s.drag_delta.0 - drag_delta.0).abs() > 0.5
-                                        || (s.drag_delta.1 - drag_delta.1).abs() > 0.5
-                                        || (s.touch_uv.0 - u).abs() > 0.015
-                                        || (s.touch_uv.1 - v).abs() > 0.015))
+                            let changed = (s.pressed
+                                && ((s.drag_delta.0 - drag_delta.0).abs() > 0.5
+                                    || (s.drag_delta.1 - drag_delta.1).abs() > 0.5
+                                    || (s.touch_uv.0 - u).abs() > 0.015
+                                    || (s.touch_uv.1 - v).abs() > 0.015))
                                 || (!s.pressed && inside && (s.touch_uv.0 - u).abs() > 0.02);
-                            s.hovered = inside;
-                            if inside || s.pressed {
-                                s.touch_uv = (u, v);
-                            }
+                            s.touch_uv = (u, v);
                             s.drag_delta = drag_delta;
                             if changed {
                                 cx.notify();
@@ -461,23 +458,24 @@ impl RenderOnce for LiquidGlass {
                 });
 
                 let down_st = tracker.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if !phase.bubble() || event.button != MouseButton::Left || cx.has_active_drag()
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if !phase.bubble()
+                        || event.button != MouseButton::Left
+                        || cx.has_active_drag()
+                        || !hitbox.is_hovered(window)
                     {
                         return;
                     }
-                    let b = down_st.read(cx).bounds;
-                    if b.contains(&event.position) {
-                        let u = ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
-                        let v = ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
-                        down_st.update(cx, |s, cx| {
-                            s.pressed = true;
-                            s.touch_uv = (u, v);
-                            s.press_origin = Some(event.position);
-                            s.drag_delta = (0.0, 0.0);
-                            cx.notify();
-                        });
-                    }
+                    let b = hitbox.bounds;
+                    let u = ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
+                    let v = ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
+                    down_st.update(cx, |s, cx| {
+                        s.pressed = true;
+                        s.touch_uv = (u, v);
+                        s.press_origin = Some(event.position);
+                        s.drag_delta = (0.0, 0.0);
+                        cx.notify();
+                    });
                 });
 
                 let up_st = tracker;
@@ -495,9 +493,7 @@ impl RenderOnce for LiquidGlass {
                     }
                 });
             },
-        )
-        .absolute()
-        .inset_0();
+        );
 
         let standalone = self.embedded_button.is_none();
         let content_id = self.content_id();
@@ -521,7 +517,21 @@ impl RenderOnce for LiquidGlass {
                         cx.stop_propagation();
                     })
             })
-            .when_some(self.on_hover, |el, handler| el.on_hover(handler))
+            .when(!menu || self.on_hover.is_some(), |el| {
+                let hover_state = state.clone();
+                let on_hover = self.on_hover;
+                el.on_hover(move |entered, window, cx| {
+                    if !menu && hover_state.read(cx).hovered != *entered {
+                        hover_state.update(cx, |s, cx| {
+                            s.hovered = *entered;
+                            cx.notify();
+                        });
+                    }
+                    if let Some(handler) = &on_hover {
+                        handler(entered, window, cx);
+                    }
+                })
+            })
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)
             })

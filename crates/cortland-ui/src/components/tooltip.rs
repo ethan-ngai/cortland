@@ -213,9 +213,10 @@ pub(crate) fn hover_with_tooltip(
             {
                 // A collapsed rail can make an already-hovered control eligible mid-gesture.
                 let hint = stationary_hint.clone();
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                 window.defer(cx, move |window, cx| {
                     if tooltips.owner.borrow().is_none()
-                        && bounds.contains(&window.mouse_position())
+                        && hitbox.is_hovered_at(window.mouse_position(), window)
                     {
                         tooltips.show(id, bounds, hint, window, cx);
                     }

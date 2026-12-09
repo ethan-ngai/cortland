@@ -14,6 +14,7 @@ pub mod lyrics_panel;
 pub(crate) mod motion_artwork;
 pub mod now_playing_dock;
 pub(crate) mod playback_glyph;
+mod pointer_region;
 pub(crate) mod prose;
 pub(crate) mod scroll_edge_blur;
 mod scroll_gesture;

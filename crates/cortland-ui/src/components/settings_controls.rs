@@ -1,6 +1,6 @@
 use crate::{
     assets::CortlandIcon,
-    components::glass::icon,
+    components::{glass::icon, pointer_region::pointer_region},
     theme::{AppearanceMode, CortlandTheme, RADIUS_FULL, display_font, tabular_sans_font, ui_font},
 };
 use gpui_kit::{
@@ -776,14 +776,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
         });
 
         let prepaint_bounds = track_bounds_cell.clone();
-        let move_bounds = track_bounds_cell.clone();
-        let up_bounds = track_bounds_cell.clone();
         let move_state = state.clone();
         let up_state = state.clone();
         let up_values = values.clone();
         let up_on_select = on_select.clone();
 
-        let tracker_canvas = canvas(
+        let tracker_canvas = pointer_region(
             move |bounds, window, _| {
                 let prev = prepaint_bounds.get();
                 if prev != bounds {
@@ -794,103 +792,93 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                         window.request_animation_frame();
                     }
                 }
-                bounds
             },
-            move |_, _, window, _| {
-                let mv_bounds = move_bounds.clone();
-                let mv_state = move_state.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if !phase.bubble() || disabled || count == 0 {
-                        return;
-                    }
-                    let b = mv_bounds.get();
-                    let width = f32::from(b.size.width);
-                    if width <= 0.0 {
-                        return;
-                    }
-                    let seg_w = width / count as f32;
-                    let is_dragging = mv_state.read(cx).dragging;
-                    if is_dragging {
-                        let x = f32::from(event.position.x);
-                        let frac = ((x - f32::from(b.origin.x)) / seg_w - 0.5)
-                            .clamp(0.0, (count - 1) as f32);
-                        let nearest = frac.round() as usize;
-                        mv_state.update(cx, |s, cx| {
-                            let moved_enough =
-                                s.press_origin_x.is_none_or(|ox| (x - ox).abs() > 2.0);
-                            let next_drag = if moved_enough {
-                                Some(frac)
-                            } else {
-                                s.drag_index
-                            };
-                            let changed =
-                                s.drag_index != next_drag || s.hovered_index != Some(nearest);
-                            s.drag_index = next_drag;
-                            s.hovered_index = Some(nearest);
-                            if changed {
-                                cx.notify();
-                            }
-                        });
-                    } else if b.contains(&event.position) {
-                        let idx = (((f32::from(event.position.x) - f32::from(b.origin.x)) / seg_w)
-                            .floor() as isize)
-                            .clamp(0, (count - 1) as isize)
-                            as usize;
-                        if mv_state.read(cx).hovered_index != Some(idx) {
-                            mv_state.update(cx, |s, cx| {
-                                s.hovered_index = Some(idx);
-                                cx.notify();
-                            });
-                        }
-                    } else if mv_state.read(cx).hovered_index.is_some() {
-                        mv_state.update(cx, |s, cx| {
-                            s.hovered_index = None;
+            move |hitbox, window, cx| {
+                let bounds = hitbox.bounds;
+                let width = f32::from(bounds.size.width);
+                if disabled || count == 0 || width <= 0. {
+                    return;
+                }
+                let segment_width = width / count as f32;
+                let segment_at = move |x: Pixels| {
+                    ((f32::from(x - bounds.origin.x) / segment_width) - 0.5)
+                        .clamp(0., (count - 1) as f32)
+                };
+                let hitbox_id = hitbox.id;
+                let hovered_segment = move |window: &Window| {
+                    hitbox_id
+                        .is_hovered(window)
+                        .then(|| segment_at(window.mouse_position().x).round() as usize)
+                };
+                let set_hover = move_state.clone();
+                let update_hover = move |hovered, cx: &mut App| {
+                    if set_hover.read(cx).hovered_index != hovered {
+                        set_hover.update(cx, |s, cx| {
+                            s.hovered_index = hovered;
                             cx.notify();
                         });
                     }
+                };
+                let hovered = hovered_segment(window);
+                if !move_state.read(cx).dragging && move_state.read(cx).hovered_index != hovered {
+                    let update_hover = update_hover.clone();
+                    window.defer(cx, move |_, cx| update_hover(hovered, cx));
+                }
+
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    if !move_state.read(cx).dragging {
+                        update_hover(hovered_segment(window), cx);
+                        return;
+                    }
+                    let frac = segment_at(event.position.x);
+                    let nearest = frac.round() as usize;
+                    move_state.update(cx, |s, cx| {
+                        let moved_enough = s
+                            .press_origin_x
+                            .is_none_or(|origin| (f32::from(event.position.x) - origin).abs() > 2.);
+                        let next_drag = if moved_enough {
+                            Some(frac)
+                        } else {
+                            s.drag_index
+                        };
+                        let changed = s.drag_index != next_drag || s.hovered_index != Some(nearest);
+                        s.drag_index = next_drag;
+                        s.hovered_index = Some(nearest);
+                        if changed {
+                            cx.notify();
+                        }
+                    });
                 });
 
-                let mu_bounds = up_bounds.clone();
-                let mu_state = up_state.clone();
-                let mu_values = up_values.clone();
-                let mu_select = up_on_select.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if !phase.bubble()
                         || event.button != MouseButton::Left
-                        || disabled
-                        || count == 0
+                        || !up_state.read(cx).dragging
                     {
                         return;
                     }
-                    if !mu_state.read(cx).dragging {
-                        return;
-                    }
-                    let b = mu_bounds.get();
-                    let width = f32::from(b.size.width);
-                    let target_idx = if width > 0.0 {
-                        let seg_w = width / count as f32;
-                        let frac = ((f32::from(event.position.x) - f32::from(b.origin.x)) / seg_w
-                            - 0.5)
-                            .clamp(0.0, (count - 1) as f32);
-                        frac.round() as usize
-                    } else {
-                        selected_index
-                    };
-                    mu_state.update(cx, |s, cx| {
+                    up_state.update(cx, |s, cx| {
                         s.dragging = false;
                         s.pressed = false;
                         s.press_origin_x = None;
                         s.drag_index = None;
                         cx.notify();
                     });
-                    if let Some(value) = mu_values.get(target_idx) {
-                        (mu_select)(value.clone(), window, cx);
+                    // An owned drag may finish outside the track. A covered track
+                    // must never turn a release into a selection.
+                    if bounds.contains(&event.position) && !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    let index = segment_at(event.position.x).round() as usize;
+                    if let Some(value) = up_values.get(index) {
+                        (up_on_select)(value.clone(), window, cx);
                     }
                 });
             },
-        )
-        .absolute()
-        .inset_0();
+        );
 
         let segments: Vec<AnyElement> = self
             .options
