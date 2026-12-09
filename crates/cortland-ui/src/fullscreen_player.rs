@@ -213,7 +213,7 @@ impl CortlandApp {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> (Div, Option<Bounds<Pixels>>) {
         window.with_id("fullscreen-player", |window| {
             let theme = self.theme;
             let ambient = self.app_settings().appearance.ambient_backdrop;
@@ -239,6 +239,20 @@ impl CortlandApp {
                 self.app_settings().lyrics.text_size,
                 self.can_adjust_volume(),
             );
+            let viewport_extension = if layout.portrait {
+                px(0.)
+            } else {
+                layout.panel.top()
+            };
+            let companion_bounds = (panel_t > 0.01).then(|| {
+                Bounds::new(
+                    point(layout.panel.left(), layout.panel.top() - viewport_extension),
+                    size(
+                        layout.panel.size.width,
+                        layout.panel.size.height + viewport_extension * 2.,
+                    ),
+                )
+            });
             let artwork_size = layout.artwork.size.width;
             let motion = self
                 .current_track()
@@ -343,7 +357,7 @@ impl CortlandApp {
                     .opacity(layout.artwork_opacity)
             };
 
-            div()
+            let scene = div()
                 .size_full()
                 .relative()
                 .flex()
@@ -387,24 +401,19 @@ impl CortlandApp {
                         .w(layout.controls.size.width)
                         .child(self.render_fullscreen_controls(&layout, window, cx)),
                 )
-                .when(panel_t > 0.01, |scene| {
+                .when_some(companion_bounds, |scene, bounds| {
                     let padding = if layout.compact {
                         (layout.panel.size.height * 0.055).min(px(30.))
                     } else {
                         (layout.panel.size.height * 0.12).min(px(108.))
                     };
-                    let viewport_extension = if layout.portrait {
-                        Pixels::ZERO
-                    } else {
-                        layout.panel.top()
-                    };
                     scene.child(
                         div()
                             .absolute()
-                            .left(layout.panel.left())
-                            .top(layout.panel.top() - viewport_extension)
-                            .h(layout.panel.size.height + viewport_extension * 2.)
-                            .w(layout.panel.size.width)
+                            .left(bounds.left())
+                            .top(bounds.top())
+                            .h(bounds.size.height)
+                            .w(bounds.size.width)
                             .overflow_hidden()
                             .opacity(panel_t.powi(2))
                             .child(render_companion_content(
@@ -474,7 +483,8 @@ impl CortlandApp {
                                 ),
                         ),
                 )
-                .children(self.render_playback_error(window, cx))
+                .children(self.render_playback_error(window, cx));
+            (scene, companion_bounds)
         })
     }
 

@@ -7,6 +7,7 @@ use crate::components::{
 
 pub(crate) fn render_item_menu(
     app: &CortlandApp,
+    avoid: Option<Bounds<Pixels>>,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Option<AnyElement> {
@@ -41,6 +42,7 @@ pub(crate) fn render_item_menu(
     let gap = ITEM_MENU_SUBMENU_GAP.to_pixels(rem);
     let viewport = window.viewport_size();
     let client_inset = window.client_inset().unwrap_or_default();
+    let room = Bounds::new(Point::default(), viewport).inset(client_inset);
     let available_width = viewport.width - 2. * (inset + client_inset);
     let available_height = viewport.height - 2. * (inset + client_inset);
     let width_limit = if has_playlists {
@@ -64,12 +66,11 @@ pub(crate) fn render_item_menu(
             available_height,
         )
     } else {
-        let room = Bounds::new(Point::default(), viewport).inset(client_inset);
         let preferred = size(
             (content_size.width + 2. * inset).min(width_limit),
             content_size.height + 2. * ITEM_MENU_VERTICAL_INSET.to_pixels(rem),
         );
-        let (corner, height_limit) = context_menu_placement(menu.position, preferred, room);
+        let (corner, height_limit) = context_menu_placement(menu.position, preferred, room, avoid);
         let opens_up = matches!(corner, Anchor::BottomLeft | Anchor::BottomRight);
         if opens_up {
             bands.reverse();
@@ -120,22 +121,20 @@ pub(crate) fn render_item_menu(
         .zip(menu.playlist_trigger.get())
         .filter(|_| has_playlists && (menu.playlists || side_progress > 0.01))
         .map(|(panel, trigger)| {
-            // Use the row's height but the panel's edges so the two glass surfaces stay apart.
-            let target = Bounds {
-                origin: point(panel.left(), trigger.top()),
-                size: size(panel.size.width, trigger.size.height),
-            };
             let bands = menu_bands(app.playlist_menu_rows());
             let content_size = menu_content_size(&bands, rem, window);
             let max_width = ITEM_MENU_MAX_WIDTH.to_pixels(rem);
-            let preferred_width = (content_size.width + 2. * inset).min(max_width);
-            let (left, width_limit) = submenu_side(
-                preferred_width,
-                panel,
-                window.viewport_size().width,
-                inset,
-                gap,
+            let preferred = size(
+                (content_size.width + 2. * inset).min(max_width),
+                (content_size.height + 2. * ITEM_MENU_VERTICAL_INSET.to_pixels(rem))
+                    .min(available_height),
             );
+            let room = room.inset(inset);
+            let top = (trigger.top() - ITEM_MENU_VERTICAL_INSET.to_pixels(rem)).clamp(
+                room.top(),
+                (room.bottom() - preferred.height).max(room.top()),
+            );
+            let (left, width_limit) = submenu_side(preferred, panel, top, room, gap, avoid);
             let side = MenuPanel {
                 app,
                 subject,
@@ -148,16 +147,15 @@ pub(crate) fn render_item_menu(
                 progress: side_progress * progress,
             }
             .render(window, cx);
-            let (anchor, corner, gap) = if left {
-                (Anchor::TopRight, Anchor::TopLeft, -gap)
+            let (anchor, x) = if left {
+                (Anchor::TopRight, panel.left() - gap)
             } else {
-                (Anchor::TopLeft, Anchor::TopRight, gap)
+                (Anchor::TopLeft, panel.right() + gap)
             };
             deferred(
                 anchored()
                     .anchor(anchor)
-                    .attach(target, corner)
-                    .offset(point(gap, -ITEM_MENU_VERTICAL_INSET.to_pixels(rem)))
+                    .position(point(x, top))
                     .snap_to_window_with_margin(inset)
                     .child(side),
             )
@@ -210,32 +208,64 @@ fn context_menu_placement(
     trigger: Point<Pixels>,
     preferred: Size<Pixels>,
     room: Bounds<Pixels>,
+    avoid: Option<Bounds<Pixels>>,
 ) -> (Anchor, Pixels) {
     let above = trigger.y - room.top();
     let below = room.bottom() - trigger.y;
     let left = trigger.x - room.left();
     let right = room.right() - trigger.x;
-    let up = preferred.height > below && above > below;
-    let left = preferred.width > right && left > right;
-    let corner = match (up, left) {
-        (false, false) => Anchor::TopLeft,
-        (false, true) => Anchor::TopRight,
-        (true, false) => Anchor::BottomLeft,
-        (true, true) => Anchor::BottomRight,
-    };
-    (corner, if up { above } else { below })
+    // Preserve the trigger and fit the whole menu before comparing what it covers.
+    let (corner, _, height) = [
+        (Anchor::TopLeft, right, below),
+        (Anchor::TopRight, left, below),
+        (Anchor::BottomLeft, right, above),
+        (Anchor::BottomRight, left, above),
+    ]
+    .into_iter()
+    .map(|candidate @ (corner, width, height)| {
+        let bounds = Bounds::from_anchor_and_size(corner, trigger, preferred).intersect(&room);
+        (
+            candidate,
+            (
+                (preferred.height - height).max(px(0.)),
+                (preferred.width - width).max(px(0.)),
+                menu_overlap(bounds, avoid),
+            ),
+        )
+    })
+    .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+    .expect("menu has four candidate corners")
+    .0;
+    (corner, height)
+}
+
+fn menu_overlap(bounds: Bounds<Pixels>, avoid: Option<Bounds<Pixels>>) -> f32 {
+    avoid.map_or(0., |avoid| {
+        let overlap = bounds.intersect(&avoid).size;
+        f32::from(overlap.width) * f32::from(overlap.height)
+    })
 }
 
 fn submenu_side(
-    preferred: Pixels,
+    preferred: Size<Pixels>,
     panel: Bounds<Pixels>,
-    viewport: Pixels,
-    inset: Pixels,
+    top: Pixels,
+    room: Bounds<Pixels>,
     gap: Pixels,
+    avoid: Option<Bounds<Pixels>>,
 ) -> (bool, Pixels) {
-    let left = panel.left() - inset - gap;
-    let right = viewport - panel.right() - inset - gap;
-    if right < preferred && left > right {
+    let left_edge = panel.left() - gap;
+    let right_edge = panel.right() + gap;
+    let left = left_edge - room.left();
+    let right = room.right() - right_edge;
+    let score = |x, width| {
+        let visible = size(preferred.width.min(width).max(px(0.)), preferred.height);
+        (
+            (preferred.width - width).max(px(0.)),
+            menu_overlap(Bounds::new(point(x, top), visible), avoid),
+        )
+    };
+    if score(left_edge - preferred.width.min(left).max(px(0.)), left) < score(right_edge, right) {
         (true, left.max(px(1.)))
     } else {
         (false, right.max(px(1.)))
@@ -767,7 +797,7 @@ mod tests {
     fn context_menu_flips_at_the_trigger_and_limits_height_to_that_side() {
         let room = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(400.)));
         let preferred = size(px(160.), px(140.));
-        let place = |x, y| context_menu_placement(point(px(x), px(y)), preferred, room);
+        let place = |x, y| context_menu_placement(point(px(x), px(y)), preferred, room, None);
         assert_eq!(place(100., 250.), (Anchor::TopLeft, px(150.)));
         assert_eq!(place(100., 350.), (Anchor::BottomLeft, px(350.)));
         assert_eq!(place(550., 100.), (Anchor::TopRight, px(300.)));
@@ -775,12 +805,38 @@ mod tests {
 
         let tall_menu = size(px(160.), px(340.));
         assert_eq!(
-            context_menu_placement(point(px(100.), px(220.)), tall_menu, room),
+            context_menu_placement(point(px(100.), px(220.)), tall_menu, room, None),
             (Anchor::BottomLeft, px(220.)),
         );
         assert_eq!(
-            context_menu_placement(point(px(100.), px(180.)), tall_menu, room),
+            context_menu_placement(point(px(100.), px(180.)), tall_menu, room, None),
             (Anchor::TopLeft, px(220.)),
+        );
+    }
+
+    #[test]
+    fn context_menu_preserves_visible_companion_content_when_it_fits() {
+        let room = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(600.)));
+        let preferred = size(px(180.), px(200.));
+        let lyrics = Bounds::new(point(px(450.), px(0.)), size(px(450.), px(600.)));
+        assert_eq!(
+            context_menu_placement(point(px(420.), px(100.)), preferred, room, Some(lyrics)),
+            (Anchor::TopRight, px(500.)),
+        );
+        assert_eq!(
+            context_menu_placement(point(px(420.), px(500.)), preferred, room, Some(lyrics)),
+            (Anchor::BottomRight, px(500.)),
+        );
+
+        let stacked = Bounds::new(point(px(0.), px(360.)), size(px(900.), px(240.)));
+        assert_eq!(
+            context_menu_placement(point(px(420.), px(300.)), preferred, room, Some(stacked)),
+            (Anchor::BottomLeft, px(300.)),
+        );
+        let near_edge = Bounds::new(point(px(90.), px(0.)), size(px(180.), px(600.)));
+        assert_eq!(
+            context_menu_placement(point(px(80.), px(100.)), preferred, room, Some(near_edge)),
+            (Anchor::TopLeft, px(500.)),
         );
     }
 
@@ -790,7 +846,9 @@ mod tests {
             origin: point(px(x), px(0.)),
             size: size(px(180.), px(200.)),
         };
-        let place = |x| submenu_side(px(160.), panel(x), px(600.), px(10.), px(4.));
+        let room = Bounds::new(point(px(10.), px(0.)), size(px(580.), px(400.)));
+        let preferred = size(px(160.), px(120.));
+        let place = |x| submenu_side(preferred, panel(x), px(0.), room, px(4.), None);
         assert_eq!(place(40.), (false, px(366.)));
         assert_eq!(place(400.), (true, px(386.)));
         assert_eq!(place(220.), (false, px(186.)));
@@ -799,9 +857,23 @@ mod tests {
             origin: point(px(130.), px(0.)),
             size: size(px(180.), px(200.)),
         };
+        let narrow_room = Bounds::new(point(px(10.), px(0.)), size(px(480.), px(400.)));
         assert_eq!(
-            submenu_side(px(240.), wide_panel, px(500.), px(10.), px(4.)),
+            submenu_side(
+                size(px(240.), px(120.)),
+                wide_panel,
+                px(0.),
+                narrow_room,
+                px(4.),
+                None
+            ),
             (false, px(176.))
+        );
+
+        let lyrics = Bounds::new(point(px(420.), px(0.)), size(px(170.), px(400.)));
+        assert_eq!(
+            submenu_side(preferred, panel(220.), px(0.), room, px(4.), Some(lyrics)),
+            (true, px(206.)),
         );
     }
 }

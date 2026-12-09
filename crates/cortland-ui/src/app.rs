@@ -39,7 +39,7 @@ use crate::{
     },
     components::{
         item_menu::{ItemMenu, render_item_menu},
-        lyrics_panel::{CompanionTab, render_companion_panel},
+        lyrics_panel::{CompanionTab, render_companion_with_bounds},
         now_playing_dock::{ScrubSample, render_now_playing_dock},
         sidebar::{SidebarNav, render_sidebar},
         toolbar::render_toolbar,
@@ -2781,6 +2781,11 @@ impl Render for CortlandApp {
 
         let fullscreen = self.fullscreen_player.is_open();
         let scene_opacity = self.fullscreen_scene_opacity(window, cx);
+        let (scene, companion_bounds) = if fullscreen {
+            self.render_fullscreen_player(window, cx)
+        } else {
+            self.render_browsing_scene(backdrop_top, backdrop_bottom, stage_opacity, window, cx)
+        };
         div()
             .id("cortland-root")
             .font(ui_font())
@@ -2807,16 +2812,10 @@ impl Render for CortlandApp {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.text_primary)
-            .child(div().size_full().relative().opacity(scene_opacity).child(
-                if fullscreen {
-                    self.render_fullscreen_player(window, cx).into_any_element()
-                } else {
-                    self.render_browsing_scene(backdrop_top, backdrop_bottom, stage_opacity, window, cx).into_any_element()
-                }
-            ))
+            .child(div().size_full().relative().opacity(scene_opacity).child(scene))
             .child(self.tooltips.overlay.clone())
             .children(self.render_settings(window, cx))
-            .children(render_item_menu(self, window, cx))
+            .children(render_item_menu(self, companion_bounds, window, cx))
     }
 }
 
@@ -2828,8 +2827,9 @@ impl CortlandApp {
         stage_opacity: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        div().relative().size_full()
+    ) -> (Div, Option<Bounds<Pixels>>) {
+        let (companion, companion_bounds) = render_companion_with_bounds(self, window, cx);
+        let scene = div().relative().size_full()
             .child(div().absolute().inset_0().size_full().bg(linear_gradient(
                 AMBIENT_GRADIENT_ANGLE,
                 linear_color_stop(backdrop_top, 0.),
@@ -2867,12 +2867,13 @@ impl CortlandApp {
                             .child(render_now_playing_dock(self, window, cx))
                             .children(self.render_playback_error(window, cx)),
                     )
-                    .child(render_companion_panel(self, window, cx)),
+                    .child(companion),
             )
             .child(render_search_preview(self, window, cx))
             // Floating Liquid Glass editorial notes & artist bio sheet overlays
             .child(render_editorial_sheet(self, window, cx))
-            .child(render_artist_bio_sheet(self, window, cx))
+            .child(render_artist_bio_sheet(self, window, cx));
+        (scene, companion_bounds)
     }
 }
 

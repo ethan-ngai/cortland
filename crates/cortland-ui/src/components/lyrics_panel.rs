@@ -93,6 +93,14 @@ pub fn render_companion_panel(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
+    render_companion_with_bounds(app, window, cx).0
+}
+
+pub(crate) fn render_companion_with_bounds(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> (Div, Option<Bounds<Pixels>>) {
     let open_t = spring(
         "companion-panel-open",
         if app.companion_open() { 1.0_f32 } else { 0.0 },
@@ -103,12 +111,18 @@ pub fn render_companion_panel(
     .clamp(0.0, 1.0);
 
     if open_t < 0.01 {
-        return div().w(px(0.)).h_full().overflow_hidden();
+        return (div().w(px(0.)).h_full().overflow_hidden(), None);
     }
 
     let panel_w = app.viewport_metrics(window).companion_w;
-    div()
-        .w(px(panel_w * open_t))
+    let width = px(panel_w * open_t);
+    let viewport = window.viewport_size();
+    let bounds = Bounds::new(
+        point(viewport.width - width, px(0.)),
+        size(width, viewport.height),
+    );
+    let panel = div()
+        .w(width)
         .h_full()
         .flex_none()
         .overflow_hidden()
@@ -121,7 +135,8 @@ pub fn render_companion_panel(
             None,
             window,
             cx,
-        ))
+        ));
+    (panel, Some(bounds))
 }
 
 #[derive(Clone, Copy)]
