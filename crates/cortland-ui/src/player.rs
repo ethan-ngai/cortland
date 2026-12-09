@@ -14,6 +14,7 @@ pub(super) enum PlayerCommand {
         collection: Option<PlaybackCollection>,
         location: QueuePlayback,
     },
+    PrepareNext(Option<String>),
     Restore {
         id: String,
         position: Duration,
@@ -82,7 +83,12 @@ impl LivePlayer {
         let supports_settings = save.is_some();
         std::thread::spawn(move || {
             while let Ok(command) = work.recv() {
+                if let PlayerCommand::PrepareNext(id) = &command {
+                    engine.prepare_next_track(id.as_deref());
+                    continue;
+                }
                 let result = match &command {
+                    PlayerCommand::PrepareNext(_) => unreachable!("handled above"),
                     PlayerCommand::Play { id, broadcast, .. } => match broadcast {
                         Some(url) => engine.play_broadcast(id, url),
                         None => engine.play_track(id),
@@ -488,6 +494,7 @@ impl CortlandApp {
         if self.playback.repeat != repeat {
             self.playback.repeat = repeat;
             self.repeat_changed(cx);
+            self.prepare_playback_boundary();
             cx.notify();
         }
     }
@@ -659,6 +666,12 @@ impl CortlandApp {
                         self.load_playing_artwork(cx);
                         self.load_playing_lyrics(false, cx);
                     }
+                    if changed_track
+                        || command.changes_track()
+                        || matches!(command, PlayerCommand::Settings { .. })
+                    {
+                        self.prepare_playback_boundary();
+                    }
                     if !refresh
                         && (!matches!(command, PlayerCommand::Settings { .. })
                             || self.playback.is_buffering)
@@ -780,6 +793,15 @@ impl CortlandApp {
                     .live_player
                     .as_ref()
                     .is_some_and(|player| player.play_pending == 0 && !player.seek_pending))
+    }
+
+    pub(super) fn prepare_playback_boundary(&self) {
+        if let Some(player) = &self.live_player
+            && player.play_pending == 0
+        {
+            let next = self.next_boundary_track_id().map(str::to_owned);
+            let _ = player.commands.send(PlayerCommand::PrepareNext(next));
+        }
     }
 
     fn waiting_on_playlist(&self) -> bool {

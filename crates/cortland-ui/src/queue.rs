@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) enum QueueStep {
+    History(usize),
+    Entry(usize),
+    Wrap(usize),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QueuePlayback {
     Entry(u64),
@@ -224,6 +230,7 @@ impl CortlandApp {
         if self.playlist_queue_progress == Some(PlaylistQueueProgress::Waiting) {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
+        self.prepare_playback_boundary();
         cx.notify();
     }
 
@@ -274,6 +281,7 @@ impl CortlandApp {
             to,
         ) {
             self.queue_pins.insert(from);
+            self.prepare_playback_boundary();
             cx.notify();
         }
     }
@@ -412,6 +420,7 @@ impl CortlandApp {
                     .find(|entry| entry.source_index == from && entry.placement.is_some())
                 {
                     entry.placement = Some(placement);
+                    self.prepare_playback_boundary();
                     cx.notify();
                 }
             }
@@ -434,6 +443,7 @@ impl CortlandApp {
         {
             Arc::make_mut(&mut self.playback_order).remove(start + index);
             self.queue_pins.remove(&occurrence);
+            self.prepare_playback_boundary();
             cx.notify();
         }
     }
@@ -506,6 +516,7 @@ impl CortlandApp {
                 }
             }
         }
+        self.prepare_playback_boundary();
         cx.notify();
     }
 
@@ -629,11 +640,35 @@ impl CortlandApp {
         }
     }
 
+    fn repeats_current_track(&self) -> bool {
+        self.playback.repeat == RepeatMode::One && !self.stations.has_queue()
+    }
+
+    pub(super) fn next_boundary_track_id(&self) -> Option<&str> {
+        let current_id = self.playback.current_track_id.as_deref()?;
+        if self.stations.broadcast_track().is_some() {
+            return None;
+        }
+        if self.repeats_current_track() {
+            return Some(current_id);
+        }
+        match self.next_queue_step(self.playback.repeat == RepeatMode::All) {
+            Some(QueueStep::History(index)) => Some(self.playback_history[index].track.id.as_str()),
+            Some(QueueStep::Entry(index) | QueueStep::Wrap(index)) => {
+                Some(self.playback_order[index].id.as_str())
+            }
+            None if self.playlist_queue_progress.is_none() => {
+                self.autoplay_tracks().next().map(|track| track.id.as_str())
+            }
+            None => None,
+        }
+    }
+
     pub(super) fn advance_after_track(&mut self, cx: &mut Context<Self>) {
         if self.stations.broadcast_track().is_some() {
             return;
         }
-        if self.playback.repeat == RepeatMode::One && !self.stations.has_queue() {
+        if self.repeats_current_track() {
             if let Some(index) = self.history_cursor {
                 self.play_history_entry(index, cx);
             } else if let Some(index) = self.queue_index().filter(|&index| {

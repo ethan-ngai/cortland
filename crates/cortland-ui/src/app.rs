@@ -2010,6 +2010,7 @@ impl CortlandApp {
                 .iter()
                 .position(|entry| entry.source_index == id)
         });
+        self.prepare_playback_boundary();
         if progress == PlaylistQueueProgress::Waiting
             && (self.playback.finished || self.queue_stopped)
         {
@@ -2060,12 +2061,13 @@ impl CortlandApp {
         }
     }
 
-    fn step_queue(&mut self, wrap: bool, cx: &mut Context<Self>) -> bool {
+    fn next_queue_step(&self, wrap: bool) -> Option<queue::QueueStep> {
+        use queue::QueueStep;
+
         if let Some(history) = self.history_cursor
             && history + 1 < self.playback_history.len()
         {
-            self.play_history_entry(history + 1, cx);
-            return true;
+            return Some(QueueStep::History(history + 1));
         }
         let next = self.upcoming_queue_start();
         if let Some(entry) = self.playback_order.get(next) {
@@ -2075,21 +2077,32 @@ impl CortlandApp {
                     Some(QueuePlacement::AfterSource | QueuePlacement::Last)
                 )
             {
-                return false;
+                return None;
             }
-            self.start_queued_track(next, cx);
-            return true;
+            return Some(QueueStep::Entry(next));
         }
         if wrap && self.playlist_queue_progress.is_none() && !self.stations.has_queue() {
-            let order = Arc::make_mut(&mut self.playback_order);
-            order.retain(|entry| entry.placement.is_none());
-            if !order.is_empty() {
+            return self
+                .playback_order
+                .iter()
+                .position(|entry| entry.placement.is_none())
+                .map(QueueStep::Wrap);
+        }
+        None
+    }
+
+    fn step_queue(&mut self, wrap: bool, cx: &mut Context<Self>) -> bool {
+        match self.next_queue_step(wrap) {
+            Some(queue::QueueStep::History(index)) => self.play_history_entry(index, cx),
+            Some(queue::QueueStep::Entry(index)) => self.start_queued_track(index, cx),
+            Some(queue::QueueStep::Wrap(_)) => {
+                Arc::make_mut(&mut self.playback_order).retain(|entry| entry.placement.is_none());
                 self.queue_cursor = None;
                 self.start_queued_track(0, cx);
-                return true;
             }
+            None => return false,
         }
-        false
+        true
     }
 
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
@@ -2204,6 +2217,7 @@ impl CortlandApp {
             &self.queue_pins,
             self.playback.shuffle,
         );
+        self.prepare_playback_boundary();
         cx.notify();
     }
 

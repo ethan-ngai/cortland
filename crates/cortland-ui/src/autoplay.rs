@@ -106,6 +106,7 @@ impl CortlandApp {
             ..Autoplay::default()
         };
         self.prepare_autoplay(cx);
+        self.prepare_playback_boundary();
     }
 
     pub(super) fn autoplay_enabled(&self) -> bool {
@@ -234,6 +235,7 @@ impl CortlandApp {
         }
         self.autoplay.exhausted = chosen.is_empty();
         self.autoplay.upcoming = chosen;
+        self.prepare_playback_boundary();
         if self.autoplay.waiting
             && self.playback.repeat == RepeatMode::Off
             && !self.playback_pending()

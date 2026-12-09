@@ -277,6 +277,8 @@ impl CortlandApp {
                         }
                         if std::mem::take(&mut queue.waiting) {
                             app.step_queue(false, cx);
+                        } else {
+                            app.prepare_playback_boundary();
                         }
                     }
                     Ok(_) => {
