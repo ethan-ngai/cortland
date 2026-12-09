@@ -3,6 +3,7 @@ use crate::{
     artwork::FullscreenCover,
     assets::CortlandIcon,
     components::{
+        audio_quality_badge::AudioQualityBadge,
         explicit_badge::explicit_badge,
         fullscreen_backdrop::{FullscreenBackdrop, artwork_spill},
         glass::{SpringIconButton, format_duration},
@@ -491,6 +492,23 @@ impl CortlandApp {
         let theme = self.theme;
         let playback = self.playback_state();
         let track = self.current_track();
+        let quality = fade_detail(
+            "fullscreen-quality",
+            playback
+                .active_quality
+                .and_then(AudioQualityBadge::for_quality),
+            PartialEq::eq,
+            !theme.reduce_motion && !cx.reduce_motion(),
+            window,
+            cx,
+            |badge, _, _, _| {
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .children(badge.map(|badge| badge.wordmark(theme)))
+            },
+        );
         let metadata = fade_detail(
             "fullscreen-track",
             track.map(|track| (track.title.clone(), track.artist.clone(), track.explicit)),
@@ -551,6 +569,7 @@ impl CortlandApp {
         let timestamp = |seconds| div().child(format_duration(seconds));
         div()
             .w(width)
+            .relative()
             .flex()
             .flex_col()
             .gap(gap)
@@ -590,6 +609,16 @@ impl CortlandApp {
             .when(self.can_adjust_volume(), |el| {
                 el.child(volume_controls(self, &theme, width - px(28.), cx))
             })
+            // Anchor below the controls so format changes never move the playbar.
+            .child(
+                div()
+                    .absolute()
+                    .top_full()
+                    .left_0()
+                    .w_full()
+                    .pt_3()
+                    .child(quality),
+            )
     }
 
     fn fullscreen_tab_button(&self, tab: CompanionTab, cx: &mut Context<Self>) -> SpringIconButton {

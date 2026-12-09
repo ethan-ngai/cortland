@@ -5,11 +5,12 @@ use crate::{
     components::{
         artist_credit_line::ArtistCreditLine,
         artwork_intent::ArtworkIntentTarget,
+        audio_quality_badge::AudioQualityBadge,
         destination_link::{DestinationLinkAction, destination_link_with_focus},
         explicit_badge::wrapped_title_with_explicit_badge,
         glass::{
-            ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, icon_wh,
-            opaque_sheet, sheet_progress,
+            ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, opaque_sheet,
+            sheet_progress,
         },
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
@@ -631,31 +632,10 @@ fn metadata_text_item(label: String, theme: &CortlandTheme) -> Div {
 fn metadata_quality_item(quality: AudioQuality, theme: &CortlandTheme) -> Option<Div> {
     let item = match quality {
         AudioQuality::LossyStereo => return None,
-        AudioQuality::DolbyAtmos => div().flex().items_center().h(px(15.)).child(icon_wh(
-            CortlandIcon::DolbyAtmos,
-            px(78.),
-            px(12.6),
-            theme.text_secondary,
-        )),
         AudioQuality::Aac256 | AudioQuality::DolbyAudio => {
             metadata_text_item(quality.badge_label().into(), theme)
         }
-        AudioQuality::Lossless { .. } | AudioQuality::HiResLossless { .. } => div()
-            .flex()
-            .items_center()
-            .h(px(15.))
-            .gap_1()
-            .text_size(px(11.5))
-            .line_height(px(15.))
-            .font_weight(FontWeight::NORMAL)
-            .text_color(theme.text_secondary)
-            .child(icon_wh(
-                CortlandIcon::LosslessWave,
-                px(15.5),
-                px(10.5),
-                theme.text_secondary,
-            ))
-            .child(quality.badge_label()),
+        quality => AudioQualityBadge::for_quality(quality)?.wordmark(*theme),
     };
     Some(item)
 }

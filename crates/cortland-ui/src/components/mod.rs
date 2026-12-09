@@ -1,6 +1,7 @@
 pub(crate) mod artist_credit_line;
 pub(crate) mod artwork_caption;
 pub(crate) mod artwork_intent;
+pub(crate) mod audio_quality_badge;
 pub(crate) mod collection_play;
 pub(crate) mod destination_link;
 pub(crate) mod explicit_badge;

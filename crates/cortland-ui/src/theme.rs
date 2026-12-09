@@ -18,6 +18,8 @@ pub(crate) const ARTWORK_CAPTION_INSET: Rems = rems(1.);
 pub(crate) const ARTWORK_CAPTION_LINE_HEIGHT: f32 = 0.9;
 pub(crate) const ARTWORK_CAPTION_LINES: usize = 3;
 pub(crate) const ALBUM_METADATA_SIZE: Rems = rems(0.8125);
+pub(crate) const AUDIO_QUALITY_TEXT_SIZE: Rems = rems(0.71875);
+pub(crate) const AUDIO_QUALITY_LINE_HEIGHT: Rems = rems(0.9375);
 pub(crate) const BROWSE_PAGE_TITLE_SIZE: Rems = rems(2.);
 
 pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {

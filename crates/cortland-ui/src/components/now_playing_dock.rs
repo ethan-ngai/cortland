@@ -3,6 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         artist_credit_line::ArtistCreditLine,
+        audio_quality_badge::AudioQualityBadge,
         destination_link::{DestinationLinkAction, destination_link},
         explicit_badge::{explicit_badge, explicit_badge_glyph},
         glass::{
@@ -306,14 +307,7 @@ fn render_quality_badge(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let badge = match quality {
-        Some(AudioQuality::DolbyAtmos) => Some((CortlandIcon::DolbyMark, "Dolby Atmos")),
-        Some(quality @ (AudioQuality::Lossless { .. } | AudioQuality::HiResLossless { .. })) => {
-            Some((CortlandIcon::LosslessWave, quality.badge_label()))
-        }
-        Some(AudioQuality::Aac256 | AudioQuality::LossyStereo | AudioQuality::DolbyAudio)
-        | None => None,
-    };
+    let badge = quality.and_then(AudioQualityBadge::for_quality);
     let content = fade_detail(
         "dock-quality-format",
         badge,
@@ -323,13 +317,13 @@ fn render_quality_badge(
         cx,
         |badge, _, _, _| {
             div().children(
-                badge.map(|(glyph, _)| icon_wh(glyph, px(16.), px(11.), theme.text_secondary)),
+                badge.map(|badge| icon_wh(badge.glyph(), px(16.), px(11.), theme.text_secondary)),
             )
         },
     )
     .w(px(16.))
     .h(px(11.));
-    let label = badge.map(|(_, label)| label);
+    let label = badge.map(AudioQualityBadge::label);
     let detail = label.map(|label| -> SharedString {
         match pcm_rate {
             Some(rate) if rate.source_hz != rate.output_hz => format!(
