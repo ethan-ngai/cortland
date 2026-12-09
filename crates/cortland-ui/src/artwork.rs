@@ -286,9 +286,9 @@ pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage) -> FullscreenMoti
 
 fn fullscreen_horizontal_weights(u: f32) -> [f32; 3] {
     [
-        smootherstep(0.53, 0.86, u),
-        smootherstep(0.63, 0.95, u),
-        smootherstep(0.66, 1., u),
+        smootherstep(0.65, 0.91, u),
+        smootherstep(0.72, 0.97, u),
+        smootherstep(0.73, 1., u),
     ]
 }
 
@@ -1454,9 +1454,11 @@ mod tests {
         let sharp = cover.image.0.image.as_bytes(0).unwrap();
         assert_eq!(&sharp[0..4], &[0, 90, 120, 255]);
         assert_eq!(&sharp[4..8], &[255, 90, 120, 255]);
+        assert_eq!(sharp[(256 * 40 + 164) * 4 + 3], 255);
         assert_eq!(sharp[(256 - 1) * 4 + 3], 0);
         let blur = cover.underlay.0.image.as_bytes(0).unwrap();
         assert_eq!(blur[3], 0);
+        assert_eq!(blur[(96 * 20 + 61) * 4 + 3], 0);
         assert!(blur[(96 * 4 * 20) + 78 * 4 + 3] > 0);
     }
 
@@ -1477,6 +1479,7 @@ mod tests {
         assert_eq!(alpha(side - 1, 0), 0);
         assert_eq!(alpha(0, side - 1), 0);
         assert_eq!(contrast(200, 0), 255);
+        assert_eq!(contrast(side * 64 / 100, side / 3), 255);
         assert!(contrast(770, 0) > contrast(890, 0));
         assert_eq!(contrast(0, 200), 255);
         assert!((64..192).contains(&alpha(850, 0)));
