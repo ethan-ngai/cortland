@@ -47,12 +47,12 @@ pub(crate) fn favorite_glyph(
         (FavoriteIconStyle::Star, 1. - heart),
         (FavoriteIconStyle::Heart, heart),
     ] {
-        let color = theme
-            .text_primary
-            .blend(theme.favorite_icon_color(style).alpha(tint));
+        let accent = theme.favorite_icon_color(style);
+        let outline = theme.text_primary.blend(accent.alpha(tint));
         for (filled, fill_opacity) in [(false, 1. - fill), (true, fill)] {
             let opacity = shape_opacity * fill_opacity;
             if opacity > 0. {
+                let color = if filled { accent } else { outline };
                 glyph = glyph.child(div().absolute().inset_0().child(icon(
                     CortlandIcon::favorite(style, filled),
                     size,
