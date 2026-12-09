@@ -83,7 +83,19 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
             == cortland_core::StartupBehavior::RestoreLastSession;
         let app = cx.new(|cx| create_app(services, cx));
         app.update(cx, |app, cx| {
-            session::attach(app, session_path, restore, cx)
+            session::attach(app, session_path, restore, cx);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                let mut share_sheet = cortland_platform::share::ShareSheet::default();
+                app.set_share_handler(move |link, title, position, window| {
+                    share_sheet.show(
+                        link,
+                        title,
+                        (f32::from(position.x).into(), f32::from(position.y).into()),
+                        window,
+                    );
+                });
+            }
         });
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         media_session::attach(&app, _window, cx);

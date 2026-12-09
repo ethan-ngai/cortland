@@ -2,7 +2,90 @@ use super::*;
 use crate::components::item_menu::{ItemMenu, MenuAction, MenuRow, MenuSubject, MenuTarget};
 use cortland_core::{LibraryUpdate, SearchResultId};
 
+pub(super) type ShareHandler = Box<dyn FnMut(&str, &str, Point<Pixels>, &Window)>;
+
 impl CortlandApp {
+    pub(crate) fn page_menu_target(&self) -> Option<MenuTarget> {
+        match self.stage_view {
+            StageView::Collection => self.active_collection().map(MenuTarget::collection),
+            StageView::Artist => self
+                .active_artist()
+                .map(|artist| MenuTarget::artist(&artist.id)),
+            StageView::TopSongs
+            | StageView::UpcomingConcerts
+            | StageView::Albums
+            | StageView::SinglesAndEps
+            | StageView::SimilarArtists
+            | StageView::FeaturedPlaylists
+            | StageView::TopMusicVideos
+            | StageView::FeaturedMusicVideos
+            | StageView::FeaturedAlbums
+            | StageView::LiveAlbums
+            | StageView::CompilationAlbums
+            | StageView::AppearsOn
+            | StageView::Search
+            | StageView::SearchSection(_)
+            | StageView::Discovery(_)
+            | StageView::Library(_)
+            | StageView::AllPlaylists
+            | StageView::FavoriteSongs
+            | StageView::PlaylistFolder => None,
+        }
+    }
+
+    pub fn set_share_handler(
+        &mut self,
+        handler: impl FnMut(&str, &str, Point<Pixels>, &Window) + 'static,
+    ) {
+        self.share_handler = Some(Box::new(handler));
+    }
+
+    pub(crate) fn page_share_link(&self, target: &MenuTarget) -> Option<(&str, &str)> {
+        self.share_handler.as_ref()?;
+        let (url, title) = match &target.item {
+            SearchResultId::Artist(id) => {
+                let artist = self.library.artist(id)?;
+                (artist.web_url.as_deref()?, artist.name.as_str())
+            }
+            SearchResultId::Album(id) => {
+                let album = self.library.collection(id)?;
+                (
+                    album.album_details.as_ref()?.url.as_deref()?,
+                    album.title.as_str(),
+                )
+            }
+            SearchResultId::Playlist(id) => {
+                let playlist = self.library.collection(id)?;
+                (
+                    playlist.playlist_share_url.as_deref()?,
+                    playlist.title.as_str(),
+                )
+            }
+            SearchResultId::Song(_) | SearchResultId::MusicVideo(_) => return None,
+        };
+        url.starts_with("https://music.apple.com/")
+            .then_some((url, title))
+    }
+
+    pub(crate) fn share_page(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((url, title)) = self
+            .page_menu_target()
+            .and_then(|target| self.page_share_link(&target))
+            .map(|(url, title)| (url.to_owned(), title.to_owned()))
+        {
+            self.close_item_menu(window, cx);
+            self.tooltips.dismiss(cx);
+            if let Some(handler) = &mut self.share_handler {
+                handler(&url, &title, position, window);
+            }
+        }
+    }
+
     pub(crate) fn open_item_menu(
         &mut self,
         target: MenuTarget,

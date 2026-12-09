@@ -133,17 +133,6 @@ impl StageView {
         }
     }
 
-    pub(crate) fn is_browse(self) -> bool {
-        matches!(
-            self,
-            Self::Discovery(_)
-                | Self::Library(_)
-                | Self::AllPlaylists
-                | Self::FavoriteSongs
-                | Self::PlaylistFolder
-        )
-    }
-
     fn is_artist(self) -> bool {
         matches!(
             self,
@@ -269,6 +258,7 @@ pub struct CortlandApp {
     suggested_less: HashSet<SearchResultId>,
     queued_track_details: HashMap<String, Track>,
     pub(crate) item_menu: ItemMenu,
+    share_handler: Option<item_actions::ShareHandler>,
     ad_hoc_playing_track: Option<Track>,
     playback: PlaybackState,
     playback_sampled_at: std::time::Instant,
@@ -653,6 +643,7 @@ impl CortlandApp {
             queued_track_details: HashMap::new(),
             stations: station::StationPlayback::default(),
             item_menu: ItemMenu::default(),
+            share_handler: None,
             ad_hoc_playing_track: None,
             playback_sampled_at: std::time::Instant::now(),
             playback: PlaybackState {
@@ -1631,26 +1622,6 @@ impl CortlandApp {
             self.saved_collections.insert(id.to_owned());
         }
         cx.notify();
-    }
-
-    pub fn cycle_collection(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.library.collections().len();
-        if count == 0 {
-            return;
-        }
-        let current_idx = self
-            .library
-            .collections()
-            .iter()
-            .position(|c| c.id == self.active_collection_id)
-            .unwrap_or(0);
-        let next_idx = if forward {
-            (current_idx + 1) % count
-        } else {
-            (current_idx + count - 1) % count
-        };
-        let next_id = self.library.collections()[next_idx].id.clone();
-        self.select_collection(&next_id, cx);
     }
 
     pub fn select_nav(&mut self, nav: SidebarNav, cx: &mut Context<Self>) {

@@ -1,5 +1,5 @@
 use crate::{
-    app::{CortlandApp, StageView},
+    app::CortlandApp,
     assets::CortlandIcon,
     components::{
         glass::SpringIconButton,
@@ -22,7 +22,28 @@ pub fn render_toolbar(
 ) -> impl IntoElement {
     let theme = app.theme();
     let (backdrop, backdrop_id) = app.active_backdrop();
-    let stage = app.stage_view();
+    let menu_target = app.page_menu_target();
+    let can_share = menu_target
+        .as_ref()
+        .is_some_and(|target| app.page_share_link(target).is_some());
+    let motion = Spring::new(Duration::from_millis(160))
+        .with_travel(!theme.reduce_motion && !cx.reduce_motion());
+    let actions_opacity = spring(
+        "toolbar-actions-opacity",
+        f32::from(menu_target.is_some()),
+        motion,
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let share_width = spring(
+        "toolbar-share-width",
+        34. * f32::from(can_share),
+        motion,
+        window,
+        cx,
+    )
+    .clamp(0., 34.);
     #[cfg(target_os = "macos")]
     let metrics = app.viewport_metrics(window);
     #[cfg(target_os = "macos")]
@@ -119,41 +140,70 @@ pub fn render_toolbar(
                     .children(history_buttons),
             ),
         )
-        .children((!stage.is_browse()).then(|| {
-            LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
-                .glass_size(68., 34.)
-                .backdrop(backdrop, backdrop_id)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_around()
-                .child(SpringIconButton::new(
-                    "toolbar-share",
-                    CortlandIcon::Share,
-                    26.,
-                    14.,
-                    false,
-                    theme.text_primary,
-                    theme.accent_soft,
-                    theme.row_hover,
-                    cx.listener(move |this, _, _, cx| {
-                        if stage == StageView::Artist {
-                            this.toggle_artist_bio(cx);
-                        } else {
-                            this.cycle_collection(true, cx);
-                        }
-                    }),
-                ))
-                .child(SpringIconButton::new(
-                    "toolbar-more",
-                    CortlandIcon::Ellipsis,
-                    26.,
-                    14.,
-                    false,
-                    theme.text_primary,
-                    theme.accent_soft,
-                    theme.row_hover,
-                    cx.listener(|this, _, _, cx| this.toggle_appearance(cx)),
-                ))
+        .children((menu_target.is_some() || actions_opacity > 0.01).then(|| {
+            div().opacity(actions_opacity).child(
+                LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
+                    .glass_size(34. + share_width, 34.)
+                    .backdrop(backdrop, backdrop_id)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .children(can_share.then(|| {
+                        div()
+                            .w(px(share_width))
+                            .flex()
+                            .justify_center()
+                            .overflow_hidden()
+                            .opacity(share_width / 34.)
+                            .child(
+                                SpringIconButton::new(
+                                    "toolbar-share",
+                                    CortlandIcon::Share,
+                                    26.,
+                                    14.,
+                                    false,
+                                    theme.text_primary,
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(|app, event: &ClickEvent, window, cx| {
+                                        app.share_page(event.position(), window, cx);
+                                    }),
+                                )
+                                .tooltip(
+                                    "Share",
+                                    theme,
+                                    Placement::Bottom,
+                                ),
+                            )
+                    }))
+                    .children(menu_target.map(|target| {
+                        div().w(px(34.)).flex().justify_center().child(
+                            SpringIconButton::new(
+                                "toolbar-more",
+                                CortlandIcon::Ellipsis,
+                                26.,
+                                14.,
+                                false,
+                                theme.text_primary,
+                                theme.accent_soft,
+                                theme.row_hover,
+                                cx.listener(move |app, event: &ClickEvent, window, cx| {
+                                    app.open_item_menu(
+                                        target.clone(),
+                                        event.position(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .tooltip(
+                                "More actions",
+                                theme,
+                                Placement::Bottom,
+                            ),
+                        )
+                    })),
+            )
         }))
 }
