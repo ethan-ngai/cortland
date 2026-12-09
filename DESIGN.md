@@ -159,7 +159,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Album and Playlist Card Play:** Large clickable cards reveal a circular clear Liquid Glass play control at the lower-right of the artwork on hover or play-button focus. The glass stays visible while held and springs back on release.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).
-- **Item Context Menus:** Continuous squircle with a `4.25rem` corner extent capped at a quarter of the shorter side and a `0.625rem` inset. Use Tinted Liquid Glass. Place a leading `1rem` action icon beside each label and mute both for disabled actions.
+- **Item Context Menus:** Use Tinted Liquid Glass with a `4.25rem` corner extent capped at a quarter of the shorter side and a `0.625rem` inset. Fit the panel to the widest row. Set labels in light system UI type at `0.8125rem`, with `1.625rem` rows and leading `1rem` action icons. Mute disabled actions. Open immediately from local item metadata.
 - **Search Results:** Use continuous squircle cards for Top Results and inset dividers between song rows.
 - **Song Cards:** Use the compact song-row typography for artwork captions. Place the artist directly below the title and show the shared explicit badge alongside explicit titles.
 - **Playlists:** Sample the stage backdrop from the playlist cover. Use the song’s album cover in the track row and Now Playing. Share the tight title and subtitle spacing across song rows and center the text slightly below the artwork midpoint. Place the artist below the title and collapse the album column when space is tight.

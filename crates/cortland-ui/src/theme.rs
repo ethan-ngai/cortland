@@ -51,6 +51,10 @@ pub(crate) const SEARCH_PREVIEW_RADIUS: Rems = rems(5.);
 pub(crate) const ITEM_MENU_RADIUS: Rems = rems(4.25);
 pub(crate) const ITEM_MENU_INSET: Rems = rems(0.625);
 pub(crate) const ITEM_MENU_ICON_SIZE: Rems = rems(1.);
+pub(crate) const ITEM_MENU_TEXT_SIZE: Rems = rems(0.8125);
+pub(crate) const ITEM_MENU_ROW_HEIGHT: Rems = rems(1.625);
+pub(crate) const ITEM_MENU_ROW_PADDING: Rems = rems(0.5);
+pub(crate) const ITEM_MENU_ICON_GAP: Rems = rems(0.5);
 pub(crate) const TOP_RESULT_RADIUS: Pixels = px(16.);
 pub(crate) const SONG_ARTWORK_GLYPH: Hsla = hsla(0., 0., 1., 0.96);
 pub(crate) const SONG_ARTWORK_DIM: f32 = 0.44;
@@ -558,6 +562,13 @@ pub fn ui_font() -> Font {
         ..font("Cortland Sans UI")
     });
     FONT.clone()
+}
+
+pub(crate) fn item_menu_font() -> Font {
+    Font {
+        weight: FontWeight::LIGHT,
+        ..font(".SystemUIFont")
+    }
 }
 
 pub(crate) fn phonogram_font_family(text: &TextSystem) -> &'static str {

@@ -49,7 +49,8 @@ const COLD_ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
     collections: HashMap<String, LoadState>,
-    pending_collection_play: Option<(String, u64)>,
+    collection_completions: HashMap<String, Vec<CollectionCompletion>>,
+    pending_collection_play: Option<(String, u64, bool)>,
     album_discovery: HashMap<String, Option<AlbumDiscovery>>,
     album_presentations: HashMap<String, Option<AlbumPresentation>>,
     playlist_refresh: HashSet<String>,
@@ -233,6 +234,9 @@ enum LoadState {
     Loading,
     Complete(CoreResult<()>),
 }
+
+type CollectionCompletion =
+    Box<dyn FnOnce(&mut CortlandApp, CoreResult<()>, &mut Context<CortlandApp>)>;
 
 struct ArtworkLocation {
     url: Arc<str>,
@@ -539,6 +543,7 @@ impl LiveCatalog {
         Self {
             provider,
             collections: HashMap::new(),
+            collection_completions: HashMap::new(),
             pending_collection_play: None,
             album_discovery: HashMap::new(),
             album_presentations: HashMap::new(),
@@ -1094,10 +1099,19 @@ impl CortlandApp {
     }
 
     pub(crate) fn play_collection_from_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.request_collection_play(id, false, cx);
+    }
+
+    pub(super) fn request_collection_play(
+        &mut self,
+        id: &str,
+        shuffle: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(live) = &mut self.live {
             live.pending_collection_play = None;
         }
-        if self.play_collection_by_id(id, cx) {
+        if self.run_collection_play(id, shuffle, cx) {
             return;
         }
         if let Some(live) = &mut self.live
@@ -1106,7 +1120,7 @@ impl CortlandApp {
             if matches!(live.collections.get(id), Some(LoadState::Complete(Err(_)))) {
                 live.collections.remove(id);
             }
-            live.pending_collection_play = Some((id.to_owned(), self.queue_generation));
+            live.pending_collection_play = Some((id.to_owned(), self.queue_generation, shuffle));
             self.load_collection(id.to_owned(), cx);
         } else {
             self.playback_error = Some("No playable tracks.".into());
@@ -1114,13 +1128,77 @@ impl CortlandApp {
         }
     }
 
-    fn take_collection_play_intent(&mut self, id: &str) -> bool {
+    fn run_collection_play(&mut self, id: &str, shuffle: bool, cx: &mut Context<Self>) -> bool {
+        if !shuffle {
+            return self.play_collection_by_id(id, cx);
+        }
+        if self.collection_load_complete(id)
+            && self
+                .library
+                .collection(id)
+                .is_some_and(|collection| !collection.tracks.is_empty())
+        {
+            self.shuffle_collection_by_id(id, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn take_collection_play_intent(&mut self, id: &str, complete: bool) -> Option<bool> {
         self.live
             .as_mut()
             .unwrap()
             .pending_collection_play
-            .take_if(|(collection, _)| collection == id)
-            .is_some_and(|(_, generation)| generation == self.queue_generation)
+            .take_if(|(collection, _, shuffle)| collection == id && (complete || !*shuffle))
+            .filter(|(_, generation, _)| *generation == self.queue_generation)
+            .map(|(_, _, shuffle)| shuffle)
+    }
+
+    pub(super) fn with_collection_loaded(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        complete: impl FnOnce(&mut Self, CoreResult<()>, &mut Context<Self>) + 'static,
+    ) {
+        let Some(live) = &mut self.live else {
+            complete(self, Ok(()), cx);
+            return;
+        };
+        match live.collections.get(id) {
+            Some(LoadState::Complete(Ok(()))) => {
+                complete(self, Ok(()), cx);
+                return;
+            }
+            None if self
+                .library
+                .collection(id)
+                .is_some_and(|item| !item.tracks.is_empty()) =>
+            {
+                complete(self, Ok(()), cx);
+                return;
+            }
+            Some(LoadState::Complete(Err(_))) => {
+                live.collections.remove(id);
+            }
+            _ => {}
+        }
+        live.collection_completions
+            .entry(id.to_owned())
+            .or_default()
+            .push(Box::new(complete));
+        if !self.collection_loading(id) {
+            self.load_collection(id.to_owned(), cx);
+        }
+    }
+
+    pub(super) fn can_request_collection_tracks(&self, id: &str) -> bool {
+        self.library
+            .collection(id)
+            .is_some_and(|item| !item.tracks.is_empty())
+            || self.live.as_ref().is_some_and(|live| {
+                !matches!(live.collections.get(id), Some(LoadState::Complete(Ok(()))))
+            })
     }
 
     pub(super) fn load_collection(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1369,7 +1447,7 @@ impl CortlandApp {
                 .library
                 .collection(id)
                 .is_some_and(|collection| self.can_play_collection_tracks(collection))
-            && self.take_collection_play_intent(id)
+            && self.take_collection_play_intent(id, false).is_some()
         {
             self.play_collection_by_id(id, cx);
         }
@@ -1404,19 +1482,23 @@ impl CortlandApp {
         if status.is_err() {
             self.extend_playlist_queue(&id, true, cx);
         }
-        let play = self.take_collection_play_intent(&id);
+        let play = self.take_collection_play_intent(&id, true);
         let playback_error = status.as_ref().err().map(ToString::to_string);
-        self.live
-            .as_mut()
-            .unwrap()
-            .collections
-            .insert(id.clone(), LoadState::Complete(status));
+        let live = self.live.as_mut().unwrap();
+        live.collections
+            .insert(id.clone(), LoadState::Complete(status.clone()));
+        let completions = live.collection_completions.remove(&id).unwrap_or_default();
         if self.stage_view == StageView::Collection && self.active_collection_id == id {
             self.load_playlist_footer(cx);
         }
-        if play && !self.play_collection_by_id(&id, cx) {
+        if let Some(shuffle) = play
+            && !self.run_collection_play(&id, shuffle, cx)
+        {
             self.playback_error =
                 Some(playback_error.unwrap_or_else(|| "No playable tracks.".into()));
+        }
+        for complete in completions {
+            complete(self, status.clone(), cx);
         }
         if self.live.as_mut().unwrap().playlist_refresh.remove(&id) {
             self.refresh_edited_playlist(id, cx);

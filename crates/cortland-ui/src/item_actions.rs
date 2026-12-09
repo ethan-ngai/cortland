@@ -96,11 +96,6 @@ impl CortlandApp {
         if self.settings_open() {
             return;
         }
-        if self.is_live()
-            && let Some(id) = target.collection_id()
-        {
-            self.load_collection(id.to_owned(), cx);
-        }
         self.open_menu(MenuSubject::Item(Rc::new(target)), position, window, cx);
     }
 
@@ -140,7 +135,6 @@ impl CortlandApp {
             position,
             previous_focus,
             open: true,
-            pending: self.item_menu.pending,
             serial: self.item_menu.serial + 1,
             ..ItemMenu::default()
         };
@@ -165,17 +159,6 @@ impl CortlandApp {
             return vec![MenuRow::new("Settings", Settings)];
         };
         let item = &target.item;
-        let collection = target
-            .collection_id()
-            .and_then(|id| self.library.collection(id));
-        let tracks_ready = match item {
-            SearchResultId::Song(_) => true,
-            SearchResultId::Album(id) | SearchResultId::Playlist(id) => {
-                self.collection_load_complete(id)
-                    && collection.is_some_and(|collection| !collection.tracks.is_empty())
-            }
-            SearchResultId::Artist(_) | SearchResultId::MusicVideo(_) => false,
-        };
         if self.item_menu.playlists {
             let mut rows = vec![MenuRow::new("Back", Back)];
             rows.extend(self.editable_playlists().map(|playlist| {
@@ -196,8 +179,12 @@ impl CortlandApp {
                 self.can_play_music_video(),
             ));
         }
+        let can_use_tracks = matches!(item, SearchResultId::Song(_))
+            || target
+                .collection_id()
+                .is_some_and(|id| self.can_request_collection_tracks(id));
         if target.collection_id().is_some() {
-            rows.push(MenuRow::action("Shuffle Play", Shuffle, tracks_ready));
+            rows.push(MenuRow::action("Shuffle Play", Shuffle, can_use_tracks));
         }
         if let Some(id) = target.collection_id()
             && self.playlist_can_pin(id)
@@ -223,7 +210,7 @@ impl CortlandApp {
                 MenuRow::new("Remove from Queue", RemoveFromQueue),
             ]);
         } else if has_tracks {
-            let can_queue = tracks_ready && !self.playback_pending();
+            let can_queue = can_use_tracks && !self.playback_pending();
             rows.push(MenuRow::action(
                 "Play Next",
                 Queue(QueuePlacement::Next),
@@ -248,7 +235,11 @@ impl CortlandApp {
             }
         }
         if has_tracks {
-            rows.push(MenuRow::action("Add to Playlist…", Playlists, tracks_ready));
+            rows.push(MenuRow::action(
+                "Add to Playlist…",
+                Playlists,
+                can_use_tracks,
+            ));
         }
         if let Some((playlist, _)) = &target.playlist_row
             && self
@@ -259,9 +250,7 @@ impl CortlandApp {
             rows.push(MenuRow::action(
                 "Remove from Playlist",
                 RemoveFromPlaylist,
-                !self.is_live()
-                    || (self.is_personal_playlist(playlist)
-                        && self.collection_load_complete(playlist)),
+                !self.is_live() || self.is_personal_playlist(playlist),
             ));
         }
         if !matches!(item, SearchResultId::Artist(_)) {
@@ -301,16 +290,6 @@ impl CortlandApp {
         rows
     }
 
-    pub(crate) fn item_menu_loading(&self, subject: &MenuSubject) -> bool {
-        let MenuSubject::Item(target) = subject else {
-            return false;
-        };
-        self.item_menu.pending
-            || target
-                .collection_id()
-                .is_some_and(|id| self.collection_loading(id))
-    }
-
     pub(crate) fn run_menu_action(
         &mut self,
         action: MenuAction,
@@ -332,33 +311,33 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         use MenuAction::*;
-        if !self.item_menu.open || self.item_menu.pending {
+        if !self.item_menu.open {
             return;
         }
-        self.item_menu.error = None;
-        self.item_menu.message = None;
+        if matches!(action, Playlists | Back) {
+            self.item_menu.playlists = matches!(action, Playlists);
+            self.item_menu.selected = None;
+            self.item_menu.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+            return;
+        }
+        self.close_item_menu(window, cx);
         match action {
             ToggleVideo { .. } => {
                 if let Some(video) = &target.music_video {
                     self.play_music_video(video.clone(), cx);
                 }
             }
-            Playlists | Back => {
-                self.item_menu.playlists = matches!(action, Playlists);
-                self.item_menu.selected = None;
-                self.item_menu.scroll.set_offset(point(px(0.), px(0.)));
-                cx.notify();
-                return;
-            }
             Shuffle => {
                 if let Some(id) = target.collection_id() {
-                    self.shuffle_collection_by_id(id, cx);
+                    self.request_collection_play(id, true, cx);
                 }
             }
             Queue(placement) => {
                 if !self.playback_pending() {
-                    let tracks = self.menu_tracks(target);
-                    self.enqueue_item_tracks(tracks, placement, cx);
+                    self.with_menu_tracks(target, cx, move |app, tracks, cx| {
+                        app.enqueue_item_tracks(tracks, placement, cx);
+                    });
                 }
             }
             MoveQueue(placement) => {
@@ -374,15 +353,34 @@ impl CortlandApp {
             Favorite if let SearchResultId::Song(id) = &target.item => {
                 self.toggle_favorite_track(id, cx);
             }
-            action => {
-                if self.is_live() {
-                    self.request_item_update(action, target, cx);
-                    return;
-                }
-                self.apply_item_update(action, target, cx);
+            AppendTo(playlist) if self.is_live() => {
+                let target_data = target.clone();
+                self.with_menu_tracks(target, cx, move |app, tracks, cx| {
+                    if app.editable_playlists().any(|item| item.id == playlist) {
+                        let update = LibraryUpdate::AppendTracks {
+                            playlist: playlist.clone(),
+                            songs: tracks.into_iter().map(|track| track.id).collect(),
+                        };
+                        app.write_item_update(AppendTo(playlist), &target_data, update, cx);
+                    }
+                });
             }
+            RemoveFromPlaylist if self.is_live() => {
+                if let Some((playlist, _)) = &target.playlist_row {
+                    let target = target.clone();
+                    self.with_collection_loaded(
+                        playlist,
+                        cx,
+                        move |app, result, cx| match result {
+                            Ok(()) => app.request_item_update(RemoveFromPlaylist, &target, cx),
+                            Err(error) => app.playback_error = Some(error.to_string()),
+                        },
+                    );
+                }
+            }
+            action if self.is_live() => self.request_item_update(action, target, cx),
+            action => self.apply_item_update(action, target, cx),
         }
-        self.close_item_menu(window, cx);
     }
 
     fn editable_playlists(&self) -> impl Iterator<Item = &Collection> {
@@ -412,6 +410,29 @@ impl CortlandApp {
                 .into_iter()
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    fn with_menu_tracks(
+        &mut self,
+        target: &MenuTarget,
+        cx: &mut Context<Self>,
+        complete: impl FnOnce(&mut Self, Vec<Track>, &mut Context<Self>) + 'static,
+    ) {
+        let collection_id = target.collection_id();
+        let target = target.clone();
+        let complete =
+            move |app: &mut Self, result: cortland_core::CoreResult<()>, cx: &mut Context<Self>| {
+                let tracks = app.menu_tracks(&target);
+                match result {
+                    Ok(()) if !tracks.is_empty() => complete(app, tracks, cx),
+                    Ok(()) => app.playback_error = Some("No playable tracks.".into()),
+                    Err(error) => app.playback_error = Some(error.to_string()),
+                }
+            };
+        match collection_id {
+            Some(id) => self.with_collection_loaded(id, cx, complete),
+            None => complete(self, Ok(()), cx),
         }
     }
 
@@ -466,23 +487,6 @@ impl CortlandApp {
                     pinned: *pinned,
                 }
             }
-            MenuAction::AppendTo(playlist) => {
-                if !self.editable_playlists().any(|item| item.id == *playlist) {
-                    return;
-                }
-                let songs: Vec<_> = self
-                    .menu_tracks(target)
-                    .into_iter()
-                    .map(|track| track.id)
-                    .collect();
-                if songs.is_empty() {
-                    return;
-                }
-                LibraryUpdate::AppendTracks {
-                    playlist: playlist.clone(),
-                    songs,
-                }
-            }
             MenuAction::RemoveFromPlaylist => {
                 let Some((playlist, index)) = &target.playlist_row else {
                     return;
@@ -495,6 +499,8 @@ impl CortlandApp {
                             |track| matches!(&item, SearchResultId::Song(id) if *id == track.id),
                         )
                 }) else {
+                    self.playback_error =
+                        Some("The playlist changed. Select the track again.".into());
                     return;
                 };
                 LibraryUpdate::RemovePlaylistTrack {
@@ -509,36 +515,29 @@ impl CortlandApp {
             }
             _ => return,
         };
-        let serial = self.item_menu.serial;
+        self.write_item_update(action, target, update, cx);
+    }
+
+    fn write_item_update(
+        &mut self,
+        action: MenuAction,
+        target: &MenuTarget,
+        update: LibraryUpdate,
+        cx: &mut Context<Self>,
+    ) {
         let target = target.clone();
-        self.item_menu.pending = self.request_library_update(cx, update, move |app, result, cx| {
-            app.item_menu.pending = false;
+        if !self.request_library_update(cx, update, move |app, result, cx| {
             if matches!(action, MenuAction::RemoveFromPlaylist)
                 && let Some((playlist, _)) = &target.playlist_row
             {
                 app.refresh_edited_playlist(playlist.clone(), cx);
             }
             match result {
-                Ok(()) => app.apply_item_update(action.clone(), &target, cx),
-                Err(error) if app.item_menu.open && app.item_menu.serial == serial => {
-                    app.item_menu.error = Some(error.to_string());
-                    return;
-                }
+                Ok(()) => app.apply_item_update(action, &target, cx),
                 Err(error) => app.playback_error = Some(error.to_string()),
             }
-            if app.item_menu.open && app.item_menu.serial == serial {
-                app.item_menu.playlists = false;
-                app.item_menu.selected = None;
-                app.item_menu.scroll.set_offset(point(px(0.), px(0.)));
-                app.item_menu.message = match action {
-                    MenuAction::AppendTo(_) => Some("Added to playlist"),
-                    MenuAction::RemoveFromPlaylist => Some("Removed from playlist"),
-                    _ => None,
-                };
-            }
-        });
-        if !self.item_menu.pending {
-            self.item_menu.error = Some("A playlist edit is already in progress.".into());
+        }) {
+            self.playback_error = Some("A playlist edit is already in progress.".into());
         }
         cx.notify();
     }

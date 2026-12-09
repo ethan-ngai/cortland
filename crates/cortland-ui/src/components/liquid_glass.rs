@@ -102,6 +102,7 @@ pub struct LiquidGlass {
     radius: Pixels,
     width: f32,
     height: f32,
+    width_motion: Option<(Spring, Pixels)>,
     height_motion: Option<(Spring, Pixels)>,
     backdrop: Option<BackdropAsset>,
     backdrop_id: u64,
@@ -130,6 +131,7 @@ impl LiquidGlass {
             radius,
             width,
             height,
+            width_motion: None,
             height_motion: None,
             backdrop: None,
             backdrop_id: 0,
@@ -202,6 +204,11 @@ impl LiquidGlass {
         self
     }
 
+    pub(crate) fn animate_width(mut self, motion: Spring, maximum: Pixels) -> Self {
+        self.width_motion = Some((motion, maximum));
+        self
+    }
+
     pub fn backdrop(mut self, backdrop: BackdropAsset, backdrop_id: u64) -> Self {
         self.backdrop = Some(backdrop);
         self.backdrop_id = backdrop_id;
@@ -242,7 +249,17 @@ impl RenderOnce for LiquidGlass {
 
         let reduce_motion = self.theme.reduce_motion || cx.reduce_motion();
         #[cfg(not(target_os = "macos"))]
-        let lens_height = self.height;
+        let (lens_width, lens_height) = (self.width, self.height);
+        if let Some((motion, maximum)) = self.width_motion {
+            self.width = spring(
+                ("lg-width", self.id.clone()),
+                self.width,
+                motion.with_travel(!reduce_motion),
+                window,
+                cx,
+            )
+            .clamp(1.0, f32::from(maximum).max(1.0));
+        }
         if let Some((motion, maximum)) = self.height_motion {
             self.height = spring(
                 ("lg-height", self.id.clone()),
@@ -595,16 +612,17 @@ impl RenderOnce for LiquidGlass {
             let lens = if self.kind != GlassKind::PrimaryPill {
                 // Stretch the target lens during resize instead of baking a texture per frame.
                 let mut lens_uv = uv_rect;
-                let mut lens_radius = effective_radius;
+                if self.width_motion.is_some() {
+                    lens_uv[2] = lens_width / win_w;
+                }
                 if self.height_motion.is_some() {
                     lens_uv[3] = lens_height / win_h;
-                    lens_radius = f32::from(self.radius).min(self.width.min(lens_height) * 0.5);
                 }
                 Some(cached_glass_lens(
                     GlassLensParams {
-                        width: self.width.round() as u32,
+                        width: lens_width.round() as u32,
                         height: lens_height.round() as u32,
-                        radius: lens_radius,
+                        radius: f32::from(self.radius).min(lens_width.min(lens_height) * 0.5),
                         dark,
                         active: self.active,
                         clarity: self.clarity,

@@ -4,12 +4,12 @@ use crate::{
     components::{
         glass::icon,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
-        loading_indicator::{delayed_loading_opacity, loading_indicator},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
     },
     theme::{
-        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ICON_SIZE, ITEM_MENU_INSET,
-        ITEM_MENU_RADIUS,
+        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ICON_GAP, ITEM_MENU_ICON_SIZE,
+        ITEM_MENU_INSET, ITEM_MENU_RADIUS, ITEM_MENU_ROW_HEIGHT, ITEM_MENU_ROW_PADDING,
+        ITEM_MENU_TEXT_SIZE, item_menu_font,
     },
 };
 use cortland_core::{ArtistTopSong, Collection, DiscoveryLink, QueuePlacement, SearchResultId};
@@ -24,8 +24,6 @@ use std::{cell::Cell, rc::Rc};
 const OPEN_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.84);
 const CLOSE_SPRING: Spring = Spring::new(Duration::from_millis(120)).with_damping(0.94);
 const ROW_SPRING: Spring = Spring::new(Duration::from_millis(150)).with_damping(0.9);
-const ROW_HEIGHT: Rems = rems(1.95);
-const WIDTH: Rems = rems(17.);
 
 #[derive(Clone)]
 pub(crate) struct MenuTarget {
@@ -140,6 +138,29 @@ pub(crate) struct MenuRow {
 }
 
 impl MenuRow {
+    fn content_width(&self, font: &Font, rem: Pixels, window: &Window) -> Pixels {
+        let run = TextRun {
+            len: self.label.len(),
+            font: font.clone(),
+            ..Default::default()
+        };
+        let label_width = window
+            .text_system()
+            .shape_line(
+                self.label.clone(),
+                ITEM_MENU_TEXT_SIZE.to_pixels(rem),
+                &[run],
+                None,
+            )
+            .width;
+        label_width.ceil()
+            + if self.glyph.is_some() {
+                (ITEM_MENU_ICON_SIZE + ITEM_MENU_ICON_GAP).to_pixels(rem)
+            } else {
+                px(0.)
+            }
+    }
+
     pub fn new(label: impl Into<SharedString>, action: MenuAction) -> Self {
         Self::action(label, action, true)
     }
@@ -173,11 +194,8 @@ pub(crate) struct ItemMenu {
     pub position: Point<Pixels>,
     pub previous_focus: Option<FocusHandle>,
     pub open: bool,
-    pub pending: bool,
     pub playlists: bool,
     pub selected: Option<usize>,
-    pub error: Option<String>,
-    pub message: Option<&'static str>,
     pub serial: u64,
     pub scroll: ScrollHandle,
 }
@@ -271,37 +289,25 @@ pub(crate) fn render_item_menu(
         MenuSubject::Account(bounds) => Some(bounds.clone()),
         MenuSubject::Item(_) => None,
     };
-    let loading = menu.open && app.item_menu_loading(subject);
     let rem = window.rem_size();
-    let row_height = ROW_HEIGHT.to_pixels(rem);
+    let font = item_menu_font();
+    let row_height = ITEM_MENU_ROW_HEIGHT.to_pixels(rem);
     let inset = ITEM_MENU_INSET.to_pixels(rem);
-    let width = (if account_anchor.is_some() {
-        rems(10.)
-    } else {
-        WIDTH
-    })
-    .to_pixels(rem)
-    .min(window.viewport_size().width - 2. * inset)
-    .max(px(1.));
-    let footer = menu.error.as_deref().or(menu.message);
-    let extra_rows = f32::from(loading) + if footer.is_some() { 2. } else { 0. };
-    let height = (row_height * (rows.len() as f32 + extra_rows) + 2. * inset)
-        .min(window.viewport_size().height - 2. * inset)
+    let available_width = window.viewport_size().width - 2. * inset;
+    let available_height = window.viewport_size().height - 2. * inset;
+    let widest_row = rows
+        .iter()
+        .map(|row| row.content_width(&font, rem, window))
+        .fold(px(0.), Pixels::max);
+    let width = (widest_row + 2. * (inset + ITEM_MENU_ROW_PADDING.to_pixels(rem)))
+        .min(available_width)
+        .max(px(1.));
+    let height = (row_height * rows.len() as f32 + 2. * inset)
+        .min(available_height)
         .max(px(1.));
     let radius = ITEM_MENU_RADIUS
         .to_pixels(rem)
         .min(width.min(height) * 0.25);
-    let loading_alpha = if loading {
-        delayed_loading_opacity(
-            "item-menu-loading-delay".into(),
-            Duration::from_millis(180),
-            reduce_motion,
-            window,
-            cx,
-        )
-    } else {
-        0.
-    };
     let (backdrop, backdrop_id) = app.active_backdrop();
     let content = div()
         .id("item-menu-rows")
@@ -312,9 +318,7 @@ pub(crate) fn render_item_menu(
         .flex()
         .flex_col()
         .children(rows.into_iter().enumerate().map(|(index, row)| {
-            let action = row
-                .action
-                .filter(|_| menu.open && (!menu.pending || account_anchor.is_some()));
+            let action = row.action.filter(|_| menu.open);
             let on_click = action.map(|action| {
                 let subject = subject.clone();
                 cx.listener(move |app, _, window, cx| {
@@ -333,44 +337,13 @@ pub(crate) fn render_item_menu(
                 theme,
                 on_click: on_click.map(|handler| Box::new(handler) as _),
             }
-        }))
-        .when(loading, |content| {
-            content.child(
-                div()
-                    .id("item-menu-loading")
-                    .role(Role::Status)
-                    .aria_label("Working")
-                    .h(ROW_HEIGHT)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(loading_alpha)
-                    .child(loading_indicator(&theme, theme.text_secondary)),
-            )
-        })
-        .when_some(footer, |content, message| {
-            content.child(
-                div()
-                    .id("item-menu-status")
-                    .role(Role::Status)
-                    .min_h(row_height)
-                    .px_2()
-                    .py_1()
-                    .flex_none()
-                    .text_color(if menu.error.is_some() {
-                        theme.accent_text
-                    } else {
-                        theme.text_secondary
-                    })
-                    .child(message.to_owned()),
-            )
-        });
+        }));
     let outside_anchor = account_anchor.clone();
     let panel = div()
         .id("item-context-menu")
         .opacity(progress)
-        .text_sm()
+        .font(font)
+        .text_size(ITEM_MENU_TEXT_SIZE)
         .when(menu.open, |panel| {
             panel
                 .role(Role::Menu)
@@ -390,25 +363,30 @@ pub(crate) fn render_item_menu(
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         })
         .child(
-            LiquidGlass::new("item-menu-glass", GlassKind::Menu, theme)
-                .clarity(GlassClarity::Tinted)
-                .glass_size(width.into(), height.into())
-                .animate_height(OPEN_SPRING, window.viewport_size().height - 2. * inset)
-                .radius(radius)
-                .backdrop(backdrop, backdrop_id)
-                .child(
-                    div().size_full().p(ITEM_MENU_INSET).child(
-                        vertical_scroll_viewport(
-                            content,
-                            &menu.scroll,
-                            ScrollEdgeSurface::Glass {
-                                fallback: theme.glass_tinted,
-                            },
-                            COMPACT_SCROLL_EDGE_LENGTHS,
-                        )
-                        .size_full(),
-                    ),
+            LiquidGlass::new(
+                format!("item-menu-glass-{}", menu.serial),
+                GlassKind::Menu,
+                theme,
+            )
+            .clarity(GlassClarity::Tinted)
+            .glass_size(width.into(), height.into())
+            .animate_width(OPEN_SPRING, available_width)
+            .animate_height(OPEN_SPRING, available_height)
+            .radius(radius)
+            .backdrop(backdrop, backdrop_id)
+            .child(
+                div().size_full().p(ITEM_MENU_INSET).child(
+                    vertical_scroll_viewport(
+                        content,
+                        &menu.scroll,
+                        ScrollEdgeSurface::Glass {
+                            fallback: theme.glass_tinted,
+                        },
+                        COMPACT_SCROLL_EDGE_LENGTHS,
+                    )
+                    .size_full(),
                 ),
+            ),
         );
 
     let anchor = if let Some(bounds) = account_anchor {
@@ -478,13 +456,13 @@ impl RenderOnce for ItemMenuRow {
             .role(Role::MenuItem)
             .aria_label(self.label.clone())
             .when(self.selected && enabled, |row| row.aria_active_descendant())
-            .h(ROW_HEIGHT)
+            .h(ITEM_MENU_ROW_HEIGHT)
             .flex_none()
-            .px_2()
+            .px(ITEM_MENU_ROW_PADDING)
             .rounded_md()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(ITEM_MENU_ICON_GAP)
             .bg(self
                 .theme
                 .row_hover
