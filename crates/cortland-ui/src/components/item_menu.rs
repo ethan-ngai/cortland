@@ -10,10 +10,12 @@ use crate::{
         tooltip::{TooltipHint, hover_with_tooltip},
     },
     theme::{
-        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ARTWORK_SIZE, ITEM_MENU_ICON_GAP,
+        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ARTWORK_SIZE,
+        ITEM_MENU_DIVIDER_PADDING, ITEM_MENU_DIVIDER_THICKNESS, ITEM_MENU_ICON_GAP,
         ITEM_MENU_ICON_SIZE, ITEM_MENU_INSET, ITEM_MENU_QUICK_SIZE, ITEM_MENU_RADIUS,
-        ITEM_MENU_ROW_HEIGHT, ITEM_MENU_ROW_PADDING, ITEM_MENU_SUBMENU_GAP, ITEM_MENU_TEXT_SIZE,
-        ui_font,
+        ITEM_MENU_ROW_HEIGHT, ITEM_MENU_ROW_PADDING, ITEM_MENU_SUBMENU_GAP,
+        ITEM_MENU_SUBTITLE_LINE_HEIGHT, ITEM_MENU_SUBTITLE_ROW_HEIGHT, ITEM_MENU_SUBTITLE_SIZE,
+        ITEM_MENU_TEXT_LINE_HEIGHT, ITEM_MENU_TEXT_SIZE, ITEM_MENU_VERTICAL_INSET, ui_font,
     },
 };
 use cortland_core::{ArtistTopSong, Collection, DiscoveryLink, QueuePlacement, SearchResultId};
@@ -179,30 +181,36 @@ enum MenuGroup {
 
 pub(crate) struct MenuRow {
     label: SharedString,
+    subtitle: Option<SharedString>,
     command: MenuAction,
     enabled: bool,
 }
 
 impl MenuRow {
     fn content_width(&self, font: &Font, rem: Pixels, window: &Window) -> Pixels {
-        let run = TextRun {
-            len: self.label.len(),
-            font: font.clone(),
-            ..Default::default()
+        let text_width = |text: &SharedString, size: Rems| {
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                ..Default::default()
+            };
+            window
+                .text_system()
+                .shape_line(text.clone(), size.to_pixels(rem), &[run], None)
+                .width
+                .ceil()
         };
-        let label_width = window
-            .text_system()
-            .shape_line(
-                self.label.clone(),
-                ITEM_MENU_TEXT_SIZE.to_pixels(rem),
-                &[run],
-                None,
-            )
-            .width
-            .ceil();
+        let mut label_width = text_width(&self.label, ITEM_MENU_TEXT_SIZE);
+        if let Some(subtitle) = &self.subtitle {
+            label_width = label_width.max(text_width(subtitle, ITEM_MENU_SUBTITLE_SIZE));
+        }
         let leading = if matches!(
             self.command,
-            MenuAction::GoToAlbum(_) | MenuAction::GoToArtist { .. } | MenuAction::AppendTo(_)
+            MenuAction::GoToAlbum(_)
+                | MenuAction::GoToArtist { .. }
+                | MenuAction::AppendTo(_)
+                | MenuAction::Queue(QueuePlacement::AfterSource)
+                | MenuAction::MoveQueue(QueuePlacement::AfterSource)
         ) {
             ITEM_MENU_ARTWORK_SIZE
         } else {
@@ -216,6 +224,14 @@ impl MenuRow {
         label_width + (leading + trailing + ITEM_MENU_ICON_GAP).to_pixels(rem)
     }
 
+    fn height(&self) -> Rems {
+        if self.subtitle.is_some() {
+            ITEM_MENU_SUBTITLE_ROW_HEIGHT
+        } else {
+            ITEM_MENU_ROW_HEIGHT
+        }
+    }
+
     pub fn new(label: impl Into<SharedString>, command: MenuAction) -> Self {
         Self::action(label, command, true)
     }
@@ -223,9 +239,17 @@ impl MenuRow {
     pub fn action(label: impl Into<SharedString>, command: MenuAction, enabled: bool) -> Self {
         Self {
             label: label.into(),
+            subtitle: None,
             command,
             enabled,
         }
+    }
+
+    pub fn subtitle(mut self, subtitle: &str) -> Self {
+        self.subtitle = Some(subtitle.trim())
+            .filter(|subtitle| !subtitle.is_empty())
+            .map(SharedString::from);
+        self
     }
 
     pub fn enables(&self, action: &MenuAction) -> bool {

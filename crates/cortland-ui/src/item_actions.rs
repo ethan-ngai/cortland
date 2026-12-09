@@ -328,10 +328,10 @@ impl CortlandApp {
                     .placement
                     .is_some()
             {
-                rows.push(MenuRow::new(
-                    format!("Move After {title}"),
-                    MoveQueue(QueuePlacement::AfterSource),
-                ));
+                rows.push(
+                    MenuRow::new("Move After", MoveQueue(QueuePlacement::AfterSource))
+                        .subtitle(title),
+                );
             }
             rows.extend([
                 MenuRow::action(
@@ -353,11 +353,10 @@ impl CortlandApp {
                 can_queue,
             ));
             if let Some(title) = after_source {
-                rows.push(MenuRow::action(
-                    format!("Play After {title}"),
-                    Queue(QueuePlacement::AfterSource),
-                    can_queue,
-                ));
+                rows.push(
+                    MenuRow::action("Play After", Queue(QueuePlacement::AfterSource), can_queue)
+                        .subtitle(title),
+                );
             }
             if self.has_upcoming_tracks() {
                 rows.push(MenuRow::action(
@@ -398,20 +397,35 @@ impl CortlandApp {
         self.append_feedback_rows(&mut rows, item);
         if let Some(track) = song.as_ref() {
             if let Some(id) = self.track_album_id(track) {
-                rows.push(MenuRow::new("Go to Album", GoToAlbum(id.to_owned())));
+                let title = self
+                    .library
+                    .collection(id)
+                    .map(|album| album.title.as_str())
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or(&track.album);
+                rows.push(MenuRow::new("Go to Album", GoToAlbum(id.to_owned())).subtitle(title));
             }
             if let Some(id) = self
                 .track_artist_id(track)
                 .map(|id| Some(id.to_owned()))
                 .or_else(|| self.track_artist_name_target(&track.artist))
             {
-                rows.push(MenuRow::new(
-                    "Go to Artist",
-                    GoToArtist {
-                        id,
-                        name: track.artist.clone(),
-                    },
-                ));
+                let name = id
+                    .as_deref()
+                    .and_then(|id| self.library.artist(id))
+                    .map(|artist| artist.name.as_str())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(&track.artist);
+                rows.push(
+                    MenuRow::new(
+                        "Go to Artist",
+                        GoToArtist {
+                            id,
+                            name: track.artist.clone(),
+                        },
+                    )
+                    .subtitle(name),
+                );
             }
             if target.now_playing && self.can_open_playing_context(track) {
                 rows.push(MenuRow::new("Show Playing Context", ShowPlayingContext));
@@ -444,22 +458,23 @@ impl CortlandApp {
         side: Pixels,
         cx: &Context<Self>,
     ) -> Option<MenuArtwork> {
-        let (image, demand, round) = match action {
+        let artwork = match action {
             MenuAction::GoToAlbum(id) => {
                 let song = match subject {
                     MenuSubject::Item(target) => self.menu_song(target),
                     _ => None,
                 };
-                let url = self
-                    .library
-                    .collection(id)
-                    .and_then(|album| album.artwork_url.as_deref())
-                    .or_else(|| song.as_ref().and_then(|track| track.artwork_url.as_deref()));
-                let image = self
-                    .cached_cover(id)
-                    .or_else(|| song.as_ref().and_then(|track| self.cached_cover(&track.id)))
-                    .map(|art| art.image.clone());
-                (image, self.demand_cover(id, url, side, cx), false)
+                self.menu_collection_artwork(id, song.as_ref(), side, cx)
+            }
+            MenuAction::Queue(QueuePlacement::AfterSource)
+            | MenuAction::MoveQueue(QueuePlacement::AfterSource) => {
+                let source = self.queue_collection.as_ref()?;
+                self.menu_collection_artwork(
+                    &source.id,
+                    self.queue_source_album_track(source),
+                    side,
+                    cx,
+                )
             }
             MenuAction::GoToArtist { id, name } => {
                 let id = id.as_deref().or_else(|| {
@@ -473,21 +488,41 @@ impl CortlandApp {
                 });
                 let demand =
                     self.demand_cover(&artist.portrait_id, artist.artwork_url.as_deref(), side, cx);
-                (image, demand, true)
+                MenuArtwork {
+                    image,
+                    demand,
+                    round: true,
+                }
             }
             MenuAction::AppendTo(id) => {
-                let playlist = self.library.collection(id)?;
-                let image = self.cached_cover(id).map(|art| art.image.clone());
-                let demand = self.demand_cover(id, playlist.artwork_url.as_deref(), side, cx);
-                (image, demand, false)
+                self.library.collection(id)?;
+                self.menu_collection_artwork(id, None, side, cx)
             }
             _ => return None,
         };
-        Some(MenuArtwork {
-            image,
-            demand,
-            round,
-        })
+        Some(artwork)
+    }
+
+    fn menu_collection_artwork(
+        &self,
+        id: &str,
+        track: Option<&Track>,
+        side: Pixels,
+        cx: &Context<Self>,
+    ) -> MenuArtwork {
+        let url = self
+            .library
+            .collection(id)
+            .and_then(|collection| collection.artwork_url.as_deref())
+            .or_else(|| track.and_then(|track| track.artwork_url.as_deref()));
+        MenuArtwork {
+            image: self
+                .cached_cover(id)
+                .or_else(|| track.and_then(|track| self.cached_cover(&track.id)))
+                .map(|art| art.image.clone()),
+            demand: self.demand_cover(id, url, side, cx),
+            round: false,
+        }
     }
 
     fn append_feedback_rows(&self, rows: &mut Vec<MenuRow>, item: &SearchResultId) {

@@ -120,7 +120,7 @@ pub(crate) fn render_item_menu(
                 anchored()
                     .anchor(anchor)
                     .attach(target, corner)
-                    .offset(point(gap, -inset))
+                    .offset(point(gap, -ITEM_MENU_VERTICAL_INSET.to_pixels(rem)))
                     .snap_to_window_with_margin(inset)
                     .child(side),
             )
@@ -151,14 +151,22 @@ fn menu_content_size(
     rem: Pixels,
     window: &Window,
 ) -> Size<Pixels> {
-    bands.iter().fold(size(px(0.), px(0.)), |layout, band| {
+    let divider_count = bands
+        .windows(2)
+        .filter(|pair| pair[0].group != pair[1].group)
+        .count();
+    let divider_height =
+        2. * ITEM_MENU_DIVIDER_PADDING.to_pixels(rem) + ITEM_MENU_DIVIDER_THICKNESS;
+    let initial_size = size(px(0.), divider_height * divider_count as f32);
+    bands.iter().fold(initial_size, |layout, band| {
         if band.group == MenuGroup::Main {
+            let row = &band.rows[0];
             size(
                 layout.width.max(
-                    band.rows[0].content_width(font, rem, window)
+                    row.content_width(font, rem, window)
                         + 2. * ITEM_MENU_ROW_PADDING.to_pixels(rem),
                 ),
-                layout.height + ITEM_MENU_ROW_HEIGHT.to_pixels(rem),
+                layout.height + row.height().to_pixels(rem),
             )
         } else {
             let side = ITEM_MENU_QUICK_SIZE.to_pixels(rem);
@@ -192,7 +200,7 @@ impl MenuPanel<'_> {
         let width = (content_size.width + 2. * inset)
             .min(width_limit)
             .max(px(1.));
-        let height = (content_size.height + 2. * inset)
+        let height = (content_size.height + 2. * ITEM_MENU_VERTICAL_INSET.to_pixels(rem))
             .min(available_height)
             .max(px(1.));
         let radius = ITEM_MENU_RADIUS
@@ -219,22 +227,16 @@ impl MenuPanel<'_> {
         let playlist = self.playlist;
         let subject = self.subject;
         let theme = self.theme;
-        let show_dividers = self.bands.len() > 1;
-        let has_body_rows = self.bands.iter().any(|band| band.group == MenuGroup::Main);
+        let mut previous_group = None;
         let groups = self.bands.into_iter().map(|band| {
             let quick = band.group != MenuGroup::Main;
-            let below = band.group == MenuGroup::Playback && show_dividers;
-            let above = band.group == MenuGroup::Feedback && has_body_rows;
-            div()
-                .flex_none()
+            let divider = previous_group
+                .replace(band.group)
+                .is_some_and(|group| group != band.group);
+            let group = div()
                 .w_full()
                 .when(quick, |bar| {
-                    bar.flex()
-                        .items_center()
-                        .h(ITEM_MENU_QUICK_SIZE)
-                        .border_color(theme.row_divider)
-                        .when(below, |bar| bar.border_b_1())
-                        .when(above, |bar| bar.border_t_1())
+                    bar.flex().items_center().h(ITEM_MENU_QUICK_SIZE)
                 })
                 .children(band.rows.into_iter().map(|row| {
                     let selected = interactive
@@ -285,8 +287,10 @@ impl MenuPanel<'_> {
                         )
                         .into(),
                         destructive: row.destructive(),
+                        height: row.height(),
                         command: row.command,
                         label: row.label,
+                        subtitle: row.subtitle,
                         quick,
                         selected,
                         theme,
@@ -297,7 +301,22 @@ impl MenuPanel<'_> {
                         on_click,
                         on_hover,
                     }
-                }))
+                }));
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .flex_col()
+                .when(divider, |band| {
+                    band.child(
+                        div()
+                            .flex_none()
+                            .my(ITEM_MENU_DIVIDER_PADDING)
+                            .h(ITEM_MENU_DIVIDER_THICKNESS)
+                            .bg(theme.row_divider),
+                    )
+                })
+                .child(group)
         });
         let content = div()
             .id(if self.playlist {
@@ -374,17 +393,21 @@ impl MenuPanel<'_> {
                 .radius(radius)
                 .backdrop(backdrop, backdrop_id)
                 .child(
-                    div().size_full().p(ITEM_MENU_INSET).child(
-                        vertical_scroll_viewport(
-                            content,
-                            &scroll,
-                            ScrollEdgeSurface::Glass {
-                                fallback: theme.glass_tinted,
-                            },
-                            COMPACT_SCROLL_EDGE_LENGTHS,
-                        )
-                        .size_full(),
-                    ),
+                    div()
+                        .size_full()
+                        .px(ITEM_MENU_INSET)
+                        .py(ITEM_MENU_VERTICAL_INSET)
+                        .child(
+                            vertical_scroll_viewport(
+                                content,
+                                &scroll,
+                                ScrollEdgeSurface::Glass {
+                                    fallback: theme.glass_tinted,
+                                },
+                                COMPACT_SCROLL_EDGE_LENGTHS,
+                            )
+                            .size_full(),
+                        ),
                 ),
             )
             .into_any_element()
@@ -398,6 +421,8 @@ type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 struct ItemMenuRow {
     id: SharedString,
     label: SharedString,
+    subtitle: Option<SharedString>,
+    height: Rems,
     command: MenuAction,
     destructive: bool,
     quick: bool,
@@ -485,20 +510,24 @@ impl RenderOnce for ItemMenuRow {
         });
         let tip = (self.quick && enabled)
             .then(|| TooltipHint::new(self.label.clone(), self.theme, Placement::Bottom));
+        let accessible_label = self.subtitle.as_ref().map_or_else(
+            || self.label.clone(),
+            |subtitle| format!("{} {subtitle}", self.label).into(),
+        );
         let row = div()
             .id(self.id)
             .role(Role::MenuItem)
             .aria_label(if enabled {
-                self.label.clone()
+                accessible_label
             } else {
-                format!("{}, unavailable", self.label).into()
+                format!("{accessible_label}, unavailable").into()
             })
             .when(self.selected && enabled, |row| row.aria_active_descendant())
             .when(self.quick, |row| {
                 row.flex_1().min_w_0().h_full().justify_center()
             })
             .when(!self.quick, |row| {
-                row.h(ITEM_MENU_ROW_HEIGHT)
+                row.h(self.height)
                     .flex_none()
                     .px(ITEM_MENU_ROW_PADDING)
                     .gap(ITEM_MENU_ICON_GAP)
@@ -535,7 +564,33 @@ impl RenderOnce for ItemMenuRow {
             })
             .children(artwork)
             .when(!self.quick, |row| {
-                row.child(div().flex_1().min_w_0().truncate().child(self.label))
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .line_height(ITEM_MENU_TEXT_LINE_HEIGHT)
+                                .child(self.label),
+                        )
+                        .when_some(self.subtitle, |text, subtitle| {
+                            text.child(
+                                div()
+                                    .truncate()
+                                    .text_size(ITEM_MENU_SUBTITLE_SIZE)
+                                    .line_height(ITEM_MENU_SUBTITLE_LINE_HEIGHT)
+                                    .text_color(if enabled {
+                                        self.theme.text_secondary
+                                    } else {
+                                        self.theme.text_muted
+                                    })
+                                    .child(subtitle),
+                            )
+                        }),
+                )
             })
             .when(self.submenu, |row| {
                 row.child(icon(CortlandIcon::ChevronRight, icon_size, foreground).flex_none())

@@ -311,8 +311,7 @@ impl CortlandApp {
             .filter(|title| !title.trim().is_empty())
             .or_else(|| match source.kind {
                 CollectionKind::Album => self
-                    .current_track()
-                    .filter(|track| track.album_id.as_deref() == Some(source.id.as_str()))
+                    .queue_source_album_track(source)
                     .map(|track| track.album.as_str())
                     .filter(|title| !title.trim().is_empty())
                     .or(Some("Current Album")),
@@ -322,6 +321,14 @@ impl CortlandApp {
 
     pub(crate) fn move_upcoming_track_to_edge(
         &mut self,
+    pub(super) fn queue_source_album_track(&self, source: &PlaybackCollection) -> Option<&Track> {
+        self.current_track().filter(|track| {
+            source.kind == CollectionKind::Album
+                && (track.album_id.as_deref() == Some(source.id.as_str())
+                    || self.track_album_id(track) == Some(source.id.as_str()))
+        })
+    }
+
         generation: u64,
         from: usize,
         placement: QueuePlacement,
