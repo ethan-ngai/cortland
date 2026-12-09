@@ -326,7 +326,8 @@ impl AppleCatalog {
                 },
             )
             .append_pair("limit", "20")
-            .append_pair("relate[songs]", "albums,artists");
+            .append_pair("relate[songs]", "albums")
+            .append_pair("include[songs]", "artists");
         let response: Response<HashMap<String, Vec<Chart>>> = self.request(&url, None)?;
         let mut sections = Vec::new();
         if feature && let Some(albums) = response.results.get("albums") {

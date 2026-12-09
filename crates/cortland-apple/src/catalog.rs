@@ -57,12 +57,14 @@ enum LibraryWrite<'a> {
 
 const PERSONAL_PLAYLIST_TRACK_OPTIONS: &[(&str, &str)] = &[
     ("include[library-songs]", "catalog"),
-    ("relate[songs]", "albums,artists"),
+    ("relate[songs]", "albums"),
+    ("include[songs]", "artists"),
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
 ];
 
 const PLAYLIST_TRACK_OPTIONS: &[(&str, &str)] = &[
-    ("relate[songs]", "albums,artists"),
+    ("relate[songs]", "albums"),
+    ("include[songs]", "artists"),
     ("fields[songs]", TRACK_FIELDS),
     ("extend[songs]", "audioVariants"),
 ];
@@ -375,8 +377,10 @@ impl AppleCatalog {
             let mut url = base.clone();
             url.query_pairs_mut()
                 .append_pair("ids", &chunk.join(","))
-                .append_pair("relate", "albums,artists")
-                .append_pair("fields[songs]", "isrc,artwork");
+                .append_pair("relate", "albums")
+                .append_pair("include", "artists")
+                .append_pair("fields[artists]", "name")
+                .append_pair("fields[songs]", "artistName,isrc,artwork");
             let Ok(page) =
                 self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
             else {
@@ -391,6 +395,7 @@ impl AppleCatalog {
             if let Some(song) = catalog.get(&track.id) {
                 track.isrc = track.isrc.take().or_else(|| song.isrc.clone());
                 track.artist_id = track.artist_id.take().or_else(|| song.artist_id.clone());
+                track.merge_artist_credits(&song.artist_credits);
                 track.album_id = track.album_id.take().or_else(|| song.album_id.clone());
                 track.artwork_url = track
                     .artwork_url
@@ -528,7 +533,13 @@ fn route_library_pins(url: &mut Url) {
 }
 
 fn needs_catalog_links(track: &Track) -> bool {
-    track.isrc.is_none() || track.artist_id.is_none() || track.album_id.is_none()
+    track.isrc.is_none()
+        || track.artist_credits.is_empty()
+        || track
+            .artist_credits
+            .iter()
+            .any(|credit| credit.name.is_empty())
+        || track.album_id.is_none()
 }
 
 fn append_artist_songs(page: &mut ArtistPage, songs: Vec<Resource>) {
@@ -1080,7 +1091,11 @@ impl CatalogProvider for AppleCatalog {
         let album_credits = [("include[albums]", "artists")];
         let mut resource = self.resource(
             &["artists", id],
-            &[("views", ARTIST_VIEWS), album_credits[0]],
+            &[
+                ("views", ARTIST_VIEWS),
+                album_credits[0],
+                ("include[songs]", "artists"),
+            ],
         )?;
         let songs = resource.views.remove("top-songs").unwrap_or_default();
         let albums = resource.views.remove("full-albums").unwrap_or_default();
@@ -1139,7 +1154,10 @@ impl CatalogProvider for AppleCatalog {
                 let singles = singles
                     .next
                     .map(|next| scope.spawn(move || load(Some(next), album_query)));
-                let songs = load(songs.next, &[("limit", "100")]);
+                let songs = load(
+                    songs.next,
+                    &[("include[songs]", "artists"), ("limit", "100")],
+                );
                 let albums = albums.map_or_else(
                     || Ok(Ok(Vec::new())),
                     |worker| {
@@ -1219,7 +1237,8 @@ impl CatalogProvider for AppleCatalog {
             ("term", query),
             ("types", "artists,albums,playlists,songs"),
             ("limit", "25"),
-            ("relate[songs]", "albums,artists"),
+            ("relate[songs]", "albums"),
+            ("include[songs]", "artists"),
             ("include[albums]", "artists"),
         ]);
         let mut web_url = url.clone();
@@ -1305,7 +1324,8 @@ impl CatalogProvider for AppleCatalog {
             ("include[library-albums]", "catalog"),
             ("include[library-playlists]", "catalog"),
             ("include[library-songs]", "catalog"),
-            ("relate[songs]", "albums,artists"),
+            ("relate[songs]", "albums"),
+            ("include[songs]", "artists"),
         ]);
         if !active() {
             return Ok(None);

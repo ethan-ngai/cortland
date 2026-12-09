@@ -3397,6 +3397,7 @@ fn remember_track(tracks: &mut HashMap<String, Track>, track: &Track) {
     if cached.artist_id.is_none() {
         cached.artist_id.clone_from(&track.artist_id);
     }
+    cached.merge_artist_credits(&track.artist_credits);
     if cached.album_id.is_none() {
         cached.album_id.clone_from(&track.album_id);
     }

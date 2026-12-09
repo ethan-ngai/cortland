@@ -1,7 +1,10 @@
 use super::{COLLECTION_BOTTOM_INSET, COLLECTION_TOP_INSET, TRACK_JUMP_SPRING};
 use crate::{
     app::CortlandApp,
-    components::viewport_visual::{OffscreenGap, viewport_elements},
+    components::{
+        artist_credit_line::ArtistCreditLine,
+        viewport_visual::{OffscreenGap, viewport_elements},
+    },
 };
 use cortland_core::{Collection, CollectionKind, Track};
 use gpui_kit::{base::spring, *};
@@ -9,13 +12,13 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Default)]
 pub(super) struct TrackLinkFocus {
-    pub(super) artist: Option<FocusHandle>,
+    pub(super) artists: Vec<FocusHandle>,
     pub(super) album: Option<FocusHandle>,
 }
 
 impl TrackLinkFocus {
     fn contains(&self, handle: &FocusHandle) -> bool {
-        self.artist.as_ref() == Some(handle) || self.album.as_ref() == Some(handle)
+        self.artists.contains(handle) || self.album.as_ref() == Some(handle)
     }
 }
 
@@ -142,11 +145,27 @@ struct ViewportTracks {
     len: usize,
 }
 
-fn track_links(app: &CortlandApp, track: &Track, playlist: bool, show_album: bool) -> (bool, bool) {
-    (
-        playlist && !track.artist.trim().is_empty() && app.can_open_track_artist(track),
-        show_album && app.track_album_id(track).is_some(),
-    )
+fn track_links(
+    app: &CortlandApp,
+    track: &Track,
+    playlist: bool,
+    show_album: bool,
+) -> (usize, bool) {
+    let artists = if playlist {
+        ArtistCreditLine::for_track(app, track).link_count()
+    } else {
+        0
+    };
+    (artists, show_album && app.track_album_id(track).is_some())
+}
+
+#[derive(PartialEq)]
+struct FocusEndpoint {
+    row: usize,
+    id: String,
+    artists: usize,
+    album: bool,
+    link: usize,
 }
 
 impl TrackViewportFocus {
@@ -162,9 +181,11 @@ impl TrackViewportFocus {
     }
 }
 
-fn focus_proxy(index: usize, handle: &FocusHandle) -> AnyElement {
+fn focus_proxy(row: usize, link: usize, handle: &FocusHandle) -> AnyElement {
     div()
-        .id(("offscreen-track-link", index))
+        .id(SharedString::from(format!(
+            "offscreen-track-link-{row}-{link}"
+        )))
         .size_0()
         .track_focus(handle)
         .into_any_element()
@@ -201,14 +222,12 @@ impl TrackViewport {
                 else {
                     return false;
                 };
-                let (artist, album) = track_links(app, track, playlist, show_album);
-                if !artist {
-                    row.handles.artist = None;
-                }
+                let (artists, album) = track_links(app, track, playlist, show_album);
+                row.handles.artists.truncate(artists);
                 if !album {
                     row.handles.album = None;
                 }
-                row.handles.artist.is_some() || row.handles.album.is_some()
+                !row.handles.artists.is_empty() || row.handles.album.is_some()
             });
 
             let current = window.focused(cx);
@@ -249,22 +268,20 @@ impl TrackViewport {
         &self,
         index: usize,
         id: &str,
-        artist: bool,
+        artists: usize,
         album: bool,
         cx: &mut App,
     ) -> TrackLinkFocus {
-        if !artist && !album {
+        if artists == 0 && !album {
             return TrackLinkFocus::default();
         }
         let mut state = self.focus.borrow_mut();
         let handles = state.row(index, id);
+        handles
+            .artists
+            .resize_with(artists, || cx.focus_handle().tab_stop(true));
         TrackLinkFocus {
-            artist: artist.then(|| {
-                handles
-                    .artist
-                    .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
-                    .clone()
-            }),
+            artists: handles.artists.clone(),
             album: album.then(|| {
                 handles
                     .album
@@ -274,11 +291,7 @@ impl TrackViewport {
         }
     }
 
-    fn gap_endpoints(
-        &self,
-        range: std::ops::Range<usize>,
-        cx: &App,
-    ) -> [Option<(usize, String)>; 2] {
+    fn gap_endpoints(&self, range: std::ops::Range<usize>, cx: &App) -> [Option<FocusEndpoint>; 2] {
         self.tracks
             .app
             .read_with(cx, |app, _| {
@@ -294,28 +307,45 @@ impl TrackViewport {
                     return [None, None];
                 };
                 let mut links = rows.iter().enumerate().filter_map(|(offset, track)| {
-                    let (artist, album) = track_links(app, track, playlist, self.tracks.show_album);
-                    (artist || album).then_some((range.start + offset, track, artist, album))
+                    let (artists, album) =
+                        track_links(app, track, playlist, self.tracks.show_album);
+                    (artists > 0 || album).then_some((range.start + offset, track, artists, album))
                 });
                 let Some(first) = links.next() else {
                     return [None, None];
                 };
                 let last = links.next_back().unwrap_or(first);
-                let first_link = first.0 * 2 + usize::from(!first.2);
-                let last_link = last.0 * 2 + usize::from(last.3);
-                [
-                    Some((first_link, first.1.id.clone())),
-                    (first_link != last_link).then(|| (last_link, last.1.id.clone())),
-                ]
+                let endpoint =
+                    |(row, track, artists, album): (_, &Track, _, _), link| FocusEndpoint {
+                        row,
+                        id: track.id.clone(),
+                        artists,
+                        album,
+                        link,
+                    };
+                let first = endpoint(first, 0);
+                let last = endpoint(last, last.2 + usize::from(last.3) - 1);
+                let last = (first != last).then_some(last);
+                [Some(first), last]
             })
             .unwrap_or_default()
     }
 
-    fn proxy(&self, endpoint: (usize, String), cx: &mut App) -> AnyElement {
-        let (link, id) = endpoint;
-        let album = !link.is_multiple_of(2);
-        let handles = self.link_focus(link / 2, &id, !album, album, cx);
-        focus_proxy(link, &handles.artist.or(handles.album).unwrap())
+    fn proxy(&self, endpoint: FocusEndpoint, cx: &mut App) -> AnyElement {
+        let FocusEndpoint {
+            row,
+            id,
+            artists,
+            album,
+            link,
+        } = endpoint;
+        let handles = self.link_focus(row, &id, artists, album, cx);
+        let handle = handles
+            .artists
+            .get(link)
+            .or(handles.album.as_ref())
+            .unwrap();
+        focus_proxy(row, link, handle)
     }
 
     fn close_gap(&self, cx: &mut App) -> [Option<AnyElement>; 2] {

@@ -2,6 +2,7 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
+        artist_credit_line::ArtistCreditLine,
         destination_link::{DestinationLinkAction, destination_link},
         explicit_badge::{explicit_badge, explicit_badge_glyph},
         glass::{
@@ -47,7 +48,11 @@ fn render_track_details(
     let track = app.current_track();
     let title = SharedString::from(track.map_or("Nothing Playing", |track| track.title.as_str()));
     let explicit = track.is_some_and(|track| track.explicit);
-    let artist = SharedString::from(track.map_or("Select a song", |track| track.artist.as_str()));
+    let artist = track.map_or_else(
+        || ArtistCreditLine::plain("Select a song"),
+        |track| ArtistCreditLine::for_track(app, track),
+    );
+    let artist_app = cx.weak_entity();
     let album_link = track.and_then(|track| {
         let id = app.track_album_id(track)?.to_owned();
         let action = cx.listener(move |app, _, _, cx| app.select_collection(&id, cx));
@@ -63,18 +68,6 @@ fn render_track_details(
             (
                 Rc::new(action) as DestinationLinkAction,
                 format!("Show {} in its collection", track.title),
-            )
-        });
-    let artist_link = track
-        .filter(|track| app.can_open_track_artist(track))
-        .map(|track| {
-            let id = app.track_artist_id(track).map(str::to_owned);
-            let name = track.artist.clone();
-            let action =
-                cx.listener(move |app, _, _, cx| app.open_artist_credit(id.as_deref(), &name, cx));
-            (
-                Rc::new(action) as DestinationLinkAction,
-                format!("Open artist {}", track.artist),
             )
         });
     let travel = !theme.reduce_motion && !cx.reduce_motion();
@@ -120,7 +113,7 @@ fn render_track_details(
             travel,
             window,
             cx,
-            |image, _| {
+            |image, _, _, _| {
                 cover_image(
                     image.clone(),
                     DOCK_COVER_SIZE,
@@ -139,7 +132,7 @@ fn render_track_details(
             travel,
             window,
             cx,
-            |(title, explicit), active| {
+            |(title, explicit), active, _, _| {
                 div()
                     .flex()
                     .items_center()
@@ -172,20 +165,27 @@ fn render_track_details(
             travel,
             window,
             cx,
-            |artist, _| {
-                div()
-                    .truncate()
+            |artist, active, window, cx| {
+                artist
+                    .render(
+                        "dock-artist-name",
+                        active.then_some(&artist_app),
+                        &[],
+                        theme,
+                        window,
+                        cx,
+                    )
                     .text_size(DOCK_ARTIST_SIZE)
                     .line_height(DOCK_ARTIST_LINE_HEIGHT)
                     .text_color(theme.text_secondary)
-                    .child(artist.clone())
             },
         )
+        .min_w_0()
+        .max_w_full()
         .h(DOCK_ARTIST_LINE_HEIGHT);
 
         let cover = destination_link("dock-album-cover", cover, album_link, theme, window, cx);
         let title = destination_link("dock-track-title", title, title_link, theme, window, cx);
-        let artist = destination_link("dock-artist-name", artist, artist_link, theme, window, cx);
 
         div()
             .when_some(track, |details, track| {
@@ -229,7 +229,7 @@ fn fade_detail<T: Clone + 'static>(
     travel: bool,
     window: &mut Window,
     cx: &mut App,
-    render: impl Fn(&T, bool) -> Div,
+    render: impl Fn(&T, bool, &mut Window, &mut App) -> Div,
 ) -> Div {
     let state = window.use_keyed_state(channel, cx, |_, _| DetailFade {
         layers: vec![(0, value.clone())],
@@ -269,10 +269,10 @@ fn fade_detail<T: Clone + 'static>(
             .clamp(0.0, 1.0);
             // Keep the active detail in flow so each link fits its current content.
             if active {
-                layers.push(render(detail, active).opacity(opacity));
+                layers.push(render(detail, active, window, cx).opacity(opacity));
             } else if opacity > 0.0 {
                 layers.push(
-                    render(detail, active)
+                    render(detail, active, window, cx)
                         .absolute()
                         .left_0()
                         .top_0()
@@ -309,7 +309,7 @@ fn render_quality_badge(
         !theme.reduce_motion && !cx.reduce_motion(),
         window,
         cx,
-        |badge, _| {
+        |badge, _, _, _| {
             div().children(
                 badge.map(|(glyph, _)| icon_wh(glyph, px(16.), px(11.), theme.text_secondary)),
             )

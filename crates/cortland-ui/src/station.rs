@@ -162,6 +162,7 @@ impl CortlandApp {
             title: station.title,
             artist: station.subtitle.unwrap_or_default(),
             artist_id: None,
+            artist_credits: Vec::new(),
             album: String::new(),
             album_id: None,
             artwork_url: station.artwork_url,

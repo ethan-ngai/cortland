@@ -3,6 +3,7 @@ use crate::{
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
     components::{
+        artist_credit_line::ArtistCreditLine,
         artwork_intent::ArtworkIntentTarget,
         destination_link::{DestinationLinkAction, destination_link_with_focus},
         explicit_badge::wrapped_title_with_explicit_badge,
@@ -18,7 +19,7 @@ use crate::{
         shelf::section_heading,
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
-        song_row_text::{SongRowText, song_row_subtitle},
+        song_row_text::{SongRowText, style_song_row_subtitle},
         staggered_reveal::StaggeredReveal,
     },
     theme::{
@@ -935,17 +936,7 @@ impl TracklistRows {
         let track_id_fav = track.id.clone();
 
         let show_artist = playlist && !track.artist.trim().is_empty();
-        let artist_link = (show_artist && app.can_open_track_artist(track)).then(|| {
-            let id = app.track_artist_id(track).map(str::to_owned);
-            let name = track.artist.clone();
-            let action = cx.listener(move |app, _, _, cx| {
-                app.open_artist_credit(id.as_deref(), &name, cx);
-            });
-            (
-                Rc::new(action) as DestinationLinkAction,
-                format!("Open artist {}", track.artist),
-            )
-        });
+        let artist = show_artist.then(|| ArtistCreditLine::for_track(app, track));
         let album_link = show_album
             .then(|| {
                 let id = app.track_album_id(track)?.to_owned();
@@ -962,7 +953,7 @@ impl TracklistRows {
                 rows.link_focus(
                     idx,
                     &track.id,
-                    artist_link.is_some(),
+                    artist.as_ref().map_or(0, ArtistCreditLine::link_count),
                     album_link.is_some(),
                     cx,
                 )
@@ -984,7 +975,8 @@ impl TracklistRows {
             on_menu: menu_trigger(cx.weak_entity(), menu_target),
             row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
             title: track.title.clone().into(),
-            artist: show_artist.then(|| track.artist.clone()),
+            artist,
+            artist_app: cx.weak_entity(),
             album: show_album.then(|| track.album.clone()),
             explicit: track.explicit,
             duration: track.duration.as_secs(),
@@ -1000,7 +992,6 @@ impl TracklistRows {
                 }
             },
             album_column_width,
-            artist_link,
             album_link,
             focus: link_focus,
             is_current,
@@ -1276,13 +1267,13 @@ struct SpringTrackRow {
     pin: Option<TrackInteractionPin>,
     row_key: SharedString,
     title: SharedString,
-    artist: Option<String>,
+    artist: Option<ArtistCreditLine>,
+    artist_app: WeakEntity<CortlandApp>,
     album: Option<String>,
     explicit: bool,
     duration: u64,
     leading: TrackRowLeading,
     album_column_width: f32,
-    artist_link: Option<(DestinationLinkAction, String)>,
     album_link: Option<(DestinationLinkAction, String)>,
     focus: TrackLinkFocus,
     is_current: bool,
@@ -1556,15 +1547,15 @@ impl RenderOnce for SpringTrackRow {
                             explicit: self.explicit,
                             title_accessory: (playlist && popularity > 0.).then(popularity_dot),
                             subtitle: self.artist.map(|artist| {
-                                destination_link_with_focus(
-                                    SharedString::from(format!("artist-{track_key}")),
-                                    song_row_subtitle(artist, &theme),
-                                    self.artist_link,
-                                    self.focus.artist.as_ref(),
+                                let credit = artist.render(
+                                    &format!("artist-{track_key}"),
+                                    Some(&self.artist_app),
+                                    &self.focus.artists,
                                     &theme,
                                     window,
                                     cx,
-                                )
+                                );
+                                style_song_row_subtitle(credit, &theme).into_any_element()
                             }),
                         }
                         .into_div(&theme)

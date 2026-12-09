@@ -63,12 +63,14 @@ impl SongRowText {
 }
 
 pub(crate) fn song_row_subtitle(text: impl Into<SharedString>, theme: &CortlandTheme) -> Div {
-    div()
+    style_song_row_subtitle(div().truncate().child(text.into()), theme)
+}
+
+pub(crate) fn style_song_row_subtitle(content: Div, theme: &CortlandTheme) -> Div {
+    content
         .min_w_0()
         .max_w_full()
-        .truncate()
         .text_size(rems(SONG_ROW_SUBTITLE_SIZE))
         .line_height(relative(SONG_ROW_TEXT_LINE_HEIGHT))
         .text_color(theme.text_secondary)
-        .child(text.into())
 }

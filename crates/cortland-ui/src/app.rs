@@ -935,9 +935,24 @@ impl CortlandApp {
             })
     }
 
-    pub(crate) fn can_open_track_artist(&self, track: &Track) -> bool {
-        (self.live.is_some() && !track.artist.trim().is_empty())
-            || self.track_artist_id(track).is_some()
+    pub(crate) fn track_artist_name_target(&self, name: &str) -> Option<Option<String>> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        self.library
+            .artist_by_name(name)
+            .map(|artist| Some(artist.id.clone()))
+            .or_else(|| self.live.as_ref().map(|_| None))
+    }
+
+    pub(crate) fn cached_track_artist_credits(
+        &self,
+        track: &Track,
+    ) -> &[cortland_core::ArtistCredit] {
+        self.live
+            .as_ref()
+            .and_then(|live| live.track(&track.id))
+            .map_or(&[], |track| track.artist_credits.as_slice())
     }
 
     pub(crate) fn track_album_id<'a>(&'a self, track: &'a Track) -> Option<&'a str> {
@@ -1589,8 +1604,12 @@ impl CortlandApp {
             number: 1,
             disc_number: None,
             title: song.title.clone(),
-            artist: artist_name,
+            artist: artist_name.clone(),
             artist_id: Some(artist_id.to_owned()),
+            artist_credits: vec![cortland_core::ArtistCredit {
+                id: artist_id.to_owned(),
+                name: artist_name,
+            }],
             album: song.album_title.clone(),
             album_id: Some(song.album_id.clone()),
             artwork_url: None,

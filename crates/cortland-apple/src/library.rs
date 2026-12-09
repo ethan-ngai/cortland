@@ -4,18 +4,21 @@ use cortland_core::LibraryItem;
 const CATALOG_OPTIONS: &[(&str, &str)] = &[("include", "catalog")];
 const SONG_OPTIONS: &[(&str, &str)] = &[
     ("include", "catalog"),
-    ("relate[songs]", "albums,artists"),
+    ("relate[songs]", "albums"),
+    ("include[songs]", "artists"),
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
 ];
 const RECENT_OPTIONS: &[(&str, &str)] = &[
     ("include[library-albums]", "catalog"),
     ("include[library-artists]", "catalog"),
     ("include[library-songs]", "catalog"),
-    ("relate[songs]", "albums,artists"),
+    ("relate[songs]", "albums"),
+    ("include[songs]", "artists"),
 ];
 const ALBUM_TRACKS_OPTIONS: &[(&str, &str)] = &[
     ("include[library-songs]", "catalog"),
-    ("relate[songs]", "albums,artists"),
+    ("relate[songs]", "albums"),
+    ("include[songs]", "artists"),
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
 ];
 

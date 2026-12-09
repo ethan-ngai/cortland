@@ -65,6 +65,8 @@ pub struct Track {
     pub artist: String,
     #[serde(default)]
     pub artist_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_credits: Vec<ArtistCredit>,
     pub album: String,
     #[serde(default)]
     pub album_id: Option<String>,
@@ -79,6 +81,22 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn merge_artist_credits(&mut self, credits: &[ArtistCredit]) {
+        for credit in credits {
+            if let Some(existing) = self
+                .artist_credits
+                .iter_mut()
+                .find(|item| item.id == credit.id)
+            {
+                if existing.name.is_empty() {
+                    existing.name.clone_from(&credit.name);
+                }
+            } else {
+                self.artist_credits.push(credit.clone());
+            }
+        }
+    }
+
     pub fn disc(&self) -> u32 {
         self.disc_number.unwrap_or(1).max(1)
     }
@@ -388,6 +406,7 @@ mod tests {
             title: "The light in the painting".into(),
             artist: "Lizzy McAlpine".into(),
             artist_id: None,
+            artist_credits: Vec::new(),
             album: "Angel".into(),
             album_id: None,
             artwork_url: None,

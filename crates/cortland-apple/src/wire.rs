@@ -267,6 +267,11 @@ impl Resource {
     }
 
     pub fn artist_credits(&self) -> impl Iterator<Item = ArtistCredit> + '_ {
+        self.artist_relationship_credits()
+            .filter(|artist| !artist.name.is_empty())
+    }
+
+    fn artist_relationship_credits(&self) -> impl Iterator<Item = ArtistCredit> + '_ {
         let artists = self
             .relationships
             .get("artists")
@@ -280,7 +285,7 @@ impl Resource {
             if name.is_empty() && artists.len() == 1 {
                 name = self.attributes.artist_name.trim();
             }
-            (!name.is_empty()).then(|| ArtistCredit {
+            Some(ArtistCredit {
                 id: artist.id.clone(),
                 name: name.to_owned(),
             })
@@ -483,6 +488,7 @@ impl Resource {
                 .related("artists")
                 .find(|artist| artist.kind == "artists" && !artist.id.is_empty())
                 .map(|artist| artist.id.clone()),
+            artist_credits: self.artist_relationship_credits().collect(),
             album: a.album_name.clone(),
             album_id: self
                 .related("albums")
@@ -761,6 +767,8 @@ mod tests {
         )
         .unwrap();
         let collection = album.collection_with_tracks(&tracks);
+        assert_eq!(collection.tracks[0].artist_credits[1].id, "featured");
+        assert_eq!(collection.tracks[1].artist_credits[0].name, "Solo Artist");
         assert_eq!(collection.artist_id.as_deref(), Some("lead"));
         assert_eq!(
             collection
