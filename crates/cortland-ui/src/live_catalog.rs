@@ -1,8 +1,8 @@
 use super::{fullscreen_player::FullscreenArtwork, *};
 use crate::{
     artwork::{
-        ArtworkWithBleed, ColdCover, ColdImage, bake_remote_backdrops, bake_remote_card,
-        bake_remote_cover, bake_remote_portrait, cover_usage_stamp,
+        ArtworkWithBleed, CardArtworkSize, ColdCover, ColdImage, bake_remote_backdrops,
+        bake_remote_card, bake_remote_cover, bake_remote_portrait, cover_usage_stamp,
     },
     components::{
         artwork_intent::ArtworkDestination,
@@ -93,7 +93,7 @@ pub(super) struct LiveCatalog {
     cold_covers: ResidentArtwork<Arc<ColdCover>, COLD_COVER_BUDGET>,
     compacting_covers: HashMap<Arc<str>, (u32, CoverArt)>,
     deferred_artist_releases: HashSet<String>,
-    artwork_card_sizes: HashMap<String, (u32, u32)>,
+    artwork_card_sizes: HashMap<String, CardArtworkSize>,
     artwork_cards: CardArtworkCache,
     artwork_wordmarks: ResidentArtwork<ArtworkWithBleed, WORDMARK_ARTWORK_BUDGET>,
     cold_wordmarks: ResidentArtwork<Arc<ColdWordmark>, COLD_WORDMARK_BUDGET>,
@@ -271,7 +271,7 @@ enum ArtworkDemand {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ArtworkKind {
     Cover(u32),
-    Card((u32, u32)),
+    Card(CardArtworkSize),
     Wordmark,
     Backdrop(u32),
     Portrait,
@@ -403,10 +403,7 @@ impl CardArtworkCache {
     }
 
     fn insert(&mut self, request: ArtworkRequest, art: CoverArt, navigation_epoch: u64) {
-        let ArtworkKind::Card((width, height)) = request.kind else {
-            unreachable!("only discovery cards are cached here");
-        };
-        let bytes = width as usize * height as usize * 4;
+        let bytes = art.image.pixel_bytes();
         let last_used = Cell::new(self.use_stamp(navigation_epoch));
         if let Some(previous) = self.cards.insert(
             request,
@@ -2513,7 +2510,7 @@ impl CortlandApp {
         &self,
         id: &str,
         url: &str,
-        size: (u32, u32),
+        size: CardArtworkSize,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let live = self.live.as_ref()?;
@@ -3386,7 +3383,8 @@ impl CortlandApp {
                     is_stage(item) && !matches!(item.kind, ArtworkKind::Backdrop(_))
                 })
                 .max_by_key(|(_, item)| match item.kind {
-                    ArtworkKind::Cover(side) | ArtworkKind::Card((side, _)) => side,
+                    ArtworkKind::Cover(side) => side,
+                    ArtworkKind::Card(size) => size.longest_side(),
                     ArtworkKind::Portrait | ArtworkKind::Wordmark => u32::MAX,
                     ArtworkKind::Backdrop(_) => 0,
                 })
@@ -3480,6 +3478,9 @@ impl CortlandApp {
                             provider.artwork_rendition(&location, side)
                         }
                         ArtworkKind::Portrait => provider.artwork_rendition(&location, 640),
+                        ArtworkKind::Card(CardArtworkSize::Natural(side)) => {
+                            provider.artwork_rendition(&location, side)
+                        }
                         ArtworkKind::Card(_) | ArtworkKind::Wordmark => location.to_string(),
                     };
                     let bytes = provider.artwork_shared(&location)?;
@@ -3686,7 +3687,8 @@ mod artwork_tests {
     };
     use crate::{
         artwork::{
-            bake_remote_backdrops, bake_remote_hero, bake_remote_wordmark, load_cover_image,
+            CardArtworkSize, bake_remote_backdrops, bake_remote_hero, bake_remote_wordmark,
+            load_cover_image,
         },
         theme::SEARCH_PALETTE,
     };
@@ -3873,8 +3875,8 @@ mod artwork_tests {
     fn discovery_card_budget_protects_active_art_and_requeues_evicted_cards() {
         let mut live = LiveCatalog::new(Arc::new(SampleCatalogProvider::default()));
         let template = load_cover_image("angel", SEARCH_PALETTE);
-        let kind = ArtworkKind::Card((640, 360));
-        let bytes_per_card = 640 * 360 * 4;
+        let kind = ArtworkKind::Card(CardArtworkSize::Natural(640));
+        let bytes_per_card = template.image.pixel_bytes();
         let warm_capacity = CARD_ARTWORK_BUDGET / bytes_per_card;
         let urls: Vec<_> = (0..warm_capacity + 8)
             .map(|index| format!("https://example.test/{index}.jpg"))

@@ -162,7 +162,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - **Album & Playlist Artwork:** Pre-masked into a **true continuous Apple squircle** (`p = 4.6` superellipse, `16%` corner radius) with no outline across hero covers, album shelves, song rows, sidebar pins, and the Now Playing dock.
 - **Artist Portraits:** Use the shared circular artwork treatment for artist rows, cards, recommendation headings, menus, and bio sheets. Use edge-feathered artwork for the artist page’s editorial hero.
 - Clip animated album covers to the same squircle in the renderer. Fade in the loop quickly over the static cover once a frame is ready.
-- Fill artwork frames edge to edge while preserving image proportions. Trim baked letterboxing before cropping to the frame.
+- Fill artwork frames edge to edge while preserving image proportions. Trim baked letterboxing before cropping to the frame. Size station artwork in cover shelves and compact rows to its visible aspect ratio at the shared artwork height.
 - **Album and Playlist Card Play:** Large clickable cards reveal a circular clear Liquid Glass play control at the lower-right of the artwork on hover or play-button focus. The glass stays visible while held and springs back on release.
 - **Hover Track, Song & Sidebar Rows:** `rounded.md` (`9px–10px`).
 - **Editorial Sheets:** Continuous squircle (`rounded.lg`, `20px`).

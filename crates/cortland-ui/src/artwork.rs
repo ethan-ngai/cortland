@@ -664,8 +664,31 @@ pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
     Some(bake_squircle_cover(&decoded, side))
 }
 
-pub(crate) fn bake_remote_card(bytes: &[u8], (width, height): (u32, u32)) -> Option<CoverArt> {
-    let decoded = resize_artwork_to_fill(decode_remote_artwork(bytes)?, width, height);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CardArtworkSize {
+    Fixed((u32, u32)),
+    Natural(u32),
+}
+
+impl CardArtworkSize {
+    pub(crate) fn longest_side(self) -> u32 {
+        match self {
+            Self::Fixed((width, height)) => width.max(height),
+            Self::Natural(side) => side,
+        }
+    }
+}
+
+pub(crate) fn bake_remote_card(bytes: &[u8], size: CardArtworkSize) -> Option<CoverArt> {
+    let decoded = decode_remote_artwork(bytes)?;
+    let decoded = match size {
+        CardArtworkSize::Fixed((width, height)) => resize_artwork_to_fill(decoded, width, height),
+        CardArtworkSize::Natural(side) if decoded.width().max(decoded.height()) > side => {
+            decoded.resize(side, side, FilterType::Triangle)
+        }
+        CardArtworkSize::Natural(_) => decoded,
+    };
+    let (width, height) = (decoded.width(), decoded.height());
     let waveform_gradient = extract_waveform_gradient(&decoded, true);
     let mut bgra = decoded.into_rgba8();
     let mask = squircle_mask((width, height));
@@ -1536,6 +1559,26 @@ mod tests {
     }
 
     #[test]
+    fn natural_cards_keep_the_full_visible_artwork() {
+        let source = image::RgbImage::from_fn(160, 160, |x, y| match (x, y) {
+            (_, 35..=124) if x < 80 => image::Rgb([170, 61, 35]),
+            (_, 35..=124) => image::Rgb([40, 110, 200]),
+            _ => image::Rgb([0, 0, 0]),
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        source
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let art = bake_remote_card(bytes.get_ref(), CardArtworkSize::Natural(128)).unwrap();
+        let size = art.image.size();
+        assert_eq!((size.width.0, size.height.0), (128, 72));
+        let pixels = art.image.render_image().as_bytes(0).unwrap();
+        let color = |x: usize| &pixels[(36 * 128 + x) * 4..][..3];
+        assert_eq!(color(0), [35, 61, 170]);
+        assert_eq!(color(127), [200, 110, 40]);
+    }
+
+    #[test]
     fn rolling_blur_repeats_edge_pixels_in_both_directions() {
         let input = [[0.; 3], [3.; 3]];
         let expected = [[1.; 3], [2.; 3]];
@@ -1646,7 +1689,8 @@ mod tests {
     #[test]
     fn landscape_card_shade_follows_the_artwork_mask() {
         let dimensions = (64, 36);
-        let art = bake_remote_card(LATE_NIGHT_DRIVE_COVER, dimensions).unwrap();
+        let art =
+            bake_remote_card(LATE_NIGHT_DRIVE_COVER, CardArtworkSize::Fixed(dimensions)).unwrap();
         let image = cover_rgba(&art.image, dimensions.0, dimensions.1);
         let mask = squircle_mask(dimensions);
         assert!(Arc::ptr_eq(&art.shade, &mask.shade));

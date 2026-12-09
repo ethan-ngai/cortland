@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    artwork::CardArtworkSize,
     assets::CortlandIcon,
     components::{
         artwork_caption::artwork_caption,
@@ -32,6 +33,7 @@ use std::{collections::HashMap, rc::Rc};
 
 const MUSIC_VIDEO_ASPECT: f32 =
     MUSIC_VIDEO_ARTWORK_SIZE.0 as f32 / MUSIC_VIDEO_ARTWORK_SIZE.1 as f32;
+const STATION_CARD_ARTWORK_SIZE: CardArtworkSize = CardArtworkSize::Natural(640);
 
 #[derive(Default)]
 pub(super) struct DiscoveryState {
@@ -387,16 +389,18 @@ impl CortlandApp {
         let layout = if matches!(
             section.layout,
             DiscoveryLayout::Covers | DiscoveryLayout::Stations
-        ) && section
-            .items
-            .iter()
-            .any(|item| matches!(item, DiscoveryItem::MusicVideo(_)))
-        {
-            layout.with_column_aspects(section.items.iter().map(|item| {
-                if matches!(item, DiscoveryItem::MusicVideo(_)) {
-                    MUSIC_VIDEO_ASPECT
-                } else {
-                    1.
+        ) {
+            layout.with_column_aspects(section.items.iter().enumerate().map(|(index, item)| {
+                match item {
+                    DiscoveryItem::MusicVideo(_) => MUSIC_VIDEO_ASPECT,
+                    DiscoveryItem::Station { link, .. } if link.artwork_url.is_some() => self
+                        .station_card_aspect(
+                            &discovery_artwork_key(section, &link.id),
+                            format!("{section_key}:station-aspect:{index}"),
+                            window,
+                            cx,
+                        ),
+                    _ => 1.,
                 }
             }))
         } else {
@@ -421,7 +425,10 @@ impl CortlandApp {
                         card_key,
                         Some(section),
                         item,
-                        layout.width_for_column(column_index),
+                        size(
+                            px(layout.width_for_column(column_index)),
+                            px(layout.column_width),
+                        ),
                         window,
                         cx,
                     )
@@ -468,7 +475,29 @@ impl CortlandApp {
             card_key,
             None,
             &DiscoveryItem::MusicVideo(video.clone()),
-            width,
+            size(px(width), px(width / MUSIC_VIDEO_ASPECT)),
+            window,
+            cx,
+        )
+    }
+
+    fn station_card_aspect(
+        &self,
+        artwork_key: &str,
+        animation_key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> f32 {
+        let aspect = self.browse_card_art(artwork_key).map_or(1., |art| {
+            let size = art.image.size();
+            size.width.0 as f32 / size.height.0 as f32
+        });
+        spring(
+            ElementId::from(animation_key),
+            aspect,
+            Spring::new(Duration::from_millis(185))
+                .with_damping(1.)
+                .with_travel(!self.theme.reduce_motion),
             window,
             cx,
         )
@@ -479,7 +508,7 @@ impl CortlandApp {
         card_key: String,
         section: Option<&DiscoverySection>,
         item: &DiscoveryItem,
-        width: f32,
+        column: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -561,6 +590,16 @@ impl CortlandApp {
         };
         let key = format!("{card_key}:{id}");
         let discovery_layout = section.map(|section| section.layout);
+        let natural_station = is_station
+            && matches!(
+                discovery_layout,
+                Some(DiscoveryLayout::Covers | DiscoveryLayout::Stations | DiscoveryLayout::Rows)
+            );
+        let artwork_key = match section {
+            _ if is_video => format!("music-video-{id}"),
+            Some(section) => discovery_artwork_key(section, id),
+            None => key.clone(),
+        };
         let mix = match item {
             DiscoveryItem::Collection {
                 collection,
@@ -569,23 +608,28 @@ impl CortlandApp {
             } if discovery_layout != Some(DiscoveryLayout::Rows) => Some((mix, collection)),
             _ => None,
         };
-        let size = match (discovery_layout, is_video) {
-            (Some(DiscoveryLayout::Rows), true) => size(px(46. * MUSIC_VIDEO_ASPECT), px(46.)),
-            (Some(DiscoveryLayout::Rows), false) => size(px(46.), px(46.)),
-            _ if is_artist => size(px(width), px(width)),
-            (_, true) => size(px(width), px(width / MUSIC_VIDEO_ASPECT)),
+        let width = column.width;
+        let size = match discovery_layout {
+            Some(DiscoveryLayout::Rows) => {
+                let aspect = if is_video {
+                    MUSIC_VIDEO_ASPECT
+                } else if natural_station {
+                    self.station_card_aspect(&artwork_key, format!("{key}:aspect"), window, cx)
+                } else {
+                    1.
+                };
+                size(px(46. * aspect), px(46.))
+            }
+            _ if natural_station => column,
+            _ if is_artist => size(width, width),
+            _ if is_video => size(width, width / MUSIC_VIDEO_ASPECT),
             _ if mix.is_some() => size(
-                px(width),
-                px(width * MIX_ARTWORK_SIZE.1 as f32 / MIX_ARTWORK_SIZE.0 as f32),
+                width,
+                width * MIX_ARTWORK_SIZE.1 as f32 / MIX_ARTWORK_SIZE.0 as f32,
             ),
-            (Some(DiscoveryLayout::Feature), false) => size(px(width), px(width * 0.5625)),
-            (Some(DiscoveryLayout::Portrait), false) => size(px(width), px(width * 1.16)),
-            _ => size(px(width), px(width)),
-        };
-        let artwork_key = match section {
-            _ if is_video => format!("music-video-{id}"),
-            Some(section) => format!("discovery-{}-{id}", section.id),
-            None => key.clone(),
+            Some(DiscoveryLayout::Feature) => size(width, width * 0.5625),
+            Some(DiscoveryLayout::Portrait) => size(width, width * 1.16),
+            _ => size(width, width),
         };
         let cover_key = if matches!(
             item,
@@ -599,6 +643,7 @@ impl CortlandApp {
         };
         let feature_card = mix.is_some()
             || is_video
+            || natural_station
             || (!is_artist
                 && matches!(
                     discovery_layout,
@@ -627,7 +672,12 @@ impl CortlandApp {
                 .map(|url| (url, (576, 324))),
             _ => None,
         };
-        let artwork_intent = match editorial_art {
+        let card_art = if natural_station {
+            discovery_item_artwork(item).map(|url| (url, STATION_CARD_ARTWORK_SIZE))
+        } else {
+            editorial_art.map(|(url, size)| (url, CardArtworkSize::Fixed(size)))
+        };
+        let artwork_intent = match card_art {
             Some((url, size)) => self.demand_browse_card(&artwork_key, url, size, cx),
             None if is_video => None,
             None => self.demand_cover(cover_key, discovery_item_artwork(item), size.width, cx),
@@ -856,7 +906,11 @@ impl CortlandApp {
                             } else {
                                 img(art.image.clone())
                                     .size_full()
-                                    .object_fit(ObjectFit::Fill)
+                                    .object_fit(if natural_station {
+                                        ObjectFit::Contain
+                                    } else {
+                                        ObjectFit::Fill
+                                    })
                             }
                             .opacity(image_t),
                         )
@@ -944,6 +998,10 @@ impl CortlandApp {
         )
         .into_any_element()
     }
+}
+
+fn discovery_artwork_key(section: &DiscoverySection, id: &str) -> String {
+    format!("discovery-{}-{id}", section.id)
 }
 
 fn discovery_item_artwork(item: &DiscoveryItem) -> Option<&str> {
