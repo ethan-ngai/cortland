@@ -52,7 +52,6 @@ pub(super) struct LiveCatalog {
     pending_collection_play: Option<(String, u64)>,
     album_discovery: HashMap<String, Option<AlbumDiscovery>>,
     album_presentations: HashMap<String, Option<AlbumPresentation>>,
-    album_motion_prefetch: Option<Arc<str>>,
     playlist_refresh: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
@@ -543,7 +542,6 @@ impl LiveCatalog {
             pending_collection_play: None,
             album_discovery: HashMap::new(),
             album_presentations: HashMap::new(),
-            album_motion_prefetch: None,
             playlist_refresh: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
@@ -1209,65 +1207,12 @@ impl CortlandApp {
             move |provider| {
                 provider.fetch_album_presentation_with_url(&requested, web_url.as_deref())
             },
-            move |app, result, cx| {
+            move |app, result, _| {
                 let albums = &mut app.live.as_mut().unwrap().album_presentations;
                 match result {
-                    Ok(presentation) => {
-                        albums.insert(id.clone(), Some(presentation));
-                        app.prefetch_album_motion(&id, cx);
-                    }
-                    Err(_) => {
-                        albums.remove(&id);
-                    }
-                }
-            },
-        );
-    }
-
-    fn prefetch_album_motion(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.theme.reduce_motion || cx.reduce_motion() {
-            return;
-        }
-        // An album reached from a song may still be waiting for its collection header.
-        let waiting_for_header = self.stage_view == StageView::Collection
-            && self.active_collection_id == id
-            && self.active_collection().is_none();
-        let live = self.live.as_mut().unwrap();
-        let hovering = live.artwork_intent.as_ref().is_some_and(|intent| {
-            intent.destination == ArtworkDestination::Collection
-                && intent.id.as_ref() == id
-                && intent.dwell.is_none()
-        });
-        if live.album_motion_prefetch.is_some() || !(hovering || waiting_for_header) {
-            return;
-        }
-        let Some(url) = live
-            .album_presentations
-            .get(id)
-            .and_then(Option::as_ref)
-            .and_then(|album| album.motion_url.clone())
-        else {
-            return;
-        };
-        let id: Arc<str> = id.into();
-        live.album_motion_prefetch = Some(id.clone());
-        self.catalog_request(
-            cx,
-            move |provider| provider.artwork_video(&url),
-            move |app, _, cx| {
-                let live = app.live.as_mut().unwrap();
-                live.album_motion_prefetch = None;
-                // A pointer move can select another album while the single warmup is busy.
-                if let Some(next) = live
-                    .artwork_intent
-                    .as_ref()
-                    .filter(|intent| {
-                        intent.id != id && intent.destination == ArtworkDestination::Collection
-                    })
-                    .map(|intent| intent.id.clone())
-                {
-                    app.prefetch_album_motion(&next, cx);
-                }
+                    Ok(presentation) => albums.insert(id, Some(presentation)),
+                    Err(_) => albums.remove(&id),
+                };
             },
         );
     }
@@ -2767,17 +2712,6 @@ impl CortlandApp {
                     return;
                 };
                 intent.dwell = None;
-                if destination == ArtworkDestination::Collection
-                    && !app.theme.reduce_motion
-                    && !cx.reduce_motion()
-                    && app
-                        .library
-                        .collection(&expected)
-                        .is_some_and(|item| item.kind == CollectionKind::Album)
-                {
-                    app.load_album_presentation(&expected, cx);
-                    app.prefetch_album_motion(&expected, cx);
-                }
                 app.start_artwork(cx);
             });
         });
