@@ -34,7 +34,6 @@ impl CortlandApp {
 
     pub(super) fn item_add_pending(&self, item: &SearchResultId) -> bool {
         self.item_library.add_writes.contains(item)
-            || self.item_library.membership_reads.contains(item)
     }
 
     pub(super) fn item_feedback_pending(&self, item: &SearchResultId) -> bool {
@@ -59,6 +58,7 @@ impl CortlandApp {
         if self.can_add_item(item)
             && !self.menu_item_in_library(item)
             && !self.item_add_pending(item)
+            && !self.item_library.membership_reads.contains(item)
         {
             let item = item.clone();
             self.item_library.membership_reads.insert(item.clone());
