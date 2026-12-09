@@ -185,9 +185,13 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
+const FULLSCREEN_BOTTOM_BLEND_START: f32 = 0.70;
+pub(crate) const FULLSCREEN_EDGE_WIDTH: f32 = 0.20;
+
 #[derive(Clone)]
 pub(crate) struct FullscreenCover {
     pub(crate) image: CoverImage,
+    pub(crate) edge: CoverImage,
     pub(crate) backdrop: FullscreenField,
 }
 
@@ -236,8 +240,27 @@ fn finish_fullscreen_cover(
     feather_fullscreen_cover(&mut pixels, &soft, &diffuse);
     FullscreenCover {
         image: CoverImage::from_bgra(pixels),
+        edge: fullscreen_right_edge(&diffuse),
         backdrop: FullscreenField::from_bgra(&reduced),
     }
+}
+
+fn fullscreen_right_edge(diffuse: &image::RgbaImage) -> CoverImage {
+    const WIDTH: u32 = 64;
+    let height = diffuse.height();
+    let edge = image::RgbaImage::from_fn(WIDTH, height, |x, y| {
+        let u = x as f32 / (WIDTH - 1) as f32;
+        let v = y as f32 / (height - 1) as f32;
+        let pixel = diffuse.get_pixel(diffuse.width() - 1, y);
+        let [b, g, r, a] = pixel.0;
+        let luma = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.;
+        let fade_end = lerp(0.72, 1., luma);
+        let alpha = f32::from(a)
+            * (1. - smootherstep(0., fade_end, u))
+            * (1. - smootherstep(FULLSCREEN_BOTTOM_BLEND_START, 1., v));
+        image::Rgba([b, g, r, alpha.round() as u8])
+    });
+    CoverImage::from_bgra(edge)
 }
 
 fn feather_fullscreen_cover(
@@ -245,8 +268,7 @@ fn feather_fullscreen_cover(
     soft: &image::RgbaImage,
     diffuse: &image::RgbaImage,
 ) {
-    const BOTTOM_START: f32 = 0.70;
-    const WIDEST_RIGHT_START: f32 = 0.86;
+    const RIGHT_BLEND_START: f32 = 0.975;
     let (width, height) = pixels.dimensions();
     let blur_height = soft.height();
     // Expand only the columns and interpolate the blurred rows as needed.
@@ -257,12 +279,13 @@ fn feather_fullscreen_cover(
     let y_span = height.saturating_sub(1).max(1) as f32;
     let blur_scale = blur_height as f32 / height as f32;
     let last_blur_row = (blur_height - 1) as usize;
+    let right_column = (x_span * RIGHT_BLEND_START).ceil() as usize;
     let pixels: &mut [u8] = pixels.as_mut();
 
     for (y, row) in pixels.chunks_exact_mut(row_bytes).enumerate() {
         let v = y as f32 / y_span;
-        let bottom_fade = smootherstep(BOTTOM_START, 1., v);
-        let bottom_softness = smootherstep(BOTTOM_START, 0.94, v);
+        let bottom_fade = smootherstep(FULLSCREEN_BOTTOM_BLEND_START, 1., v);
+        let bottom_softness = smootherstep(FULLSCREEN_BOTTOM_BLEND_START, 0.94, v);
         let bottom_diffusion = smootherstep(0.77, 0.99, v);
         let blur_y = ((y as f32 + 0.5) * blur_scale - 0.5).clamp(0., last_blur_row as f32);
         let top = blur_y as usize;
@@ -279,24 +302,8 @@ fn feather_fullscreen_cover(
             lerp(f32::from(top[i]), f32::from(bottom[i]), row_mix)
         };
 
-        // A soft edge sample gives bright or high-detail areas more room to dissolve.
-        let edge = row_bytes - 4;
-        let [b, g, r] = [0, 1, 2].map(|c| sample(soft_top, soft_bottom, edge + c) / 255.);
-        let detail = [b, g, r]
-            .into_iter()
-            .enumerate()
-            .map(|(c, soft)| (soft - sample(diffuse_top, diffuse_bottom, edge + c) / 255.).abs())
-            .fold(0., f32::max);
-        let brightness = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let right_start = lerp(
-            0.94,
-            WIDEST_RIGHT_START,
-            (brightness * 0.75 + detail).min(1.),
-        );
-        let right_column = (x_span * right_start).ceil() as usize;
         let first_column = if bottom_fade > 0. { 0 } else { right_column };
-        let right_soft_end = lerp(right_start, 1., 0.8);
-        let right_diffuse_start = lerp(right_start, 1., 0.4);
+        let edge_alpha = sample(diffuse_top, diffuse_bottom, row_bytes - 1);
         for (x, pixel) in row
             .as_chunks_mut::<4>()
             .0
@@ -304,24 +311,21 @@ fn feather_fullscreen_cover(
             .enumerate()
             .skip(first_column)
         {
-            let (fade, softness, diffusion) = if x >= right_column {
-                let u = x as f32 / x_span;
-                // Merge the profiles without darkening their intersection twice.
-                (
-                    bottom_fade.max(smootherstep(right_start, 1., u)),
-                    bottom_softness.max(smootherstep(right_start, right_soft_end, u)),
-                    bottom_diffusion.max(smootherstep(right_diffuse_start, 1., u)),
-                )
+            // Match the first column of the spill while leaving the cover detail intact.
+            let right_blend = if x >= right_column {
+                smootherstep(RIGHT_BLEND_START, 1., x as f32 / x_span)
             } else {
-                (bottom_fade, bottom_softness, bottom_diffusion)
+                0.
             };
-            pixel[3] = (f32::from(pixel[3]) * (1. - fade)).round() as u8;
+            let diffusion = bottom_diffusion.max(right_blend);
+            let alpha = lerp(f32::from(pixel[3]), edge_alpha, right_blend);
+            pixel[3] = (alpha * (1. - bottom_fade)).round() as u8;
             for (c, channel) in pixel[..3].iter_mut().enumerate() {
                 let i = x * 4 + c;
                 let soft = sample(soft_top, soft_bottom, i);
                 let diffuse = sample(diffuse_top, diffuse_bottom, i);
                 *channel = lerp(
-                    lerp(f32::from(*channel), soft, softness),
+                    lerp(f32::from(*channel), soft, bottom_softness),
                     diffuse,
                     diffusion,
                 )
@@ -351,7 +355,8 @@ impl FullscreenField {
                 [b, g, r].map(|channel| luma + (channel - luma) * (1. + chroma))
             })
             .collect();
-        blur_field(&mut field, (SIDE as usize, SIDE as usize), (4, 4), 3);
+        // Dissolve recognizable subjects into broad color regions across the window.
+        blur_field(&mut field, (SIDE as usize, SIDE as usize), (8, 8), 3);
         let render = |mode| {
             let pixels = field
                 .iter()
@@ -1437,7 +1442,7 @@ mod tests {
         stripe_channel: usize,
     ) {
         let pixels = cover.image.0.image.as_bytes(0).unwrap();
-        let sharp_width = side * 86 / 100 * 4;
+        let sharp_width = side * 97 / 100 * 4;
         for y in 0..side * 7 / 10 {
             let start = y * side * 4;
             assert_eq!(
@@ -1446,13 +1451,22 @@ mod tests {
             );
         }
         let pixel = |x, y, channel| pixels[(y * side + x) * 4 + channel];
-        let side_alpha = pixel(side * 97 / 100, side / 2, 3);
-        assert!((0..200).contains(&side_alpha));
-        assert_eq!(pixel(side - 1, side / 2, 3), 0);
+        assert_eq!(pixel(side - 1, side / 2, 3), 255);
+        let edge = cover.edge.render_image().as_bytes(0).unwrap();
+        let edge_size = cover.edge.size();
+        let edge_width = edge_size.width.0 as usize;
+        let edge_height = edge_size.height.0 as usize;
+        let edge_mid = edge_height / 2 * edge_width * 4;
+        let last = edge_mid + (edge_width - 1) * 4;
+        for (channel, value) in edge[edge_mid..edge_mid + 4].iter().enumerate() {
+            assert!(pixel(side - 1, side / 2, channel).abs_diff(*value) <= 2);
+        }
+        assert_eq!(edge[last + 3], 0);
+        assert_eq!(edge[(edge_height - 1) * edge_width * 4 + 3], 0);
         let y = side * 94 / 100;
         let alpha = pixel(0, y, 3);
         assert!(alpha > 0 && alpha < 100);
-        assert!((0..side * 86 / 100).all(|x| pixel(x, y, 3) == alpha));
+        assert!((0..side * 97 / 100).all(|x| pixel(x, y, 3) == alpha));
         assert!((0..side).all(|x| pixel(x, side - 1, 3) == 0));
         assert!(u8::abs_diff(pixel(0, y, stripe_channel), pixel(1, y, stripe_channel)) < 16);
     }

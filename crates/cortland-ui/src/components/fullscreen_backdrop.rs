@@ -1,4 +1,4 @@
-use crate::artwork::CoverImage;
+use crate::artwork::{CoverImage, FULLSCREEN_EDGE_WIDTH, FullscreenCover};
 use gpui_kit::*;
 
 pub(crate) fn backdrop_field(image: CoverImage, viewport: Size<Pixels>) -> Img {
@@ -6,6 +6,26 @@ pub(crate) fn backdrop_field(image: CoverImage, viewport: Size<Pixels>) -> Img {
         .w(viewport.width)
         .h(viewport.height)
         .object_fit(ObjectFit::Fill)
+}
+
+pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels) -> Div {
+    div()
+        .relative()
+        .size(side)
+        .child(
+            img(cover.image.clone())
+                .size(side)
+                .object_fit(ObjectFit::Fill),
+        )
+        .child(
+            img(cover.edge.clone())
+                .absolute()
+                .top_0()
+                .left(side)
+                .w(side * FULLSCREEN_EDGE_WIDTH)
+                .h(side)
+                .object_fit(ObjectFit::Fill),
+        )
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -11,7 +11,7 @@ use crate::{
     components::{
         audio_quality_badge::AudioQualityBadge,
         explicit_badge::explicit_badge,
-        fullscreen_backdrop::backdrop_field,
+        fullscreen_backdrop::{backdrop_field, fullscreen_cover},
         glass::{SpringIconButton, cover_image, format_duration},
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
@@ -324,18 +324,17 @@ impl CortlandApp {
             .inset_0();
             let artwork = fade_detail(
                 "fullscreen-artwork",
-                still.map(|cover| cover.image.clone()),
-                PartialEq::eq,
+                still.cloned(),
+                |a, b| a.as_ref().map(|cover| &cover.image) == b.as_ref().map(|cover| &cover.image),
                 travel,
                 window,
                 cx,
                 |artwork, _, _, _| {
-                    div()
-                        .size(artwork_size)
-                        .when_some(artwork.clone(), |frame, image| {
-                            frame
-                                .child(img(image).size(artwork_size).object_fit(ObjectFit::Contain))
-                        })
+                    div().size(artwork_size).children(
+                        artwork
+                            .as_ref()
+                            .map(|cover| fullscreen_cover(cover, artwork_size)),
+                    )
                 },
             );
             let cover_bounds = || {
@@ -366,11 +365,10 @@ impl CortlandApp {
                     cover_bounds()
                         .child(artwork.opacity(still_opacity))
                         .children(motion_cover.map(|cover| {
-                            img(cover.image.clone())
+                            fullscreen_cover(&cover, artwork_size)
                                 .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Contain)
+                                .top_0()
+                                .left_0()
                                 .opacity(motion_opacity)
                         })),
                 )
