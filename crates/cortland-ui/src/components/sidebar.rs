@@ -17,7 +17,7 @@ use crate::{
 };
 use cortland_core::Collection;
 use gpui_kit::{
-    base::{Placement, Spring, spring},
+    base::{Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
@@ -465,8 +465,7 @@ fn render_account_footer(
                 .map(|row| {
                     hover_with_tooltip(
                         row,
-                        (expansion == 0. && !open)
-                            .then(|| TooltipHint::new("Account", theme, Placement::Right)),
+                        (expansion == 0. && !open).then(|| TooltipHint::new("Account", theme)),
                         hovered,
                         move |entered, _, cx| {
                             state.update(cx, |value, cx| {
@@ -744,9 +743,7 @@ impl RenderOnce for SpringNavRow {
             .map(|row| {
                 hover_with_tooltip(
                     row,
-                    (self.labels == 0.0).then(|| {
-                        TooltipHint::new(self.label.clone(), self.theme, Placement::Right)
-                    }),
+                    (self.labels == 0.0).then(|| TooltipHint::new(self.label.clone(), self.theme)),
                     hovered,
                     move |entered, _, cx| {
                         hovered_state.update(cx, |h, cx| {
@@ -923,9 +920,7 @@ impl RenderOnce for SidebarCoverRow {
             .map(|row| {
                 hover_with_tooltip(
                     row,
-                    (self.labels == 0.0).then(|| {
-                        TooltipHint::new(self.label.clone(), self.theme, Placement::Right)
-                    }),
+                    (self.labels == 0.0).then(|| TooltipHint::new(self.label.clone(), self.theme)),
                     hovered,
                     move |entered, _, cx| {
                         if let Some(target) = &self.prefetch {

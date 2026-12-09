@@ -26,7 +26,7 @@ use cortland_core::{
     CatalogResults, CoreError, DiscoveryFeed, DiscoveryItem, DiscoveryLayout, DiscoveryLink,
     DiscoverySection,
 };
-use gpui_kit::base::{Placement, Spring, spring};
+use gpui_kit::base::{Spring, spring};
 use std::{collections::HashMap, rc::Rc};
 
 const MUSIC_VIDEO_ASPECT: f32 =
@@ -323,7 +323,7 @@ impl CortlandApp {
             theme.row_hover,
             cx.listener(move |app, _, _, cx| app.retry_discovery(page, cx)),
         )
-        .tooltip("Try again", theme, Placement::Top)
+        .tooltip("Try again", theme)
         .disabled(retrying);
         let progress = spring(
             "discovery-retry-progress",

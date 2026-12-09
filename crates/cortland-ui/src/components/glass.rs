@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui_kit::{
     base::{
-        Placement, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, Spring,
+        Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, Spring,
         slider::{SliderEvent, SliderState, SliderValue},
         spring,
     },
@@ -135,7 +135,7 @@ pub struct SpringIconButton {
     id: SharedString,
     glyph: SpringButtonGlyph,
     accessibility_label: Option<SharedString>,
-    tooltip_style: Option<(CortlandTheme, Placement)>,
+    tooltip_style: Option<CortlandTheme>,
     disabled: bool,
     active_glyph: Option<(CortlandIcon, Hsla)>,
     size: f32,
@@ -194,14 +194,9 @@ impl SpringIconButton {
         self
     }
 
-    pub fn tooltip(
-        mut self,
-        label: impl Into<SharedString>,
-        theme: CortlandTheme,
-        placement: Placement,
-    ) -> Self {
+    pub fn tooltip(mut self, label: impl Into<SharedString>, theme: CortlandTheme) -> Self {
         self.accessibility_label = Some(label.into());
-        self.tooltip_style = Some((theme, placement));
+        self.tooltip_style = Some(theme);
         self
     }
 
@@ -277,14 +272,14 @@ impl RenderOnce for SpringIconButton {
             hover_bg.map(|color| color.alpha(color.a * hover_t))
         };
 
-        let tooltip =
-            self.tooltip_style
-                .filter(|_| !self.disabled)
-                .and_then(|(theme, placement)| {
-                    self.accessibility_label
-                        .clone()
-                        .map(|label| TooltipHint::new(label, theme, placement))
-                });
+        let tooltip = self
+            .tooltip_style
+            .filter(|_| !self.disabled)
+            .and_then(|theme| {
+                self.accessibility_label
+                    .clone()
+                    .map(|label| TooltipHint::new(label, theme))
+            });
         let hover_state = press_state.clone();
         let down_state = press_state.clone();
         let up_state = press_state.clone();

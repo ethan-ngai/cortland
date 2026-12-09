@@ -31,7 +31,7 @@ use crate::{
     },
 };
 use gpui_kit::{
-    base::{Placement, Spring, spring},
+    base::{Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
@@ -470,11 +470,7 @@ impl CortlandApp {
                                             app.toggle_fullscreen_player(window, cx)
                                         }),
                                     )
-                                    .tooltip(
-                                        "Exit Fullscreen Player",
-                                        theme,
-                                        Placement::Bottom,
-                                    ),
+                                    .tooltip("Exit Fullscreen Player", theme),
                                 ),
                         ),
                 )
@@ -585,7 +581,7 @@ impl CortlandApp {
                     app.open_item_menu(target.clone(), event.position(), window, cx);
                 }),
             )
-            .tooltip("Song Actions", theme, Placement::Top)
+            .tooltip("Song Actions", theme)
         });
         div()
             .size_full()
@@ -777,7 +773,7 @@ impl CortlandApp {
             theme.row_hover,
             cx.listener(move |app, _, _, cx| app.toggle_companion(tab, cx)),
         )
-        .tooltip(label, theme, Placement::Top);
+        .tooltip(label, theme);
         if tab == CompanionTab::Lyrics {
             button.active_glyph(CortlandIcon::LyricsFilled, theme.accent_text)
         } else {

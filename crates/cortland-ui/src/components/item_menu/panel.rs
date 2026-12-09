@@ -535,8 +535,8 @@ impl RenderOnce for ItemMenuRow {
         } else {
             format!("{label}, unavailable").into()
         };
-        let tip = (self.quick && self.interactive)
-            .then(|| TooltipHint::new(label.clone(), self.theme, Placement::Bottom));
+        let tip =
+            (self.quick && self.interactive).then(|| TooltipHint::new(label.clone(), self.theme));
         let row = div()
             .id(self.id)
             .role(Role::MenuItem)

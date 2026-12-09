@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use gpui_kit::{
-    base::{Placement, Spring, spring},
+    base::{Spring, spring},
     *,
 };
 use std::time::Duration;
@@ -91,7 +91,7 @@ pub fn render_toolbar(
             theme.row_hover,
             cx.listener(move |this, _, window, cx| navigate(this, window, cx)),
         )
-        .tooltip(label, theme, Placement::Bottom)
+        .tooltip(label, theme)
         .disabled(!enabled)
     });
 
@@ -134,7 +134,6 @@ pub fn render_toolbar(
                                 "Show sidebar"
                             },
                             theme,
-                            Placement::Bottom,
                         ),
                     )
                     .children(history_buttons),
@@ -170,11 +169,7 @@ pub fn render_toolbar(
                                         app.share_page(event.position(), window, cx);
                                     }),
                                 )
-                                .tooltip(
-                                    "Share",
-                                    theme,
-                                    Placement::Bottom,
-                                ),
+                                .tooltip("Share", theme),
                             )
                     }))
                     .children(menu_target.map(|target| {
@@ -197,11 +192,7 @@ pub fn render_toolbar(
                                     );
                                 }),
                             )
-                            .tooltip(
-                                "More actions",
-                                theme,
-                                Placement::Bottom,
-                            ),
+                            .tooltip("More actions", theme),
                         )
                     })),
             )

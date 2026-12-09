@@ -82,6 +82,7 @@ pub(crate) const SONG_ROW_TEXT_LINE_HEIGHT: f32 = 1.15;
 pub(crate) const SONG_ROW_TEXT_TOP_PADDING: f32 = 0.25;
 pub(crate) const EXPLICIT_BADGE_SIZE: Rems = rems(0.625);
 pub(crate) const RADIUS_FULL: Pixels = px(9999.);
+pub(crate) const TOOLTIP_RADIUS: Rems = rems(0.5);
 pub(crate) const TOOLTIP_TEXT_SIZE: Pixels = px(12.0);
 pub(crate) const LOADING_INDICATOR_COMPACT: f32 = 0.875;
 pub(crate) const LOADING_INDICATOR_INLINE: f32 = 1.125;

@@ -11,7 +11,6 @@ use crate::{
     views::search::{ArtworkCaption, SearchHit, artwork_tile, compact_song_result},
 };
 use cortland_core::{CatalogResults, CoreResult, LibraryUpdate};
-use gpui_kit::base::Placement;
 use std::cell::RefCell;
 
 const CONTROL_SIZE: f32 = 32.;
@@ -338,7 +337,7 @@ impl CortlandApp {
             theme.row_hover,
             cx.listener(move |app, _, _, cx| app.refresh_playlist_suggestions(&playlist_id, cx)),
         )
-        .tooltip("Refresh suggested songs", theme, Placement::Top)
+        .tooltip("Refresh suggested songs", theme)
         .disabled(!can_refresh);
         let reveal = StaggeredReveal::sample(
             "suggestions-reveal".into(),
@@ -459,11 +458,7 @@ impl CortlandApp {
                     app.add_playlist_suggestion(id.clone(), track.clone(), cx)
                 }),
             )
-            .tooltip(
-                format!("Add {} to playlist", song.title),
-                theme,
-                Placement::Top,
-            )
+            .tooltip(format!("Add {} to playlist", song.title), theme)
             .disabled(disabled)
             .into_any_element()
         };

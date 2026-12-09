@@ -21,7 +21,7 @@ use crate::{
 };
 use cortland_core::{ArtistTopSong, Collection, DiscoveryLink, QueuePlacement, SearchResultId};
 use gpui_kit::{
-    base::{ElementExt, Placement, Spring, spring},
+    base::{ElementExt, Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };

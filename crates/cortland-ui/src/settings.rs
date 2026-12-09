@@ -14,7 +14,7 @@ use crate::{
     theme::{COMPACT_SCROLL_EDGE_LENGTHS, RADIUS_FULL, display_font},
 };
 use cortland_core::{CoreError, SettingsSection};
-use gpui_kit::base::{Input, Placement};
+use gpui_kit::base::Input;
 use sections::{render_search_content, render_section_content};
 
 const NAV_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
@@ -700,11 +700,7 @@ impl CortlandApp {
                                     this.reset_settings_section(active_section, cx);
                                 }),
                             )
-                            .tooltip(
-                                "Restore defaults",
-                                theme,
-                                Placement::Bottom,
-                            ),
+                            .tooltip("Restore defaults", theme),
                         )
                     })
                     .child(
@@ -719,7 +715,7 @@ impl CortlandApp {
                             theme.settings_control_hover,
                             cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
                         )
-                        .tooltip("Close", theme, Placement::Bottom),
+                        .tooltip("Close", theme),
                     ),
             );
 

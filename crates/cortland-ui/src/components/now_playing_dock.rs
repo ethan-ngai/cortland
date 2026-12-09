@@ -26,7 +26,7 @@ use crate::{
 };
 use cortland_core::{AudioQuality, PcmRate, RepeatMode};
 use gpui_kit::{
-    base::{Placement, Spring, spring},
+    base::{Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
@@ -366,7 +366,7 @@ fn render_quality_badge(
         .child(content);
     hover_with_tooltip(
         trigger,
-        detail.map(|label| TooltipHint::new(label, theme, Placement::Top)),
+        detail.map(|label| TooltipHint::new(label, theme)),
         is_hovered,
         move |entered, _, cx| hovered.update(cx, |hovered, _| *hovered = *entered),
     )
@@ -522,7 +522,7 @@ pub fn render_now_playing_dock(
                             theme.accent_soft,
                             theme.row_hover,
                             cx.listener(|app, _, window, cx| app.toggle_fullscreen_player(window, cx)),
-                        ).tooltip("Fullscreen Player", theme, Placement::Top))
+                        ).tooltip("Fullscreen Player", theme))
                         .when(app.can_adjust_volume(), |controls| {
                             controls.child(volume_controls(app, &theme, px(vol_w), cx))
                         })
