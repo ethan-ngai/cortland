@@ -858,15 +858,19 @@ fn black_bands(image: &image::DynamicImage, horizontal: bool) -> (u32, u32) {
         .take_while(|&line| dark_fraction(along - 1 - line) >= 0.98)
         .count() as u32;
     // Paired band edges distinguish padding from a dark area in a photograph.
-    if start.min(end) >= (along / 50).max(2)
-        && start.max(end) < limit
-        && start.abs_diff(end) <= (along / 20).max(2)
-        && dark_fraction(start) <= 0.85
-        && dark_fraction(along - 1 - end) <= 0.85
-    {
-        (start, end)
-    } else {
-        (0, 0)
+    if start.min(end) < (along / 50).max(2) || start.max(end) == limit {
+        return (0, 0);
+    }
+
+    // Resampling and compression can soften the transition from padding to artwork.
+    let transition = (along / 50).max(2);
+    let start =
+        (start..=(start + transition).min(limit - 1)).find(|&line| dark_fraction(line) <= 0.85);
+    let end = (end..=(end + transition).min(limit - 1))
+        .find(|&line| dark_fraction(along - 1 - line) <= 0.85);
+    match (start, end) {
+        (Some(start), Some(end)) if start.abs_diff(end) <= (along / 20).max(2) => (start, end),
+        _ => (0, 0),
     }
 }
 
@@ -1516,6 +1520,19 @@ mod tests {
 
         let dark = image::RgbImage::from_pixel(120, 120, image::Rgb([4, 4, 4]));
         assert_eq!(trim_letterbox(dark.clone().into()).into_rgb8(), dark);
+    }
+
+    #[test]
+    fn artwork_trims_resampled_black_bar_edges() {
+        let content = image::Rgb([170, 61, 35]);
+        let source = image::RgbImage::from_fn(240, 240, |x, y| match y {
+            52..=187 => content,
+            48 | 191 if x < 24 => image::Rgb([22, 17, 10]),
+            _ => image::Rgb([2, 2, 2]),
+        });
+        let trimmed = trim_letterbox(source.into()).into_rgb8();
+        assert_eq!(trimmed.dimensions(), (240, 136));
+        assert!(trimmed.pixels().all(|pixel| *pixel == content));
     }
 
     #[test]
