@@ -199,12 +199,6 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
             let b_col = sample_bg(px + nx * disp * (1.0 + s), py + ny * disp * (1.0 + s))[2];
             let sharp = [r_col, g_col, b_col];
 
-            // Soft interior scatter (5-tap local frost weighted toward interior)
-            let blur_r = if soft_edges {
-                9.0 * scale
-            } else {
-                (3.0 * e * scale).max(0.75)
-            };
             let soft = if tinted {
                 let mut warp = disp * 0.35;
                 if params.dark {
@@ -248,7 +242,11 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 } else {
                     diffuse
                 }
+            } else if frosted {
+                // The artwork field is already soft. Sample it in place to retain local detail.
+                sample_bg(px, py)
             } else {
+                let blur_r = (3.0 * e * scale).max(0.75);
                 average5(
                     sample_bg(px, py),
                     sample_bg(px + blur_r, py),

@@ -1666,16 +1666,6 @@ fragment float4 lg_glass_fragment(
     backdrop_blur.sample(linear_clamp, uv_b).b
   );
 
-  if (frosted) {
-    float2 scatter = clamp(radius * 0.55, 8.0, 24.0) * inv_vp;
-    float2 dx = float2(scatter.x, 0.0);
-    float2 dy = float2(0.0, scatter.y);
-    blur_col = (2.0 * blur_col
-      + backdrop_blur.sample(linear_clamp, uv_g + dx).rgb
-      + backdrop_blur.sample(linear_clamp, uv_g - dx).rgb
-      + backdrop_blur.sample(linear_clamp, uv_g + dy).rgb
-      + backdrop_blur.sample(linear_clamp, uv_g - dy).rgb) / 6.0;
-  }
   float rim_crispness = pow(1.0 - t, 1.45) * (frosted ? 0.18 : 0.82);
   float3 color = mix(blur_col, sharp_col, rim_crispness);
 

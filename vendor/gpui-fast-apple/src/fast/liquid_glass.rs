@@ -88,10 +88,9 @@ fn glass_sample_bounds(
                 return None;
             }
             if !is_scroll_glass(angle) {
-                // Refraction moves a ray by at most 102 px, frost adds 24 px,
-                // and the shader clamps its UVs 0.001 inside the viewport.
-                let reach = if sharp { 102.0 } else { 126.0 };
-                Some(clipped.dilate(ScaledPixels(reach + uv_inset)))
+                // Refraction moves a ray by at most 102 px, and the shader
+                // clamps its UVs 0.001 inside the viewport.
+                Some(clipped.dilate(ScaledPixels(102.0 + uv_inset)))
             } else if sharp {
                 // Scroll glass can sample a point two pixels beyond its original edge.
                 Some(quad.bounds.dilate(ScaledPixels(2.0)))
