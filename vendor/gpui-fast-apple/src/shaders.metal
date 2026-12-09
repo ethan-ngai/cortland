@@ -1530,8 +1530,7 @@ fragment float4 lg_glass_fragment(
   }
 
   bool tinted = sentinel < -7338.5;
-  float radius = tinted ? quad.background.colors[1].color.l * min_dim
-                        : min(quad.corner_radii.top_left, min_dim * 0.5);
+  float radius = quad.background.colors[1].color.l * min_dim;
   float3 sdf = lg_squircle_distance_and_normal(local_p, half_size, radius);
   float d = sdf.x;
   float2 n = sdf.yz; // outward unit normal
