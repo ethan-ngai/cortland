@@ -558,7 +558,7 @@ impl CortlandApp {
                     self.playback = state;
                     if changed_track {
                         self.load_playing_artwork(cx);
-                        self.load_playing_lyrics(false, cx);
+                        self.load_playing_lyrics(true, cx);
                     }
                     if !refresh
                         && (!matches!(command, PlayerCommand::Settings { .. })
