@@ -180,6 +180,7 @@ pub(crate) fn render_companion_content(
         .read(cx)
         .clone();
 
+    let chrome_height = crate::theme::fullscreen_chrome_height(window.rem_size());
     // Fixed inner width prevents line rewrap during the opening spring.
     div()
         .relative()
@@ -224,6 +225,9 @@ pub(crate) fn render_companion_content(
                 div()
                     .absolute()
                     .inset_0()
+                    .when(fullscreen, |pane| {
+                        pane.top(chrome_height).bottom(chrome_height)
+                    })
                     .flex()
                     .flex_col()
                     .opacity(queue_alpha)
@@ -383,7 +387,12 @@ fn render_lyrics_body(
         .map(|(idx, _, _)| LyricsFollowTarget::Break(idx))
         .or_else(|| follow_index.map(LyricsFollowTarget::Line));
     let gap = if compact { 16.0 } else { 20.0 };
-    let top_padding = 56.0;
+    let top_padding = 56.
+        + if fullscreen {
+            f32::from(crate::theme::fullscreen_chrome_height(window.rem_size()))
+        } else {
+            0.
+        };
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
     let follow_anchor = viewport * 0.30;
     let bottom_padding = (viewport - follow_anchor - active_line_h).max(120.0);

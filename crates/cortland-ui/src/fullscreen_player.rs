@@ -1,6 +1,6 @@
 use super::{AMBIENT_GRADIENT_ANGLE, AmbientGradient, BACKDROP_SPRING, CortlandApp};
 use crate::{
-    artwork::CoverImage,
+    artwork::FullscreenCover,
     assets::CortlandIcon,
     components::{
         explicit_badge::explicit_badge,
@@ -14,7 +14,8 @@ use crate::{
         },
     },
     theme::{
-        FULLSCREEN_ARTIST_SIZE, FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE, tabular_sans_font,
+        FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON, FULLSCREEN_CHROME_INSET,
+        FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE, fullscreen_chrome_height, tabular_sans_font,
     },
 };
 use gpui_kit::{
@@ -49,7 +50,7 @@ pub(super) struct FullscreenPlayer {
     native: NativeFullscreen,
     scene_epoch: u32,
     pub(super) artwork_source: Option<FullscreenArtwork>,
-    pub(super) artwork: Option<CoverImage>,
+    pub(super) artwork: Option<FullscreenCover>,
 }
 
 impl Default for FullscreenPlayer {
@@ -203,7 +204,6 @@ impl CortlandApp {
             let theme = self.theme;
             let surface = self.fullscreen_surface(window, cx);
             let [top, bottom] = surface;
-            let wash = theme.fullscreen_artwork_wash(top);
             let viewport = window.viewport_size();
             let stage_width = f32::from(viewport.width).min(1680.);
             let panel_width = stage_width * 0.49;
@@ -223,11 +223,15 @@ impl CortlandApp {
             let artwork_size = (viewport.width * (0.51 + 0.15 * (1. - panel_t)))
                 .min(viewport.height * (0.79 + 0.21 * (1. - panel_t)));
             let controls_width = (left_width * 0.84).min(px(640.));
-            let controls_bottom = (viewport.height * 0.07).clamp(px(24.), px(72.));
+            let controls_bottom = (viewport.height * 0.07).clamp(px(24.), px(72.))
+                + fullscreen_chrome_height(window.rem_size());
             let controls_gap = (viewport.height * 0.016).clamp(px(8.), px(18.));
             let artwork = fade_detail(
                 "fullscreen-artwork",
-                self.fullscreen_player.artwork.clone(),
+                self.fullscreen_player
+                    .artwork
+                    .as_ref()
+                    .map(|cover| cover.image.clone()),
                 PartialEq::eq,
                 !theme.reduce_motion,
                 window,
@@ -252,41 +256,7 @@ impl CortlandApp {
                     linear_color_stop(top, 0.),
                     linear_color_stop(bottom, 1.),
                 ))
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    140.,
-                    linear_color_stop(wash, 0.),
-                    linear_color_stop(wash.alpha(0.), 0.33),
-                )))
                 .child(div().absolute().top_0().left_0().child(artwork))
-                .child(
-                    div().flex().flex_none().justify_end().px_5().pt_4().child(
-                        LiquidGlass::new("fullscreen-exit-glass", GlassKind::Pill, theme)
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                SpringIconButton::new(
-                                    "exit-fullscreen-player",
-                                    CortlandIcon::Minimize,
-                                    36.,
-                                    19.,
-                                    false,
-                                    theme.text_primary,
-                                    theme.accent_soft,
-                                    theme.row_hover,
-                                    cx.listener(|app, _, window, cx| {
-                                        app.toggle_fullscreen_player(window, cx)
-                                    }),
-                                )
-                                .tooltip(
-                                    "Exit Fullscreen Player",
-                                    theme,
-                                    Placement::Bottom,
-                                ),
-                            ),
-                    ),
-                )
                 .child(
                     div()
                         .flex_1()
@@ -330,35 +300,78 @@ impl CortlandApp {
                         }),
                 )
                 .child(
+                    div().absolute().left_0().right_0().bottom_0().child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .w(px(stage_width))
+                            .mx_auto()
+                            .pr(px(stage_width * 0.10))
+                            .pb(FULLSCREEN_CHROME_INSET)
+                            .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
+                            .child(self.fullscreen_tab_button(CompanionTab::Queue, cx)),
+                    ),
+                )
+                .child(
                     div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
                         .flex()
-                        .flex_none()
                         .justify_end()
-                        .gap_2()
-                        .w(px(stage_width))
-                        .mx_auto()
-                        .pr(px(stage_width * 0.10))
-                        .pb_4()
-                        .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
-                        .child(self.fullscreen_tab_button(CompanionTab::Queue, cx)),
+                        .px_5()
+                        .pt(FULLSCREEN_CHROME_INSET)
+                        .child(
+                            LiquidGlass::new("fullscreen-exit-glass", GlassKind::Pill, theme)
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    SpringIconButton::new(
+                                        "exit-fullscreen-player",
+                                        CortlandIcon::Minimize,
+                                        f32::from(FULLSCREEN_CHROME_BUTTON),
+                                        19.,
+                                        false,
+                                        theme.text_primary,
+                                        theme.accent_soft,
+                                        theme.row_hover,
+                                        cx.listener(|app, _, window, cx| {
+                                            app.toggle_fullscreen_player(window, cx)
+                                        }),
+                                    )
+                                    .tooltip(
+                                        "Exit Fullscreen Player",
+                                        theme,
+                                        Placement::Bottom,
+                                    ),
+                                ),
+                        ),
                 )
                 .children(self.render_playback_error(window, cx))
         })
     }
 
     fn fullscreen_surface(&self, window: &mut Window, cx: &mut Context<Self>) -> [Hsla; 2] {
+        let neutral = [self.theme.background; 2];
         let target = self
-            .current_track()
-            .map_or([self.theme.background; 2], |track| {
-                let tones = self.track_cover_art(track).waveform_gradient;
-                self.theme
-                    .fullscreen_ambient([tones[1].0, tones[4].0.blend(tones[4].1.alpha(0.32))])
-            });
+            .fullscreen_player
+            .artwork
+            .as_ref()
+            .map(|cover| self.theme.fullscreen_ambient(cover.ambient));
         let ambient = window.use_keyed_state("fullscreen-ambient", cx, |_, _| {
-            AmbientGradient::new(target)
+            AmbientGradient::new(target.unwrap_or(neutral))
         });
         ambient.update(cx, |ambient, cx| {
-            ambient.retarget(target);
+            // Keep the previous tint visible while the next artwork is loading.
+            if let Some(target) = target {
+                ambient.retarget(target);
+            } else if self.fullscreen_player.artwork_source.is_none() {
+                ambient.retarget(neutral);
+            }
             let progress = spring(
                 "fullscreen-ambient-motion",
                 ambient.epoch as f32,
@@ -491,7 +504,7 @@ impl CortlandApp {
         let button = SpringIconButton::new(
             id,
             icon,
-            36.,
+            f32::from(FULLSCREEN_CHROME_BUTTON),
             20.,
             active,
             if active {

@@ -185,28 +185,80 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-pub(crate) fn load_fullscreen_artwork(id: &str) -> Option<CoverImage> {
+pub(crate) struct FullscreenCover {
+    pub(crate) image: CoverImage,
+    pub(crate) ambient: [Hsla; 2],
+}
+
+pub(crate) fn load_fullscreen_artwork(id: &str) -> Option<FullscreenCover> {
     Some(bake_fullscreen_artwork(decode_bundled_cover(id)?))
 }
 
-pub(crate) fn bake_remote_fullscreen_artwork(bytes: &[u8]) -> Option<CoverImage> {
+pub(crate) fn bake_remote_fullscreen_artwork(bytes: &[u8]) -> Option<FullscreenCover> {
     Some(bake_fullscreen_artwork(decode_remote_artwork(bytes)?))
 }
 
-fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> CoverImage {
+fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
     const SIDE: u32 = 1024;
+    const BLUR_SIDE: u32 = SIDE / 4;
     let mut pixels = resize_artwork_to_fill(decoded, SIDE, SIDE).into_rgba8();
-    let positions = |value| value as f32 / (SIDE - 1) as f32;
-    // The image meets the window at the top and left, and blends into the scene at the other edges.
-    let right_alpha: [_; SIDE as usize] =
-        std::array::from_fn(|x| 1. - smootherstep(0.56, 0.88, positions(x as u32)));
-    for (y, row) in pixels.rows_mut().enumerate() {
-        let bottom_alpha = 1. - smootherstep(0.58, 1., positions(y as u32));
-        for (pixel, right_alpha) in row.zip(&right_alpha) {
-            pixel[3] = (f32::from(pixel[3]) * right_alpha * bottom_alpha).round() as u8;
+    let reduced = image::imageops::resize(&pixels, BLUR_SIDE, BLUR_SIDE, FilterType::Triangle);
+    let soft = image::imageops::blur(&reduced, 3.);
+    let diffuse = image::imageops::blur(&soft, 10.);
+    let ambient = [0.22, 0.84].map(|v| {
+        let [r, g, b, _] = diffuse
+            .get_pixel(BLUR_SIDE * 7 / 8, (v * BLUR_SIDE as f32) as u32)
+            .0;
+        Hsla::from(Rgba {
+            r: f32::from(r) / 255.,
+            g: f32::from(g) / 255.,
+            b: f32::from(b) / 255.,
+            a: 1.,
+        })
+    });
+    let soft = image::imageops::resize(&soft, SIDE, SIDE, FilterType::Triangle);
+    let diffuse = image::imageops::resize(&diffuse, SIDE, SIDE, FilterType::Triangle);
+    let edge = |index: usize, start: f32| {
+        let p = index as f32 / (SIDE - 1) as f32;
+        ((p - start) / (1.0_f32 - start)).clamp(0., 1.)
+    };
+    let right_edges: [_; SIDE as usize] = std::array::from_fn(|x| edge(x, 0.71));
+    // Lose detail before dissolving into the color continuation on the right and bottom.
+    for (y, ((row, soft), diffuse)) in pixels
+        .rows_mut()
+        .zip(soft.rows())
+        .zip(diffuse.rows())
+        .enumerate()
+    {
+        let bottom = edge(y, 0.76);
+        let row_position = y as f32 / (SIDE - 1) as f32;
+        let upper_right = 2. - smootherstep(0.08, 0.36, row_position);
+        let bottom_alpha = 1. - smootherstep(0.58, 1., row_position);
+        for (((pixel, soft), diffuse), right) in row.zip(soft).zip(diffuse).zip(&right_edges) {
+            let right = (right * upper_right).min(1.);
+            let depth = right.max(bottom);
+            let alpha = bottom_alpha * (1. - smootherstep(0.16, 1., right));
+            pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
+            if depth == 0. {
+                continue;
+            }
+            let softness = smootherstep(0., 0.52, depth);
+            let diffusion = smootherstep(0.27, 0.90, depth);
+            for channel in 0..3 {
+                let softened = lerp(
+                    f32::from(pixel[channel]),
+                    f32::from(soft[channel]),
+                    softness,
+                );
+                pixel[channel] =
+                    lerp(softened, f32::from(diffuse[channel]), diffusion).round() as u8;
+            }
         }
     }
-    CoverImage::from_rgba(pixels)
+    FullscreenCover {
+        image: CoverImage::from_rgba(pixels),
+        ambient,
+    }
 }
 
 /// Baked artwork pixels and the lifetime of their uploaded atlas entries.
@@ -1196,22 +1248,30 @@ pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use gpui_kit::{Image, ImageFormat};
+
     #[test]
-    fn fullscreen_artwork_only_feathers_the_right_and_bottom_edges() {
-        let source = image::RgbaImage::from_pixel(8, 8, image::Rgba([60, 90, 120, 255]));
-        let artwork = super::bake_fullscreen_artwork(source.into());
+    fn fullscreen_artwork_only_softens_the_right_and_bottom_edges() {
+        let source = image::RgbaImage::from_fn(1024, 1024, |x, _| {
+            image::Rgba([if x % 2 == 0 { 0 } else { 255 }, 90, 120, 255])
+        });
+        let artwork = bake_fullscreen_artwork(source.into()).image;
         let side = artwork.size().width.0 as usize;
         let pixels = artwork.0.image.as_bytes(0).unwrap();
-        let alpha = |x, y| pixels[(y * side + x) * 4 + 3];
+        let channel = |x: usize, y: usize, c: usize| pixels[(y * side + x) * 4 + c];
+        let alpha = |x, y| channel(x, y, 3);
+        let contrast = |x, y| channel(x, y, 2).abs_diff(channel(x + 1, y, 2));
         assert_eq!(alpha(0, 0), 255);
         assert_eq!(alpha(side / 3, 0), 255);
         assert_eq!(alpha(0, side / 3), 255);
         assert_eq!(alpha(side - 1, 0), 0);
         assert_eq!(alpha(0, side - 1), 0);
+        assert_eq!(contrast(200, 0), 255);
+        assert_eq!(contrast(0, 200), 255);
+        assert!(contrast(920, 0) < 64);
+        assert!(contrast(0, 920) < 64);
     }
-
-    use super::*;
-    use gpui_kit::{Image, ImageFormat};
 
     #[test]
     fn artwork_removes_paired_black_bars_without_changing_dark_images() {

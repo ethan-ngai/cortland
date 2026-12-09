@@ -3051,7 +3051,7 @@ impl CortlandApp {
         self.fullscreen_player.artwork = None;
         let Some(source) = source else { return };
         let requested = source.clone();
-        let finish = move |app: &mut Self, image: Option<CoverImage>| {
+        let finish = move |app: &mut Self, image: Option<crate::artwork::FullscreenCover>| {
             if app.fullscreen_player.artwork_source.as_ref() == Some(&requested) {
                 if image.is_none() {
                     app.fullscreen_player.artwork_source = None;

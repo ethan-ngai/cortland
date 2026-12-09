@@ -66,6 +66,13 @@ pub(crate) const TOOLTIP_TEXT_SIZE: Pixels = px(12.0);
 pub(crate) const LOADING_INDICATOR_COMPACT: f32 = 0.875;
 pub(crate) const LOADING_INDICATOR_INLINE: f32 = 1.125;
 pub(crate) const LOADING_INDICATOR_CENTERED: f32 = 1.5;
+pub(crate) const FULLSCREEN_CHROME_BUTTON: Pixels = px(36.);
+pub(crate) const FULLSCREEN_CHROME_INSET: Rems = rems(1.);
+
+pub(crate) fn fullscreen_chrome_height(rem: Pixels) -> Pixels {
+    FULLSCREEN_CHROME_BUTTON + FULLSCREEN_CHROME_INSET.to_pixels(rem)
+}
+
 pub(crate) const FULLSCREEN_TITLE_SIZE: Rems = rems(1.375);
 pub(crate) const FULLSCREEN_ARTIST_SIZE: Rems = rems(1.);
 pub(crate) const FULLSCREEN_TIME_SIZE: Rems = rems(0.75);
@@ -203,26 +210,10 @@ impl CortlandTheme {
             return [self.background; 2];
         }
         let weights = match self.mode {
-            AppearanceMode::Dark => [0.78, 0.55],
-            AppearanceMode::Light => [0.32, 0.20],
+            AppearanceMode::Dark => [0.38, 0.45],
+            AppearanceMode::Light => [0.23, 0.28],
         };
         std::array::from_fn(|i| self.background.blend(artwork[i].alpha(weights[i])))
-    }
-
-    pub(crate) fn fullscreen_artwork_wash(self, ambient: Hsla) -> Hsla {
-        if !self.ambient_backdrop {
-            return ambient.alpha(0.);
-        }
-        let (lift, opacity) = match self.mode {
-            AppearanceMode::Dark => (0.18, 0.78),
-            AppearanceMode::Light => (0.05, 0.45),
-        };
-        hsla(
-            ambient.h,
-            (ambient.s * 1.45).min(1.),
-            (ambient.l + lift).min(1.),
-            opacity,
-        )
     }
 
     pub(crate) fn queue_swipe_background(self, play_next: f32) -> Hsla {
