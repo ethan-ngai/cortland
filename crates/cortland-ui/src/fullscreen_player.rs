@@ -611,7 +611,7 @@ impl CortlandApp {
                 )
             })
             .child(metadata.flex_1().min_w_0())
-            .children(favorite_button(self, theme, true, window, cx))
+            .children(favorite_button(self, theme.into(), true, window, cx))
             .children(menu)
     }
 

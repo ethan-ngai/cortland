@@ -6,7 +6,7 @@ use crate::{
         audio_quality_badge::AudioQualityBadge,
         destination_link::{DestinationLinkAction, destination_link, track_album_link},
         explicit_badge::fading_explicit_badge,
-        favorite_glyph::favorite_glyph,
+        favorite_glyph::{FavoriteGlyphAppearance, favorite_glyph},
         glass::{
             HairlineSlider, PlayPauseButton, SpringButtonGlyph, SpringIconButton, VolumeIconButton,
             cover_image, format_duration, icon_wh,
@@ -63,7 +63,16 @@ fn render_track_details(
         )
     });
     let travel = !theme.reduce_motion && !cx.reduce_motion();
-    let favorite = favorite_button(app, *theme, dock_hovered, window, cx);
+    let favorite = favorite_button(
+        app,
+        FavoriteGlyphAppearance {
+            theme: *theme,
+            idle_outline: theme.text_secondary,
+        },
+        dock_hovered,
+        window,
+        cx,
+    );
 
     window.with_id("dock-track-details", |window| {
         let cover = fade_detail(
@@ -177,11 +186,12 @@ fn render_track_details(
 
 pub(crate) fn favorite_button(
     app: &CortlandApp,
-    theme: CortlandTheme,
+    appearance: FavoriteGlyphAppearance,
     reveal: bool,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Option<Div> {
+    let theme = appearance.theme;
     let track = app.current_track();
     let travel = !theme.reduce_motion && !cx.reduce_motion();
     let favorite = track.is_some_and(|track| app.is_track_favorited(&track.id));
@@ -205,7 +215,7 @@ pub(crate) fn favorite_button(
                         favorite,
                         hovered,
                         size,
-                        theme,
+                        appearance,
                         window,
                         cx,
                     )

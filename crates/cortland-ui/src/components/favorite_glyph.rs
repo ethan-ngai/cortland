@@ -9,15 +9,34 @@ use std::time::Duration;
 
 const FAVORITE_GLYPH_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(1.0);
 
+#[derive(Clone, Copy)]
+pub(crate) struct FavoriteGlyphAppearance {
+    pub(crate) theme: CortlandTheme,
+    pub(crate) idle_outline: Hsla,
+}
+
+impl From<CortlandTheme> for FavoriteGlyphAppearance {
+    fn from(theme: CortlandTheme) -> Self {
+        Self {
+            theme,
+            idle_outline: theme.text_primary,
+        }
+    }
+}
+
 pub(crate) fn favorite_glyph(
     id: impl Into<ElementId>,
     filled: bool,
     target_hovered: bool,
     size: Pixels,
-    theme: CortlandTheme,
+    appearance: impl Into<FavoriteGlyphAppearance>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let FavoriteGlyphAppearance {
+        theme,
+        idle_outline,
+    } = appearance.into();
     let motion = FAVORITE_GLYPH_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion());
     let (tint, heart, fill) = window.with_id(id.into(), |window| {
         let tint = spring(
@@ -48,7 +67,7 @@ pub(crate) fn favorite_glyph(
         (FavoriteIconStyle::Heart, heart),
     ] {
         let accent = theme.favorite_icon_color(style);
-        let outline = theme.text_primary.blend(accent.alpha(tint));
+        let outline = idle_outline.blend(accent.alpha(tint));
         for (filled, fill_opacity) in [(false, 1. - fill), (true, fill)] {
             let opacity = shape_opacity * fill_opacity;
             if opacity > 0. {
