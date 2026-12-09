@@ -37,6 +37,9 @@
 **Animate every user interaction and every visible state change**, including changes initiated by the app. Use shared motion primitives, honor Reduce Motion, and follow the [animation guidance in DESIGN.md](./DESIGN.md#animation).
 
 ## Verification Commands
+- Keep `target/` for builds from the primary checkout. For temporary worktrees, archives, and probes, use one disposable Cargo target directory per task. Keep any `CARGO_BUILD_BUILD_DIR` override inside it and clean it up when the task ends, including after failed checks.
+- Start temporary target directories empty. Copy out any results you need to keep before cleanup.
+
 Run before finishing any code change:
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
