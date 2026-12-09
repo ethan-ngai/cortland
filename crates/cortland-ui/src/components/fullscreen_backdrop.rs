@@ -1,4 +1,4 @@
-use crate::artwork::CoverImage;
+use crate::artwork::{CoverImage, FULLSCREEN_SPILL_HEIGHT, FULLSCREEN_SPILL_WIDTH};
 use gpui_kit::*;
 
 const SURFACE_TOP: f32 = 0.09;
@@ -35,7 +35,7 @@ pub(crate) fn artwork_spill(image: CoverImage, artwork_size: Pixels) -> Img {
         .absolute()
         .top_0()
         .left_0()
-        .w(artwork_size * 1.57)
-        .h(artwork_size * 1.13)
+        .w(artwork_size * FULLSCREEN_SPILL_WIDTH)
+        .h(artwork_size * FULLSCREEN_SPILL_HEIGHT)
         .object_fit(ObjectFit::Fill)
 }
