@@ -1,7 +1,7 @@
 mod hevc;
 
 use crate::{
-    artwork::{FullscreenAtmosphere, FullscreenMotionCover, bake_fullscreen_motion},
+    artwork::{FullscreenAtmosphere, bake_fullscreen_motion},
     theme::ARTWORK_CORNER_FRACTION,
 };
 use cortland_core::{
@@ -161,16 +161,13 @@ impl MotionArtwork {
                             return;
                         }
                         if let MotionArtworkShape::Fullscreen(backdrop) = &motion.shape {
-                            backdrop.atmosphere.replace(
-                                frame
-                                    .fullscreen
-                                    .as_ref()
-                                    .map(|cover| cover.atmosphere.clone()),
-                            );
+                            backdrop
+                                .atmosphere
+                                .replace(frame.fullscreen_atmosphere.clone());
                             backdrop.playing.set(true);
                         }
                         if let Some(old) = motion.frame.replace(frame)
-                            && old.fullscreen.is_none()
+                            && old.fullscreen_atmosphere.is_none()
                         {
                             cx.drop_image(old.image, Some(window));
                         }
@@ -194,7 +191,7 @@ impl MotionArtwork {
         });
         let release = cx.on_release_in(window, |motion, window, cx| {
             if let Some(frame) = motion.frame.take()
-                && frame.fullscreen.is_none()
+                && frame.fullscreen_atmosphere.is_none()
             {
                 cx.drop_image(frame.image, Some(window));
             }
@@ -280,25 +277,9 @@ impl Render for MotionArtwork {
                         .rounded(*radius)
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
-                    MotionArtworkShape::Fullscreen(_) => div()
+                    MotionArtworkShape::Fullscreen(_) => img(frame.image.clone())
                         .size_full()
-                        .children(frame.fullscreen.as_ref().map(|cover| {
-                            div()
-                                .relative()
-                                .size_full()
-                                .child(
-                                    img(cover.underlay.clone())
-                                        .absolute()
-                                        .inset_0()
-                                        .size_full()
-                                        .object_fit(ObjectFit::Contain),
-                                )
-                                .child(
-                                    img(cover.image.clone())
-                                        .size_full()
-                                        .object_fit(ObjectFit::Contain),
-                                )
-                        }))
+                        .object_fit(ObjectFit::Contain)
                         .into_any_element(),
                     MotionArtworkShape::Squircle => {
                         let frame = frame.image.clone();
@@ -330,7 +311,7 @@ impl Render for MotionArtwork {
 #[derive(Clone)]
 struct ArtworkFrame {
     image: Arc<RenderImage>,
-    fullscreen: Option<FullscreenMotionCover>,
+    fullscreen_atmosphere: Option<FullscreenAtmosphere>,
 }
 
 struct Frames {
@@ -408,11 +389,11 @@ impl FrameImages {
             let cover = bake_fullscreen_motion(image);
             return Some(ArtworkFrame {
                 image: cover.image.render_image().clone(),
-                fullscreen: Some(cover),
+                fullscreen_atmosphere: Some(cover.atmosphere),
             });
         }
         let frame = ArtworkFrame {
-            fullscreen: None,
+            fullscreen_atmosphere: None,
             image: Arc::new(RenderImage::new([Frame::new(image)])),
         };
         self.previous = Some(frame.clone());
