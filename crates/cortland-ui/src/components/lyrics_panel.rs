@@ -18,8 +18,7 @@ use crate::{
     theme::{COMPANION_SCROLL_EDGE_LENGTHS, CortlandTheme, display_font, tabular_sans_font},
 };
 use cortland_core::{
-    LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricTextSize, LyricVocalist,
-    LyricsSettings, Track,
+    LyricAlignment, LyricHighlightMode, LyricLine, LyricSpan, LyricVocalist, LyricsSettings, Track,
 };
 use gpui_kit::{
     base::{Spring, spring},
@@ -115,10 +114,16 @@ pub fn render_companion_panel(
             app.companion_tab(),
             panel_w,
             app.displayed_ambient_stops().into(),
-            false,
+            None,
             window,
             cx,
         ))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FullscreenCompanion {
+    pub(crate) padding: Pixels,
+    pub(crate) text_scale: f32,
 }
 
 pub(crate) fn render_companion_content(
@@ -126,7 +131,7 @@ pub(crate) fn render_companion_content(
     tab: CompanionTab,
     panel_w: f32,
     surface: ScrollEdgeSurface,
-    fullscreen: bool,
+    fullscreen: Option<FullscreenCompanion>,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
@@ -170,6 +175,12 @@ pub(crate) fn render_companion_content(
         window.request_animation_frame();
     }
     let queue_alpha = tab_t;
+    let fade_lengths = fullscreen.map_or(COMPANION_SCROLL_EDGE_LENGTHS, |style| {
+        [
+            (style.padding * 0.5).min(px(42.)),
+            (style.padding * 0.8).min(px(72.)),
+        ]
+    });
 
     let lyrics_scroll = window
         .use_keyed_state("lyrics-scroll-handle", cx, |_, _| ScrollHandle::new())
@@ -180,7 +191,6 @@ pub(crate) fn render_companion_content(
         .read(cx)
         .clone();
 
-    let chrome_height = crate::theme::fullscreen_chrome_height(window.rem_size());
     // Fixed inner width prevents line rewrap during the opening spring.
     div()
         .relative()
@@ -216,7 +226,7 @@ pub(crate) fn render_companion_content(
                             &lyrics_scroll,
                             Axis::Vertical,
                             surface.clone(),
-                            COMPANION_SCROLL_EDGE_LENGTHS,
+                            fade_lengths,
                         ))
                     }),
             )
@@ -226,18 +236,25 @@ pub(crate) fn render_companion_content(
                 div()
                     .absolute()
                     .inset_0()
-                    .when(fullscreen, |pane| {
-                        pane.top(chrome_height).bottom(chrome_height)
+                    .when(fullscreen.is_some(), |pane| {
+                        pane.max_w(crate::theme::FULLSCREEN_QUEUE_MAX_WIDTH)
                     })
                     .flex()
                     .flex_col()
                     .opacity(queue_alpha)
-                    .child(render_queue_body(app, &theme, &queue_scroll, window, cx))
+                    .child(render_queue_body(
+                        app,
+                        &theme,
+                        &queue_scroll,
+                        fullscreen,
+                        window,
+                        cx,
+                    ))
                     .child(scroll_edge_blur(
                         &queue_scroll,
                         Axis::Vertical,
                         surface,
-                        COMPANION_SCROLL_EDGE_LENGTHS,
+                        fade_lengths,
                     )),
             )
         })
@@ -252,7 +269,7 @@ fn render_lyrics_body(
     loading: bool,
     status: &'static str,
     panel_w: f32,
-    fullscreen: bool,
+    fullscreen: Option<FullscreenCompanion>,
     settings: &LyricsSettings,
     theme: &CortlandTheme,
     surface: &ScrollEdgeSurface,
@@ -347,7 +364,7 @@ fn render_lyrics_body(
             .flex()
             .flex_col()
             .justify_center()
-            .text_size(px(13.))
+            .text_size(px(13. * fullscreen.map_or(1., |style| style.text_scale)))
             .text_color(theme.text_muted)
             .child(status)
             .into_any_element();
@@ -356,11 +373,7 @@ fn render_lyrics_body(
     let compact = panel_w < 300.0;
     let scale = spring(
         "lyrics-text-size",
-        match settings.text_size {
-            LyricTextSize::Small => 0.85_f32,
-            LyricTextSize::Default => 1.0,
-            LyricTextSize::Large => 1.15,
-        },
+        crate::theme::lyric_text_scale(settings.text_size),
         LYRIC_SPRING.with_travel(!reduce_motion),
         window,
         cx,
@@ -369,8 +382,8 @@ fn render_lyrics_body(
     let has_duet = lyrics
         .iter()
         .any(|line| line.vocalist == LyricVocalist::Secondary);
-    let scale = if fullscreen {
-        scale * crate::theme::fullscreen_lyric_size(panel_w) / 26.
+    let scale = if let Some(style) = fullscreen {
+        scale * crate::theme::fullscreen_lyric_size(panel_w, style.text_scale) / 26.
     } else {
         scale
     };
@@ -401,12 +414,7 @@ fn render_lyrics_body(
         .map(|(idx, _, _)| LyricsFollowTarget::Break(idx))
         .or_else(|| follow_index.map(LyricsFollowTarget::Line));
     let gap = if compact { 16.0 } else { 20.0 };
-    let top_padding = 56.
-        + if fullscreen {
-            f32::from(crate::theme::fullscreen_chrome_height(window.rem_size()))
-        } else {
-            0.
-        };
+    let top_padding = fullscreen.map_or(56., |style| f32::from(style.padding));
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
     let follow_anchor = viewport * 0.30;
     let bottom_padding = (viewport - follow_anchor - active_line_h).max(120.0);
@@ -1714,10 +1722,17 @@ fn render_queue_body(
     app: &CortlandApp,
     theme: &CortlandTheme,
     scroll: &ScrollHandle,
+    fullscreen: Option<FullscreenCompanion>,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let theme = *theme;
+    let text_scale = fullscreen.map_or(1., |style| {
+        let available = QUEUE_ROW_H - 4.;
+        style
+            .text_scale
+            .min(available / f32::from(SongRowText::two_line_height(window)))
+    });
     let generation = app.queue_generation();
     let mut rows: Vec<_> = app
         .upcoming_queue_entries()
@@ -1777,20 +1792,20 @@ fn render_queue_body(
         .track_scroll(scroll)
         .pl_5()
         .pr_6()
-        .pt(px(56.))
-        .pb(px(120.))
+        .pt(fullscreen.map_or(px(56.), |style| style.padding))
+        .pb(fullscreen.map_or(px(120.), |style| style.padding))
         .flex()
         .flex_col()
         .child(
             div()
                 .px_2()
                 .pb_1()
-                .text_size(px(15.))
+                .text_size(px(15. * text_scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .child("Playing Next"),
         )
-        .child(queue_ending_status(app, theme, window, cx))
+        .child(queue_ending_status(app, theme, text_scale, window, cx))
         .child(viewport_elements(
             size(relative(1.).into(), px(list_h).into()),
             move |bounds, window, cx| {
@@ -1806,6 +1821,7 @@ fn render_queue_body(
                     pins,
                     drag_scroll: row_scroll,
                     theme,
+                    text_scale,
                 };
                 [Some(
                     div()
@@ -1857,6 +1873,7 @@ struct QueueRowContext<'a> {
     pins: Rc<QueueInteractionPins>,
     drag_scroll: Option<&'a ScrollHandle>,
     theme: CortlandTheme,
+    text_scale: f32,
 }
 
 impl QueueRowContext<'_> {
@@ -1906,6 +1923,7 @@ impl QueueRowContext<'_> {
             top,
             reveal_alpha: slot.reveal_alpha,
             theme: self.theme,
+            text_scale: self.text_scale,
             on_menu: menu_trigger(self.entity.clone(), MenuTarget::song(&track.id)),
             on_play: Box::new(move |_, _, cx| {
                 let _ = app.update(cx, |app, cx| {
@@ -1919,6 +1937,7 @@ impl QueueRowContext<'_> {
 fn queue_ending_status(
     app: &CortlandApp,
     theme: CortlandTheme,
+    text_scale: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -1938,10 +1957,13 @@ fn queue_ending_status(
         .role(Role::Status)
         .aria_label(selected)
         .relative()
-        .h(rems(1.6))
+        .h(rems(1.6 * text_scale))
         .mb_2()
         .flex_none()
         .text_sm()
+        .when(text_scale != 1., |status| {
+            status.text_size(rems(0.875 * text_scale))
+        })
         .text_color(theme.text_secondary)
         .children(states.filter_map(|(label, loading)| {
             let alpha = spring(
@@ -1988,6 +2010,7 @@ struct QueueRowVisual {
     hover_t: f32,
     nudge_x: f32,
     theme: CortlandTheme,
+    text_scale: f32,
 }
 
 impl QueueRowVisual {
@@ -2023,16 +2046,19 @@ impl QueueRowVisual {
                     title_color: theme.text_primary.alpha(0.92 + self.hover_t * 0.08),
                     explicit: false,
                     title_accessory: None,
-                    subtitle: (!self.artist.trim().is_empty())
-                        .then(|| song_row_subtitle(self.artist.clone(), &theme).into_any_element()),
+                    subtitle: (!self.artist.trim().is_empty()).then(|| {
+                        song_row_subtitle(self.artist.clone(), &theme)
+                            .text_size(rems(crate::theme::SONG_ROW_SUBTITLE_SIZE * self.text_scale))
+                            .into_any_element()
+                    }),
                 }
-                .into_div(&theme)
+                .into_div_scaled(&theme, self.text_scale)
                 .pl(px(self.nudge_x.max(0.))),
             )
             .child(
                 div()
                     .font(tabular_sans_font())
-                    .text_size(px(12.))
+                    .text_size(px(12. * self.text_scale))
                     .text_color(theme.text_muted)
                     .child(format_duration(self.duration)),
             )
@@ -2139,6 +2165,7 @@ struct SpringQueueRow {
     current: bool,
     playing: bool,
     theme: CortlandTheme,
+    text_scale: f32,
     on_menu: MenuTrigger,
     on_play: ClickHandler,
 }
@@ -2210,6 +2237,7 @@ impl RenderOnce for SpringQueueRow {
             hover_t,
             nudge_x,
             theme,
+            text_scale: self.text_scale,
         };
         let row = visual
             .frame(bg)

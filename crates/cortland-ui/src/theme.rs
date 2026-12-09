@@ -1,4 +1,6 @@
-use cortland_core::{AccentMode, AppearanceSettings, ArtworkPalette, ThemePreference};
+use cortland_core::{
+    AccentMode, AppearanceSettings, ArtworkPalette, LyricTextSize, ThemePreference,
+};
 use gpui_kit::{
     Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Pixels, Rems, Rgba, TextSystem,
     WindowAppearance, base::input::InputEditorStyle, font, hsla, px, rems, rgb,
@@ -70,10 +72,13 @@ pub(crate) const LOADING_INDICATOR_INLINE: f32 = 1.125;
 pub(crate) const LOADING_INDICATOR_CENTERED: f32 = 1.5;
 pub(crate) const FULLSCREEN_CHROME_BUTTON: Pixels = px(36.);
 pub(crate) const FULLSCREEN_CHROME_INSET: Rems = rems(1.);
-pub(crate) const FULLSCREEN_STAGE_MAX_WIDTH: Pixels = px(1680.);
-pub(crate) const FULLSCREEN_WIDE_STAGE_ASPECT: f32 = 2.4;
-pub(crate) const FULLSCREEN_WIDE_COMPANION_MAX_WIDTH: Rems = rems(54.);
-pub(crate) const FULLSCREEN_WIDE_TRANSPORT_MAX_WIDTH: Rems = rems(36.);
+pub(crate) const FULLSCREEN_STAGE_ASPECT: f32 = 2.4;
+pub(crate) const FULLSCREEN_LYRICS_MIN_WIDTH: Rems = rems(25.);
+pub(crate) const FULLSCREEN_LYRICS_MAX_WIDTH: Rems = rems(68.);
+pub(crate) const FULLSCREEN_QUEUE_MAX_WIDTH: Rems = rems(54.);
+pub(crate) const FULLSCREEN_TRANSPORT_MAX_WIDTH: Rems = rems(36.);
+pub(crate) const FULLSCREEN_TRACK_HEIGHT: Rems = rems(3.5);
+pub(crate) const FULLSCREEN_SCRUB_HEIGHT: Pixels = px(16.);
 
 pub(crate) fn fullscreen_chrome_height(rem: Pixels) -> Pixels {
     FULLSCREEN_CHROME_BUTTON + FULLSCREEN_CHROME_INSET.to_pixels(rem)
@@ -83,8 +88,16 @@ pub(crate) const FULLSCREEN_TITLE_SIZE: Rems = rems(1.375);
 pub(crate) const FULLSCREEN_ARTIST_SIZE: Rems = rems(1.);
 pub(crate) const FULLSCREEN_TIME_SIZE: Rems = rems(0.75);
 
-pub(crate) fn fullscreen_lyric_size(panel_width: f32) -> f32 {
-    (panel_width * 0.07).clamp(28., 48.)
+pub(crate) fn fullscreen_lyric_size(panel_width: f32, text_scale: f32) -> f32 {
+    (panel_width * 0.059).clamp(28. * text_scale.min(1.), 48. * text_scale)
+}
+
+pub(crate) fn lyric_text_scale(size: LyricTextSize) -> f32 {
+    match size {
+        LyricTextSize::Small => 0.85,
+        LyricTextSize::Default => 1.,
+        LyricTextSize::Large => 1.15,
+    }
 }
 
 pub(crate) const DOCK_RADIUS: Pixels = px(33.5);

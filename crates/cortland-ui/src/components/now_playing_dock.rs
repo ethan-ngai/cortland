@@ -520,10 +520,48 @@ pub fn render_now_playing_dock(
         )
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum TransportSize {
     Compact,
     Dock,
-    Expanded,
+    Fullscreen(f32),
+}
+
+impl TransportSize {
+    fn metrics(self) -> [f32; 6] {
+        let dock = [
+            31.,
+            DOCK_SKIP_ICON_SIZE,
+            36.,
+            DOCK_PLAY_ICON_SIZE,
+            22.,
+            0.25,
+        ];
+        match self {
+            Self::Compact => [
+                27.,
+                DOCK_SKIP_ICON_SIZE - 2.,
+                33.,
+                DOCK_PLAY_ICON_SIZE - 2.5,
+                20.,
+                0.1875,
+            ],
+            Self::Dock => dock,
+            Self::Fullscreen(expansion) => {
+                let expanded = [54., 37., 68., 50., 34., 0.25];
+                std::array::from_fn(|i| dock[i] + (expanded[i] - dock[i]) * expansion)
+            }
+        }
+    }
+
+    pub(crate) fn width(self, rem: Pixels) -> Pixels {
+        let [skip, _, play, _, utility, gap] = self.metrics();
+        px(2. * skip + play + 2. * utility) + rem * (4. * gap)
+    }
+
+    pub(crate) fn height(self) -> Pixels {
+        px(self.metrics()[2])
+    }
 }
 
 pub(crate) fn transport_controls(
@@ -534,25 +572,7 @@ pub(crate) fn transport_controls(
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let playback = app.playback_state();
-    let (skip_btn, skip_icon, play_btn, play_icon, util_btn, gap) = match size {
-        TransportSize::Compact => (
-            27.,
-            DOCK_SKIP_ICON_SIZE - 2.,
-            33.,
-            DOCK_PLAY_ICON_SIZE - 2.5,
-            20.,
-            0.1875,
-        ),
-        TransportSize::Dock => (
-            31.,
-            DOCK_SKIP_ICON_SIZE,
-            36.,
-            DOCK_PLAY_ICON_SIZE,
-            22.,
-            0.25,
-        ),
-        TransportSize::Expanded => (54., 37., 68., 50., 34., 0.25),
-    };
+    let [skip_btn, skip_icon, play_btn, play_icon, util_btn, gap] = size.metrics();
     let [back_steps, forward_steps] = app.transport_slide_steps();
 
     let pending = app.live_play_is_pending();
@@ -795,6 +815,8 @@ impl Render for PlaybackScrubber {
     }
 }
 
+pub(crate) const VOLUME_BUTTON_SIZE: Pixels = px(28.);
+
 pub(crate) fn volume_controls(
     app: &CortlandApp,
     theme: &CortlandTheme,
@@ -807,7 +829,7 @@ pub(crate) fn volume_controls(
         .child(VolumeIconButton::new(
             "playback-mute",
             app.playback_state().volume,
-            28.,
+            f32::from(VOLUME_BUTTON_SIZE),
             DOCK_RIGHT_ICON_SIZE,
             theme.text_secondary,
             theme.row_hover,

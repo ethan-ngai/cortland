@@ -27,6 +27,10 @@ impl SongRowText {
     }
 
     pub fn into_div(self, theme: &CortlandTheme) -> Div {
+        self.into_div_scaled(theme, 1.)
+    }
+
+    pub(crate) fn into_div_scaled(self, theme: &CortlandTheme, text_scale: f32) -> Div {
         let has_subtitle = self.subtitle.is_some();
         div()
             .flex_1()
@@ -47,7 +51,7 @@ impl SongRowText {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(rems(SONG_ROW_TITLE_SIZE))
+                            .text_size(rems(SONG_ROW_TITLE_SIZE * text_scale))
                             .when(has_subtitle, |title| {
                                 title.line_height(relative(SONG_ROW_TEXT_LINE_HEIGHT))
                             })
