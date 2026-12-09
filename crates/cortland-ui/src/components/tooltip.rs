@@ -19,8 +19,7 @@ use std::{
 const SHOW_DELAY: Duration = Duration::from_secs(1);
 const ENTER_SPRING: Spring = Spring::new(Duration::from_millis(140));
 const EXIT_SPRING: Spring = Spring::new(Duration::from_millis(90));
-const SWAP_DURATION: Duration = Duration::from_millis(60);
-const SWAP_START_OPACITY: f32 = 0.8;
+const SWAP_START_OPACITY: f32 = 0.25;
 const LINE_HEIGHT: Pixels = px(16.0);
 const VERTICAL_PADDING: f32 = 0.25;
 
@@ -93,31 +92,30 @@ impl Tooltips {
                     Err(label) => return label.into_any_element(),
                 };
                 let reduce_motion = cx.reduce_motion() || label.read(cx).hint.theme.reduce_motion;
-                let (epoch, entering) = match transition {
-                    TooltipTransition::Enter { epoch } => (epoch, true),
-                    TooltipTransition::Switch { epoch, .. } => (epoch, false),
+                let (epoch, initial_opacity) = match transition {
+                    TooltipTransition::Enter { epoch } => (epoch, 0.0),
+                    TooltipTransition::Switch { epoch, .. } => (epoch, SWAP_START_OPACITY),
                 };
                 let initial = last_epoch.replace(Some(epoch)) != Some(epoch);
                 let showing = show_target.get();
-                let start_fade = initial && entering && showing && !reduce_motion;
-                if start_fade {
+                let target_opacity = if !showing {
+                    0.0
+                } else if initial && !reduce_motion {
                     Self::start_motion(window, cx);
-                }
+                    initial_opacity
+                } else {
+                    1.0
+                };
                 let fade = if showing { ENTER_SPRING } else { EXIT_SPRING };
                 let opacity = spring(
                     "tooltip-opacity",
-                    if showing && !start_fade { 1.0_f32 } else { 0.0 },
+                    target_opacity,
                     fade.with_travel(!reduce_motion && !initial),
                     window,
                     cx,
                 )
                 .clamp(0.0, 1.0);
-                let swap_epoch = (!entering && !reduce_motion).then_some(epoch);
-                label
-                    .read(cx)
-                    .popup(swap_epoch)
-                    .opacity(opacity)
-                    .into_any_element()
+                label.read(cx).popup().opacity(opacity).into_any_element()
             })
         });
         Self {
@@ -243,22 +241,9 @@ struct TooltipLabel {
 }
 
 impl TooltipLabel {
-    fn popup(&self, swap_epoch: Option<usize>) -> Tooltip {
+    fn popup(&self) -> Tooltip {
         let theme = self.hint.theme;
         let surface = theme.glass_pill.alpha(1.0);
-        let text = div().truncate().child(self.hint.label.clone());
-        let text = if let Some(epoch) = swap_epoch {
-            text.with_animation(
-                ("tooltip-label-swap", epoch),
-                Animation::new(SWAP_DURATION),
-                |text, progress| {
-                    text.opacity(SWAP_START_OPACITY + (1.0 - SWAP_START_OPACITY) * progress)
-                },
-            )
-            .into_any_element()
-        } else {
-            text.into_any_element()
-        };
         Tooltip::new("cortland-tooltip")
             .max_w(rems(16.0))
             .px(rems(0.5))
@@ -274,13 +259,13 @@ impl TooltipLabel {
             .font(ui_font())
             .text_size(TOOLTIP_TEXT_SIZE)
             .line_height(LINE_HEIGHT)
-            .child(text)
+            .child(div().truncate().child(self.hint.label.clone()))
     }
 }
 
 impl Render for TooltipLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.popup(None)
+        self.popup()
     }
 }
 
