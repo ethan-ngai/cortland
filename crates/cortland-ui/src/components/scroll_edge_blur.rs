@@ -154,24 +154,34 @@ fn edge_background(
     edge: Bounds<Pixels>,
     _window: &Window,
 ) -> Background {
+    #[cfg(target_os = "macos")]
+    let sentinel = match (axis, leading) {
+        (Axis::Vertical, true) => -7335.,
+        (Axis::Vertical, false) => -7336.,
+        (Axis::Horizontal, true) => -7337.,
+        (Axis::Horizontal, false) => -7338.,
+    };
     let (stops, placement) = match surface {
         ScrollEdgeSurface::Ambient(stops) => (*stops, 1.),
         ScrollEdgeSurface::Fullscreen(surface) => {
+            #[cfg(target_os = "macos")]
+            {
+                let [mut top, bottom] = surface.gradient_stops();
+                // A negative first stop tags the viewport-aligned fullscreen gradient.
+                top.percentage = -top.percentage;
+                return linear_gradient(sentinel, top, bottom);
+            }
             #[cfg(not(target_os = "macos"))]
-            let color = {
+            {
                 let viewport = _window.viewport_size();
                 let y = match (axis, leading) {
                     (Axis::Vertical, true) => edge.origin.y,
                     (Axis::Vertical, false) => edge.bottom(),
                     (Axis::Horizontal, _) => edge.center().y,
                 };
-                surface.color_at(y / viewport.height.max(px(1.)))
-            };
-            // On Metal, the glass edge pass samples the actual stage just
-            // beyond the edge. It only needs opacity from the supplied color.
-            #[cfg(target_os = "macos")]
-            let color = surface.0[0];
-            ([color; 2], 0.)
+                let color = surface.color_at(y / viewport.height.max(px(1.)));
+                ([color; 2], 0.)
+            }
         }
         // Rounded settings clips use an offscreen pass without framebuffer blur.
         ScrollEdgeSurface::Solid(color) => return edge_fade(axis, leading, color.alpha(1.)),
@@ -191,12 +201,6 @@ fn edge_background(
     let [top, bottom] = stops;
     #[cfg(target_os = "macos")]
     {
-        let sentinel = match (axis, leading) {
-            (Axis::Vertical, true) => -7335.,
-            (Axis::Vertical, false) => -7336.,
-            (Axis::Horizontal, true) => -7337.,
-            (Axis::Horizontal, false) => -7338.,
-        };
         // The first stop carries the canvas angle for the Metal pass.
         linear_gradient(
             sentinel,

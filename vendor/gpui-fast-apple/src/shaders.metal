@@ -1483,16 +1483,17 @@ fragment float4 lg_glass_fragment(
     // clear gutter inside the glass so the effect never samples neighboring chrome.
     Background surface = quad.background;
     float placement = surface.colors[1].percentage;
-    bool ambient = placement > 0.75;
+    bool fullscreen = surface.colors[0].percentage < 0.0;
+    bool ambient = !fullscreen && placement > 0.75;
     surface.gradient_angle_or_pattern_height = ambient ? surface.colors[0].percentage * 360.0 : 180.0;
-    surface.colors[0].percentage = 0.0;
-    surface.colors[1].percentage = 1.0;
+    surface.colors[0].percentage = fullscreen ? -surface.colors[0].percentage : 0.0;
+    surface.colors[1].percentage = fullscreen ? placement : 1.0;
     Bounds_ScaledPixels surface_bounds = quad.bounds;
-    if (ambient) {
+    if (ambient || fullscreen) {
       surface_bounds = {{0.0, 0.0}, {float(viewport_size->width), float(viewport_size->height)}};
     }
     float3 clean;
-    if (placement < 0.25) {
+    if (!fullscreen && placement < 0.25) {
       float2 direction = horizontal ? float2(1.0, 0.0) : float2(0.0, 1.0);
       float distance = leading ? -progress * dot(q_size, direction) - 2.0
                                : (1.0 - progress) * dot(q_size, direction) + 2.0;

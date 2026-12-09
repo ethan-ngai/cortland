@@ -8,16 +8,21 @@ const SURFACE_BOTTOM: f32 = 0.84;
 pub(crate) struct FullscreenBackdrop(pub(crate) [Hsla; 2]);
 
 impl FullscreenBackdrop {
+    pub(crate) fn gradient_stops(self) -> [LinearColorStop; 2] {
+        let [top, bottom] = self.0;
+        [
+            linear_color_stop(top, SURFACE_TOP),
+            linear_color_stop(bottom, SURFACE_BOTTOM),
+        ]
+    }
+
     pub(crate) fn paint(self, bounds: Bounds<Pixels>, window: &mut Window) {
         let [top, bottom] = self.0;
         let background = if top == bottom {
             solid_background(top)
         } else {
-            linear_gradient(
-                180.,
-                linear_color_stop(top, SURFACE_TOP),
-                linear_color_stop(bottom, SURFACE_BOTTOM),
-            )
+            let [top, bottom] = self.gradient_stops();
+            linear_gradient(180., top, bottom)
         };
         window.paint_quad(fill(bounds, background));
     }
