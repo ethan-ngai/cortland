@@ -17,7 +17,10 @@ use std::{
 };
 
 const SHOW_DELAY: Duration = Duration::from_secs(1);
-const FADE_SPRING: Spring = Spring::new(Duration::from_millis(90));
+const ENTER_SPRING: Spring = Spring::new(Duration::from_millis(140));
+const EXIT_SPRING: Spring = Spring::new(Duration::from_millis(90));
+const SWAP_DURATION: Duration = Duration::from_millis(60);
+const SWAP_START_OPACITY: f32 = 0.8;
 const LINE_HEIGHT: Pixels = px(16.0);
 const VERTICAL_PADDING: f32 = 0.25;
 
@@ -100,15 +103,21 @@ impl Tooltips {
                 if start_fade {
                     Self::start_motion(window, cx);
                 }
+                let fade = if showing { ENTER_SPRING } else { EXIT_SPRING };
                 let opacity = spring(
                     "tooltip-opacity",
                     if showing && !start_fade { 1.0_f32 } else { 0.0 },
-                    FADE_SPRING.with_travel(!reduce_motion && !initial),
+                    fade.with_travel(!reduce_motion && !initial),
                     window,
                     cx,
                 )
                 .clamp(0.0, 1.0);
-                label.read(cx).popup().opacity(opacity).into_any_element()
+                let swap_epoch = (!entering && !reduce_motion).then_some(epoch);
+                label
+                    .read(cx)
+                    .popup(swap_epoch)
+                    .opacity(opacity)
+                    .into_any_element()
             })
         });
         Self {
@@ -234,9 +243,22 @@ struct TooltipLabel {
 }
 
 impl TooltipLabel {
-    fn popup(&self) -> Tooltip {
+    fn popup(&self, swap_epoch: Option<usize>) -> Tooltip {
         let theme = self.hint.theme;
         let surface = theme.glass_pill.alpha(1.0);
+        let text = div().truncate().child(self.hint.label.clone());
+        let text = if let Some(epoch) = swap_epoch {
+            text.with_animation(
+                ("tooltip-label-swap", epoch),
+                Animation::new(SWAP_DURATION),
+                |text, progress| {
+                    text.opacity(SWAP_START_OPACITY + (1.0 - SWAP_START_OPACITY) * progress)
+                },
+            )
+            .into_any_element()
+        } else {
+            text.into_any_element()
+        };
         Tooltip::new("cortland-tooltip")
             .max_w(rems(16.0))
             .px(rems(0.5))
@@ -252,13 +274,13 @@ impl TooltipLabel {
             .font(ui_font())
             .text_size(TOOLTIP_TEXT_SIZE)
             .line_height(LINE_HEIGHT)
-            .child(div().truncate().child(self.hint.label.clone()))
+            .child(text)
     }
 }
 
 impl Render for TooltipLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.popup()
+        self.popup(None)
     }
 }
 
