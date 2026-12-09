@@ -447,7 +447,7 @@ impl CortlandApp {
             let track = song.clone();
             SpringIconButton::new(
                 format!("add-suggestion-{}", song.id),
-                CortlandIcon::AddToPlaylist,
+                CortlandIcon::Plus,
                 CONTROL_SIZE,
                 16.,
                 false,
@@ -458,7 +458,7 @@ impl CortlandApp {
                     app.add_playlist_suggestion(id.clone(), track.clone(), cx)
                 }),
             )
-            .tooltip(format!("Add {} to playlist", song.title), theme)
+            .accessibility_label(format!("Add {} to playlist", song.title))
             .disabled(disabled)
             .into_any_element()
         };
