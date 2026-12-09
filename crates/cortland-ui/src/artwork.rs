@@ -232,10 +232,8 @@ fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
     {
         let bottom = edge(y, 0.76);
         let row_position = y as f32 / (SIDE - 1) as f32;
-        let upper_right = 2. - smootherstep(0.08, 0.36, row_position);
         let bottom_alpha = 1. - smootherstep(0.58, 1., row_position);
-        for (((pixel, soft), diffuse), right) in row.zip(soft).zip(diffuse).zip(&right_edges) {
-            let right = (right * upper_right).min(1.);
+        for (((pixel, soft), diffuse), &right) in row.zip(soft).zip(diffuse).zip(&right_edges) {
             let depth = right.max(bottom);
             let alpha = bottom_alpha * (1. - smootherstep(0.16, 1., right));
             pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
@@ -1269,6 +1267,8 @@ mod tests {
         assert_eq!(alpha(0, side - 1), 0);
         assert_eq!(contrast(200, 0), 255);
         assert_eq!(contrast(0, 200), 255);
+        assert_eq!(alpha(850, 0), alpha(850, 400));
+        assert_eq!(contrast(850, 0), contrast(850, 400));
         assert!(contrast(920, 0) < 64);
         assert!(contrast(0, 920) < 64);
     }
