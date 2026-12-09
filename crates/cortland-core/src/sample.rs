@@ -273,6 +273,7 @@ fn angel() -> Collection {
         Collection {
             id: "angel".into(),
             playlist_editable: false,
+            playlist_share_url: None,
             kind: CollectionKind::Album,
             explicit_rating: None,
             title: "Angel".into(),
@@ -343,6 +344,7 @@ fn secret_of_us() -> Collection {
         Collection {
             id: "secret-of-us".into(),
             playlist_editable: false,
+            playlist_share_url: None,
             kind: CollectionKind::Album,
             explicit_rating: None,
             title: "The Secret of Us".into(),
@@ -385,6 +387,7 @@ fn found_heaven() -> Collection {
         Collection {
             id: "found-heaven".into(),
             playlist_editable: false,
+            playlist_share_url: None,
             kind: CollectionKind::Album,
             explicit_rating: None,
             title: "Found Heaven".into(),
@@ -423,6 +426,7 @@ fn guts() -> Collection {
         Collection {
             id: "guts".into(),
             playlist_editable: false,
+            playlist_share_url: None,
             kind: CollectionKind::Album,
             explicit_rating: Some(true),
             title: "GUTS".into(),
@@ -461,6 +465,7 @@ fn late_night_drive() -> Collection {
         Collection {
             id: "late-night-drive".into(),
             playlist_editable: true,
+            playlist_share_url: None,
             kind: CollectionKind::Playlist,
             explicit_rating: None,
             title: "Late Night Drive".into(),

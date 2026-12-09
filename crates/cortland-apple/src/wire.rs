@@ -76,6 +76,7 @@ pub(crate) struct Attributes {
     pub(crate) title: Option<LocalizedText>,
     pub(crate) reason: Option<LocalizedText>,
     pub(crate) can_edit: bool,
+    is_public: bool,
     tags: Option<Vec<String>>,
     album_name: String,
     isrc: Option<String>,
@@ -310,6 +311,15 @@ impl Resource {
         let mut collection = Collection {
             id: self.id.clone(),
             playlist_editable: a.can_edit,
+            playlist_share_url: match self.kind.as_str() {
+                "playlists" => self.apple_music_url(),
+                "library-playlists" if a.is_public => self.apple_music_url().or_else(|| {
+                    self.related("catalog")
+                        .find(|item| item.kind == "playlists")?
+                        .apple_music_url()
+                }),
+                _ => None,
+            },
             kind: if playlist {
                 CollectionKind::Playlist
             } else {
@@ -649,6 +659,27 @@ fn rgb(value: Option<&str>) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_links_require_catalog_or_public_library_metadata() {
+        let url = "https://music.apple.com/us/playlist/example/pl.example";
+        for (kind, public, expected) in [
+            ("playlists", false, Some(url)),
+            ("library-playlists", true, Some(url)),
+            ("library-playlists", false, None),
+        ] {
+            let item: Resource = serde_json::from_value(serde_json::json!({
+                "id": "playlist",
+                "type": kind,
+                "attributes": { "url": url, "isPublic": public },
+            }))
+            .unwrap();
+            assert_eq!(
+                item.collection(Vec::new()).playlist_share_url.as_deref(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn album_footer_preserves_catalog_metadata() {
