@@ -55,6 +55,9 @@ pub(crate) const ITEM_MENU_TEXT_SIZE: Rems = rems(0.8125);
 pub(crate) const ITEM_MENU_ROW_HEIGHT: Rems = rems(1.625);
 pub(crate) const ITEM_MENU_ROW_PADDING: Rems = rems(0.5);
 pub(crate) const ITEM_MENU_ICON_GAP: Rems = rems(0.5);
+pub(crate) const ITEM_MENU_QUICK_SIZE: Rems = rems(2.);
+pub(crate) const ITEM_MENU_ARTWORK_SIZE: Rems = rems(1.25);
+pub(crate) const ITEM_MENU_SUBMENU_GAP: Rems = rems(0.25);
 pub(crate) const TOP_RESULT_RADIUS: Pixels = px(16.);
 pub(crate) const SONG_ARTWORK_GLYPH: Hsla = hsla(0., 0., 1., 0.96);
 pub(crate) const SONG_ARTWORK_DIM: f32 = 0.44;
@@ -208,6 +211,7 @@ pub struct CortlandTheme {
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
+    pub destructive_text: Hsla,
     pub explicit_badge_fill: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
@@ -429,6 +433,7 @@ impl CortlandTheme {
             text_primary,
             text_secondary,
             text_muted,
+            destructive_text: oklch(pick(0.77, 0.48), 0.17, 24.),
             explicit_badge_fill,
             accent,
             accent_soft,

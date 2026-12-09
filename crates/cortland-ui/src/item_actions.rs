@@ -1,5 +1,7 @@
 use super::*;
-use crate::components::item_menu::{ItemMenu, MenuAction, MenuRow, MenuSubject, MenuTarget};
+use crate::components::item_menu::{
+    ItemMenu, MenuAction, MenuArtwork, MenuRow, MenuSubject, MenuTarget,
+};
 use cortland_core::{DiscoveryLink, LibraryUpdate, SearchResultId, traits::LibraryRating};
 use gpui_kit::ClipboardItem;
 
@@ -205,6 +207,10 @@ impl CortlandApp {
         self.focus_handle.focus(window, cx);
         if let Some(MenuSubject::Item(target)) = self.item_menu.subject.clone() {
             self.refresh_item_menu_state(&target.item, cx);
+            if let Some(track) = self.menu_song(&target) {
+                let id = self.track_artist_id(&track).map(str::to_owned);
+                self.load_menu_artist(id, track.artist, cx);
+            }
         }
         cx.notify();
     }
@@ -214,6 +220,9 @@ impl CortlandApp {
             return;
         }
         self.item_menu.open = false;
+        self.item_menu.playlists = false;
+        self.item_menu.playlist_close = None;
+        self.tooltips.dismiss(cx);
         if let Some(previous_focus) = self.item_menu.previous_focus.take() {
             previous_focus.focus(window, cx);
         }
@@ -241,20 +250,6 @@ impl CortlandApp {
             MenuSubject::Item(target) => target,
         };
         let item = &target.item;
-        if self.item_menu.playlists {
-            let mut rows = vec![MenuRow::new("Back", Back)];
-            rows.extend(self.editable_playlists().map(|playlist| {
-                MenuRow::action(
-                    playlist.title.clone(),
-                    AppendTo(playlist.id.clone()),
-                    !self.playlist_writes.contains(&playlist.id),
-                )
-            }));
-            if rows.len() == 1 {
-                rows.push(MenuRow::disabled("No editable playlists"));
-            }
-            return rows;
-        }
         let mut rows = Vec::new();
         let song = self.menu_song(target);
         let can_use_song =
@@ -430,6 +425,71 @@ impl CortlandApp {
         rows
     }
 
+    pub(crate) fn playlist_menu_rows(&self) -> Vec<MenuRow> {
+        self.editable_playlists()
+            .map(|playlist| {
+                MenuRow::action(
+                    playlist.title.clone(),
+                    MenuAction::AppendTo(playlist.id.clone()),
+                    !self.playlist_writes.contains(&playlist.id),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn item_menu_artwork(
+        &self,
+        action: &MenuAction,
+        subject: &MenuSubject,
+        side: Pixels,
+        cx: &Context<Self>,
+    ) -> Option<MenuArtwork> {
+        let (image, demand, round) = match action {
+            MenuAction::GoToAlbum(id) => {
+                let song = match subject {
+                    MenuSubject::Item(target) => self.menu_song(target),
+                    _ => None,
+                };
+                let url = self
+                    .library
+                    .collection(id)
+                    .and_then(|album| album.artwork_url.as_deref())
+                    .or_else(|| song.as_ref().and_then(|track| track.artwork_url.as_deref()));
+                let image = self
+                    .cached_cover(id)
+                    .or_else(|| song.as_ref().and_then(|track| self.cached_cover(&track.id)))
+                    .map(|art| art.image.clone());
+                (image, self.demand_cover(id, url, side, cx), false)
+            }
+            MenuAction::GoToArtist { id, name } => {
+                let id = id.as_deref().or_else(|| {
+                    self.editorial_artist_credit(name)
+                        .map(|credit| credit.id.as_str())
+                })?;
+                let artist = self.library.artist(id)?;
+                let image = self.artist_portrait(&artist.portrait_id).or_else(|| {
+                    self.cached_cover(&artist.portrait_id)
+                        .map(|art| art.image.clone())
+                });
+                let demand =
+                    self.demand_cover(&artist.portrait_id, artist.artwork_url.as_deref(), side, cx);
+                (image, demand, true)
+            }
+            MenuAction::AppendTo(id) => {
+                let playlist = self.library.collection(id)?;
+                let image = self.cached_cover(id).map(|art| art.image.clone());
+                let demand = self.demand_cover(id, playlist.artwork_url.as_deref(), side, cx);
+                (image, demand, false)
+            }
+            _ => return None,
+        };
+        Some(MenuArtwork {
+            image,
+            demand,
+            round,
+        })
+    }
+
     fn append_feedback_rows(&self, rows: &mut Vec<MenuRow>, item: &SearchResultId) {
         use MenuAction::*;
         let pending = self.item_feedback_pending(item);
@@ -483,12 +543,7 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.item_menu.open
-            || !self
-                .item_menu_rows(subject, cx)
-                .iter()
-                .any(|row| row.enables(&action))
-        {
+        if !self.item_menu.open || !self.menu_action_is_enabled(subject, &action, cx) {
             return;
         }
         match subject {
@@ -514,6 +569,20 @@ impl CortlandApp {
         }
     }
 
+    fn menu_action_is_enabled(&self, subject: &MenuSubject, action: &MenuAction, cx: &App) -> bool {
+        if matches!(action, MenuAction::AppendTo(_)) {
+            self.item_menu.playlists
+                && self
+                    .playlist_menu_rows()
+                    .iter()
+                    .any(|row| row.enables(action))
+        } else {
+            self.item_menu_rows(subject, cx)
+                .iter()
+                .any(|row| row.enables(action))
+        }
+    }
+
     fn run_item_action(
         &mut self,
         action: MenuAction,
@@ -522,11 +591,12 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         use MenuAction::*;
-        if matches!(action, Playlists | Back) {
-            self.item_menu.playlists = matches!(action, Playlists);
-            self.item_menu.selected = None;
-            self.item_menu.scroll.set_offset(point(px(0.), px(0.)));
-            cx.notify();
+        if matches!(action, Playlists) {
+            self.set_playlist_menu_open(true, cx);
+            self.item_menu.selected = self
+                .playlist_menu_rows()
+                .into_iter()
+                .find_map(MenuRow::enabled_action);
             return;
         }
         let position = self.item_menu.position;

@@ -1,20 +1,23 @@
 use crate::{
     app::CortlandApp,
+    artwork::CoverImage,
     assets::CortlandIcon,
     components::{
         glass::icon,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport},
+        tooltip::{TooltipHint, hover_with_tooltip},
     },
     theme::{
-        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ICON_GAP, ITEM_MENU_ICON_SIZE,
-        ITEM_MENU_INSET, ITEM_MENU_RADIUS, ITEM_MENU_ROW_HEIGHT, ITEM_MENU_ROW_PADDING,
-        ITEM_MENU_TEXT_SIZE, ui_font,
+        COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ARTWORK_SIZE, ITEM_MENU_ICON_GAP,
+        ITEM_MENU_ICON_SIZE, ITEM_MENU_INSET, ITEM_MENU_QUICK_SIZE, ITEM_MENU_RADIUS,
+        ITEM_MENU_ROW_HEIGHT, ITEM_MENU_ROW_PADDING, ITEM_MENU_SUBMENU_GAP, ITEM_MENU_TEXT_SIZE,
+        ui_font,
     },
 };
 use cortland_core::{ArtistTopSong, Collection, DiscoveryLink, QueuePlacement, SearchResultId};
 use gpui_kit::{
-    base::{Spring, spring},
+    base::{ElementExt, Placement, Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
@@ -23,6 +26,7 @@ use std::{cell::Cell, rc::Rc};
 
 const OPEN_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.84);
 const CLOSE_SPRING: Spring = Spring::new(Duration::from_millis(120)).with_damping(0.94);
+const SUBMENU_CLOSE_DELAY: Duration = Duration::from_millis(180);
 const ROW_SPRING: Spring = Spring::new(Duration::from_millis(150)).with_damping(0.9);
 
 #[derive(Clone)]
@@ -128,7 +132,6 @@ pub(crate) enum MenuAction {
     AddToLibrary,
     Playlists,
     AppendTo(String),
-    Back,
     RemoveFromPlaylist,
     PinPlaylist(bool),
     SuggestLess(bool),
@@ -144,8 +147,9 @@ impl MenuAction {
             Self::GoToAlbum(_) => CortlandIcon::Albums,
             Self::GoToArtist { .. } => CortlandIcon::Artists,
             Self::ShowPlayingContext => CortlandIcon::Songs,
-            Self::Share | Self::CopyLink => CortlandIcon::Share,
-            Self::OpenInAppleMusic => CortlandIcon::Radio,
+            Self::Share => CortlandIcon::Share,
+            Self::CopyLink => CortlandIcon::Link,
+            Self::OpenInAppleMusic => CortlandIcon::ExternalLink,
             Self::Queue(QueuePlacement::Next) | Self::MoveQueue(QueuePlacement::Next) => {
                 CortlandIcon::ListStart
             }
@@ -157,7 +161,6 @@ impl MenuAction {
             Self::AddToLibrary => CortlandIcon::Plus,
             Self::Playlists => CortlandIcon::ListPlus,
             Self::AppendTo(_) => CortlandIcon::AllPlaylists,
-            Self::Back => CortlandIcon::ChevronLeft,
             Self::RemoveFromPlaylist | Self::RemoveFromQueue => CortlandIcon::ListMinus,
             Self::PinPlaylist(true) => CortlandIcon::Pin,
             Self::PinPlaylist(false) => CortlandIcon::PinOff,
@@ -169,10 +172,17 @@ impl MenuAction {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuGroup {
+    Playback,
+    Main,
+    Feedback,
+}
+
 pub(crate) struct MenuRow {
     label: SharedString,
-    glyph: Option<CortlandIcon>,
-    action: Option<MenuAction>,
+    command: MenuAction,
+    enabled: bool,
 }
 
 impl MenuRow {
@@ -190,38 +200,111 @@ impl MenuRow {
                 &[run],
                 None,
             )
-            .width;
-        label_width.ceil()
-            + if self.glyph.is_some() {
-                (ITEM_MENU_ICON_SIZE + ITEM_MENU_ICON_GAP).to_pixels(rem)
-            } else {
-                px(0.)
-            }
+            .width
+            .ceil();
+        let leading = if matches!(
+            self.command,
+            MenuAction::GoToAlbum(_) | MenuAction::GoToArtist { .. } | MenuAction::AppendTo(_)
+        ) {
+            ITEM_MENU_ARTWORK_SIZE
+        } else {
+            ITEM_MENU_ICON_SIZE
+        };
+        let trailing = if self.command == MenuAction::Playlists {
+            ITEM_MENU_ICON_SIZE + ITEM_MENU_ICON_GAP
+        } else {
+            rems(0.)
+        };
+        label_width + (leading + trailing + ITEM_MENU_ICON_GAP).to_pixels(rem)
     }
 
-    pub fn new(label: impl Into<SharedString>, action: MenuAction) -> Self {
-        Self::action(label, action, true)
+    pub fn new(label: impl Into<SharedString>, command: MenuAction) -> Self {
+        Self::action(label, command, true)
     }
 
-    pub fn action(label: impl Into<SharedString>, action: MenuAction, enabled: bool) -> Self {
+    pub fn action(label: impl Into<SharedString>, command: MenuAction, enabled: bool) -> Self {
         Self {
             label: label.into(),
-            glyph: Some(action.icon()),
-            action: enabled.then_some(action),
+            command,
+            enabled,
         }
     }
 
     pub fn enables(&self, action: &MenuAction) -> bool {
-        self.action.as_ref() == Some(action)
+        self.enabled && self.command == *action
     }
 
-    pub fn disabled(label: impl Into<SharedString>) -> Self {
-        Self {
-            label: label.into(),
-            glyph: None,
-            action: None,
+    pub fn enabled_action(self) -> Option<MenuAction> {
+        self.enabled.then_some(self.command)
+    }
+
+    fn group(&self) -> MenuGroup {
+        match self.command {
+            MenuAction::Queue(QueuePlacement::AfterSource)
+            | MenuAction::MoveQueue(QueuePlacement::AfterSource) => MenuGroup::Main,
+            MenuAction::Play
+            | MenuAction::ToggleMedia { .. }
+            | MenuAction::Shuffle
+            | MenuAction::Queue(_)
+            | MenuAction::MoveQueue(_) => MenuGroup::Playback,
+            MenuAction::SuggestLess(_)
+            | MenuAction::Favorite(_)
+            | MenuAction::Share
+            | MenuAction::CopyLink
+            | MenuAction::OpenInAppleMusic => MenuGroup::Feedback,
+            _ => MenuGroup::Main,
         }
     }
+
+    fn destructive(&self) -> bool {
+        matches!(
+            self.command,
+            MenuAction::RemoveFromPlaylist | MenuAction::RemoveFromQueue
+        )
+    }
+}
+
+struct MenuBand {
+    group: MenuGroup,
+    rows: Vec<MenuRow>,
+}
+
+fn menu_bands(rows: Vec<MenuRow>) -> Vec<MenuBand> {
+    let mut top = Vec::new();
+    let mut body = Vec::new();
+    let mut bottom = Vec::new();
+    for row in rows {
+        match row.group() {
+            MenuGroup::Playback => top.push(row),
+            MenuGroup::Main => body.push(MenuBand {
+                group: MenuGroup::Main,
+                rows: vec![row],
+            }),
+            MenuGroup::Feedback => bottom.push(row),
+        }
+    }
+    if !top.is_empty() {
+        body.insert(
+            0,
+            MenuBand {
+                group: MenuGroup::Playback,
+                rows: top,
+            },
+        );
+    }
+    if !bottom.is_empty() {
+        body.push(MenuBand {
+            group: MenuGroup::Feedback,
+            rows: bottom,
+        });
+    }
+    body
+}
+
+pub(crate) struct MenuArtwork {
+    pub image: Option<CoverImage>,
+    pub demand: Option<AnyElement>,
+    pub round: bool,
 }
 
 #[derive(Clone)]
@@ -241,6 +324,11 @@ pub(crate) struct ItemMenu {
     pub selected: Option<MenuAction>,
     pub serial: u64,
     pub scroll: ScrollHandle,
+    pub(crate) playlist_scroll: ScrollHandle,
+    pub(crate) panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) playlist_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) playlist_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) playlist_close: Option<Task<()>>,
 }
 
 pub(crate) type MenuTrigger = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -263,6 +351,52 @@ pub(crate) fn subject_menu_trigger(
 }
 
 impl CortlandApp {
+    pub(crate) fn set_playlist_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.item_menu.playlist_close = None;
+        if !self.item_menu.open || self.item_menu.playlists == open {
+            return;
+        }
+        self.item_menu.playlists = open;
+        self.item_menu.selected = None;
+        if open {
+            self.tooltips().dismiss(cx);
+            self.item_menu
+                .playlist_scroll
+                .set_offset(point(px(0.), px(0.)));
+        }
+        cx.notify();
+    }
+
+    fn schedule_playlist_menu_close(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.item_menu.playlists || self.item_menu.playlist_close.is_some() {
+            return;
+        }
+        let app = cx.weak_entity();
+        let serial = self.item_menu.serial;
+        self.item_menu.playlist_close = Some(window.spawn(cx, async move |cx| {
+            cx.background_executor().timer(SUBMENU_CLOSE_DELAY).await;
+            let _ = cx.update(|window, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    if app.item_menu.serial != serial {
+                        return;
+                    }
+                    app.item_menu.playlist_close = None;
+                    let mouse = window.mouse_position();
+                    if ![
+                        app.item_menu.playlist_trigger.get(),
+                        app.item_menu.playlist_bounds.get(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|bounds| bounds.contains(&mouse))
+                    {
+                        app.set_playlist_menu_open(false, cx);
+                    }
+                });
+            });
+        }));
+    }
+
     pub(crate) fn handle_item_menu_key(
         &mut self,
         event: &KeyDownEvent,
@@ -278,36 +412,62 @@ impl CortlandApp {
             return false;
         };
         cx.stop_propagation();
-        let rows = self.item_menu_rows(&subject, cx);
-        let selected = self.item_menu.selected.as_ref().and_then(|selected| {
-            rows.iter()
-                .position(|row| row.action.as_ref() == Some(selected))
+        let in_playlist = self.item_menu.playlists;
+        let bands = menu_bands(if in_playlist {
+            self.playlist_menu_rows()
+        } else {
+            self.item_menu_rows(&subject, cx)
         });
-        match event.keystroke.key.as_str() {
+        let entries: Vec<_> = bands
+            .iter()
+            .enumerate()
+            .flat_map(|(band, group)| {
+                group
+                    .rows
+                    .iter()
+                    .filter(|row| row.enabled)
+                    .map(move |row| (band, &row.command))
+            })
+            .collect();
+        let selected = entries
+            .iter()
+            .position(|(_, action)| Some(*action) == self.item_menu.selected.as_ref());
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" | "left" if in_playlist => {
+                self.set_playlist_menu_open(false, cx);
+                self.item_menu.selected = Some(MenuAction::Playlists);
+            }
             "escape" => self.close_item_menu(window, cx),
-            "left" if self.item_menu.playlists => {
-                self.run_menu_action(MenuAction::Back, &subject, window, cx)
+            "enter" | "space" => {
+                if let Some((_, action)) = selected.and_then(|index| entries.get(index)) {
+                    self.run_menu_action((*action).clone(), &subject, window, cx);
+                }
             }
-            key @ ("enter" | "space" | "right") => {
-                if let Some(action) = selected.and_then(|index| rows.get(index)?.action.clone())
-                    && (key != "right" || matches!(action, MenuAction::Playlists))
+            "right" if self.item_menu.selected == Some(MenuAction::Playlists) => {
+                self.run_menu_action(MenuAction::Playlists, &subject, window, cx);
+            }
+            "up" | "down" | "left" | "right" if !entries.is_empty() => {
+                let reverse = matches!(key, "up" | "left");
+                let next = match selected {
+                    Some(index) if reverse => (index + entries.len() - 1) % entries.len(),
+                    Some(index) => (index + 1) % entries.len(),
+                    None if reverse => entries.len() - 1,
+                    None => 0,
+                };
+                let (band, action) = entries[next];
+                if matches!(key, "left" | "right")
+                    && selected.is_none_or(|index| entries[index].0 != band)
                 {
-                    self.run_menu_action(action, &subject, window, cx);
+                    return true;
                 }
-            }
-            key @ ("up" | "down") => {
-                let reverse = key == "up";
-                let start = selected.unwrap_or(if reverse { 0 } else { rows.len() - 1 });
-                let next = (1..=rows.len())
-                    .map(|offset| {
-                        let offset = if reverse { rows.len() - offset } else { offset };
-                        (start + offset) % rows.len()
-                    })
-                    .find(|&index| rows[index].action.is_some());
-                self.item_menu.selected = next.and_then(|index| rows[index].action.clone());
-                if let Some(index) = next {
-                    self.item_menu.scroll.scroll_to_item(index);
-                }
+                self.item_menu.selected = Some(action.clone());
+                let scroll = if in_playlist {
+                    &self.item_menu.playlist_scroll
+                } else {
+                    &self.item_menu.scroll
+                };
+                scroll.scroll_to_item(band);
                 cx.notify();
             }
             _ => {}
@@ -316,247 +476,5 @@ impl CortlandApp {
     }
 }
 
-pub(crate) fn render_item_menu(
-    app: &CortlandApp,
-    window: &mut Window,
-    cx: &mut Context<CortlandApp>,
-) -> Option<AnyElement> {
-    let menu = &app.item_menu;
-    let theme = app.theme();
-    let reduce_motion = theme.reduce_motion || cx.reduce_motion();
-    let motion = if menu.open { OPEN_SPRING } else { CLOSE_SPRING };
-    let progress = spring(
-        "item-menu-open",
-        f32::from(menu.open),
-        motion.with_travel(!reduce_motion),
-        window,
-        cx,
-    )
-    .clamp(0., 1.);
-    let subject = menu
-        .subject
-        .as_ref()
-        .filter(|_| menu.open || progress > 0.01)?;
-    let rows = app.item_menu_rows(subject, cx);
-    let account_anchor = match subject {
-        MenuSubject::Account(bounds) => Some(bounds.clone()),
-        MenuSubject::Item(_) | MenuSubject::Station(_) => None,
-    };
-    let rem = window.rem_size();
-    let font = ui_font();
-    let row_height = ITEM_MENU_ROW_HEIGHT.to_pixels(rem);
-    let inset = ITEM_MENU_INSET.to_pixels(rem);
-    let available_width = window.viewport_size().width - 2. * inset;
-    let available_height = window.viewport_size().height - 2. * inset;
-    let widest_row = rows
-        .iter()
-        .map(|row| row.content_width(&font, rem, window))
-        .fold(px(0.), Pixels::max);
-    let width = (widest_row + 2. * (inset + ITEM_MENU_ROW_PADDING.to_pixels(rem)))
-        .min(available_width)
-        .max(px(1.));
-    let height = (row_height * rows.len() as f32 + 2. * inset)
-        .min(available_height)
-        .max(px(1.));
-    let radius = ITEM_MENU_RADIUS
-        .to_pixels(rem)
-        .min(width.min(height) * 0.25);
-    let (backdrop, backdrop_id) = app.active_backdrop();
-    let content = div()
-        .id("item-menu-rows")
-        .track_scroll(&menu.scroll)
-        .size_full()
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
-        .flex()
-        .flex_col()
-        .children(rows.into_iter().enumerate().map(|(index, row)| {
-            let action = row.action.filter(|_| menu.open);
-            let selected = action.is_some() && action == menu.selected;
-            let serial = menu.serial;
-            let on_click = action.map(|action| {
-                let subject = subject.clone();
-                cx.listener(move |app, _, window, cx| {
-                    if app.item_menu.serial == serial {
-                        app.run_menu_action(action.clone(), &subject, window, cx);
-                    }
-                })
-            });
-            ItemMenuRow {
-                id: format!(
-                    "item-menu-{}-{}-{index}-{}",
-                    menu.serial, menu.playlists, row.label
-                )
-                .into(),
-                label: row.label,
-                glyph: row.glyph,
-                selected,
-                theme,
-                on_click: on_click.map(|handler| Box::new(handler) as _),
-            }
-        }));
-    let outside_anchor = account_anchor.clone();
-    let panel = div()
-        .id("item-context-menu")
-        .opacity(progress)
-        .font(font)
-        .text_size(ITEM_MENU_TEXT_SIZE)
-        .when(menu.open, |panel| {
-            panel
-                .role(Role::Menu)
-                .aria_label(if account_anchor.is_some() {
-                    "Account"
-                } else {
-                    "Music actions"
-                })
-                .occlude()
-                .on_mouse_down_out(cx.listener(move |app, event: &MouseDownEvent, window, cx| {
-                    if !outside_anchor.as_ref().is_some_and(|bounds| {
-                        event.button == MouseButton::Left && bounds.get().contains(&event.position)
-                    }) {
-                        app.close_item_menu(window, cx);
-                    }
-                }))
-                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-        })
-        .child(
-            LiquidGlass::new(
-                format!("item-menu-glass-{}", menu.serial),
-                GlassKind::Menu,
-                theme,
-            )
-            .clarity(GlassClarity::Tinted)
-            .glass_size(width.into(), height.into())
-            .animate_width(OPEN_SPRING, available_width)
-            .animate_height(OPEN_SPRING, available_height)
-            .radius(radius)
-            .backdrop(backdrop, backdrop_id)
-            .child(
-                div().size_full().p(ITEM_MENU_INSET).child(
-                    vertical_scroll_viewport(
-                        content,
-                        &menu.scroll,
-                        ScrollEdgeSurface::Glass {
-                            fallback: theme.glass_tinted,
-                        },
-                        COMPACT_SCROLL_EDGE_LENGTHS,
-                    )
-                    .size_full(),
-                ),
-            ),
-        );
-
-    let anchor = if let Some(bounds) = account_anchor {
-        anchored()
-            .anchor(Anchor::BottomLeft)
-            .attach(bounds.get(), Anchor::TopLeft)
-            .offset(point(px(0.), -inset + px((1. - progress) * 4.)))
-    } else {
-        anchored()
-            .position(menu.position)
-            .offset(point(px(0.), px((1. - progress) * 4.)))
-    };
-    Some(
-        deferred(anchor.snap_to_window_with_margin(inset).child(panel))
-            .with_priority(3)
-            .into_any_element(),
-    )
-}
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
-#[derive(IntoElement)]
-struct ItemMenuRow {
-    id: SharedString,
-    label: SharedString,
-    glyph: Option<CortlandIcon>,
-    selected: bool,
-    theme: CortlandTheme,
-    on_click: Option<ClickHandler>,
-}
-
-impl RenderOnce for ItemMenuRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(
-            (ElementId::from(self.id.clone()), "interaction"),
-            cx,
-            |_, _| (false, false),
-        );
-        let (hovered, pressed) = *state.read(cx);
-        let enabled = self.on_click.is_some();
-        let foreground = if enabled {
-            self.theme.text_primary
-        } else {
-            self.theme.text_muted
-        };
-        let icon_size = ITEM_MENU_ICON_SIZE.to_pixels(window.rem_size());
-        let travel = !self.theme.reduce_motion && !cx.reduce_motion();
-        let motion = ROW_SPRING.with_travel(travel);
-        let highlight = spring(
-            (self.id.clone(), "highlight"),
-            f32::from(enabled && (hovered || self.selected)),
-            motion,
-            window,
-            cx,
-        );
-        let press = spring(
-            (self.id.clone(), "press"),
-            f32::from(enabled && pressed),
-            motion,
-            window,
-            cx,
-        );
-        let hover_state = state.clone();
-        let down_state = state.clone();
-        div()
-            .id(self.id)
-            .role(Role::MenuItem)
-            .aria_label(if enabled {
-                self.label.clone()
-            } else {
-                format!("{}, unavailable", self.label).into()
-            })
-            .when(self.selected && enabled, |row| row.aria_active_descendant())
-            .h(ITEM_MENU_ROW_HEIGHT)
-            .flex_none()
-            .px(ITEM_MENU_ROW_PADDING)
-            .rounded_md()
-            .flex()
-            .items_center()
-            .gap(ITEM_MENU_ICON_GAP)
-            .bg(self
-                .theme
-                .row_hover
-                .opacity((highlight + 0.35 * press).clamp(0., 1.)))
-            .text_color(foreground)
-            .when_some(self.on_click, |row, click| {
-                row.cursor_pointer()
-                    .on_hover(move |hovered, _, cx| {
-                        hover_state.update(cx, |state, cx| {
-                            state.0 = *hovered;
-                            if !hovered {
-                                state.1 = false;
-                            }
-                            cx.notify();
-                        })
-                    })
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        down_state.update(cx, |state, cx| {
-                            state.1 = true;
-                            cx.notify();
-                        })
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        state.update(cx, |state, cx| {
-                            state.1 = false;
-                            cx.notify();
-                        })
-                    })
-                    .on_click(click)
-            })
-            .when_some(self.glyph, |row, glyph| {
-                row.child(icon(glyph, icon_size, foreground).flex_none())
-            })
-            .child(div().min_w_0().truncate().child(self.label))
-    }
-}
+mod panel;
+pub(crate) use panel::render_item_menu;

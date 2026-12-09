@@ -1590,6 +1590,10 @@ impl CortlandApp {
         if let Some(id) = self.artist_id_for(album) {
             self.load_artist(id, cx);
         }
+        self.load_editorial_artist_queries(queries, cx);
+    }
+
+    fn load_editorial_artist_queries(&mut self, queries: Vec<String>, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         let queries: Vec<_> = queries
             .into_iter()
@@ -1643,6 +1647,28 @@ impl CortlandApp {
             .editorial_artist_credits
             .get(name)?
             .as_ref()
+    }
+
+    pub(super) fn load_menu_artist(
+        &mut self,
+        id: Option<String>,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.live.is_none() {
+            return;
+        }
+        if let Some(id) = id {
+            if self
+                .library
+                .artist(&id)
+                .is_none_or(|artist| artist.artwork_url.is_none())
+            {
+                self.load_artist(id, cx);
+            }
+        } else if !name.trim().is_empty() {
+            self.load_editorial_artist_queries(vec![name], cx);
+        }
     }
 
     fn load_artist(&mut self, id: String, cx: &mut Context<Self>) {
