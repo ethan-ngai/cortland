@@ -1394,9 +1394,10 @@ constant float LG_BLUR_OFFSETS[5] = {
 
 fragment float4 lg_blur_h_fragment(
     LgFullscreenOut in [[stage_in]],
-    texture2d<float> src_tex [[texture(0)]]) {
+    texture2d<float> src_tex [[texture(0)]],
+    constant float &sample_step [[buffer(0)]]) {
   constexpr sampler linear_clamp(coord::normalized, address::clamp_to_edge, filter::linear);
-  float inv_w = 1.0 / max(float(src_tex.get_width()), 1.0);
+  float inv_w = sample_step / max(float(src_tex.get_width()), 1.0);
   float4 acc = src_tex.sample(linear_clamp, in.uv) * LG_BLUR_WEIGHTS[0];
   for (int i = 1; i < 5; ++i) {
     float dx = LG_BLUR_OFFSETS[i] * inv_w;
@@ -1408,9 +1409,10 @@ fragment float4 lg_blur_h_fragment(
 
 fragment float4 lg_blur_v_fragment(
     LgFullscreenOut in [[stage_in]],
-    texture2d<float> src_tex [[texture(0)]]) {
+    texture2d<float> src_tex [[texture(0)]],
+    constant float &sample_step [[buffer(0)]]) {
   constexpr sampler linear_clamp(coord::normalized, address::clamp_to_edge, filter::linear);
-  float inv_h = 1.0 / max(float(src_tex.get_height()), 1.0);
+  float inv_h = sample_step / max(float(src_tex.get_height()), 1.0);
   float4 acc = src_tex.sample(linear_clamp, in.uv) * LG_BLUR_WEIGHTS[0];
   for (int i = 1; i < 5; ++i) {
     float dy = LG_BLUR_OFFSETS[i] * inv_h;
@@ -1461,7 +1463,6 @@ fragment float4 lg_glass_fragment(
   float2 half_size = q_size * 0.5;
   float2 local_p = (input.position.xy - q_origin) - half_size;
   float min_dim = min(q_size.x, q_size.y);
-  float radius = min(quad.corner_radii.top_left, min_dim * 0.5);
 
   // Decode sentinel mode:
   // -7331.0/-7332.0 = clear dark/light glass, -7333.0/-7334.0 = frosted dark/light glass,
@@ -1506,6 +1507,9 @@ fragment float4 lg_glass_fragment(
     return float4(blended, frost * quad.background.colors[0].color.a);
   }
 
+  bool tinted = sentinel < -7338.5;
+  float radius = tinted ? quad.background.colors[1].color.l * min_dim
+                        : min(quad.corner_radii.top_left, min_dim * 0.5);
   float3 sdf = lg_squircle_distance_and_normal(local_p, half_size, radius);
   float d = sdf.x;
   float2 n = sdf.yz; // outward unit normal
@@ -1515,7 +1519,6 @@ fragment float4 lg_glass_fragment(
   float aa_alpha = smoothstep(0.75, -0.75, d);
   float depth = max(-d, 0.0);
 
-  bool tinted = sentinel < -7338.5;
   bool frosted = !tinted && sentinel < -7332.5;
   bool dark = tinted ? sentinel > -7339.5
                      : sentinel > -7331.5 || (frosted && sentinel > -7333.5);
@@ -1546,7 +1549,9 @@ fragment float4 lg_glass_fragment(
   float disp_g = lg_snell_displacement(abs_slope, 1.50, remaining_h);
   if (tinted) {
     // The diffuse texture removes fine detail before refraction or tint.
-    float2 uv_t = clamp(base_uv - n * disp_g * 0.35 * inv_vp, float2(0.001), float2(0.999));
+    float device_scale = max(quad.background.colors[1].percentage, 1e-4);
+    float warp = dark ? min(disp_g * 0.35, 9.0 * device_scale) : disp_g * 0.35;
+    float2 uv_t = clamp(base_uv - n * warp * inv_vp, float2(0.001), float2(0.999));
     float3 base = backdrop_diffuse.sample(linear_clamp, uv_t).rgb;
     float3 color;
     if (tint_strength >= 0.94) {
@@ -1560,10 +1565,11 @@ fragment float4 lg_glass_fragment(
         base_luma = target;
       }
       float chroma = max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b));
-      // Roll off bright backdrop fields without flattening the midtones.
-      float body_luma = dark ? 0.083 + 0.72 * base_luma / (1.0 + 0.42 * base_luma) : base_luma;
-      float shadow_chroma = mix(0.60, 1.0, smoothstep(0.08, 0.32, base_luma));
-      float sat_scale = dark ? shadow_chroma * mix(0.70, 0.22, smoothstep(0.20, 0.62, chroma))
+      // Preserve color even in dark artwork and roll off highlights under white labels.
+      float body_luma = dark ? 0.127 + 0.448 * base_luma - 0.030 * smoothstep(0.76, 1.0, base_luma)
+                             : base_luma;
+      float shadow_chroma = mix(0.72, 1.0, smoothstep(0.025, 0.16, base_luma));
+      float sat_scale = dark ? shadow_chroma * mix(0.60, 0.42, smoothstep(0.25, 0.90, chroma))
                              : mix(1.16, 0.88, smoothstep(0.10, 0.45, chroma));
       float3 transmitted = clamp(float3(body_luma) + (base - float3(base_luma)) * sat_scale, 0.0, 1.0);
       color = mix(transmitted, tint_rgba.rgb, tint_strength);
@@ -1571,11 +1577,13 @@ fragment float4 lg_glass_fragment(
 
     float top = pow(max(-n.y, 0.0), 2.2);
     float quiet_bottom = 1.0 - 0.55 * max(n.y, 0.0);
-    float point_depth = depth / max(quad.background.colors[1].percentage, 1e-4);
+    float point_depth = depth / device_scale;
     if (dark) {
-      float lip = 1.0 - smoothstep(0.25, 1.15, point_depth);
-      float shoulder = (1.0 - smoothstep(0.0, 5.5, point_depth)) * top * 0.026;
-      float rim = lip * (0.042 * quiet_bottom + 0.031 * top) + shoulder;
+      float lip = 1.0 - smoothstep(0.40, 1.35, point_depth);
+      float shoulder = (1.0 - smoothstep(0.0, 8.0, point_depth)) * (0.008 * quiet_bottom + 0.027 * top);
+      float specular = top * (0.22 * (1.0 - smoothstep(0.0, 2.4, point_depth)) +
+                              0.09 * (1.0 - smoothstep(0.0, 1.1, point_depth)));
+      float rim = lip * (0.055 + 0.016 * max(-n.x, 0.0)) * quiet_bottom + shoulder + specular;
       color = color + (1.0 - color) * rim;
     } else {
       float outer_hair = (1.0 - smoothstep(0.0, 1.9, depth)) * (0.10 - 0.04 * top);

@@ -185,15 +185,20 @@ fn glass_blur_regions(
         .then_some((regions, count))
 }
 
-/// The blur kernel reaches 5.54 source texels along its axis. Include
-/// bilinear support and retain the original UV mapping through downsampling.
+/// Include bilinear support and retain the original UV mapping through downsampling.
 fn blur_source_scissor(
     output: MTLScissorRect,
     dst: &ProtocolObject<dyn MTLTexture>,
     src: &ProtocolObject<dyn MTLTexture>,
     horizontal: bool,
+    sample_step: f32,
 ) -> MTLScissorRect {
-    let (pad_x, pad_y) = if horizontal { (7, 1) } else { (1, 7) };
+    let kernel_pad = (5.54 * sample_step).ceil() as usize + 1;
+    let (pad_x, pad_y) = if horizontal {
+        (kernel_pad, 1)
+    } else {
+        (1, kernel_pad)
+    };
     let (w, h) = (src.width(), src.height());
     let (dst_w, dst_h) = (dst.width(), dst.height());
     let x = (output.x * w / dst_w).saturating_sub(pad_x);
@@ -208,11 +213,16 @@ fn blur_source_scissor(
     }
 }
 
+// Widen the final pair at 1/8 resolution while keeping the half-res glass sharp.
+fn diffuse_sample_step(pass: usize) -> f32 {
+    if pass >= 4 { 1.18 } else { 1.0 }
+}
+
 fn diffuse_blur_scissors(
     quads: &[Quad],
     viewport: Size<DevicePixels>,
-    chain: &[&ProtocolObject<dyn MTLTexture>; 9],
-) -> Option<(MTLScissorRect, [MTLScissorRect; 8])> {
+    chain: &[&ProtocolObject<dyn MTLTexture>; 7],
+) -> Option<(MTLScissorRect, [MTLScissorRect; 6])> {
     // Tinted glass samples from within 0.35 times the ordinary
     // refraction reach of 102 px, with the same viewport UV clamp.
     let reach = ScaledPixels(36. + viewport.width.0.max(viewport.height.0) as f32 * 0.001);
@@ -223,17 +233,23 @@ fn diffuse_blur_scissors(
         .filter(|bounds| !bounds.is_empty())
         .reduce(|left, right| left.union(&right))?
         .dilate(reach);
-    let final_texture = chain[8];
+    let final_texture = chain[6];
     let mut sampled = texture_scissor(
         bounds,
         viewport,
         final_texture.width(),
         final_texture.height(),
     )?;
-    let mut scissors = [sampled; 8];
+    let mut scissors = [sampled; 6];
     for (index, textures) in chain.windows(2).enumerate().rev() {
         scissors[index] = sampled;
-        sampled = blur_source_scissor(sampled, textures[1], textures[0], index % 2 == 0);
+        sampled = blur_source_scissor(
+            sampled,
+            textures[1],
+            textures[0],
+            index % 2 == 0,
+            diffuse_sample_step(index),
+        );
     }
     let blur_b = chain[0];
     if let Some(ordinary) = glass_sample_bounds(quads, viewport, false)
@@ -338,8 +354,7 @@ impl LiquidGlassState {
             let quarter_h = (h / 4).max(1);
             let eighth_w = (w / 8).max(1);
             let eighth_h = (h / 8).max(1);
-            // Reduce one axis per pass so both axes share a Gaussian radius,
-            // then reuse the 1/8 ping-pong target to widen diffusion past glyph width.
+            // Reduce one axis per pass and finish with a symmetric 1/8 blur.
             self.diffuse_tex = Some([
                 create_private_texture(device, quarter_w, half_h, format)?,
                 create_private_texture(device, quarter_w, quarter_h, format)?,
@@ -405,6 +420,7 @@ fn encode_blur_pass(
     pipeline: &ProtocolObject<dyn MTLRenderPipelineState>,
     src: &ProtocolObject<dyn MTLTexture>,
     dst: &ProtocolObject<dyn MTLTexture>,
+    sample_step: f32,
     mut scissors: impl Iterator<Item = MTLScissorRect>,
 ) -> Result<()> {
     let desc = MTLRenderPassDescriptor::new();
@@ -426,9 +442,14 @@ fn encode_blur_pass(
         zfar: 1.0,
     });
     enc.setRenderPipelineState(pipeline);
-    // SAFETY: Texture slot 0 matches `src_tex [[texture(0)]]` in the blur shader.
+    // SAFETY: Texture and float bindings match the two blur shaders.
     unsafe {
         enc.setFragmentTexture_atIndex(Some(src), 0);
+        enc.setFragmentBytes_length_atIndex(
+            ptr::NonNull::from(&sample_step).cast(),
+            mem::size_of_val(&sample_step),
+            0,
+        );
     }
     for scissor in std::iter::once(scissors.next()).chain(scissors.map(Some)) {
         if let Some(scissor) = scissor {
@@ -613,8 +634,6 @@ pub(crate) fn draw_quads_or_glass(
                     &*passes[3],
                     &*passes[4],
                     &*passes[3],
-                    &*passes[4],
-                    &*passes[3],
                 ]
             });
             let diffuse_scissors = diffuse_chain
@@ -623,7 +642,7 @@ pub(crate) fn draw_quads_or_glass(
             let scissors = if needs_diffuse_blur {
                 diffuse_scissors.map(|(vertical, _)| {
                     (
-                        blur_source_scissor(vertical, &blur_b, &blur_a, false),
+                        blur_source_scissor(vertical, &blur_b, &blur_a, false, 1.0),
                         vertical,
                     )
                 })
@@ -650,6 +669,7 @@ pub(crate) fn draw_quads_or_glass(
                     snap.as_deref().expect("render-only target uses a snapshot")
                 },
                 &blur_a,
+                1.0,
                 regions.iter().map(|&(horizontal, _)| horizontal),
             )?;
             encode_blur_pass(
@@ -657,6 +677,7 @@ pub(crate) fn draw_quads_or_glass(
                 &renderer.liquid_glass.blur_v_pipeline,
                 &blur_a,
                 &blur_b,
+                1.0,
                 regions.iter().map(|&(_, vertical)| vertical),
             )?;
 
@@ -671,12 +692,13 @@ pub(crate) fn draw_quads_or_glass(
                         axis,
                         textures[0],
                         textures[1],
+                        diffuse_sample_step(index),
                         diffuse_scissors
                             .map(|(_, scissors)| scissors[index])
                             .into_iter(),
                     )?;
                 }
-                chain[8]
+                chain[6]
             } else {
                 &blur_b
             };

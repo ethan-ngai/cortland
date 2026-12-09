@@ -274,6 +274,9 @@ pub(crate) fn render_item_menu(
     let height = (row_height * (rows.len() as f32 + extra_rows) + 2. * inset)
         .min(window.viewport_size().height - 2. * inset)
         .max(px(1.));
+    let radius = ITEM_MENU_RADIUS
+        .to_pixels(rem)
+        .min(width.min(height) * 0.25);
     let loading_alpha = if loading {
         delayed_loading_opacity(
             "item-menu-loading-delay".into(),
@@ -377,7 +380,7 @@ pub(crate) fn render_item_menu(
                 .clarity(GlassClarity::Tinted)
                 .glass_size(width.into(), height.into())
                 .animate_height(OPEN_SPRING, window.viewport_size().height - 2. * inset)
-                .radius(ITEM_MENU_RADIUS.to_pixels(rem))
+                .radius(radius)
                 .backdrop(backdrop, backdrop_id)
                 .child(
                     div().size_full().p(ITEM_MENU_INSET).child(

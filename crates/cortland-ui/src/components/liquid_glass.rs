@@ -536,16 +536,18 @@ impl RenderOnce for LiquidGlass {
                 } else {
                     0.22
                 };
-                let material_parameter = if self.clarity == GlassClarity::Tinted {
-                    window.scale_factor()
+                let (material_hint, material_parameter) = if self.clarity == GlassClarity::Tinted {
+                    // Metal owns the corner so GPUI never splits the lens into strips.
+                    let corner_fraction = effective_radius / self.width.min(self.height).max(1.);
+                    (hsla(0., 0., corner_fraction, 1.), window.scale_factor())
                 } else {
-                    f32::from(self.active)
+                    (self.theme.accent, f32::from(self.active))
                 };
                 Some(linear_gradient(
                     sentinel_angle,
                     // Keep material density separate from element opacity in Metal.
                     linear_color_stop(glass_tint.alpha(1.0), tint_strength),
-                    linear_color_stop(self.theme.accent, material_parameter),
+                    linear_color_stop(material_hint, material_parameter),
                 ))
             } else {
                 None
@@ -633,7 +635,10 @@ impl RenderOnce for LiquidGlass {
             .right(px(-shift_x - grow_x))
             .top(px(shift_y - grow_y))
             .bottom(px(-shift_y - grow_y))
-            .rounded(self.radius)
+            .when(
+                self.clarity != GlassClarity::Tinted || gpu_glass_bg.is_none(),
+                |surface| surface.rounded(self.radius),
+            )
             .when_some(drop_shadow, |surface, shadow| surface.shadow(vec![shadow]))
             .when_some(gpu_glass_bg, |el, bg| el.bg(bg))
             .child(

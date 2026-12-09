@@ -48,7 +48,7 @@ pub(crate) const TRAFFIC_LIGHT_CLEAR_GAP: Pixels = px(8.0);
 pub(crate) const SQUIRCLE_EXPONENT: f32 = 4.6;
 pub(crate) const ARTWORK_CORNER_FRACTION: f32 = 0.16;
 pub(crate) const SEARCH_PREVIEW_RADIUS: Rems = rems(5.);
-pub(crate) const ITEM_MENU_RADIUS: Rems = rems(1.5);
+pub(crate) const ITEM_MENU_RADIUS: Rems = rems(4.25);
 pub(crate) const ITEM_MENU_INSET: Rems = rems(0.625);
 pub(crate) const ITEM_MENU_ICON_SIZE: Rems = rems(1.);
 pub(crate) const TOP_RESULT_RADIUS: Pixels = px(16.);
@@ -411,7 +411,11 @@ impl CortlandTheme {
             glass_dock_border: edge.alpha(pick(0.15, 0.12)),
             glass_dock_specular: white.alpha(pick(0.28, 0.88)),
             glass_frosted: oklch(pick(0.19, 0.995), 0., 0.),
-            glass_tinted: dominant.color(pick(0.28, 0.955), 0.006),
+            glass_tinted: if dark {
+                oklch(0.28, 0., 0.)
+            } else {
+                dominant.color(0.955, 0.006)
+            },
             sheet_scrim: hsla(0., 0., 0., 0.52),
             artwork_scrim: hsla(0., 0., 0., 0.82),
             artwork_foreground: hsla(0., 0., 1., 0.97),
@@ -720,8 +724,7 @@ mod tests {
             accent_mode: AccentMode::MatchAlbum,
             ..AppearanceSettings::default()
         };
-        let glass_surfaces =
-            |theme: CortlandTheme| [theme.glass_pill, theme.glass_dock, theme.glass_tinted];
+        let glass_surfaces = |theme: CortlandTheme| [theme.glass_pill, theme.glass_dock];
 
         for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
             settings.ambient_backdrop = true;
@@ -745,6 +748,13 @@ mod tests {
                 assert!(neutral_surface.s < 1e-4);
             }
             assert_eq!(glass_surfaces(neutral), glass_surfaces(recolored));
+            assert!(neutral.glass_tinted.s < 1e-4);
+            assert_eq!(neutral.glass_tinted, recolored.glass_tinted);
+            if mode == AppearanceMode::Dark {
+                assert_eq!(tinted.glass_tinted, neutral.glass_tinted);
+            } else {
+                assert_ne!(tinted.glass_tinted, neutral.glass_tinted);
+            }
             assert_eq!(neutral.accent, tinted.accent);
             assert_ne!(neutral.accent, recolored.accent);
         }

@@ -199,8 +199,13 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 (3.0 * e * scale).max(0.75)
             };
             let soft = if tinted {
-                let px = px - nx * disp * 0.35;
-                let py = py - ny * disp * 0.35;
+                let warp = if params.dark {
+                    (disp * 0.35).min(9.0 * scale)
+                } else {
+                    disp * 0.35
+                };
+                let px = px - nx * warp;
+                let py = py - ny * warp;
                 let row = |y| {
                     mix3(
                         mix3(
@@ -304,10 +309,10 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 let chroma =
                     color[0].max(color[1]).max(color[2]) - color[0].min(color[1]).min(color[2]);
                 let (body_luma, sat_scale) = if params.dark {
-                    let shadow_chroma = lerp(0.60, 1.0, smoothstep(0.08, 0.32, base_luma));
+                    let shadow_chroma = lerp(0.72, 1.0, smoothstep(0.025, 0.16, base_luma));
                     (
-                        0.083 + 0.72 * base_luma / (1.0 + 0.42 * base_luma),
-                        shadow_chroma * lerp(0.70, 0.22, smoothstep(0.20, 0.62, chroma)),
+                        0.127 + 0.448 * base_luma - 0.030 * smoothstep(0.76, 1.0, base_luma),
+                        shadow_chroma * lerp(0.60, 0.42, smoothstep(0.25, 0.90, chroma)),
                     )
                 } else {
                     (base_luma, lerp(1.16, 0.88, smoothstep(0.10, 0.45, chroma)))
@@ -345,9 +350,13 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 let top = (-ny).max(0.0).powf(2.2);
                 let quiet_bottom = 1.0 - 0.55 * ny.max(0.0);
                 if params.dark {
-                    let lip = 1.0 - smoothstep(0.25 * scale, 1.15 * scale, depth);
-                    let shoulder = (1.0 - smoothstep(0.0, 5.5 * scale, depth)) * top * 0.026;
-                    lip * (0.042 * quiet_bottom + 0.031 * top) + shoulder
+                    let lip = 1.0 - smoothstep(0.40 * scale, 1.35 * scale, depth);
+                    let shoulder = (1.0 - smoothstep(0.0, 8.0 * scale, depth))
+                        * (0.008 * quiet_bottom + 0.027 * top);
+                    let specular = top
+                        * (0.22 * (1.0 - smoothstep(0.0, 2.4 * scale, depth))
+                            + 0.09 * (1.0 - smoothstep(0.0, 1.1 * scale, depth)));
+                    lip * (0.055 + 0.016 * (-nx).max(0.0)) * quiet_bottom + shoulder + specular
                 } else {
                     let outer_hair =
                         (1.0 - smoothstep(0.0, 0.95 * scale, depth)) * (0.10 - 0.04 * top);
@@ -521,7 +530,7 @@ mod tests {
             },
             None,
         ));
-        assert!(red > green);
+        assert!(red.abs_diff(green) <= 1);
         assert!(alpha > center_pixel(&clear)[3]);
         assert_eq!(alpha, 255);
     }
@@ -602,12 +611,12 @@ mod tests {
             .fold(0.0f32, f32::max)
             - side_ref;
         assert!(
-            (0.035..0.095).contains(&top_lift),
-            "expected subtle top rim lift, got {top_lift:.3}"
+            (0.14..0.33).contains(&top_lift),
+            "expected a narrow top highlight, got lift {top_lift:.3}"
         );
         assert!(
-            top_lift > side_lift.max(0.001) * 2.0 && top_lift > bot_lift.max(0.001) * 2.0,
-            "top rim ({top_lift:.3}) must dominate quiet side ({side_lift:.3}) and bottom ({bot_lift:.3})"
+            (0.015..top_lift).contains(&side_lift) && bot_lift < top_lift,
+            "side ({side_lift:.3}) and bottom ({bot_lift:.3}) should stay quieter than the top ({top_lift:.3})"
         );
 
         let rt_theme = dark_theme.with_accessibility(true, true);
