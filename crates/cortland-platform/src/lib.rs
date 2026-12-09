@@ -2,6 +2,12 @@
 pub mod media_session;
 #[cfg(target_os = "macos")]
 pub mod music_video;
+#[cfg(target_os = "macos")]
+#[path = "share/macos.rs"]
+pub mod share;
+#[cfg(target_os = "windows")]
+#[path = "share/windows.rs"]
+pub mod share;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetPlatform {

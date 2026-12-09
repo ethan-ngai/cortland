@@ -1242,6 +1242,7 @@ dependencies = [
  "rustix",
  "tempfile",
  "url",
+ "windows 0.62.2",
 ]
 
 [[package]]
