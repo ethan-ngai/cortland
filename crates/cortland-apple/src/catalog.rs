@@ -746,13 +746,21 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn fetch_album_presentation(&self, id: &str) -> CoreResult<AlbumPresentation> {
+        self.fetch_album_presentation_with_url(id, None)
+    }
+
+    fn fetch_album_presentation_with_url(
+        &self,
+        id: &str,
+        web_url: Option<&str>,
+    ) -> CoreResult<AlbumPresentation> {
         if id.starts_with("l.") {
             return match self.library_album_catalog_id(id)? {
-                Some(id) => self.album_presentation(&id),
+                Some(id) => self.album_presentation(&id, web_url),
                 None => Ok(AlbumPresentation::default()),
             };
         }
-        self.album_presentation(id)
+        self.album_presentation(id, web_url)
     }
 
     fn fetch_album_discovery(&self, id: &str) -> CoreResult<AlbumDiscovery> {

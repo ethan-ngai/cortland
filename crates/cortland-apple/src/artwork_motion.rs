@@ -33,7 +33,17 @@ impl AppleCatalog {
                         size.width.max(size.height) <= 864 && size.width.min(size.height) <= 486
                     })
             })
-            .max_by_key(|variant| variant.resolution.as_ref().map(|size| size.width))
+            .max_by_key(|variant| {
+                variant.resolution.as_ref().map(|size| {
+                    // Square album variants share dimensions but ship different fragment sizes.
+                    let bandwidth = if size.width == size.height {
+                        variant.average_bandwidth.unwrap_or(variant.bandwidth)
+                    } else {
+                        0
+                    };
+                    (size.width, std::cmp::Reverse(bandwidth))
+                })
+            })
             .ok_or(UNAVAILABLE)?;
 
         let media_url = master_url.join(&variant.uri).map_err(|_| UNAVAILABLE)?;

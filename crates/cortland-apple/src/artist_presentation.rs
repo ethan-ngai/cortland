@@ -39,14 +39,18 @@ impl AppleCatalog {
         concerts_from_page(&html, id).ok_or(CONCERTS_UNAVAILABLE)
     }
 
-    pub(super) fn album_presentation(&self, id: &str) -> CoreResult<AlbumPresentation> {
+    pub(super) fn album_presentation(
+        &self,
+        id: &str,
+        web_url: Option<&str>,
+    ) -> CoreResult<AlbumPresentation> {
         if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
             return Ok(AlbumPresentation::default());
         }
 
         // The public album page carries the square motion asset.
         let unavailable = CoreError::Unavailable("Album presentation");
-        let page = self.catalog_web_page(id, &["album"], None, unavailable.clone())?;
+        let page = self.catalog_web_page(id, &["album"], web_url, unavailable.clone())?;
         let html = &page;
         album_from_page(html, id).ok_or(unavailable)
     }
@@ -67,7 +71,7 @@ impl AppleCatalog {
             .push(id);
         // Catalog summaries carry a canonical slug and can skip Apple's ID-only redirect.
         let canonical =
-            web_url.and_then(|web_url| canonical_artist_url(web_url, &url, &storefront, id));
+            web_url.and_then(|web_url| canonical_catalog_url(web_url, &url, &storefront, page, id));
         let deadline = Instant::now() + PAGE_TIMEOUT;
         let get = |url: &Url| {
             self.agent
@@ -108,14 +112,20 @@ impl AppleCatalog {
     }
 }
 
-fn canonical_artist_url(raw: &str, base: &Url, storefront: &str, id: &str) -> Option<Url> {
+fn canonical_catalog_url(
+    raw: &str,
+    base: &Url,
+    storefront: &str,
+    page: &[&str],
+    id: &str,
+) -> Option<Url> {
     let mut url = Url::parse(raw).ok()?;
     if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
     let mut path = url.path_segments()?;
     if path.next() != Some(storefront)
-        || path.next() != Some("artist")
+        || !page.iter().all(|segment| path.next() == Some(*segment))
         || path.next().is_none_or(str::is_empty)
         || path.next() != Some(id)
         || path.next().is_some()
@@ -333,9 +343,15 @@ mod tests {
         let base = Url::parse("https://music.apple.com/us/artist/17").unwrap();
         let canonical = "https://music.apple.com/us/artist/some-artist/17";
         assert_eq!(
-            canonical_artist_url(&format!("{canonical}?uo=4#artist"), &base, "us", "17")
-                .unwrap()
-                .as_str(),
+            canonical_catalog_url(
+                &format!("{canonical}?uo=4#artist"),
+                &base,
+                "us",
+                &["artist"],
+                "17"
+            )
+            .unwrap()
+            .as_str(),
             canonical
         );
         for invalid in [
@@ -346,7 +362,7 @@ mod tests {
             "https://music.apple.com/us/artist/17",
             "https://music.apple.com/us/artist/some-artist/18",
         ] {
-            assert!(canonical_artist_url(invalid, &base, "us", "17").is_none());
+            assert!(canonical_catalog_url(invalid, &base, "us", &["artist"], "17").is_none());
         }
     }
 

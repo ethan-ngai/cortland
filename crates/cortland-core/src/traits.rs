@@ -116,6 +116,14 @@ pub trait CatalogProvider: Send + Sync {
         Ok(AlbumPresentation::default())
     }
 
+    fn fetch_album_presentation_with_url(
+        &self,
+        id: &str,
+        _web_url: Option<&str>,
+    ) -> CoreResult<AlbumPresentation> {
+        self.fetch_album_presentation(id)
+    }
+
     fn fetch_album_discovery(&self, _id: &str) -> CoreResult<AlbumDiscovery> {
         Ok(AlbumDiscovery::default())
     }
