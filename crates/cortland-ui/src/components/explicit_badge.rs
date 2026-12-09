@@ -57,9 +57,14 @@ pub(crate) fn fading_explicit_badge(theme: CortlandTheme, active: bool) -> AnyEl
 fn compact_badge(theme: CortlandTheme) -> Div {
     div()
         .flex_none()
+        .size(EXPLICIT_BADGE_SIZE)
+        .flex()
+        .justify_end()
+        .items_center()
         .text_size(EXPLICIT_BADGE_FONT_SIZE)
         .line_height(EXPLICIT_BADGE_SIZE)
-        .child(badge_text(BADGE_GLYPH.into(), theme))
+        // The inline glyph's leading space sits outside the compact badge bounds.
+        .child(div().flex_none().child(badge_text(BADGE_GLYPH.into(), theme)))
 }
 
 fn badge_text(text: SharedString, theme: CortlandTheme) -> StyledText {

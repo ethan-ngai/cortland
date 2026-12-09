@@ -395,6 +395,7 @@ impl CortlandTheme {
         let text_primary = oklch(pick(0.95, 0.16), pick(0.004, 0.008), 260.);
         let text_secondary = oklch(pick(0.68, 0.45), pick(0.006, 0.008), 260.);
         let text_muted = oklch(pick(0.54, 0.56), pick(0.006, 0.008), 260.);
+        let explicit_badge_fill = hsla(0., 0., pick(0.68, 0.40), 0.86);
 
         let accent = vivid.color(pick(0.75, 0.52), pick(0.14, 0.17));
         let accent_text = vivid.color(pick(0.84, 0.42), pick(0.13, 0.15));
@@ -458,7 +459,7 @@ impl CortlandTheme {
             text_secondary,
             text_muted,
             destructive_text: oklch(pick(0.77, 0.48), 0.17, 24.),
-            explicit_badge_fill: white,
+            explicit_badge_fill,
             accent,
             accent_soft,
             accent_text,
@@ -501,7 +502,6 @@ impl CortlandTheme {
     pub fn with_accessibility(mut self, reduce_transparency: bool, reduce_motion: bool) -> Self {
         self.reduce_transparency = reduce_transparency;
         self.reduce_motion = reduce_motion;
-        self.explicit_badge_fill.a = if reduce_transparency { 1. } else { 0.86 };
 
         let surfaces = [
             (&mut self.sidebar_surface, 0.56, 0.72),
