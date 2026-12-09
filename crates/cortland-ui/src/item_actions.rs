@@ -321,13 +321,24 @@ impl CortlandApp {
                 can_play,
             ));
         }
+        let after_source = self.play_after_source_title();
         if target.queue_row.is_some() {
+            rows.push(MenuRow::action(
+                "Move to Play Next",
+                MoveQueue(QueuePlacement::Next),
+                queue_position.is_some_and(|(index, _)| index > 0),
+            ));
+            if let (Some(title), Some((index, _))) = (after_source, queue_position)
+                && self.playback_order[self.upcoming_queue_start() + index]
+                    .placement
+                    .is_some()
+            {
+                rows.push(MenuRow::new(
+                    format!("Move After {title}"),
+                    MoveQueue(QueuePlacement::AfterSource),
+                ));
+            }
             rows.extend([
-                MenuRow::action(
-                    "Move to Play Next",
-                    MoveQueue(QueuePlacement::Next),
-                    queue_position.is_some_and(|(index, _)| index > 0),
-                ),
                 MenuRow::action(
                     "Move to End",
                     MoveQueue(QueuePlacement::Last),
@@ -346,11 +357,20 @@ impl CortlandApp {
                 Queue(QueuePlacement::Next),
                 can_queue,
             ));
-            rows.push(MenuRow::action(
-                "Add to Queue",
-                Queue(QueuePlacement::Last),
-                can_queue,
-            ));
+            if let Some(title) = after_source {
+                rows.push(MenuRow::action(
+                    format!("Play After {title}"),
+                    Queue(QueuePlacement::AfterSource),
+                    can_queue,
+                ));
+            }
+            if self.has_upcoming_tracks() {
+                rows.push(MenuRow::action(
+                    "Add to Queue",
+                    Queue(QueuePlacement::Last),
+                    can_queue,
+                ));
+            }
         }
 
         if self.can_add_item(item) && !self.menu_item_in_library(item) {

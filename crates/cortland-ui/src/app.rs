@@ -332,11 +332,7 @@ fn append_playlist_page(
     {
         return false;
     }
-    let insert_at = queue
-        .iter()
-        .rposition(|entry| entry.placement != Some(QueuePlacement::Last))
-        .map_or(0, |index| index + 1)
-        .max(upcoming_start);
+    let insert_at = queue::collection_tail_start(queue).max(upcoming_start);
     queue.splice(
         insert_at..insert_at,
         tracks
@@ -2057,7 +2053,10 @@ impl CortlandApp {
         let next = self.upcoming_queue_start();
         if let Some(entry) = self.playback_order.get(next) {
             if self.playlist_queue_progress.is_some()
-                && entry.placement == Some(QueuePlacement::Last)
+                && matches!(
+                    entry.placement,
+                    Some(QueuePlacement::AfterSource | QueuePlacement::Last)
+                )
             {
                 return false;
             }
@@ -2938,6 +2937,11 @@ mod queue_tests {
             },
             QueuedTrack {
                 id: tracks[0].id.clone(),
+                source_index: usize::MAX - 2,
+                placement: Some(QueuePlacement::AfterSource),
+            },
+            QueuedTrack {
+                id: tracks[0].id.clone(),
                 source_index: usize::MAX - 1,
                 placement: Some(QueuePlacement::Last),
             },
@@ -2950,7 +2954,7 @@ mod queue_tests {
                 .iter()
                 .map(|entry| entry.source_index)
                 .collect::<Vec<_>>(),
-            [0, usize::MAX, 1, 2, usize::MAX - 1],
+            [0, usize::MAX, 1, 2, usize::MAX - 2, usize::MAX - 1],
         );
         assert_eq!(
             reorder_playback(&mut queue, false, Some(usize::MAX)),

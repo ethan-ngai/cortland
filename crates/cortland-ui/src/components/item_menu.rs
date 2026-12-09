@@ -149,7 +149,8 @@ impl MenuAction {
             Self::Queue(QueuePlacement::Next) | Self::MoveQueue(QueuePlacement::Next) => {
                 CortlandIcon::ListStart
             }
-            Self::Queue(QueuePlacement::Last) | Self::MoveQueue(QueuePlacement::Last) => {
+            Self::Queue(QueuePlacement::AfterSource | QueuePlacement::Last)
+            | Self::MoveQueue(QueuePlacement::AfterSource | QueuePlacement::Last) => {
                 CortlandIcon::ListEnd
             }
             Self::Shuffle => CortlandIcon::Shuffle,

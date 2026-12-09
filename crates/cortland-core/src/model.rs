@@ -329,6 +329,7 @@ pub struct QueuedTrack {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueuePlacement {
     Next,
+    AfterSource,
     Last,
 }
 
