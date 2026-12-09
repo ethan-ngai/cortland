@@ -180,13 +180,41 @@ impl LivePlayer {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct PlaybackSessionKey {
+    track_id: String,
+    volume: u8,
+    last_nonzero_volume: u8,
+    shuffle: bool,
+    repeat: RepeatMode,
+    queue: Arc<Vec<QueuedTrack>>,
+    cursor: Option<usize>,
+    collection: Option<PlaybackCollection>,
+    loading_playlist_queue: bool,
+    queue_collection: Option<PlaybackCollection>,
+    station_id: Option<String>,
+}
+
+pub struct PlaybackCheckpoint {
+    session: PlaybackSessionKey,
+    pub position: Duration,
+    pub playing: bool,
+    pub position_epoch: u64,
+}
+
+impl PlaybackCheckpoint {
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.session == other.session
+    }
+}
+
 impl CortlandApp {
-    pub fn playback_session(&self) -> Option<PlaybackSession> {
-        // Queue changes lead the engine's track update during a transition.
+    pub fn playback_checkpoint(&self) -> Option<PlaybackCheckpoint> {
+        // Wait for the engine to commit the track and position.
         if self
             .live_player
             .as_ref()
-            .is_some_and(|player| player.play_pending > 0)
+            .is_some_and(|player| player.play_pending > 0 || player.seek_pending)
         {
             return None;
         }
@@ -198,12 +226,40 @@ impl CortlandApp {
         {
             return None;
         }
+        Some(PlaybackCheckpoint {
+            session: PlaybackSessionKey {
+                track_id,
+                volume: self.playback.volume,
+                last_nonzero_volume: self.last_nonzero_volume,
+                shuffle: self.playback.shuffle,
+                repeat: self.playback.repeat,
+                queue: self.playback_order.clone(),
+                cursor: self.queue_index(),
+                collection: self
+                    .playing_collection
+                    .as_ref()
+                    .map(|(source, _)| source.clone()),
+                loading_playlist_queue: self.playlist_queue_progress.is_some(),
+                queue_collection: self.queue_collection.clone(),
+                station_id: self.stations.queue_id().map(str::to_owned),
+            },
+            position: self.playback.position,
+            playing: self.playback.is_playing,
+            position_epoch: self.playback_position_epoch,
+        })
+    }
+
+    pub fn playback_session(&self) -> Option<PlaybackSession> {
+        let PlaybackCheckpoint {
+            session, position, ..
+        } = self.playback_checkpoint()?;
         let mut seen = HashSet::new();
         let tracks = self
             .current_track()
             .into_iter()
             .chain(
-                self.playback_order
+                session
+                    .queue
                     .iter()
                     .filter_map(|entry| self.library_track(&entry.id)),
             )
@@ -211,21 +267,18 @@ impl CortlandApp {
             .cloned()
             .collect();
         Some(PlaybackSession {
-            track_id,
-            position: self.playback.position,
-            volume: self.playback.volume,
-            last_nonzero_volume: self.last_nonzero_volume,
-            shuffle: self.playback.shuffle,
-            repeat: self.playback.repeat,
-            queue: self.playback_order.clone(),
-            cursor: self.queue_index(),
-            collection: self
-                .playing_collection
-                .as_ref()
-                .map(|(source, _)| source.clone()),
-            loading_playlist_queue: self.playlist_queue_progress.is_some(),
-            queue_collection: self.queue_collection.clone(),
-            station_id: self.stations.queue_id().map(str::to_owned),
+            track_id: session.track_id,
+            position,
+            volume: session.volume,
+            last_nonzero_volume: session.last_nonzero_volume,
+            shuffle: session.shuffle,
+            repeat: session.repeat,
+            queue: session.queue.as_ref().clone(),
+            cursor: session.cursor,
+            collection: session.collection,
+            loading_playlist_queue: session.loading_playlist_queue,
+            queue_collection: session.queue_collection,
+            station_id: session.station_id,
             tracks,
         })
     }
@@ -283,7 +336,7 @@ impl CortlandApp {
         }
         self.queue_generation = self.queue_generation.wrapping_add(1);
         self.autoplay = Autoplay::Ready;
-        self.playback_order = session.queue;
+        self.playback_order = Arc::new(session.queue);
         self.queue_collection = session.queue_collection.or(session.collection);
         self.playlist_queue_progress = None;
         self.queue_cursor = session.cursor;
@@ -512,6 +565,7 @@ impl CortlandApp {
                         PlayerCommand::Play { .. } | PlayerCommand::Seek(_) | PlayerCommand::Stop
                     )
                 {
+                    self.playback_position_epoch = self.playback_position_epoch.wrapping_add(1);
                     self.scrub_epoch.set(self.scrub_epoch.get().wrapping_add(1));
                     self.scrub_active = false;
                     self.seek_task = None;

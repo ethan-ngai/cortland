@@ -151,7 +151,7 @@ impl CortlandApp {
         self.stations.reset();
         self.queue_generation = self.queue_generation.wrapping_add(1);
         self.queue_collection = None;
-        self.playback_order.clear();
+        self.playback_order = Arc::default();
         self.playlist_queue_progress = None;
         self.queue_cursor = None;
         self.stations.broadcast = Some(Track {
@@ -197,7 +197,7 @@ impl CortlandApp {
         self.queue_collection = None;
         self.playlist_queue_progress = None;
         self.queue_cursor = None;
-        self.playback_order = collect_queue(&tracks);
+        self.playback_order = Arc::new(collect_queue(&tracks));
         self.stations.queue = Some(StationQueue {
             id,
             next_index: tracks.len(),
@@ -245,7 +245,7 @@ impl CortlandApp {
                 match result {
                     Ok(tracks) if !tracks.is_empty() => {
                         for track in tracks {
-                            app.playback_order.push(QueuedTrack {
+                            Arc::make_mut(&mut app.playback_order).push(QueuedTrack {
                                 id: track.id.clone(),
                                 source_index: queue.next_index,
                                 placement: None,
@@ -256,7 +256,7 @@ impl CortlandApp {
                         if let Some(current) = current {
                             let trim = current.saturating_sub(KEEP_HISTORY);
                             if trim != 0 {
-                                app.playback_order.drain(..trim);
+                                Arc::make_mut(&mut app.playback_order).drain(..trim);
                                 app.queue_cursor = Some(current - trim);
                                 queue.tracks.retain(|id, _| {
                                     app.playback_order.iter().any(|entry| &entry.id == id)

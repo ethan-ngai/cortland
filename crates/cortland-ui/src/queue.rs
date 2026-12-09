@@ -122,7 +122,7 @@ impl CortlandApp {
             .map(|entry| entry.source_index)
             .min()
             .map_or(usize::MAX, |id| id - 1);
-        self.playback_order.splice(
+        Arc::make_mut(&mut self.playback_order).splice(
             insert_at..insert_at,
             tracks
                 .into_iter()
@@ -192,7 +192,11 @@ impl CortlandApp {
             return;
         }
         let start = self.upcoming_queue_start();
-        if move_upcoming_occurrence(&mut self.playback_order[start..], from, to) {
+        if move_upcoming_occurrence(
+            &mut Arc::make_mut(&mut self.playback_order)[start..],
+            from,
+            to,
+        ) {
             cx.notify();
         }
     }

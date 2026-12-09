@@ -15,6 +15,7 @@ mod music_video;
 pub use music_video::{MusicVideoHost, MusicVideoPlayback, MusicVideoSource};
 #[path = "player.rs"]
 mod player;
+pub use player::PlaybackCheckpoint;
 #[path = "playlist_footer.rs"]
 mod playlist_footer;
 #[path = "playlist_pages.rs"]
@@ -262,12 +263,13 @@ pub struct CortlandApp {
     ad_hoc_playing_track: Option<Track>,
     playback: PlaybackState,
     playback_sampled_at: std::time::Instant,
+    playback_position_epoch: u64,
     window_visible: bool,
     transport_slide_steps: [u32; 2],
     scrub_epoch: Rc<Cell<u64>>,
     scrub_active: bool,
     seek_task: Option<Task<()>>,
-    playback_order: Vec<QueuedTrack>,
+    playback_order: Arc<Vec<QueuedTrack>>,
     queue_collection: Option<PlaybackCollection>,
     playlist_queue_progress: Option<PlaylistQueueProgress>,
     playing_collection: Option<(PlaybackCollection, usize)>,
@@ -646,6 +648,7 @@ impl CortlandApp {
             share_handler: None,
             ad_hoc_playing_track: None,
             playback_sampled_at: std::time::Instant::now(),
+            playback_position_epoch: 0,
             playback: PlaybackState {
                 current_track_id: track_id,
                 is_playing: false,
@@ -664,7 +667,7 @@ impl CortlandApp {
             scrub_epoch: Rc::default(),
             scrub_active: false,
             seek_task: None,
-            playback_order,
+            playback_order: Arc::new(playback_order),
             queue_collection,
             playlist_queue_progress: None,
             playing_collection,
@@ -1581,11 +1584,11 @@ impl CortlandApp {
         self.playlist_queue_progress = None;
         self.playing_collection = None;
         self.queue_generation = self.queue_generation.wrapping_add(1);
-        self.playback_order = vec![QueuedTrack {
+        self.playback_order = Arc::new(vec![QueuedTrack {
             id: track.id.clone(),
             source_index: 0,
             placement: None,
-        }];
+        }]);
         self.queue_cursor = Some(0);
         self.ad_hoc_playing_track = Some(track);
         self.load_fullscreen_artwork(cx);
@@ -1777,12 +1780,16 @@ impl CortlandApp {
         }
         self.stations.reset();
         self.queue_generation = self.queue_generation.wrapping_add(1);
-        self.playback_order = queue;
+        self.playback_order = Arc::new(queue);
         self.queue_collection = source;
         self.playlist_queue_progress = None;
         self.queue_cursor = None;
-        let index =
-            reorder_playback(&mut self.playback_order, self.playback.shuffle, current).unwrap_or(0);
+        let index = reorder_playback(
+            Arc::make_mut(&mut self.playback_order).as_mut_slice(),
+            self.playback.shuffle,
+            current,
+        )
+        .unwrap_or(0);
         self.start_queued_track(index, cx);
         cx.notify();
     }
@@ -1913,7 +1920,9 @@ impl CortlandApp {
         let current = self
             .queue_index()
             .map(|index| self.playback_order[index].source_index);
-        if !append_playlist_tracks(&mut self.playback_order, &playlist.tracks) || complete {
+        if !append_playlist_tracks(Arc::make_mut(&mut self.playback_order), &playlist.tracks)
+            || complete
+        {
             self.playlist_queue_progress = None;
         }
         self.queue_cursor = current.and_then(|id| {
@@ -2081,6 +2090,7 @@ impl CortlandApp {
             }
         } else {
             self.playback.position = position;
+            self.playback_position_epoch = self.playback_position_epoch.wrapping_add(1);
         }
         cx.notify();
     }
@@ -2109,8 +2119,11 @@ impl CortlandApp {
         let current = self
             .queue_index()
             .map(|index| self.playback_order[index].source_index);
-        self.queue_cursor =
-            reorder_playback(&mut self.playback_order, self.playback.shuffle, current);
+        self.queue_cursor = reorder_playback(
+            Arc::make_mut(&mut self.playback_order).as_mut_slice(),
+            self.playback.shuffle,
+            current,
+        );
         cx.notify();
     }
 
@@ -2379,6 +2392,7 @@ impl CortlandApp {
         self.autoplay = Autoplay::Ready;
         self.playback.finished = false;
         self.playback.position = Duration::ZERO;
+        self.playback_position_epoch = self.playback_position_epoch.wrapping_add(1);
         self.scrub_epoch.set(self.scrub_epoch.get().wrapping_add(1));
     }
 
