@@ -1,4 +1,5 @@
-use crate::theme::ARTWORK_CORNER_FRACTION;
+use super::scroll_edge_blur::{ScrollEdgeSurface, relative_edge_blur};
+use crate::theme::{ARTWORK_CORNER_FRACTION, CortlandTheme};
 use cortland_core::CatalogProvider;
 use gpui_kit::{
     base::{Spring, spring},
@@ -25,15 +26,57 @@ use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix, yuv420_to_bgra};
 const BUFFERED_FRAMES: usize = 2;
 const MOTION_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(90));
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum MotionArtworkShape {
     Rounded(Pixels),
     Squircle,
+    Fullscreen(Rc<FullscreenMotion>),
+}
+
+pub(crate) struct FullscreenMotion {
+    still: Cell<(CortlandTheme, [Hsla; 2])>,
+    frame: Cell<Option<([Hsla; 2], f32)>>,
+    stops: Rc<Cell<[Hsla; 2]>>,
+}
+
+impl FullscreenMotion {
+    pub(crate) fn new(theme: CortlandTheme, still: [Hsla; 2]) -> Self {
+        Self {
+            still: Cell::new((theme, still)),
+            frame: Cell::new(None),
+            stops: Rc::new(Cell::new(still)),
+        }
+    }
+
+    pub(crate) fn set_still(&self, theme: CortlandTheme, stops: [Hsla; 2]) {
+        self.still.set((theme, stops));
+        self.update_stops();
+    }
+
+    pub(crate) fn stops(&self) -> Rc<Cell<[Hsla; 2]>> {
+        self.stops.clone()
+    }
+
+    fn set_frame(&self, palette: Option<[Hsla; 2]>, opacity: f32) {
+        self.frame.set(palette.map(|palette| (palette, opacity)));
+        self.update_stops();
+    }
+
+    fn update_stops(&self) {
+        let (theme, mut stops) = self.still.get();
+        if let Some((palette, opacity)) = self.frame.get() {
+            for (stop, color) in stops.iter_mut().zip(theme.fullscreen_ambient(palette)) {
+                *stop = stop.blend(color.alpha(opacity));
+            }
+        }
+        self.stops.set(stops);
+    }
 }
 
 pub(crate) struct MotionArtwork {
     frame: Option<Arc<RenderImage>>,
     playing: bool,
+    frame_palette: Option<[Hsla; 2]>,
     shape: MotionArtworkShape,
     _playback: Task<()>,
     _visibility: Subscription,
@@ -59,6 +102,7 @@ impl MotionArtwork {
                 }
             }
         });
+        let squircle = matches!(shape, MotionArtworkShape::Squircle);
         let playback = cx.spawn_in(window, async move |this, cx| {
             wait_until_visible(&visible, &resumed).await;
             let (frames, incoming) = async_channel::bounded(BUFFERED_FRAMES);
@@ -86,7 +130,7 @@ impl MotionArtwork {
                 };
                 let mut video = MotionVideo { bytes, downloads };
                 let mut images = FrameImages::default();
-                while decode_loop(&mut video, &frames, &mut images, shape)
+                while decode_loop(&mut video, &frames, &mut images, squircle)
                     .await
                     .is_some()
                 {}
@@ -119,6 +163,9 @@ impl MotionArtwork {
                         {
                             return;
                         }
+                        if matches!(motion.shape, MotionArtworkShape::Fullscreen(_)) {
+                            motion.frame_palette = Some(fullscreen_frame_palette(&frame));
+                        }
                         if let Some(old) = motion.frame.replace(frame) {
                             cx.drop_image(old, Some(window));
                         }
@@ -145,6 +192,7 @@ impl MotionArtwork {
         Self {
             frame: None,
             playing: false,
+            frame_palette: None,
             shape,
             _playback: playback,
             _visibility: visibility,
@@ -174,6 +222,7 @@ impl MotionArtwork {
                     && visible.size.height >= bounds.size.height * minimum_visible_fraction;
                 if play != running {
                     let (state, provider, url) = (state.clone(), provider.clone(), url.clone());
+                    let shape = shape.clone();
                     window.defer(cx, move |window, cx| {
                         state.update(cx, |motion, cx| {
                             let next = play
@@ -212,16 +261,29 @@ impl Render for MotionArtwork {
             cx,
         )
         .clamp(0., 1.);
+        if let MotionArtworkShape::Fullscreen(backdrop) = &self.shape {
+            backdrop.set_frame(self.frame_palette, opacity);
+        }
         div()
             .size_full()
             .opacity(opacity)
             .children(self.frame.iter().map(|frame| {
-                match self.shape {
+                match &self.shape {
                     MotionArtworkShape::Rounded(radius) => img(frame.clone())
                         .size_full()
-                        .rounded(radius)
+                        .rounded(*radius)
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
+                    MotionArtworkShape::Fullscreen(backdrop) => {
+                        let surface = ScrollEdgeSurface::LiveAmbient(backdrop.stops());
+                        div()
+                            .size_full()
+                            .relative()
+                            .child(img(frame.clone()).size_full().object_fit(ObjectFit::Cover))
+                            .child(relative_edge_blur(Axis::Horizontal, surface.clone(), 0.29))
+                            .child(relative_edge_blur(Axis::Vertical, surface, 0.42))
+                            .into_any_element()
+                    }
                     MotionArtworkShape::Squircle => {
                         let frame = frame.clone();
                         canvas(
@@ -247,6 +309,36 @@ impl Render for MotionArtwork {
                 }
             }))
     }
+}
+
+fn fullscreen_frame_palette(frame: &RenderImage) -> [Hsla; 2] {
+    let size = frame.size(0);
+    let (width, height) = (u32::from(size.width), u32::from(size.height));
+    let side = width.min(height);
+    let pixels = frame.as_bytes(0).expect("decoded BGRA frame");
+    // Sample broad patches inside the centered square crop so detail in a
+    // single frame cannot flash across the lyrics.
+    [22, 84].map(|center_y| {
+        let mut rgb = [0u32; 3];
+        for y in [
+            center_y - 10,
+            center_y - 5,
+            center_y,
+            center_y + 5,
+            center_y + 10,
+        ] {
+            let y = (height - side) / 2 + side * y / 100;
+            for x in [68, 74, 80, 86, 92, 98] {
+                let x = (width - side) / 2 + side * x / 100;
+                let offset = ((y * width + x) * 4) as usize;
+                rgb[0] += u32::from(pixels[offset + 2]);
+                rgb[1] += u32::from(pixels[offset + 1]);
+                rgb[2] += u32::from(pixels[offset]);
+            }
+        }
+        let [r, g, b] = rgb.map(|sum| sum as f32 / (30. * 255.));
+        Hsla::from(Rgba { r, g, b, a: 1. })
+    })
 }
 
 struct Frames {
@@ -327,7 +419,7 @@ async fn decode_loop(
     video: &mut MotionVideo,
     frames: &Frames,
     images: &mut FrameImages,
-    shape: MotionArtworkShape,
+    squircle: bool,
 ) -> Option<()> {
     let mut demux = Fmp4FileDemuxer::new();
     let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
@@ -370,12 +462,12 @@ async fn decode_loop(
         )
         .clamp(Duration::from_millis(16), Duration::from_millis(100));
         if let Some(frame) = decoder.decode(&packet).ok()? {
-            send_frame(&frame, duration, frames, images, shape).await?;
+            send_frame(&frame, duration, frames, images, squircle).await?;
             decoded = true;
         }
     }
     for frame in decoder.flush_remaining().ok()? {
-        send_frame(&frame, duration, frames, images, shape).await?;
+        send_frame(&frame, duration, frames, images, squircle).await?;
         decoded = true;
     }
     decoded.then_some(())
@@ -400,10 +492,9 @@ async fn send_frame(
     duration: Duration,
     frames: &Frames,
     images: &mut FrameImages,
-    shape: MotionArtworkShape,
+    squircle: bool,
 ) -> Option<()> {
     let (width, height) = frame.dimensions();
-    let squircle = matches!(shape, MotionArtworkShape::Squircle);
     if width.min(height) == 0
         || width.max(height) > 864
         || width.min(height) > 486

@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone)]
 pub(crate) enum ScrollEdgeSurface {
     Ambient([Hsla; 2]),
+    LiveAmbient(Rc<Cell<[Hsla; 2]>>),
     Solid(Hsla),
     Sheet {
         stops: [Hsla; 2],
@@ -89,6 +90,20 @@ pub(crate) fn fixed_edge_blur(
     })
 }
 
+pub(crate) fn relative_edge_blur(
+    axis: Axis,
+    surface: ScrollEdgeSurface,
+    trailing: f32,
+) -> impl IntoElement {
+    edge_blur(axis, surface, [Pixels::ZERO, px(f32::MAX)], move |bounds| {
+        let extent = match axis {
+            Axis::Horizontal => bounds.size.width,
+            Axis::Vertical => bounds.size.height,
+        };
+        (bounds, [Pixels::ZERO, extent * trailing])
+    })
+}
+
 fn edge_blur(
     axis: Axis,
     surface: ScrollEdgeSurface,
@@ -154,6 +169,7 @@ fn edge_background(
 ) -> Background {
     let (stops, placement) = match surface {
         ScrollEdgeSurface::Ambient(stops) => (*stops, 1.),
+        ScrollEdgeSurface::LiveAmbient(stops) => (stops.get(), 1.),
         // Rounded settings clips use an offscreen pass without framebuffer blur.
         ScrollEdgeSurface::Solid(color) => return edge_fade(axis, leading, color.alpha(1.)),
         ScrollEdgeSurface::Sheet {

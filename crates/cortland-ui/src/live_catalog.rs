@@ -1223,23 +1223,32 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Div> {
-        if collection.kind != CollectionKind::Album
-            || self.theme.reduce_motion
-            || cx.reduce_motion()
-        {
+        if collection.kind != CollectionKind::Album {
             return None;
         }
-        let live = self.live.as_ref()?;
-        let presentation = live.album_presentations.get(&collection.id)?.as_ref()?;
+        let (provider, url) = self.album_motion_source(&collection.id, cx)?;
         Some(MotionArtwork::in_viewport(
             (ElementId::from("album-motion"), collection.id.as_str()).into(),
-            live.provider.clone(),
-            presentation.motion_url.clone()?,
+            provider,
+            url.to_owned(),
             MotionArtworkShape::Squircle,
             0.5,
             window,
             cx,
         ))
+    }
+
+    pub(super) fn album_motion_source(
+        &self,
+        album_id: &str,
+        cx: &App,
+    ) -> Option<(Arc<dyn CatalogProvider>, &str)> {
+        if self.theme.reduce_motion || cx.reduce_motion() {
+            return None;
+        }
+        let live = self.live.as_ref()?;
+        let presentation = live.album_presentations.get(album_id)?.as_ref()?;
+        Some((live.provider.clone(), presentation.motion_url.as_deref()?))
     }
 
     fn load_album_discovery(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -3029,6 +3038,14 @@ impl CortlandApp {
     pub(super) fn load_fullscreen_artwork(&mut self, cx: &mut Context<Self>) {
         if !self.fullscreen_player.is_open() {
             return;
+        }
+        if self.is_live()
+            && let Some(album_id) = self
+                .current_track()
+                .and_then(|track| self.track_album_id(track))
+                .map(str::to_owned)
+        {
+            self.load_album_presentation(&album_id, cx);
         }
         let source = self.current_track().and_then(|track| {
             let album = self

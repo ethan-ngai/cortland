@@ -8,10 +8,12 @@ use crate::{
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::{CompanionTab, render_companion_content},
+        motion_artwork::{FullscreenMotion, MotionArtwork, MotionArtworkShape},
         now_playing_dock::{
             TransportSize, fade_detail, favorite_button, scrub_slider, transport_controls,
             volume_controls,
         },
+        scroll_edge_blur::ScrollEdgeSurface,
     },
     theme::{
         FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON, FULLSCREEN_CHROME_INSET,
@@ -23,7 +25,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
 
@@ -203,7 +205,54 @@ impl CortlandApp {
         window.with_id("fullscreen-player", |window| {
             let theme = self.theme;
             let surface = self.fullscreen_surface(window, cx);
-            let [top, bottom] = surface;
+            let motion = self.current_track().and_then(|track| {
+                let album = self.track_album_id(track)?;
+                let (provider, url) = self.album_motion_source(album, cx)?;
+                let backdrop = window
+                    .use_keyed_state(
+                        (
+                            ElementId::from("fullscreen-motion-surface"),
+                            SharedString::from(url),
+                        ),
+                        cx,
+                        |_, _| Rc::new(FullscreenMotion::new(theme, surface)),
+                    )
+                    .read(cx)
+                    .clone();
+                backdrop.set_still(theme, surface);
+                let artwork = MotionArtwork::in_viewport(
+                    "fullscreen-motion".into(),
+                    provider,
+                    url.to_owned(),
+                    MotionArtworkShape::Fullscreen(backdrop.clone()),
+                    0.5,
+                    window,
+                    cx,
+                );
+                Some((artwork, backdrop.stops()))
+            });
+            let live_stops = motion.as_ref().map(|(_, stops)| stops.clone());
+            let companion_surface = live_stops.clone().map_or(
+                ScrollEdgeSurface::Ambient(surface),
+                ScrollEdgeSurface::LiveAmbient,
+            );
+            // The motion view supplies the same stops to the stage and the scroll edges.
+            let backdrop = canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let [top, bottom] = live_stops.as_ref().map_or(surface, |stops| stops.get());
+                    window.paint_quad(fill(
+                        bounds,
+                        linear_gradient(
+                            AMBIENT_GRADIENT_ANGLE,
+                            linear_color_stop(top, 0.),
+                            linear_color_stop(bottom, 1.),
+                        ),
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0();
             let viewport = window.viewport_size();
             let stage_width = f32::from(viewport.width).min(1680.);
             let panel_width = stage_width * 0.49;
@@ -251,12 +300,16 @@ impl CortlandApp {
                 .relative()
                 .flex()
                 .flex_col()
-                .bg(linear_gradient(
-                    AMBIENT_GRADIENT_ANGLE,
-                    linear_color_stop(top, 0.),
-                    linear_color_stop(bottom, 1.),
-                ))
-                .child(div().absolute().top_0().left_0().child(artwork))
+                .child(backdrop)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size(artwork_size)
+                        .child(artwork)
+                        .children(motion.map(|(artwork, _)| artwork)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -291,7 +344,7 @@ impl CortlandApp {
                                         self,
                                         self.fullscreen_player.last_tab,
                                         panel_width,
-                                        surface,
+                                        companion_surface,
                                         true,
                                         window,
                                         cx,
