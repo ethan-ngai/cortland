@@ -8,7 +8,7 @@ use crate::{
         destination_link::{DestinationLinkAction, destination_link_with_hover},
         explicit_badge::title_with_explicit_badge,
         glass::{SpringIconButton, icon},
-        item_menu::MenuTarget,
+        item_menu::{MenuSubject, MenuTarget, subject_menu_trigger},
         loading_indicator::loading_indicator,
         motion_artwork::{MotionArtwork, MotionArtworkShape},
         playback_glyph::PlaybackGlyph,
@@ -859,7 +859,7 @@ impl CortlandApp {
                         key,
                         &collection.id,
                         &collection.title,
-                        app,
+                        app.clone(),
                         hovered,
                         theme,
                     );
@@ -900,7 +900,19 @@ impl CortlandApp {
             window,
             cx,
         )
-        .when_some(menu, |link, target| target.bind(link, cx.weak_entity()))
+        .when_some(menu, |link, target| target.bind(link, app.clone()))
+        .when_some(
+            match item {
+                DiscoveryItem::Station { link, .. } => Some(link),
+                _ => None,
+            },
+            |card, station| {
+                card.on_mouse_down(
+                    MouseButton::Right,
+                    subject_menu_trigger(app, MenuSubject::Station(Rc::new(station.clone()))),
+                )
+            },
+        )
         .into_any_element()
     }
 }

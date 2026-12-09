@@ -571,6 +571,7 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
             );
             Track {
                 isrc: None,
+                web_url: None,
                 artist_id: None,
                 artist_credits: Vec::new(),
                 album_id: None,

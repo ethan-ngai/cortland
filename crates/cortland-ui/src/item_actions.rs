@@ -1,6 +1,7 @@
 use super::*;
 use crate::components::item_menu::{ItemMenu, MenuAction, MenuRow, MenuSubject, MenuTarget};
-use cortland_core::{LibraryUpdate, SearchResultId};
+use cortland_core::{DiscoveryLink, LibraryUpdate, SearchResultId, traits::LibraryRating};
+use gpui_kit::ClipboardItem;
 
 pub(super) type ShareHandler = Box<dyn FnMut(&str, &str, Point<Pixels>, &Window)>;
 
@@ -40,8 +41,15 @@ impl CortlandApp {
         self.share_handler = Some(Box::new(handler));
     }
 
-    pub(crate) fn page_share_link(&self, target: &MenuTarget) -> Option<(&str, &str)> {
+    pub(crate) fn page_share_link<'a>(
+        &'a self,
+        target: &'a MenuTarget,
+    ) -> Option<(&'a str, &'a str)> {
         self.share_handler.as_ref()?;
+        self.item_share_link(target)
+    }
+
+    fn item_share_link<'a>(&'a self, target: &'a MenuTarget) -> Option<(&'a str, &'a str)> {
         let (url, title) = match &target.item {
             SearchResultId::Artist(id) => {
                 let artist = self.library.artist(id)?;
@@ -61,7 +69,17 @@ impl CortlandApp {
                     playlist.title.as_str(),
                 )
             }
-            SearchResultId::Song(_) | SearchResultId::MusicVideo(_) => return None,
+            SearchResultId::Song(id) => {
+                let track = self
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.track(id))
+                    .filter(|track| track.web_url.is_some())
+                    .or_else(|| self.library_track(id))
+                    .or_else(|| self.current_track().filter(|track| track.id == *id))?;
+                (track.web_url.as_deref()?, track.title.as_str())
+            }
+            SearchResultId::MusicVideo(_) => return media_share_link(target.music_video.as_ref()?),
         };
         url.starts_with("https://music.apple.com/")
             .then_some((url, title))
@@ -73,16 +91,59 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((url, title)) = self
-            .page_menu_target()
-            .and_then(|target| self.page_share_link(&target))
-            .map(|(url, title)| (url.to_owned(), title.to_owned()))
-        {
-            self.close_item_menu(window, cx);
-            self.tooltips.dismiss(cx);
-            if let Some(handler) = &mut self.share_handler {
-                handler(&url, &title, position, window);
+        let Some(target) = self.page_menu_target() else {
+            return;
+        };
+        self.run_link_action(
+            MenuAction::Share,
+            self.item_share_link(&target).map(owned_link),
+            position,
+            window,
+            cx,
+        );
+    }
+
+    fn run_link_action(
+        &mut self,
+        action: MenuAction,
+        link: Option<(String, String)>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((url, title)) = link else { return };
+        self.close_item_menu(window, cx);
+        self.tooltips.dismiss(cx);
+        match action {
+            MenuAction::Share => {
+                if let Some(handler) = &mut self.share_handler {
+                    handler(&url, &title, position, window);
+                }
             }
+            MenuAction::CopyLink => cx.write_to_clipboard(ClipboardItem::new_string(url)),
+            MenuAction::OpenInAppleMusic => cx.open_url(&url),
+            _ => {}
+        }
+    }
+
+    fn append_link_rows(
+        &self,
+        rows: &mut Vec<MenuRow>,
+        link: Option<(&str, &str)>,
+        open_external: bool,
+    ) {
+        if link.is_none() {
+            return;
+        }
+        if self.share_handler.is_some() {
+            rows.push(MenuRow::new("Share…", MenuAction::Share));
+        }
+        rows.push(MenuRow::new("Copy Link", MenuAction::CopyLink));
+        if open_external {
+            rows.push(MenuRow::new(
+                "Open in Apple Music",
+                MenuAction::OpenInAppleMusic,
+            ));
         }
     }
 
@@ -116,13 +177,16 @@ impl CortlandApp {
         }
     }
 
-    fn open_menu(
+    pub(crate) fn open_menu(
         &mut self,
         subject: MenuSubject,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_open() {
+            return;
+        }
         self.tooltips.dismiss(cx);
         let previous_focus = if self.item_menu.open {
             self.item_menu.previous_focus.clone()
@@ -130,7 +194,7 @@ impl CortlandApp {
             window.focused(cx)
         };
         self.item_menu = ItemMenu {
-            selected: matches!(subject, MenuSubject::Account(_)).then_some(0),
+            selected: matches!(subject, MenuSubject::Account(_)).then_some(MenuAction::Settings),
             subject: Some(subject),
             position,
             previous_focus,
@@ -139,6 +203,9 @@ impl CortlandApp {
             ..ItemMenu::default()
         };
         self.focus_handle.focus(window, cx);
+        if let Some(MenuSubject::Item(target)) = self.item_menu.subject.clone() {
+            self.refresh_item_menu_state(&target.item, cx);
+        }
         cx.notify();
     }
 
@@ -155,14 +222,33 @@ impl CortlandApp {
 
     pub(crate) fn item_menu_rows(&self, subject: &MenuSubject, cx: &App) -> Vec<MenuRow> {
         use MenuAction::*;
-        let MenuSubject::Item(target) = subject else {
-            return vec![MenuRow::new("Settings", Settings)];
+        let target = match subject {
+            MenuSubject::Account(_) => return vec![MenuRow::new("Settings", Settings)],
+            MenuSubject::Station(station) => {
+                let playing = self.station_playback(&station.id, cx) == MusicVideoPlayback::Playing;
+                let mut rows = vec![MenuRow::action(
+                    if playing {
+                        "Pause Station"
+                    } else {
+                        "Play Station"
+                    },
+                    ToggleMedia { playing },
+                    self.can_play_station(&station.id),
+                )];
+                self.append_link_rows(&mut rows, media_share_link(station), true);
+                return rows;
+            }
+            MenuSubject::Item(target) => target,
         };
         let item = &target.item;
         if self.item_menu.playlists {
             let mut rows = vec![MenuRow::new("Back", Back)];
             rows.extend(self.editable_playlists().map(|playlist| {
-                MenuRow::new(playlist.title.clone(), AppendTo(playlist.id.clone()))
+                MenuRow::action(
+                    playlist.title.clone(),
+                    AppendTo(playlist.id.clone()),
+                    !self.playlist_writes.contains(&playlist.id),
+                )
             }));
             if rows.len() == 1 {
                 rows.push(MenuRow::disabled("No editable playlists"));
@@ -170,124 +256,204 @@ impl CortlandApp {
             return rows;
         }
         let mut rows = Vec::new();
+        let song = self.menu_song(target);
+        let can_use_song =
+            song.is_some() && !item.is_library_resource() && !self.is_broadcast_item(item);
+        let can_use_collection = target
+            .collection_id()
+            .is_some_and(|id| self.can_request_collection_tracks(id));
         if let Some(video) = &target.music_video {
             let playing = self.music_video_playback(&video.id, cx) == MusicVideoPlayback::Playing;
-            let label = if playing { "Pause Video" } else { "Play Video" };
             rows.push(MenuRow::action(
-                label,
-                ToggleVideo { playing },
+                if playing { "Pause Video" } else { "Play Video" },
+                ToggleMedia { playing },
                 self.can_play_music_video(),
             ));
         }
-        let can_use_tracks = matches!(item, SearchResultId::Song(_))
-            || target
-                .collection_id()
-                .is_some_and(|id| self.can_request_collection_tracks(id));
-        if target.collection_id().is_some() {
-            rows.push(MenuRow::action("Shuffle Play", Shuffle, can_use_tracks));
-        }
-        if let Some(id) = target.collection_id()
-            && self.playlist_can_pin(id)
-        {
-            let pinned = self.playlist_pin_ids().iter().any(|pin| pin == id);
-            rows.push(MenuRow::new(
-                if pinned {
-                    "Unpin Playlist"
+        if let Some(id) = target.collection_id() {
+            let can_play = self.can_start_item_playback() && can_use_collection;
+            rows.push(MenuRow::action(
+                if matches!(item, SearchResultId::Album(_)) {
+                    "Play Album"
                 } else {
-                    "Pin Playlist"
+                    "Play Playlist"
                 },
-                PinPlaylist(!pinned),
+                Play,
+                can_play,
+            ));
+            rows.push(MenuRow::action("Shuffle Play", Shuffle, can_play));
+            if self.playlist_can_pin(id) {
+                let pinned = self.playlist_pin_ids().iter().any(|pin| pin == id);
+                rows.push(MenuRow::new(
+                    if pinned {
+                        "Unpin Playlist"
+                    } else {
+                        "Pin Playlist"
+                    },
+                    PinPlaylist(!pinned),
+                ));
+            }
+        }
+        let queue_position = target.queue_row.and_then(|(generation, occurrence)| {
+            self.upcoming_occurrence_position(generation, occurrence)
+        });
+        if matches!(item, SearchResultId::Song(_)) {
+            let can_play = if target.queue_row.is_some() {
+                queue_position.is_some()
+            } else if target.now_playing {
+                self.can_start_item_playback()
+                    && self.playback.current_track_id.as_deref() == Some(target.id())
+            } else {
+                self.can_start_item_playback()
+                    && can_use_song
+                    && target.collection_row.as_ref().is_none_or(|(id, index)| {
+                        self.can_play_menu_collection_row(id, *index, target.id())
+                    })
+            };
+            let playing = target.now_playing && self.playback.is_playing;
+            rows.push(MenuRow::action(
+                if playing { "Pause" } else { "Play Now" },
+                if target.now_playing {
+                    ToggleMedia { playing }
+                } else {
+                    Play
+                },
+                can_play,
             ));
         }
-        let has_tracks = matches!(
-            item,
-            SearchResultId::Album(_) | SearchResultId::Playlist(_) | SearchResultId::Song(_)
-        );
         if target.queue_row.is_some() {
             rows.extend([
-                MenuRow::new("Move to Play Next", MoveQueue(QueuePlacement::Next)),
-                MenuRow::new("Move to End", MoveQueue(QueuePlacement::Last)),
-                MenuRow::new("Remove from Queue", RemoveFromQueue),
+                MenuRow::action(
+                    "Move to Play Next",
+                    MoveQueue(QueuePlacement::Next),
+                    queue_position.is_some_and(|(index, _)| index > 0),
+                ),
+                MenuRow::action(
+                    "Move to End",
+                    MoveQueue(QueuePlacement::Last),
+                    queue_position.is_some_and(|(index, count)| index + 1 < count),
+                ),
+                MenuRow::action(
+                    "Remove from Queue",
+                    RemoveFromQueue,
+                    queue_position.is_some(),
+                ),
             ]);
-        } else if has_tracks {
-            let can_queue = can_use_tracks && !self.playback_pending();
+        } else if matches!(item, SearchResultId::Song(_)) || target.collection_id().is_some() {
+            let can_queue = (can_use_song || can_use_collection) && self.can_queue_from_menu();
             rows.push(MenuRow::action(
                 "Play Next",
                 Queue(QueuePlacement::Next),
                 can_queue,
             ));
-            if self.has_upcoming_tracks() {
-                rows.push(MenuRow::action(
-                    "Add to Queue",
-                    Queue(QueuePlacement::Last),
-                    can_queue,
-                ));
-            }
-        }
-        if !matches!(item, SearchResultId::Artist(_)) {
-            let in_library = self.added_items.contains(item)
-                || self.known_library_item(item)
-                || target.collection_id().is_some_and(|id| {
-                    self.is_collection_saved(id) || self.is_personal_playlist(id)
-                });
-            if !in_library {
-                rows.push(MenuRow::new("Add to Library", AddToLibrary));
-            }
-        }
-        if has_tracks {
             rows.push(MenuRow::action(
-                "Add to Playlist…",
-                Playlists,
-                can_use_tracks,
+                "Add to Queue",
+                Queue(QueuePlacement::Last),
+                can_queue,
             ));
         }
-        if let Some((playlist, _)) = &target.playlist_row
+
+        if self.can_add_item(item) && !self.menu_item_in_library(item) {
+            rows.push(MenuRow::action(
+                "Add to Library",
+                AddToLibrary,
+                !self.item_add_pending(item),
+            ));
+        }
+        let can_append_song = song.is_some() && !self.is_broadcast_item(item);
+        if can_append_song || target.collection_id().is_some() {
+            let can_append = (can_append_song || can_use_collection)
+                && self
+                    .editable_playlists()
+                    .any(|playlist| !self.playlist_writes.contains(&playlist.id));
+            rows.push(MenuRow::action("Add to Playlist…", Playlists, can_append));
+        }
+        if let Some((playlist, _)) = &target.collection_row
             && self
                 .library
                 .collection(playlist)
-                .is_some_and(|list| list.playlist_editable)
+                .is_some_and(|list| self.playlist_can_edit(list))
         {
             rows.push(MenuRow::action(
                 "Remove from Playlist",
                 RemoveFromPlaylist,
-                !self.is_live() || self.is_personal_playlist(playlist),
+                !self.playlist_writes.contains(playlist),
             ));
         }
-        if !matches!(item, SearchResultId::Artist(_)) {
-            rows.push(if self.suggested_less.contains(item) {
-                MenuRow::action("Suggested Less", SuggestLess, false)
-            } else {
-                MenuRow::new("Suggest Less", SuggestLess)
-            });
+        self.append_feedback_rows(&mut rows, item);
+        if let Some(track) = song.as_ref() {
+            if let Some(id) = self.track_album_id(track) {
+                rows.push(MenuRow::new("Go to Album", GoToAlbum(id.to_owned())));
+            }
+            if let Some(id) = self
+                .track_artist_id(track)
+                .map(|id| Some(id.to_owned()))
+                .or_else(|| self.track_artist_name_target(&track.artist))
+            {
+                rows.push(MenuRow::new(
+                    "Go to Artist",
+                    GoToArtist {
+                        id,
+                        name: track.artist.clone(),
+                    },
+                ));
+            }
+            if target.now_playing && self.can_open_playing_context(track) {
+                rows.push(MenuRow::new("Show Playing Context", ShowPlayingContext));
+            }
         }
-        if target.music_video.is_some() {
-            return rows;
+        self.append_link_rows(
+            &mut rows,
+            self.item_share_link(target),
+            target.music_video.is_some(),
+        );
+        rows
+    }
+
+    fn append_feedback_rows(&self, rows: &mut Vec<MenuRow>, item: &SearchResultId) {
+        use MenuAction::*;
+        let pending = self.item_feedback_pending(item);
+        if self.is_broadcast_item(item) {
+            return;
         }
-        if let SearchResultId::Song(id) = item {
-            let label = if self.is_track_favorited(id) {
-                "Remove from Favorites"
+        if let SearchResultId::Artist(id) = item {
+            let favorite = self.is_artist_favorited(id);
+            rows.push(MenuRow::action(
+                match (favorite, self.is_live()) {
+                    (true, true) => "Favorited",
+                    (true, false) => "Remove from Favorites",
+                    _ => "Favorite",
+                },
+                Favorite(!favorite),
+                self.can_favorite_artist(id),
+            ));
+            return;
+        }
+        let suggested_less = self.suggested_less.contains(item);
+        rows.push(MenuRow::action(
+            if suggested_less {
+                "Undo Suggest Less"
             } else {
-                "Favorite"
+                "Suggest Less"
+            },
+            SuggestLess(!suggested_less),
+            !pending,
+        ));
+        if !matches!(item, SearchResultId::MusicVideo(_)) {
+            let favorite = match item {
+                SearchResultId::Song(id) => self.is_track_favorited(id),
+                _ => self.favorite_collections.contains(item),
             };
             rows.push(MenuRow::action(
-                label,
-                Favorite,
-                !self.favorite_write_pending(id),
+                if favorite {
+                    "Remove from Favorites"
+                } else {
+                    "Favorite"
+                },
+                Favorite(!favorite),
+                !pending,
             ));
-            return rows;
         }
-        let favorite = match item {
-            SearchResultId::Artist(id) => self.is_artist_favorited(id),
-            _ => self.favorite_collections.contains(item),
-        };
-        rows.push(if favorite && self.is_live() {
-            MenuRow::action("Favorited", Favorite, false)
-        } else if favorite {
-            MenuRow::new("Remove from Favorites", Favorite)
-        } else {
-            MenuRow::new("Favorite", Favorite)
-        });
-        rows
     }
 
     pub(crate) fn run_menu_action(
@@ -297,9 +463,34 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.item_menu.open
+            || !self
+                .item_menu_rows(subject, cx)
+                .iter()
+                .any(|row| row.enables(&action))
+        {
+            return;
+        }
         match subject {
             MenuSubject::Account(_) => self.open_settings(window, cx),
             MenuSubject::Item(target) => self.run_item_action(action, target, window, cx),
+            MenuSubject::Station(station) => {
+                let position = self.item_menu.position;
+                if matches!(action, MenuAction::ToggleMedia { .. }) {
+                    self.close_item_menu(window, cx);
+                    if self.can_play_station(&station.id) {
+                        self.play_station((**station).clone(), cx);
+                    }
+                } else {
+                    self.run_link_action(
+                        action,
+                        media_share_link(station).map(owned_link),
+                        position,
+                        window,
+                        cx,
+                    );
+                }
+            }
         }
     }
 
@@ -311,9 +502,6 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         use MenuAction::*;
-        if !self.item_menu.open {
-            return;
-        }
         if matches!(action, Playlists | Back) {
             self.item_menu.playlists = matches!(action, Playlists);
             self.item_menu.selected = None;
@@ -321,22 +509,64 @@ impl CortlandApp {
             cx.notify();
             return;
         }
+        let position = self.item_menu.position;
         self.close_item_menu(window, cx);
         match action {
-            ToggleVideo { .. } => {
+            ToggleMedia { .. } => {
                 if let Some(video) = &target.music_video {
                     self.play_music_video(video.clone(), cx);
+                } else if target.now_playing
+                    && self.playback.current_track_id.as_deref() == Some(target.id())
+                {
+                    self.toggle_play_pause(cx);
                 }
             }
+            Play => self.play_item_now(target, cx),
             Shuffle => {
-                if let Some(id) = target.collection_id() {
+                if self.can_start_item_playback()
+                    && let Some(id) = target.collection_id()
+                {
                     self.request_collection_play(id, true, cx);
                 }
             }
+            GoToAlbum(id) => {
+                self.leave_fullscreen_for_item_navigation(window, cx);
+                self.select_collection(&id, cx);
+            }
+            GoToArtist { id, name } => {
+                self.leave_fullscreen_for_item_navigation(window, cx);
+                self.open_artist_credit(id.as_deref(), &name, cx);
+            }
+            ShowPlayingContext => {
+                if self.playback.current_track_id.as_deref() == Some(target.id()) {
+                    self.leave_fullscreen_for_item_navigation(window, cx);
+                    self.open_playing_context(cx);
+                }
+            }
+            Share | CopyLink | OpenInAppleMusic => {
+                self.run_link_action(
+                    action,
+                    self.item_share_link(target).map(owned_link),
+                    position,
+                    window,
+                    cx,
+                );
+            }
             Queue(placement) => {
-                if !self.playback_pending() {
-                    self.with_menu_tracks(target, cx, move |app, tracks, cx| {
-                        app.enqueue_item_tracks(tracks, placement, cx);
+                if self.can_queue_from_menu() {
+                    let generation = self.queue_generation();
+                    self.with_menu_tracks(target, cx, move |app, result, cx| match result {
+                        Ok(tracks)
+                            if app.queue_generation() == generation
+                                && app.can_queue_from_menu() =>
+                        {
+                            app.enqueue_item_tracks(tracks, placement, cx);
+                        }
+                        Ok(_) => {
+                            app.playback_error =
+                                Some("The playing queue changed. Choose the item again.".into());
+                        }
+                        Err(error) => app.playback_error = Some(error),
                     });
                 }
             }
@@ -350,37 +580,108 @@ impl CortlandApp {
                     self.remove_upcoming(generation, occurrence, cx);
                 }
             }
-            Favorite if let SearchResultId::Song(id) = &target.item => {
-                self.toggle_favorite_track(id, cx);
-            }
+            AddToLibrary if self.is_live() => self.request_library_add(target.item.clone(), cx),
+            Favorite(favorite) => self.set_item_favorite(target, favorite, cx),
+            SuggestLess(suggest_less) => self.set_feedback(
+                &target.item,
+                suggest_less.then_some(LibraryRating::Dislike),
+                cx,
+            ),
             AppendTo(playlist) if self.is_live() => {
+                if !self.playlist_writes.insert(playlist.clone()) {
+                    return;
+                }
                 let target_data = target.clone();
-                self.with_menu_tracks(target, cx, move |app, tracks, cx| {
-                    if app.editable_playlists().any(|item| item.id == playlist) {
-                        let update = LibraryUpdate::AppendTracks {
-                            playlist: playlist.clone(),
-                            songs: tracks.into_iter().map(|track| track.id).collect(),
-                        };
-                        app.write_item_update(AppendTo(playlist), &target_data, update, cx);
+                self.with_menu_tracks(target, cx, move |app, result, cx| {
+                    app.playlist_writes.remove(&playlist);
+                    match result {
+                        Ok(tracks) if app.editable_playlists().any(|item| item.id == playlist) => {
+                            let update = LibraryUpdate::AppendTracks {
+                                playlist: playlist.clone(),
+                                songs: tracks.into_iter().map(|track| track.id).collect(),
+                            };
+                            app.write_item_update(AppendTo(playlist), &target_data, update, cx);
+                        }
+                        Ok(_) => {
+                            app.playback_error = Some("This playlist is no longer editable.".into())
+                        }
+                        Err(error) => app.playback_error = Some(error),
                     }
                 });
             }
             RemoveFromPlaylist if self.is_live() => {
-                if let Some((playlist, _)) = &target.playlist_row {
+                if let Some((playlist, _)) = &target.collection_row
+                    && self.playlist_writes.insert(playlist.clone())
+                {
                     let target = target.clone();
-                    self.with_collection_loaded(
-                        playlist,
-                        cx,
-                        move |app, result, cx| match result {
+                    let id = playlist.clone();
+                    self.with_collection_loaded(playlist, cx, move |app, result, cx| {
+                        app.playlist_writes.remove(&id);
+                        match result {
                             Ok(()) => app.request_item_update(RemoveFromPlaylist, &target, cx),
                             Err(error) => app.playback_error = Some(error.to_string()),
-                        },
-                    );
+                        }
+                    });
                 }
             }
             action if self.is_live() => self.request_item_update(action, target, cx),
             action => self.apply_item_update(action, target, cx),
         }
+    }
+
+    fn leave_fullscreen_for_item_navigation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fullscreen_player.is_open() {
+            self.toggle_fullscreen_player(window, cx);
+        }
+    }
+
+    fn can_start_item_playback(&self) -> bool {
+        !self.playback_pending() && self.can_play_queue()
+    }
+
+    fn play_item_now(&mut self, target: &MenuTarget, cx: &mut Context<Self>) {
+        if !self.can_start_item_playback() {
+            return;
+        }
+        if let Some(id) = target.collection_id() {
+            self.request_collection_play(id, false, cx);
+        } else if let Some((generation, occurrence)) = target.queue_row {
+            if self
+                .upcoming_occurrence_position(generation, occurrence)
+                .is_some()
+            {
+                self.play_queue_entry(occurrence, target.id(), cx);
+            }
+        } else if let Some((id, index)) = &target.collection_row {
+            if self.can_play_menu_collection_row(id, *index, target.id()) {
+                self.play_collection_track(id, *index, cx);
+            }
+        } else if !target.item.is_library_resource()
+            && let Some(track) = self.menu_song(target)
+        {
+            self.play_single_track(track, cx);
+        }
+    }
+
+    fn can_play_menu_collection_row(&self, id: &str, index: usize, song: &str) -> bool {
+        self.library.collection(id).is_some_and(|collection| {
+            self.can_play_collection_row(collection)
+                && collection
+                    .tracks
+                    .get(index)
+                    .is_some_and(|track| track.id == song)
+        })
+    }
+
+    fn menu_song(&self, target: &MenuTarget) -> Option<Track> {
+        let SearchResultId::Song(id) = &target.item else {
+            return None;
+        };
+        self.queue_song_details(id, target.artist_song.as_ref())
     }
 
     fn editable_playlists(&self) -> impl Iterator<Item = &Collection> {
@@ -404,31 +705,28 @@ impl CortlandApp {
                 .filter(|_| self.collection_load_complete(id))
                 .map_or_else(Vec::new, |collection| collection.tracks.clone());
         }
-        match &target.item {
-            SearchResultId::Song(id) => self
-                .queue_song_details(id, target.artist_song.as_ref())
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
-        }
+        self.menu_song(target).into_iter().collect()
     }
 
     fn with_menu_tracks(
         &mut self,
         target: &MenuTarget,
         cx: &mut Context<Self>,
-        complete: impl FnOnce(&mut Self, Vec<Track>, &mut Context<Self>) + 'static,
+        complete: impl FnOnce(&mut Self, Result<Vec<Track>, String>, &mut Context<Self>) + 'static,
     ) {
         let collection_id = target.collection_id();
         let target = target.clone();
         let complete =
             move |app: &mut Self, result: cortland_core::CoreResult<()>, cx: &mut Context<Self>| {
-                let tracks = app.menu_tracks(&target);
-                match result {
-                    Ok(()) if !tracks.is_empty() => complete(app, tracks, cx),
-                    Ok(()) => app.playback_error = Some("No playable tracks.".into()),
-                    Err(error) => app.playback_error = Some(error.to_string()),
-                }
+                let tracks = result.map_err(|error| error.to_string()).and_then(|()| {
+                    let tracks = app.menu_tracks(&target);
+                    if tracks.is_empty() {
+                        Err("No tracks are available.".into())
+                    } else {
+                        Ok(tracks)
+                    }
+                });
+                complete(app, tracks, cx);
             };
         match collection_id {
             Some(id) => self.with_collection_loaded(id, cx, complete),
@@ -440,7 +738,7 @@ impl CortlandApp {
         let SearchResultId::Song(id) = &target.item else {
             return;
         };
-        let Some((playlist, index)) = &target.playlist_row else {
+        let Some((playlist, index)) = &target.collection_row else {
             return;
         };
         if self.is_live() {
@@ -467,14 +765,6 @@ impl CortlandApp {
     ) {
         let item = target.item.clone();
         let update = match &action {
-            MenuAction::AddToLibrary => LibraryUpdate::Add(item),
-            MenuAction::Favorite => LibraryUpdate::Favorite(item),
-            MenuAction::SuggestLess => LibraryUpdate::SuggestLess(
-                item,
-                target
-                    .collection_id()
-                    .is_some_and(|id| self.is_personal_playlist(id)),
-            ),
             MenuAction::PinPlaylist(pinned) => {
                 let Some(id) = target
                     .collection_id()
@@ -488,7 +778,7 @@ impl CortlandApp {
                 }
             }
             MenuAction::RemoveFromPlaylist => {
-                let Some((playlist, index)) = &target.playlist_row else {
+                let Some((playlist, index)) = &target.collection_row else {
                     return;
                 };
                 let Some(collection) = self.library.collection(playlist).filter(|collection| {
@@ -528,7 +818,7 @@ impl CortlandApp {
         let target = target.clone();
         if !self.request_library_update(cx, update, move |app, result, cx| {
             if matches!(action, MenuAction::RemoveFromPlaylist)
-                && let Some((playlist, _)) = &target.playlist_row
+                && let Some((playlist, _)) = &target.collection_row
             {
                 app.refresh_edited_playlist(playlist.clone(), cx);
             }
@@ -577,7 +867,7 @@ impl CortlandApp {
         target: &MenuTarget,
         cx: &mut Context<Self>,
     ) {
-        let library_changed = matches!(action, MenuAction::AddToLibrary | MenuAction::Favorite);
+        let library_changed = matches!(action, MenuAction::AddToLibrary);
         match action {
             MenuAction::AddToLibrary => {
                 self.added_items.insert(target.item.clone());
@@ -588,21 +878,6 @@ impl CortlandApp {
                     self.load_personal_playlists(cx);
                     self.refresh_playlist_root(cx);
                 }
-            }
-            MenuAction::Favorite => match &target.item {
-                SearchResultId::Artist(id) => {
-                    if self.is_live() || !self.favorite_artists.remove(id) {
-                        self.favorite_artists.insert(id.clone());
-                    }
-                }
-                item => {
-                    if self.is_live() || !self.favorite_collections.remove(item) {
-                        self.favorite_collections.insert(item.clone());
-                    }
-                }
-            },
-            MenuAction::SuggestLess => {
-                self.suggested_less.insert(target.item.clone());
             }
             MenuAction::PinPlaylist(pinned) => {
                 if let Some(id) = target.collection_id() {
@@ -635,4 +910,14 @@ impl CortlandApp {
         }
         cx.notify();
     }
+}
+
+fn media_share_link(link: &DiscoveryLink) -> Option<(&str, &str)> {
+    link.url
+        .starts_with("https://music.apple.com/")
+        .then_some((&link.url, &link.title))
+}
+
+fn owned_link((url, title): (&str, &str)) -> (String, String) {
+    (url.to_owned(), title.to_owned())
 }

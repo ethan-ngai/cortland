@@ -1397,17 +1397,14 @@ fn hit_link(
         SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),
     };
     let available = hit.playback_id().is_some() || !matches!(hit, SearchHit::Song(..));
-    (
-        link.accessibility_label(if hit.is_explicit() {
+    let link = link
+        .accessibility_label(if hit.is_explicit() {
             format!("{}, Explicit", hit.title())
         } else {
             hit.title().to_owned()
         })
-        .disabled(!available)
-        .when(available, |link| target.bind(link, cx.weak_entity())),
-        hovered,
-        key,
-    )
+        .disabled(!available);
+    (target.bind(link, cx.weak_entity()), hovered, key)
 }
 
 fn result_hover(id: &SharedString, window: &mut Window, cx: &mut App) -> Entity<bool> {

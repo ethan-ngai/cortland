@@ -163,7 +163,7 @@ fn render_track_details(
             .when_some(track, |details, track| {
                 details.on_mouse_down(
                     MouseButton::Right,
-                    menu_trigger(cx.weak_entity(), MenuTarget::song(&track.id)),
+                    menu_trigger(cx.weak_entity(), MenuTarget::playing_song(&track.id)),
                 )
             })
             .h(DOCK_COVER_SIZE)

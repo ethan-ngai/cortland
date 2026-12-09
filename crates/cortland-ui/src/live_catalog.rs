@@ -3620,6 +3620,9 @@ fn remember_track(tracks: &mut HashMap<String, Track>, track: &Track) {
     let cached = tracks
         .entry(track.id.clone())
         .or_insert_with(|| track.clone());
+    if cached.web_url.is_none() {
+        cached.web_url.clone_from(&track.web_url);
+    }
     if cached.isrc.is_none() {
         cached.isrc.clone_from(&track.isrc);
     }

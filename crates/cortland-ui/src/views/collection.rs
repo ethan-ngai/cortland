@@ -946,10 +946,7 @@ impl TracklistRows {
                 )
             })
             .unwrap_or_default();
-        let mut menu_target = MenuTarget::song(&track.id);
-        if playlist {
-            menu_target.playlist_row = Some((collection.id.clone(), idx));
-        }
+        let menu_target = MenuTarget::collection_song(&track.id, &collection.id, idx);
         let row = SpringTrackRow {
             swipe: SongQueueSwipe::for_song(app, &track.id, None, cx).map(|swipe| {
                 if let Some(pin) = pin.clone() {

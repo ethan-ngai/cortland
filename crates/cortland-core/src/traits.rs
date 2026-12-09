@@ -45,11 +45,16 @@ pub const ARTWORK_RENDITION_SIDES: &[u32] = &[
     48, 64, 80, 96, 112, 128, 144, 176, 224, 240, 288, 352, 384, 480, 544, 640, 720,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryRating {
+    Like,
+    Dislike,
+}
+
 pub enum LibraryUpdate {
     Add(SearchResultId),
     Favorite(SearchResultId),
-    UnfavoriteSong(String),
-    SuggestLess(SearchResultId, bool),
+    SetRating(SearchResultId, Option<LibraryRating>),
     SetPlaylistPin {
         id: String,
         pinned: bool,
@@ -211,6 +216,14 @@ pub trait CatalogProvider: Send + Sync {
         _cursor: Option<&str>,
     ) -> CoreResult<LibraryPage> {
         Err(CoreError::Unavailable("Apple Music library"))
+    }
+
+    fn library_contains(&self, _item: &SearchResultId) -> CoreResult<bool> {
+        Err(CoreError::Unavailable("Apple Music library membership"))
+    }
+
+    fn library_rating(&self, _item: &SearchResultId) -> CoreResult<Option<LibraryRating>> {
+        Err(CoreError::Unavailable("Apple Music ratings"))
     }
 
     fn update_library(&self, _update: LibraryUpdate) -> CoreResult<()> {

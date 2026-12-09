@@ -501,6 +501,7 @@ impl Resource {
                 .map(str::trim)
                 .filter(|code| !code.is_empty())
                 .map(str::to_ascii_uppercase),
+            web_url: self.apple_music_url(),
             number: a.track_number,
             disc_number: a.disc_number.filter(|&disc| disc > 0),
             title: a.name.clone(),

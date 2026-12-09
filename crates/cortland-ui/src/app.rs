@@ -8,6 +8,8 @@ mod discovery;
 mod fullscreen_player;
 #[path = "item_actions.rs"]
 mod item_actions;
+#[path = "item_library.rs"]
+mod item_library;
 #[path = "library_pages.rs"]
 mod library_pages;
 #[path = "live_catalog.rs"]
@@ -218,6 +220,7 @@ pub struct CortlandApp {
     playlist_pages: playlist_pages::PlaylistPages,
     playlist_footers: HashMap<String, playlist_footer::PlaylistFooter>,
     playlist_writes: HashSet<String>,
+    item_library: item_library::ItemLibrary,
     live_player: Option<LivePlayer>,
     stations: station::StationPlayback,
     music_video_host: Option<Box<dyn MusicVideoHost>>,
@@ -616,6 +619,7 @@ impl CortlandApp {
             playlist_pages: Default::default(),
             playlist_footers: HashMap::new(),
             playlist_writes: HashSet::new(),
+            item_library: item_library::ItemLibrary::default(),
             live_player,
             preferences: SettingsState::new(settings, demo, save, cx),
             account_name: None,
@@ -1589,11 +1593,12 @@ impl CortlandApp {
     }
 
     pub fn toggle_favorite_artist(&mut self, cx: &mut Context<Self>) {
-        let id = self.active_artist_id.clone();
-        if !self.favorite_artists.remove(&id) {
-            self.favorite_artists.insert(id);
-        }
-        cx.notify();
+        let target = crate::components::item_menu::MenuTarget::artist(&self.active_artist_id);
+        self.set_item_favorite(
+            &target,
+            !self.is_artist_favorited(&self.active_artist_id),
+            cx,
+        );
     }
 
     pub fn play_artist_top_songs(&mut self, cx: &mut Context<Self>) {
@@ -1645,6 +1650,7 @@ impl CortlandApp {
         Some(Track {
             id: song.id.clone(),
             isrc: None,
+            web_url: None,
             number: 1,
             disc_number: None,
             title: song.title.clone(),
@@ -1815,6 +1821,10 @@ impl CortlandApp {
         }
     }
 
+    pub(super) fn can_play_queue(&self) -> bool {
+        self.live.is_none() || self.live_player.is_some()
+    }
+
     fn play_queue(
         &mut self,
         mut queue: Vec<QueuedTrack>,
@@ -1822,7 +1832,7 @@ impl CortlandApp {
         current: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        if queue.is_empty() || self.live.is_some() && self.live_player.is_none() {
+        if queue.is_empty() || !self.can_play_queue() {
             return;
         }
         let index = reorder_playback(&mut queue, self.playback.shuffle, current).unwrap_or(0);
@@ -1886,7 +1896,12 @@ impl CortlandApp {
         }
     }
 
-    fn play_collection_track(&mut self, collection_id: &str, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn play_collection_track(
+        &mut self,
+        collection_id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         let Some(collection) = self.library.collection(collection_id) else {
             return;
         };
@@ -1913,7 +1928,7 @@ impl CortlandApp {
         }
     }
 
-    fn play_single_track(&mut self, track: Track, cx: &mut Context<Self>) {
+    pub(super) fn play_single_track(&mut self, track: Track, cx: &mut Context<Self>) {
         let queue = collect_queue(std::iter::once(&track));
         self.queued_track_details.insert(track.id.clone(), track);
         self.play_queue(queue, None, Some(0), cx);

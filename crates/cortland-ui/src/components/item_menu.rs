@@ -29,7 +29,8 @@ const ROW_SPRING: Spring = Spring::new(Duration::from_millis(150)).with_damping(
 pub(crate) struct MenuTarget {
     pub item: SearchResultId,
     pub queue_row: Option<(u64, usize)>,
-    pub playlist_row: Option<(String, usize)>,
+    pub collection_row: Option<(String, usize)>,
+    pub now_playing: bool,
     pub artist_song: Option<(String, ArtistTopSong)>,
     pub music_video: Option<DiscoveryLink>,
 }
@@ -39,7 +40,8 @@ impl MenuTarget {
         Self {
             item,
             queue_row: None,
-            playlist_row: None,
+            collection_row: None,
+            now_playing: false,
             artist_song: None,
             music_video: None,
         }
@@ -57,6 +59,18 @@ impl MenuTarget {
         Self::new(SearchResultId::Song(id.to_owned()))
     }
 
+    pub fn playing_song(id: &str) -> Self {
+        let mut target = Self::song(id);
+        target.now_playing = true;
+        target
+    }
+
+    pub fn collection_song(id: &str, collection: &str, index: usize) -> Self {
+        let mut target = Self::song(id);
+        target.collection_row = Some((collection.to_owned(), index));
+        target
+    }
+
     pub fn queue_song(id: &str, generation: u64, occurrence: usize) -> Self {
         let mut target = Self::song(id);
         target.queue_row = Some((generation, occurrence));
@@ -67,6 +81,16 @@ impl MenuTarget {
         let mut target = Self::song(song.playback_id());
         target.artist_song = Some((artist.to_owned(), song.clone()));
         target
+    }
+
+    pub fn id(&self) -> &str {
+        match &self.item {
+            SearchResultId::Album(id)
+            | SearchResultId::Playlist(id)
+            | SearchResultId::Song(id)
+            | SearchResultId::Artist(id)
+            | SearchResultId::MusicVideo(id) => id,
+        }
     }
 
     pub fn collection_id(&self) -> Option<&str> {
@@ -87,9 +111,16 @@ impl MenuTarget {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum MenuAction {
-    ToggleVideo { playing: bool },
+    Play,
+    ToggleMedia { playing: bool },
+    GoToAlbum(String),
+    GoToArtist { id: Option<String>, name: String },
+    ShowPlayingContext,
+    Share,
+    CopyLink,
+    OpenInAppleMusic,
     Queue(QueuePlacement),
     MoveQueue(QueuePlacement),
     RemoveFromQueue,
@@ -100,16 +131,21 @@ pub(crate) enum MenuAction {
     Back,
     RemoveFromPlaylist,
     PinPlaylist(bool),
-    SuggestLess,
-    Favorite,
+    SuggestLess(bool),
+    Favorite(bool),
     Settings,
 }
 
 impl MenuAction {
     fn icon(&self) -> CortlandIcon {
         match self {
-            Self::ToggleVideo { playing: true } => CortlandIcon::Pause,
-            Self::ToggleVideo { playing: false } => CortlandIcon::Play,
+            Self::ToggleMedia { playing: true } => CortlandIcon::Pause,
+            Self::Play | Self::ToggleMedia { playing: false } => CortlandIcon::Play,
+            Self::GoToAlbum(_) => CortlandIcon::Albums,
+            Self::GoToArtist { .. } => CortlandIcon::Artists,
+            Self::ShowPlayingContext => CortlandIcon::Songs,
+            Self::Share | Self::CopyLink => CortlandIcon::Share,
+            Self::OpenInAppleMusic => CortlandIcon::Radio,
             Self::Queue(QueuePlacement::Next) | Self::MoveQueue(QueuePlacement::Next) => {
                 CortlandIcon::ListStart
             }
@@ -124,8 +160,9 @@ impl MenuAction {
             Self::RemoveFromPlaylist | Self::RemoveFromQueue => CortlandIcon::ListMinus,
             Self::PinPlaylist(true) => CortlandIcon::Pin,
             Self::PinPlaylist(false) => CortlandIcon::PinOff,
-            Self::SuggestLess => CortlandIcon::ThumbsDown,
-            Self::Favorite => CortlandIcon::HeartOutline,
+            Self::SuggestLess(_) => CortlandIcon::ThumbsDown,
+            Self::Favorite(true) => CortlandIcon::HeartOutline,
+            Self::Favorite(false) => CortlandIcon::HeartFilled,
             Self::Settings => CortlandIcon::Settings,
         }
     }
@@ -173,6 +210,10 @@ impl MenuRow {
         }
     }
 
+    pub fn enables(&self, action: &MenuAction) -> bool {
+        self.action.as_ref() == Some(action)
+    }
+
     pub fn disabled(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
@@ -185,6 +226,7 @@ impl MenuRow {
 #[derive(Clone)]
 pub(crate) enum MenuSubject {
     Item(Rc<MenuTarget>),
+    Station(Rc<DiscoveryLink>),
     Account(Rc<Cell<Bounds<Pixels>>>),
 }
 
@@ -195,7 +237,7 @@ pub(crate) struct ItemMenu {
     pub previous_focus: Option<FocusHandle>,
     pub open: bool,
     pub playlists: bool,
-    pub selected: Option<usize>,
+    pub selected: Option<MenuAction>,
     pub serial: u64,
     pub scroll: ScrollHandle,
 }
@@ -203,11 +245,18 @@ pub(crate) struct ItemMenu {
 pub(crate) type MenuTrigger = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 pub(crate) fn menu_trigger(app: WeakEntity<CortlandApp>, target: MenuTarget) -> MenuTrigger {
+    subject_menu_trigger(app, MenuSubject::Item(Rc::new(target)))
+}
+
+pub(crate) fn subject_menu_trigger(
+    app: WeakEntity<CortlandApp>,
+    subject: MenuSubject,
+) -> MenuTrigger {
     Box::new(move |event, window, cx| {
         cx.stop_propagation();
         window.prevent_default();
         let _ = app.update(cx, |app, cx| {
-            app.open_item_menu(target.clone(), event.position, window, cx)
+            app.open_menu(subject.clone(), event.position, window, cx)
         });
     })
 }
@@ -229,7 +278,10 @@ impl CortlandApp {
         };
         cx.stop_propagation();
         let rows = self.item_menu_rows(&subject, cx);
-        let selected = self.item_menu.selected;
+        let selected = self.item_menu.selected.as_ref().and_then(|selected| {
+            rows.iter()
+                .position(|row| row.action.as_ref() == Some(selected))
+        });
         match event.keystroke.key.as_str() {
             "escape" => self.close_item_menu(window, cx),
             "left" if self.item_menu.playlists => {
@@ -251,7 +303,7 @@ impl CortlandApp {
                         (start + offset) % rows.len()
                     })
                     .find(|&index| rows[index].action.is_some());
-                self.item_menu.selected = next;
+                self.item_menu.selected = next.and_then(|index| rows[index].action.clone());
                 if let Some(index) = next {
                     self.item_menu.scroll.scroll_to_item(index);
                 }
@@ -287,7 +339,7 @@ pub(crate) fn render_item_menu(
     let rows = app.item_menu_rows(subject, cx);
     let account_anchor = match subject {
         MenuSubject::Account(bounds) => Some(bounds.clone()),
-        MenuSubject::Item(_) => None,
+        MenuSubject::Item(_) | MenuSubject::Station(_) => None,
     };
     let rem = window.rem_size();
     let font = ui_font();
@@ -319,10 +371,14 @@ pub(crate) fn render_item_menu(
         .flex_col()
         .children(rows.into_iter().enumerate().map(|(index, row)| {
             let action = row.action.filter(|_| menu.open);
+            let selected = action.is_some() && action == menu.selected;
+            let serial = menu.serial;
             let on_click = action.map(|action| {
                 let subject = subject.clone();
                 cx.listener(move |app, _, window, cx| {
-                    app.run_menu_action(action.clone(), &subject, window, cx);
+                    if app.item_menu.serial == serial {
+                        app.run_menu_action(action.clone(), &subject, window, cx);
+                    }
                 })
             });
             ItemMenuRow {
@@ -333,7 +389,7 @@ pub(crate) fn render_item_menu(
                 .into(),
                 label: row.label,
                 glyph: row.glyph,
-                selected: menu.selected == Some(index),
+                selected,
                 theme,
                 on_click: on_click.map(|handler| Box::new(handler) as _),
             }
@@ -454,7 +510,11 @@ impl RenderOnce for ItemMenuRow {
         div()
             .id(self.id)
             .role(Role::MenuItem)
-            .aria_label(self.label.clone())
+            .aria_label(if enabled {
+                self.label.clone()
+            } else {
+                format!("{}, unavailable", self.label).into()
+            })
             .when(self.selected && enabled, |row| row.aria_active_descendant())
             .h(ITEM_MENU_ROW_HEIGHT)
             .flex_none()

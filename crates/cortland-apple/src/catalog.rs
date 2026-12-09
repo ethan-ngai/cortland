@@ -3,7 +3,7 @@ use crate::{
     wire::{Page, Resource, Response},
 };
 use cortland_core::traits::{
-    ArtworkVideoPreview, DEFAULT_ARTWORK_VIDEO_SIDE, UHD_ARTWORK_VIDEO_SIZE,
+    ArtworkVideoPreview, DEFAULT_ARTWORK_VIDEO_SIDE, LibraryRating, UHD_ARTWORK_VIDEO_SIZE,
 };
 use cortland_core::{
     AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistPage,
@@ -35,8 +35,8 @@ pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
 // JPEG decodes faster and stays smaller at icon sizes on Apple's CDN.
 const WEBP_MIN_SIDE: u32 = 144;
 const MAX_INITIAL_ARTWORK_CAPACITY: u64 = 2 * 1024 * 1024;
-const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber";
-const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber";
+const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber,url";
+const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber,url";
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
@@ -382,7 +382,7 @@ impl AppleCatalog {
                 .append_pair("relate", "albums")
                 .append_pair("include", "artists")
                 .append_pair("fields[artists]", "name")
-                .append_pair("fields[songs]", "artistName,isrc,artwork");
+                .append_pair("fields[songs]", "artistName,isrc,artwork,url");
             let Ok(page) =
                 self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
             else {
@@ -396,6 +396,7 @@ impl AppleCatalog {
         for track in tracks {
             if let Some(song) = catalog.get(&track.id) {
                 track.isrc = track.isrc.take().or_else(|| song.isrc.clone());
+                track.web_url = track.web_url.take().or_else(|| song.web_url.clone());
                 track.artist_id = track.artist_id.take().or_else(|| song.artist_id.clone());
                 track.merge_artist_credits(&song.artist_credits);
                 track.album_id = track.album_id.take().or_else(|| song.album_id.clone());
@@ -535,7 +536,8 @@ fn route_library_pins(url: &mut Url) {
 }
 
 fn needs_catalog_links(track: &Track) -> bool {
-    track.isrc.is_none()
+    track.web_url.is_none()
+        || track.isrc.is_none()
         || track.artist_credits.is_empty()
         || track
             .artist_credits
@@ -924,9 +926,48 @@ impl CatalogProvider for AppleCatalog {
         self.library_page(section, cursor)
     }
 
+    fn library_contains(&self, item: &SearchResultId) -> CoreResult<bool> {
+        if item.is_library_resource() {
+            return Ok(true);
+        }
+        let token = self.library_token()?;
+        let (kind, id) = resource_parts(item);
+        let url = self.catalog_url(&[kind, id, "library"])?;
+        match self.request::<Page>(&url, Some(&token)) {
+            Ok(page) => Ok(!page.data.is_empty()),
+            Err(CoreError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn library_rating(&self, item: &SearchResultId) -> CoreResult<Option<LibraryRating>> {
+        let token = self.library_token()?;
+        let (kind, id) = rating_resource_parts(item)?;
+        let mut url = Url::parse(API).unwrap();
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["v1", "me", "ratings", kind, id]);
+        let response = match self.request::<RatingResponse>(&url, Some(&token)) {
+            Ok(response) => response,
+            Err(CoreError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(response
+            .data
+            .first()
+            .and_then(|rating| match rating.attributes.value {
+                1 => Some(LibraryRating::Like),
+                -1 => Some(LibraryRating::Dislike),
+                _ => None,
+            }))
+    }
+
     fn update_library(&self, update: LibraryUpdate) -> CoreResult<()> {
         match update {
             LibraryUpdate::Add(item) => {
+                if item.is_library_resource() {
+                    return Err(CoreError::Unavailable("Adding a library ID to Apple Music"));
+                }
                 let (kind, id) = resource_parts(&item);
                 self.write_library(
                     &["library"],
@@ -936,6 +977,11 @@ impl CatalogProvider for AppleCatalog {
                 )
             }
             LibraryUpdate::Favorite(item) => {
+                if item.is_library_resource() {
+                    return Err(CoreError::Unavailable(
+                        "Favoriting a library ID with the catalog API",
+                    ));
+                }
                 let (kind, id) = resource_parts(&item);
                 self.write_library(
                     &["favorites"],
@@ -944,23 +990,25 @@ impl CatalogProvider for AppleCatalog {
                     LibraryWrite::Post,
                 )
             }
-            LibraryUpdate::UnfavoriteSong(id) => self.write_library(
-                &["ratings", "songs", &id],
-                None,
-                None::<()>,
-                LibraryWrite::Delete,
-            ),
-            LibraryUpdate::SuggestLess(item, personal) => {
-                let (kind, id) = resource_parts(&item);
-                let kind = if personal { "library-playlists" } else { kind };
+            LibraryUpdate::SetRating(item, rating) => {
+                let (kind, id) = rating_resource_parts(&item)?;
                 self.write_library(
                     &["ratings", kind, id],
                     None,
-                    Some(Rating {
+                    rating.map(|rating| Rating {
                         r#type: "rating",
-                        attributes: RatingAttributes { value: -1 },
+                        attributes: RatingAttributes {
+                            value: match rating {
+                                LibraryRating::Like => 1,
+                                LibraryRating::Dislike => -1,
+                            },
+                        },
                     }),
-                    LibraryWrite::Put,
+                    if rating.is_some() {
+                        LibraryWrite::Put
+                    } else {
+                        LibraryWrite::Delete
+                    },
                 )
             }
             LibraryUpdate::SetPlaylistPin { id, pinned } => self.write_library(
@@ -980,8 +1028,13 @@ impl CatalogProvider for AppleCatalog {
                     data: songs
                         .into_iter()
                         .map(|id| PlaylistTrack {
+                            r#type: if id.starts_with("i.") {
+                                "library-songs"
+                            } else {
+                                "songs"
+                            }
+                            .into(),
                             id,
-                            r#type: "songs".into(),
                         })
                         .collect(),
                 }),
@@ -1510,13 +1563,39 @@ fn resource_parts(item: &SearchResultId) -> (&'static str, &str) {
     }
 }
 
+fn rating_resource_parts(item: &SearchResultId) -> CoreResult<(&'static str, &str)> {
+    let (kind, id) = resource_parts(item);
+    let kind = match item {
+        SearchResultId::Artist(_) => {
+            return Err(CoreError::Unavailable("Apple Music artist ratings"));
+        }
+        SearchResultId::Album(_) if item.is_library_resource() => "library-albums",
+        SearchResultId::Playlist(_) if item.is_library_resource() => "library-playlists",
+        SearchResultId::Song(_) if item.is_library_resource() => "library-songs",
+        SearchResultId::MusicVideo(_) if item.is_library_resource() => "library-music-videos",
+        _ => kind,
+    };
+    Ok((kind, id))
+}
+
+#[derive(serde::Deserialize)]
+struct RatingResponse {
+    #[serde(default)]
+    data: Vec<PersonalRating>,
+}
+
+#[derive(serde::Deserialize)]
+struct PersonalRating {
+    attributes: RatingAttributes,
+}
+
 #[derive(serde::Serialize)]
 struct Rating {
     r#type: &'static str,
     attributes: RatingAttributes,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RatingAttributes {
     value: i8,
 }
@@ -1750,6 +1829,36 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ratings_use_the_namespace_of_the_supplied_id() {
+        for (item, kind, id) in [
+            (SearchResultId::Album("42".into()), "albums", "42"),
+            (
+                SearchResultId::Album("l.album".into()),
+                "library-albums",
+                "l.album",
+            ),
+            (
+                SearchResultId::Playlist("pl.catalog".into()),
+                "playlists",
+                "pl.catalog",
+            ),
+            (
+                SearchResultId::Playlist("p.saved".into()),
+                "library-playlists",
+                "p.saved",
+            ),
+            (
+                SearchResultId::Song("i.imported".into()),
+                "library-songs",
+                "i.imported",
+            ),
+        ] {
+            assert_eq!(rating_resource_parts(&item).unwrap(), (kind, id));
+        }
+        assert!(rating_resource_parts(&SearchResultId::Artist("42".into())).is_err());
+    }
 
     #[test]
     fn concurrent_storefront_failures_share_one_attempt_and_later_calls_retry() {

@@ -152,11 +152,6 @@ impl CortlandApp {
             }
         }
         let start = self.upcoming_queue_start();
-        let placement = if self.has_upcoming_tracks() {
-            placement
-        } else {
-            QueuePlacement::Next
-        };
         let insert_at = match placement {
             QueuePlacement::Next => start,
             QueuePlacement::Last if self.stations.has_queue() => {
@@ -252,6 +247,27 @@ impl CortlandApp {
         self.upcoming_queue_start() < self.playback_order.len()
     }
 
+    pub(super) fn upcoming_occurrence_position(
+        &self,
+        generation: u64,
+        occurrence: usize,
+    ) -> Option<(usize, usize)> {
+        if generation != self.queue_generation || self.playback_pending() {
+            return None;
+        }
+        let upcoming = &self.playback_order[self.upcoming_queue_start()..];
+        upcoming
+            .iter()
+            .position(|entry| entry.source_index == occurrence)
+            .map(|index| (index, upcoming.len()))
+    }
+
+    pub(super) fn can_queue_from_menu(&self) -> bool {
+        self.playback.current_track_id.is_some()
+            && !self.playback.finished
+            && !self.playback_pending()
+    }
+
     pub(crate) fn move_upcoming_track_to_edge(
         &mut self,
         generation: u64,
@@ -259,6 +275,12 @@ impl CortlandApp {
         placement: QueuePlacement,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .upcoming_occurrence_position(generation, from)
+            .is_none()
+        {
+            return;
+        }
         let upcoming = &self.playback_order[self.upcoming_queue_start()..];
         let target = match placement {
             QueuePlacement::Next => upcoming.first(),

@@ -23,7 +23,7 @@ const ALBUM_TRACKS_OPTIONS: &[(&str, &str)] = &[
 ];
 
 impl AppleCatalog {
-    fn library_token(&self) -> CoreResult<String> {
+    pub(super) fn library_token(&self) -> CoreResult<String> {
         self.tokens.media_user_token()?.ok_or_else(|| {
             CoreError::AuthRequired("Connect Apple Music to browse your library".into())
         })

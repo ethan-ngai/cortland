@@ -543,9 +543,11 @@ pub fn render_artist_stage(
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_favorite_artist(cx)
-                                            }))
+                                            .when(app.can_favorite_artist(&artist.id), |star| {
+                                                star.on_click(cx.listener(|this, _, _, cx| {
+                                                    this.toggle_favorite_artist(cx)
+                                                }))
+                                            })
                                             .child(icon(
                                                 if is_fav_artist {
                                                     CortlandIcon::StarFilled

@@ -58,6 +58,8 @@ pub struct Track {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
     pub number: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disc_number: Option<u32>,
@@ -416,6 +418,7 @@ mod tests {
         let track = Track {
             id: "1".into(),
             isrc: None,
+            web_url: None,
             number: 1,
             disc_number: None,
             title: "The light in the painting".into(),
@@ -486,6 +489,15 @@ impl CatalogResults {
 }
 
 impl SearchResultId {
+    pub fn is_library_resource(&self) -> bool {
+        match self {
+            Self::Album(id) => id.starts_with("l."),
+            Self::Playlist(id) => id.starts_with("p."),
+            Self::Artist(id) => id.starts_with("r."),
+            Self::Song(id) | Self::MusicVideo(id) => id.starts_with("i."),
+        }
+    }
+
     pub fn collection(collection: &Collection) -> Self {
         match collection.kind {
             CollectionKind::Album => Self::Album(collection.id.clone()),

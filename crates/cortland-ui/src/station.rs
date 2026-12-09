@@ -88,6 +88,10 @@ impl CortlandApp {
         self.music_video_playback(id, cx)
     }
 
+    pub(super) fn can_play_station(&self, id: &str) -> bool {
+        self.is_live() && self.stations.pending.as_deref() != Some(id) && !self.playback_pending()
+    }
+
     pub(super) fn play_station(&mut self, station: DiscoveryLink, cx: &mut Context<Self>) {
         if self.stations.pending.as_deref() == Some(&station.id) {
             return;
@@ -153,6 +157,7 @@ impl CortlandApp {
         self.stations.broadcast = Some(Track {
             id: station.id.clone(),
             isrc: None,
+            web_url: None,
             number: 0,
             disc_number: None,
             title: station.title,

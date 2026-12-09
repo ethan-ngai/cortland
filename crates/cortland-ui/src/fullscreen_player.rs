@@ -570,7 +570,7 @@ impl CortlandApp {
             },
         );
         let menu = track.map(|track| {
-            let target = MenuTarget::song(&track.id);
+            let target = MenuTarget::playing_song(&track.id);
             SpringIconButton::new(
                 "fullscreen-track-menu",
                 CortlandIcon::Ellipsis,
