@@ -738,6 +738,13 @@ fn move_upcoming_occurrence(queue: &mut [QueuedTrack], from: usize, to: usize) -
     let Some(to) = queue.iter().position(|entry| entry.source_index == to) else {
         return false;
     };
+    move_queue_item(queue, from, to)
+}
+
+pub(super) fn move_queue_item<T>(queue: &mut [T], from: usize, to: usize) -> bool {
+    if from == to {
+        return false;
+    }
     if from < to {
         queue[from..=to].rotate_left(1);
     } else {

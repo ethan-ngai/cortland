@@ -14,7 +14,8 @@ pub(super) struct Autoplay {
     upcoming: VecDeque<Track>,
     request: Option<Arc<()>>,
     refill_at: usize,
-    offered_ids: HashSet<String>,
+    offered_ids: HashMap<String, usize>,
+    revision: u64,
     offered_isrcs: HashSet<String>,
     exhausted_seeds: HashSet<String>,
     pub(super) waiting: bool,
@@ -55,6 +56,7 @@ impl CortlandApp {
 
     pub(super) fn clear_autoplay(&mut self) {
         self.autoplay = Autoplay {
+            revision: self.autoplay.revision.wrapping_add(1),
             cleared: true,
             ..Autoplay::default()
         };
@@ -101,6 +103,69 @@ impl CortlandApp {
         self.autoplay_tracks().find(|track| track.id == id)
     }
 
+    pub(crate) fn autoplay_revision(&self) -> u64 {
+        self.autoplay.revision
+    }
+
+    pub(crate) fn autoplay_occurrence(&self, track: &Track) -> usize {
+        self.autoplay.offered_ids[&track.id]
+    }
+
+    pub(crate) fn move_autoplay_track(
+        &mut self,
+        revision: u64,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let occurrence = |id| {
+            self.autoplay
+                .upcoming
+                .iter()
+                .position(|track| self.autoplay.offered_ids.get(&track.id) == Some(&id))
+        };
+        self.move_autoplay_at(revision, occurrence(from), occurrence(to), cx);
+    }
+
+    pub(crate) fn move_autoplay_track_to_edge(
+        &mut self,
+        revision: u64,
+        from: usize,
+        placement: QueuePlacement,
+        cx: &mut Context<Self>,
+    ) {
+        let from = self
+            .autoplay
+            .upcoming
+            .iter()
+            .position(|track| self.autoplay.offered_ids.get(&track.id) == Some(&from));
+        let to = match placement {
+            QueuePlacement::Next => Some(0),
+            QueuePlacement::Last => self.autoplay.upcoming.len().checked_sub(1),
+            _ => None,
+        };
+        self.move_autoplay_at(revision, from, to, cx);
+    }
+
+    fn move_autoplay_at(
+        &mut self,
+        revision: u64,
+        from: Option<usize>,
+        to: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if revision == self.autoplay.revision
+            && self.autoplay_enabled()
+            && self.playback.repeat == RepeatMode::Off
+            && !self.playback_pending()
+            && let Some((from, to)) = from.zip(to)
+            && queue::move_queue_item(self.autoplay.upcoming.make_contiguous(), from, to)
+        {
+            self.prepare_playback_boundary();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn play_autoplay_entry(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.playback_pending()
             || !self.autoplay_enabled()
@@ -128,6 +193,7 @@ impl CortlandApp {
 
     pub(super) fn reset_autoplay(&mut self, cx: &mut Context<Self>) {
         self.autoplay = Autoplay {
+            revision: self.autoplay.revision.wrapping_add(1),
             ..Autoplay::default()
         };
         self.prepare_autoplay(cx);
@@ -198,7 +264,7 @@ impl CortlandApp {
                 break;
             }
             let isrc = track.isrc.as_ref().filter(|isrc| !isrc.is_empty());
-            if self.autoplay.offered_ids.contains(&track.id)
+            if self.autoplay.offered_ids.contains_key(&track.id)
                 || isrc.is_some_and(|code| self.autoplay.offered_isrcs.contains(code))
                 || self
                     .current_track()
@@ -211,7 +277,10 @@ impl CortlandApp {
             {
                 continue;
             }
-            self.autoplay.offered_ids.insert(track.id.clone());
+            let occurrence = self.autoplay.offered_ids.len();
+            self.autoplay
+                .offered_ids
+                .insert(track.id.clone(), occurrence);
             self.autoplay.offered_isrcs.extend(isrc.cloned());
             self.autoplay.upcoming.push_back(track);
         }
@@ -337,7 +406,11 @@ mod tests {
             .collect();
         assert_eq!(upcoming.len(), AUTOPLAY_BUFFER);
         let mut autoplay = Autoplay {
-            offered_ids: upcoming.iter().map(|track| track.id.clone()).collect(),
+            offered_ids: upcoming
+                .iter()
+                .enumerate()
+                .map(|(index, track)| (track.id.clone(), index))
+                .collect(),
             upcoming,
             ..Autoplay::default()
         };

@@ -191,7 +191,8 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 
 - Right-align the infinity toggle in the Playing Next heading. Draw and retract its diagonal slash as Autoplay switches off and on. Lead the Autoplay section heading with an infinity glyph. Put destructive trash icons at the trailing edge of sections with rows.
 - Group the regular-weight source name with its artwork. Center the repeat count when the source runs out of upcoming rows. Repeat One shows the current song with a centered status below it. Center the empty-state message when there is no continuation.
-- Open at Playing Next. Scroll upward through a short resisted spring to reveal History, with the same artwork rows and no reorder controls. Reduce Motion scrolls directly.
+- Use the same position springs, staggered reveals, and reorder gestures for Autoplay and upcoming rows. Keep Autoplay moves within its section.
+- Open at Playing Next. Scroll upward through a short resisted spring to reveal the History heading and clear button below its artwork rows. History has no reorder controls. Reduce Motion scrolls directly.
 
 ## Animation
 - **Lyrics:** Ordinary words rise about 0.085em on a shared baseline throughout the timing sweep. During a sustained note, letters rise and grow gradually in singing order, with a soft glow. Auto-follow settles the active lyric 70% up the viewport with a soft focus crossfade and a 16ms row stagger. Instrumental dots spring open in the lyric flow and collapse completely as vocals return. Reduce Motion removes lift and layout travel.
