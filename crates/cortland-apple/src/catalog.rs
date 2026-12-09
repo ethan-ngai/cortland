@@ -2,7 +2,9 @@ use crate::{
     artwork_cache::ArtworkCache,
     wire::{Page, Resource, Response},
 };
-use cortland_core::traits::ArtworkVideoPreview;
+use cortland_core::traits::{
+    ArtworkVideoPreview, DEFAULT_ARTWORK_VIDEO_SIDE, MAX_ARTWORK_VIDEO_LONG_EDGE,
+};
 use cortland_core::{
     AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistPage,
     ArtistPresentation, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
@@ -1101,8 +1103,26 @@ impl CatalogProvider for AppleCatalog {
         url: &str,
         preview: Option<ArtworkVideoPreview<'_>>,
     ) -> CoreResult<Arc<Vec<u8>>> {
-        self.artwork.load_motion(url, preview, |publish| {
-            self.download_artwork_video(url, Some(publish))
+        self.artwork_video_for_size(
+            url,
+            (DEFAULT_ARTWORK_VIDEO_SIDE, DEFAULT_ARTWORK_VIDEO_SIDE),
+            preview,
+        )
+    }
+
+    fn artwork_video_for_size(
+        &self,
+        url: &str,
+        display_size: (u32, u32),
+        preview: Option<ArtworkVideoPreview<'_>>,
+    ) -> CoreResult<Arc<Vec<u8>>> {
+        let (width, height) = (
+            display_size.0.clamp(1, MAX_ARTWORK_VIDEO_LONG_EDGE),
+            display_size.1.clamp(1, MAX_ARTWORK_VIDEO_LONG_EDGE),
+        );
+        let key = format!("{url}\n{width}x{height}");
+        self.artwork.load_motion(&key, preview, |publish| {
+            self.download_artwork_video(url, (width, height), Some(publish))
         })
     }
 

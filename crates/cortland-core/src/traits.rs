@@ -68,6 +68,16 @@ pub enum LibraryUpdate {
 /// Receives the initialization and first media fragment from a still-loading MP4.
 pub type ArtworkVideoPreview<'a> = &'a mut dyn FnMut(&[u8]);
 
+pub const DEFAULT_ARTWORK_VIDEO_SIDE: u32 = 486;
+pub const MAX_ARTWORK_VIDEO_SIDE: u32 = 1080;
+pub const MAX_ARTWORK_VIDEO_LONG_EDGE: u32 = 1920;
+
+pub fn artwork_video_dimensions_supported(width: u32, height: u32) -> bool {
+    let short = width.min(height);
+    let long = width.max(height);
+    short > 0 && short <= MAX_ARTWORK_VIDEO_SIDE && long <= MAX_ARTWORK_VIDEO_LONG_EDGE
+}
+
 pub trait CatalogProvider: Send + Sync {
     fn start_station(&self, _id: &str) -> CoreResult<crate::StationStart> {
         Ok(crate::StationStart::ProtectedStream)
@@ -257,6 +267,16 @@ pub trait CatalogProvider: Send + Sync {
         _preview: Option<ArtworkVideoPreview<'_>>,
     ) -> CoreResult<Arc<Vec<u8>>> {
         self.artwork_video(url)
+    }
+
+    /// Requests motion artwork sized for the view's device-pixel bounds.
+    fn artwork_video_for_size(
+        &self,
+        url: &str,
+        _display_size: (u32, u32),
+        preview: Option<ArtworkVideoPreview<'_>>,
+    ) -> CoreResult<Arc<Vec<u8>>> {
+        self.artwork_video_with_preview(url, preview)
     }
 
     /// Publishes the artist and top songs while the rest of the discography loads.

@@ -1,5 +1,5 @@
 use crate::AppleCatalog;
-use cortland_core::traits::ArtworkVideoPreview;
+use cortland_core::traits::{ArtworkVideoPreview, artwork_video_dimensions_supported};
 use cortland_core::{CoreError, CoreResult};
 use m3u8_rs::{MediaPlaylist, parse_master_playlist_res, parse_media_playlist_res};
 use serde::Deserialize;
@@ -11,43 +11,22 @@ use url::Url;
 
 const UNAVAILABLE: CoreError = CoreError::Unavailable("Motion artwork");
 const MANIFEST_LIMIT: u64 = 128 * 1024;
-const VIDEO_LIMIT: u64 = 12 * 1024 * 1024;
-const PREVIEW_LIMIT: u64 = 1024 * 1024;
+const VIDEO_LIMIT: u64 = 48 * 1024 * 1024;
+const PREVIEW_LIMIT: u64 = 5 * 1024 * 1024;
+// Leave room for container overhead in Apple's 35-second maximum album loop.
+const MAX_AVERAGE_BANDWIDTH: u64 = (VIDEO_LIMIT * 8) / 40;
 
 impl AppleCatalog {
     pub(crate) fn download_artwork_video(
         &self,
         url: &str,
+        display_size: (u32, u32),
         preview: Option<ArtworkVideoPreview<'_>>,
     ) -> CoreResult<Vec<u8>> {
         let master_url = Url::parse(url).map_err(|_| UNAVAILABLE)?;
         let master = self.motion_bytes(&master_url, MANIFEST_LIMIT)?;
         let manifest = parse_master_playlist_res(&master).map_err(|_| UNAVAILABLE)?;
-        let variant = manifest
-            .variants
-            .iter()
-            .filter(|variant| {
-                !variant.is_i_frame
-                    && variant
-                        .codecs
-                        .as_deref()
-                        .is_some_and(|codec| codec.starts_with("avc1."))
-                    && variant.resolution.as_ref().is_some_and(|size| {
-                        size.width.max(size.height) <= 864 && size.width.min(size.height) <= 486
-                    })
-            })
-            .max_by_key(|variant| {
-                variant.resolution.as_ref().map(|size| {
-                    // Square album variants share dimensions but ship different fragment sizes.
-                    let bandwidth = if size.width == size.height {
-                        variant.average_bandwidth.unwrap_or(variant.bandwidth)
-                    } else {
-                        0
-                    };
-                    (size.width, std::cmp::Reverse(bandwidth))
-                })
-            })
-            .ok_or(UNAVAILABLE)?;
+        let variant = motion_variant(&manifest.variants, display_size).ok_or(UNAVAILABLE)?;
 
         let media_url = master_url.join(&variant.uri).map_err(|_| UNAVAILABLE)?;
         if variant
@@ -109,6 +88,50 @@ impl AppleCatalog {
         }
         self.download_artwork(url, limit)
     }
+}
+
+fn motion_variant(
+    variants: &[m3u8_rs::VariantStream],
+    display_size: (u32, u32),
+) -> Option<&m3u8_rs::VariantStream> {
+    variants
+        .iter()
+        .filter_map(|variant| {
+            let size = variant.resolution.as_ref()?;
+            let (width, height) = (
+                u32::try_from(size.width).ok()?,
+                u32::try_from(size.height).ok()?,
+            );
+            let bitrate = variant.average_bandwidth.unwrap_or(variant.bandwidth);
+            if variant.is_i_frame
+                || !variant
+                    .codecs
+                    .as_deref()
+                    .is_some_and(|codec| codec.starts_with("avc1."))
+                || !artwork_video_dimensions_supported(width, height)
+                || bitrate > MAX_AVERAGE_BANDWIDTH
+            {
+                return None;
+            }
+
+            // Protect detail at the layout's device-pixel size. Among equal sizes, favor bit rate.
+            let scale = (f64::from(display_size.0) / f64::from(width))
+                .max(f64::from(display_size.1) / f64::from(height));
+            Some((scale, bitrate, variant))
+        })
+        .min_by(
+            |(left_scale, left_bitrate, _), (right_scale, right_bitrate, _)| {
+                (left_scale > &1.0)
+                    .cmp(&(right_scale > &1.0))
+                    .then_with(|| {
+                        (left_scale - 1.0)
+                            .abs()
+                            .total_cmp(&(right_scale - 1.0).abs())
+                    })
+                    .then_with(|| right_bitrate.cmp(left_bitrate))
+            },
+        )
+        .map(|(_, _, variant)| variant)
 }
 
 fn motion_host(url: &Url) -> bool {
@@ -267,6 +290,37 @@ mod tests {
         io::{self, Read},
         sync::{Arc, mpsc},
     };
+
+    #[test]
+    fn rendition_matches_device_size_and_uses_the_best_supported_bitrate() {
+        let master = br#"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=360x360,CODECS="avc1.64001f"
+small.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1600000,RESOLUTION=486x486,CODECS="avc1.64001f"
+sharp-cover.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=486x486,CODECS="avc1.64001f"
+soft-cover.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=6900000,RESOLUTION=1080x1080,CODECS="avc1.640020"
+fullscreen.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1080x1080,CODECS="hvc1.2.4.L123.B0"
+hevc.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=1080x1080,CODECS="avc1.640020"
+over-budget.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=2160x2160,CODECS="avc1.640020"
+over-limit.m3u8
+"#;
+        let master = super::parse_master_playlist_res(master).unwrap();
+        let select = |side| {
+            super::motion_variant(&master.variants, (side, side))
+                .unwrap()
+                .uri
+                .as_str()
+        };
+        assert_eq!(select(320), "small.m3u8");
+        assert_eq!(select(472), "sharp-cover.m3u8");
+        assert_eq!(select(900), "fullscreen.m3u8");
+        assert_eq!(select(1440), "fullscreen.m3u8");
+    }
 
     #[test]
     fn direct_motion_requires_a_known_asset_name_and_complete_fragment() {

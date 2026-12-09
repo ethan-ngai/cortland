@@ -1,8 +1,11 @@
 use crate::{
-    artwork::{FullscreenAtmosphere, FullscreenCover, bake_fullscreen_motion},
+    artwork::{FullscreenAtmosphere, FullscreenMotionCover, bake_fullscreen_motion},
     theme::ARTWORK_CORNER_FRACTION,
 };
-use cortland_core::CatalogProvider;
+use cortland_core::{
+    CatalogProvider,
+    traits::{MAX_ARTWORK_VIDEO_LONG_EDGE, artwork_video_dimensions_supported},
+};
 use gpui_kit::{
     base::{Spring, spring},
     *,
@@ -55,6 +58,7 @@ impl MotionArtwork {
         provider: Arc<dyn CatalogProvider>,
         url: String,
         shape: MotionArtworkShape,
+        display_size: (u32, u32),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -88,7 +92,9 @@ impl MotionArtwork {
                         let _ = downloaded.try_send(MotionBytes::Preview(bytes.to_vec()));
                     }
                 };
-                if let Ok(bytes) = provider.artwork_video_with_preview(&url, Some(preview)) {
+                if let Ok(bytes) =
+                    provider.artwork_video_for_size(&url, display_size, Some(preview))
+                {
                     let _ = downloaded.send(MotionBytes::Complete(bytes)).await;
                 }
             });
@@ -206,10 +212,15 @@ impl MotionArtwork {
                 if play != running {
                     let (state, provider, url) = (state.clone(), provider.clone(), url.clone());
                     let shape = shape.clone();
+                    let display_size =
+                        artwork_video_display_size(bounds.size, window.scale_factor());
                     window.defer(cx, move |window, cx| {
                         state.update(cx, |motion, cx| {
-                            let next = play
-                                .then(|| cx.new(|cx| Self::new(provider, url, shape, window, cx)));
+                            let next = play.then(|| {
+                                cx.new(|cx| {
+                                    Self::new(provider, url, shape, display_size, window, cx)
+                                })
+                            });
                             *motion = next;
                             cx.notify();
                         });
@@ -226,6 +237,34 @@ impl MotionArtwork {
             .child(visibility)
             .children(motion)
     }
+}
+
+fn artwork_video_display_size(bounds: Size<Pixels>, scale: f32) -> (u32, u32) {
+    let tier = |side| {
+        let pixels = (f32::from(side) * scale).ceil() as u32;
+        // Nearby layout sizes share a download and a cache entry.
+        [
+            360,
+            408,
+            456,
+            486,
+            540,
+            640,
+            720,
+            768,
+            864,
+            960,
+            1080,
+            1280,
+            1440,
+            1600,
+            MAX_ARTWORK_VIDEO_LONG_EDGE,
+        ]
+        .into_iter()
+        .find(|&side| side >= pixels)
+        .unwrap_or(MAX_ARTWORK_VIDEO_LONG_EDGE)
+    };
+    (tier(bounds.width), tier(bounds.height))
 }
 
 async fn wait_until_visible(visible: &Cell<bool>, resumed: &async_channel::Receiver<()>) -> bool {
@@ -257,9 +296,21 @@ impl Render for MotionArtwork {
                     MotionArtworkShape::Fullscreen(_) => div()
                         .size_full()
                         .children(frame.fullscreen.as_ref().map(|cover| {
-                            img(cover.image.clone())
+                            div()
+                                .relative()
                                 .size_full()
-                                .object_fit(ObjectFit::Contain)
+                                .child(
+                                    img(cover.underlay.clone())
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .child(
+                                    img(cover.image.clone())
+                                        .size_full()
+                                        .object_fit(ObjectFit::Contain),
+                                )
                         }))
                         .into_any_element(),
                     MotionArtworkShape::Squircle => {
@@ -292,7 +343,7 @@ impl Render for MotionArtwork {
 #[derive(Clone)]
 struct ArtworkFrame {
     image: Arc<RenderImage>,
-    fullscreen: Option<FullscreenCover>,
+    fullscreen: Option<FullscreenMotionCover>,
 }
 
 struct Frames {
@@ -454,9 +505,7 @@ async fn send_frame(
     squircle: bool,
 ) -> Option<()> {
     let (width, height) = frame.dimensions();
-    if width.min(height) == 0
-        || width.max(height) > 864
-        || width.min(height) > 486
+    if !artwork_video_dimensions_supported(width as u32, height as u32)
         || (squircle && width != height)
     {
         return None;
