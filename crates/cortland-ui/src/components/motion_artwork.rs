@@ -808,8 +808,6 @@ mod tests {
 
     #[test]
     fn fullscreen_frames_carry_their_own_cover_and_color_field() {
-        use crate::theme::AppearanceMode;
-
         let mut images = FrameImages {
             fullscreen: true,
             ..FrameImages::default()
@@ -824,10 +822,7 @@ mod tests {
         let red = next([20, 40, 220, 255]);
         let blue = next([220, 80, 20, 255]);
         for (frame, expected_channel) in [(red, 2), (blue, 0)] {
-            for image in [
-                &frame.image,
-                &frame.backdrop.layer(AppearanceMode::Dark).spill,
-            ] {
+            for image in [&frame.image, &frame.backdrop.spill] {
                 let pixel = &image.render_image().as_bytes(0).unwrap()[..3];
                 assert_eq!(pixel.iter().max(), Some(&pixel[expected_channel]));
                 assert!(pixel[0].abs_diff(pixel[2]) > 20);

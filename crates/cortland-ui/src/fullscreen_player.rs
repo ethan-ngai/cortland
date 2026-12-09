@@ -27,8 +27,8 @@ use crate::{
     theme::{
         AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON,
         FULLSCREEN_CHROME_INSET, FULLSCREEN_COMPACT_ARTIST_SIZE, FULLSCREEN_COMPACT_COVER_SIZE,
-        FULLSCREEN_COMPACT_TITLE_SIZE, FULLSCREEN_COMPACT_TRANSPORT_WIDTH,
-        FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE, tabular_sans_font,
+        FULLSCREEN_COMPACT_TITLE_SIZE, FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_TIME_SIZE,
+        FULLSCREEN_TITLE_SIZE, tabular_sans_font,
     },
 };
 use gpui_kit::{
@@ -293,11 +293,9 @@ impl CortlandApp {
                 } else if self.fullscreen_player.artwork_source.is_none() {
                     *field = None;
                 }
-                field.as_ref().map(|field| field.layer(theme.mode).clone())
+                field.clone()
             });
-            let motion_field = motion_cover
-                .as_ref()
-                .map(|cover| cover.backdrop.layer(theme.mode).clone());
+            let motion_field = motion_cover.as_ref().map(|cover| cover.backdrop.clone());
             let companion_surface = ScrollEdgeSurface::Fullscreen(
                 #[cfg(not(target_os = "macos"))]
                 FullscreenEdgeColors {
@@ -305,7 +303,7 @@ impl CortlandApp {
                     motion: motion_field.clone().filter(|_| ambient),
                     artwork: layout.artwork,
                     motion_opacity,
-                    fallback: theme.background,
+                    theme,
                 },
             );
             let backdrop = fade_detail(
@@ -319,7 +317,7 @@ impl CortlandApp {
                     div().size_full().children(
                         field
                             .as_ref()
-                            .map(|field| backdrop_field(field, layout.artwork, theme.background)),
+                            .map(|field| backdrop_field(field, layout.artwork, theme)),
                     )
                 },
             )
@@ -336,7 +334,7 @@ impl CortlandApp {
                     div().size(artwork_size).children(
                         artwork
                             .as_ref()
-                            .map(|cover| fullscreen_cover(cover, artwork_size)),
+                            .map(|cover| fullscreen_cover(cover, artwork_size, layout.portrait)),
                     )
                 },
             );
@@ -358,7 +356,7 @@ impl CortlandApp {
                 .child(backdrop)
                 .when(ambient, |scene| {
                     scene.children(motion_field.map(|field| {
-                        backdrop_field(&field, layout.artwork, theme.background)
+                        backdrop_field(&field, layout.artwork, theme)
                             .absolute()
                             .inset_0()
                             .opacity(motion_opacity)
@@ -368,7 +366,7 @@ impl CortlandApp {
                     cover_bounds()
                         .child(artwork.opacity(still_opacity))
                         .children(motion_cover.map(|cover| {
-                            fullscreen_cover(&cover, artwork_size)
+                            fullscreen_cover(&cover, artwork_size, layout.portrait)
                                 .absolute()
                                 .top_0()
                                 .left_0()
@@ -678,20 +676,16 @@ impl CortlandApp {
                     ),
             )
             .child(
-                transport_controls(self, &theme, layout.transport, window, cx)
-                    .when(layout.compact && !layout.portrait, |transport| {
-                        transport
-                            .w_full()
-                            .max_w(FULLSCREEN_COMPACT_TRANSPORT_WIDTH)
-                            .mx_auto()
-                    })
-                    .when(layout.portrait, |transport| {
+                transport_controls(self, &theme, layout.transport, window, cx).when(
+                    layout.portrait,
+                    |transport| {
                         transport
                             .w((layout.controls.size.width * 0.78)
                                 .max(layout.transport.width(window.rem_size())))
                             .max_w_full()
                             .mx_auto()
-                    }),
+                    },
+                ),
             )
             .when(layout.portrait && self.can_adjust_volume(), |player| {
                 player.child(volume_controls_with_target(

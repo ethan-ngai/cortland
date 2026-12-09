@@ -1,34 +1,36 @@
-use crate::artwork::{
-    FULLSCREEN_EDGE_WIDTH, FULLSCREEN_FIELD_EXTENT, FullscreenCover, FullscreenFieldLayer,
+use crate::{
+    artwork::{FULLSCREEN_SPILL_HEIGHT, FULLSCREEN_SPILL_WIDTH, FullscreenCover, FullscreenField},
+    theme::CortlandTheme,
 };
 use gpui_kit::*;
 
+const SURFACE_TOP: f32 = 0.09;
+const SURFACE_BOTTOM: f32 = 0.84;
+
 fn spill_bounds(artwork: Bounds<Pixels>) -> Bounds<Pixels> {
-    let [width, height] = FULLSCREEN_FIELD_EXTENT;
     Bounds::new(
         artwork.origin,
-        size(artwork.size.width * width, artwork.size.height * height),
+        size(
+            artwork.size.width * FULLSCREEN_SPILL_WIDTH,
+            artwork.size.height * FULLSCREEN_SPILL_HEIGHT,
+        ),
     )
 }
 
-fn ambient_tones(field: &FullscreenFieldLayer, background: Hsla) -> [Hsla; 2] {
-    field.tones.map(|tone| background.blend(tone.alpha(0.72)))
-}
-
 pub(crate) fn backdrop_field(
-    field: &FullscreenFieldLayer,
+    field: &FullscreenField,
     artwork: Bounds<Pixels>,
-    background: Hsla,
+    theme: CortlandTheme,
 ) -> Div {
     let spill = spill_bounds(artwork);
-    let [top, bottom] = ambient_tones(field, background);
+    let [top, bottom] = theme.fullscreen_ambient(field.tones);
     div()
         .relative()
         .size_full()
         .bg(linear_gradient(
             180.,
-            linear_color_stop(top, 0.),
-            linear_color_stop(bottom, 1.),
+            linear_color_stop(top, SURFACE_TOP),
+            linear_color_stop(bottom, SURFACE_BOTTOM),
         ))
         .child(
             img(field.spill.clone())
@@ -37,48 +39,39 @@ pub(crate) fn backdrop_field(
                 .top(spill.top())
                 .w(spill.size.width)
                 .h(spill.size.height)
-                .object_fit(ObjectFit::Fill),
+                .object_fit(ObjectFit::Fill)
+                .opacity(theme.fullscreen_spill_opacity()),
         )
 }
 
-pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels) -> Div {
-    div()
-        .relative()
-        .size(side)
-        .child(
-            img(cover.image.clone())
-                .size(side)
-                .object_fit(ObjectFit::Fill),
-        )
-        .child(
-            img(cover.edge.clone())
-                .absolute()
-                .top_0()
-                .left(side)
-                .w(side * FULLSCREEN_EDGE_WIDTH)
-                .h(side)
-                .object_fit(ObjectFit::Fill),
-        )
+pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels, portrait: bool) -> Img {
+    let image = if portrait {
+        &cover.portrait
+    } else {
+        &cover.image
+    };
+    img(image.clone()).size(side).object_fit(ObjectFit::Contain)
 }
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Clone)]
 pub(crate) struct FullscreenEdgeColors {
-    pub(crate) still: Option<FullscreenFieldLayer>,
-    pub(crate) motion: Option<FullscreenFieldLayer>,
+    pub(crate) still: Option<FullscreenField>,
+    pub(crate) motion: Option<FullscreenField>,
     pub(crate) artwork: Bounds<Pixels>,
     pub(crate) motion_opacity: f32,
-    pub(crate) fallback: Hsla,
+    pub(crate) theme: CortlandTheme,
 }
 
 #[cfg(not(target_os = "macos"))]
 impl FullscreenEdgeColors {
     pub(crate) fn at(&self, viewport: Size<Pixels>, point: Point<Pixels>) -> Hsla {
         let spill = spill_bounds(self.artwork);
-        let y = (point.y / viewport.height.max(px(1.))).clamp(0., 1.);
-        let sample = |field: &FullscreenFieldLayer| {
-            let [top, bottom] = ambient_tones(field, self.fallback);
-            let base = top.blend(bottom.alpha(y));
+        let y = point.y / viewport.height.max(px(1.));
+        let t = ((y - SURFACE_TOP) / (SURFACE_BOTTOM - SURFACE_TOP)).clamp(0., 1.);
+        let sample = |field: &FullscreenField| {
+            let [top, bottom] = self.theme.fullscreen_ambient(field.tones);
+            let base = top.blend(bottom.alpha(t));
             if spill.is_empty() || !spill.contains(&point) {
                 return base;
             }
@@ -90,9 +83,14 @@ impl FullscreenEdgeColors {
             let offset = (y * size.width.0 as usize + x) * 4;
             let bytes = field.spill.render_image().as_bytes(0).unwrap();
             let [b, g, r, a] = [0, 1, 2, 3].map(|i| f32::from(bytes[offset + i]) / 255.);
-            base.blend(Hsla::from(Rgba { r, g, b, a }))
+            base.blend(Hsla::from(Rgba {
+                r,
+                g,
+                b,
+                a: a * self.theme.fullscreen_spill_opacity(),
+            }))
         };
-        let still = self.still.as_ref().map_or(self.fallback, sample);
+        let still = self.still.as_ref().map_or(self.theme.background, sample);
         self.motion.as_ref().map_or(still, |motion| {
             still.blend(sample(motion).alpha(self.motion_opacity))
         })

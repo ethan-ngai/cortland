@@ -3,9 +3,10 @@ use crate::{
     theme::{
         AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_CHROME_BUTTON, FULLSCREEN_CHROME_INSET,
         FULLSCREEN_LYRICS_MAX_WIDTH, FULLSCREEN_LYRICS_MIN_WIDTH, FULLSCREEN_PORTRAIT_SCRUB_HEIGHT,
-        FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_PORTRAIT_TRACK_HEIGHT, FULLSCREEN_SCRUB_HEIGHT,
-        FULLSCREEN_STAGE_ASPECT, FULLSCREEN_TRACK_HEIGHT, FULLSCREEN_TRANSPORT_MAX_WIDTH,
-        fullscreen_chrome_height, lyric_text_scale,
+        FULLSCREEN_PORTRAIT_TARGET, FULLSCREEN_PORTRAIT_TRACK_HEIGHT,
+        FULLSCREEN_PORTRAIT_TRANSPORT_MAX_WIDTH, FULLSCREEN_SCRUB_HEIGHT, FULLSCREEN_STAGE_ASPECT,
+        FULLSCREEN_TRACK_HEIGHT, FULLSCREEN_TRANSPORT_MAX_WIDTH, fullscreen_chrome_height,
+        lyric_text_scale,
     },
 };
 use cortland_core::LyricTextSize;
@@ -46,7 +47,7 @@ impl FullscreenLayout {
         let min_panel = FULLSCREEN_LYRICS_MIN_WIDTH.to_pixels(rem) * lyric_text_scale(lyric_size);
         let min_transport = TransportSize::Fullscreen(1.).width(rem).max(rem * 17.);
         let min_play_width = (height * 0.56)
-            .min(FULLSCREEN_TRANSPORT_MAX_WIDTH.to_pixels(rem))
+            .min(FULLSCREEN_PORTRAIT_TRANSPORT_MAX_WIDTH.to_pixels(rem))
             .max(min_transport);
         let side_width = min_play_width + min_panel + gutter * 3.;
         let stacked = width < side_width;
@@ -76,7 +77,8 @@ impl FullscreenLayout {
         let transport = if stacked {
             TransportSize::Portrait(portrait_expansion)
         } else {
-            TransportSize::Fullscreen(if short { 0. } else { 1. })
+            let expansion = ((height / rem.max(px(1.)) - 15.) / 14.).clamp(0.35, 1.);
+            TransportSize::Fullscreen(expansion)
         };
         let scrub_height = if stacked {
             FULLSCREEN_PORTRAIT_SCRUB_HEIGHT
@@ -133,7 +135,7 @@ impl FullscreenLayout {
         };
         let (artwork, track, panel, controls) = if stacked {
             let player_width = (safe_width - portrait_gutter * 2.)
-                .min(FULLSCREEN_TRANSPORT_MAX_WIDTH.to_pixels(rem));
+                .min(FULLSCREEN_PORTRAIT_TRANSPORT_MAX_WIDTH.to_pixels(rem));
             let bottom = safe_area.bottom + portrait_gutter;
             let controls = rect(
                 safe_area.left + (safe_width - player_width) * 0.5,
@@ -163,13 +165,16 @@ impl FullscreenLayout {
                 controls,
             )
         } else {
-            let panel_width = (stage_width * 0.51)
+            let aspect = width / height.max(px(1.));
+            let wide = ((aspect - 2.) / (21. / 9. - 2.)).clamp(0., 1.);
+            let desktop = if short { 0. } else { 1. - wide };
+            let panel_width = (stage_width * (0.51 - 0.02 * desktop))
                 .max(min_panel)
                 .min(FULLSCREEN_LYRICS_MAX_WIDTH.to_pixels(rem) * text_scale.max(1.))
                 .min((stage_width - gutter).max(px(0.)));
-            let play_width = (stage_width * 0.45)
+            let play_width = (stage_width * (0.45 + 0.06 * desktop))
                 .max(min_play_width + gutter)
-                .min((stage_width - panel_width - gutter).max(px(0.)));
+                .min((stage_width - panel_width - gutter * (1. - desktop)).max(px(0.)));
             let inset = height * if short { 0.045 } else { 0.08 };
             let panel = rect(
                 stage_left + play_width,
@@ -177,13 +182,28 @@ impl FullscreenLayout {
                 panel_width,
                 height - inset * 2.,
             );
-            let player_width = (stage_width * if short { 0.38 } else { 0.29 })
+            let control_share = if short {
+                0.38
+            } else {
+                0.29 + (0.51 * 0.84 - 0.29) * desktop
+            };
+            let player_width = (stage_width * control_share)
                 .max(transport.width(rem))
                 .min(FULLSCREEN_TRANSPORT_MAX_WIDTH.to_pixels(rem))
                 .min((play_width - gutter * if short { 2. } else { 1. }).max(px(0.)));
             let open_bottom = (height * 0.12).max(gutter);
-            let open_art =
+            let fitted_art =
                 (height - open_bottom - player_height - gutter * 0.35).clamp(px(0.), play_width);
+            // The relaxed desktop cover can sit behind the transport through its bottom feather.
+            let open_art = if short {
+                fitted_art
+            } else {
+                blend(
+                    (height * 0.95).min(play_width),
+                    (width * 0.51).min(height * 0.79),
+                    desktop,
+                )
+            };
             let closed_art = height.min((stage_width - player_width - gutter * 2.).max(open_art));
             let artwork_size = blend(closed_art, open_art, panel_t);
             let closed_left = closed_art + (stage_width - closed_art - player_width) * 0.5;
@@ -327,10 +347,20 @@ mod tests {
         assert_eq!(open.artwork_opacity, 0.);
         assert!(open.controls.size.width > px(440.));
         assert!(open.controls.right() <= open.panel.left());
-        assert_eq!(open.transport.height(), TransportSize::Dock.height());
+        assert!(open.transport.height() > TransportSize::Dock.height());
+        assert!(open.transport.height() < TransportSize::Fullscreen(1.).height());
         let center = (open.track.top() + open.controls.bottom()) * 0.5;
         assert!((center - px(200.)).abs() < px(0.01));
         assert!(closed.artwork.right() < closed.controls.left());
+    }
+
+    #[test]
+    fn desktop_fullscreen_uses_the_available_width_for_artwork_and_controls() {
+        let scene = layout(1512., 982., 1.);
+        assert_eq!(scene.artwork.size.width, px(1512.) * 0.51);
+        assert!(scene.controls.size.width > px(600.));
+        assert!(scene.controls.right() <= scene.panel.left());
+        assert!(scene.artwork.bottom() > scene.track.top());
     }
 
     #[test]
@@ -345,14 +375,14 @@ mod tests {
     }
 
     #[test]
-    fn ultrawide_preserves_the_sharp_edge_and_uses_more_lyric_width() {
+    fn ultrawide_keeps_the_cover_at_the_stage_edge_and_uses_more_lyric_width() {
         let open = layout(2580., 1080., 1.);
         let closed = layout(2580., 1080., 0.);
         let wider = layout(3840., 1080., 1.);
         assert_eq!(open.artwork.origin, point(px(0.), px(0.)));
         assert_eq!(open.artwork.size, wider.artwork.size);
         assert!(open.controls.right() < open.artwork.right());
-        assert!(open.artwork.bottom() < open.track.top());
+        assert_eq!(open.artwork.size.height, px(1080.) * 0.95);
         assert!(open.artwork.right() <= open.panel.left());
         assert_eq!(closed.artwork.bottom(), px(1080.));
         assert!(closed.controls.left() > closed.artwork.right());

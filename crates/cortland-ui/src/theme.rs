@@ -83,13 +83,13 @@ pub(crate) const FULLSCREEN_STAGE_ASPECT: f32 = 2.4;
 pub(crate) const FULLSCREEN_LYRICS_MIN_WIDTH: Rems = rems(25.);
 pub(crate) const FULLSCREEN_LYRICS_MAX_WIDTH: Rems = rems(68.);
 pub(crate) const FULLSCREEN_QUEUE_MAX_WIDTH: Rems = rems(54.);
-pub(crate) const FULLSCREEN_TRANSPORT_MAX_WIDTH: Rems = rems(36.);
+pub(crate) const FULLSCREEN_TRANSPORT_MAX_WIDTH: Rems = rems(40.);
+pub(crate) const FULLSCREEN_PORTRAIT_TRANSPORT_MAX_WIDTH: Rems = rems(36.);
 pub(crate) const FULLSCREEN_TRACK_HEIGHT: Rems = rems(3.5);
 pub(crate) const FULLSCREEN_SCRUB_HEIGHT: Pixels = px(16.);
 pub(crate) const FULLSCREEN_COMPACT_COVER_SIZE: Rems = rems(3.);
 pub(crate) const FULLSCREEN_COMPACT_TITLE_SIZE: Rems = rems(1.125);
 pub(crate) const FULLSCREEN_COMPACT_ARTIST_SIZE: Rems = rems(0.875);
-pub(crate) const FULLSCREEN_COMPACT_TRANSPORT_WIDTH: Rems = rems(15.);
 pub(crate) const FULLSCREEN_PORTRAIT_TARGET: Pixels = px(44.);
 pub(crate) const FULLSCREEN_PORTRAIT_SCRUB_HEIGHT: Pixels = px(28.);
 pub(crate) const FULLSCREEN_PORTRAIT_TRACK_HEIGHT: Rems = rems(4.375);
@@ -245,24 +245,26 @@ fn fullscreen_field_range(mode: AppearanceMode) -> [f32; 2] {
     }
 }
 
-pub(crate) fn fullscreen_field_pixel(mode: AppearanceMode, bgr: [f32; 3]) -> [u8; 4] {
-    let [b, g, r] = bgr;
-    let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0., 1.);
-    let (tone, gain) = match mode {
-        AppearanceMode::Dark => (0.105 + 0.105 * luma, 0.9),
-        AppearanceMode::Light => (0.825 + 0.12 * luma, 0.55),
-    };
-    let delta = bgr.map(|channel| (channel - luma) * gain);
-    let [floor, ceiling] = fullscreen_field_range(mode);
-    let above = delta.into_iter().fold(0., f32::max) / (ceiling - tone);
-    let below = -delta.into_iter().fold(0., f32::min) / (tone - floor);
-    // Compress all channels together to keep saturated colors from shifting hue.
-    let scale = (1. + above.max(below).powi(2)).sqrt().recip();
-    let [b, g, r] = delta.map(|channel| ((tone + channel * scale) * 255.).round() as u8);
-    [b, g, r, 255]
-}
-
 impl CortlandTheme {
+    pub(crate) fn fullscreen_ambient(self, artwork: [Hsla; 2]) -> [Hsla; 2] {
+        if !self.ambient_backdrop {
+            return [self.background; 2];
+        }
+        let weights = match self.mode {
+            AppearanceMode::Dark => [0.31, 0.33],
+            AppearanceMode::Light => [0.23, 0.28],
+        };
+        std::array::from_fn(|i| self.background.blend(artwork[i].alpha(weights[i])))
+    }
+
+    pub(crate) fn fullscreen_spill_opacity(self) -> f32 {
+        match (self.ambient_backdrop, self.mode) {
+            (false, _) => 0.,
+            (true, AppearanceMode::Dark) => 0.76,
+            (true, AppearanceMode::Light) => 0.48,
+        }
+    }
+
     pub(crate) fn fullscreen_credit_color(self) -> Hsla {
         let bounds = fullscreen_field_range(self.mode).map(|value| hsla(0., 0., value, 1.));
         self.lyrics_credit_color(if self.ambient_backdrop {
