@@ -437,7 +437,6 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = self.theme();
-        let link = compact_song_result(self, "playlist-suggestion", song, window, cx);
         let adding = self.playlist_footers[playlist_id].adding.as_deref() == Some(song.id.as_str());
         let control = if adding {
             suggestion_spinner("Adding song to playlist", &theme, theme.accent_text)
@@ -462,12 +461,14 @@ impl CortlandApp {
             .disabled(disabled)
             .into_any_element()
         };
-        div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .child(link)
-            .child(control)
+        div().child(compact_song_result(
+            self,
+            "playlist-suggestion",
+            song,
+            control,
+            window,
+            cx,
+        ))
     }
 }
 

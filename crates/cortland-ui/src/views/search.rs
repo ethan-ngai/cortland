@@ -1568,18 +1568,24 @@ pub(crate) fn compact_song_result(
     app: &CortlandApp,
     group: &'static str,
     track: &Track,
+    accessory: AnyElement,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Link {
     let hit = SearchHit::Song(track, &track.id);
     let (link, hovered, id) = hit_link(group, hit, false, app.theme(), window, cx);
     let size = px(38.);
-    link.flex_1().child(
-        hit_row(app, hit, size, false, hovered, id, false).children(app.demand_track_cover(
-            track,
-            size,
-            cx.weak_entity(),
-        )),
+    link.w_full().child(
+        hit_row(app, hit, size, false, hovered, id, false)
+            .children(app.demand_track_cover(track, size, cx.weak_entity()))
+            .child(
+                div()
+                    .id("song-row-accessory")
+                    .flex_none()
+                    // Keep accessory clicks local, including clicks on a disabled control.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(accessory),
+            ),
     )
 }
 
