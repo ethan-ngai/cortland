@@ -132,7 +132,7 @@ fn render_track_details(
                     )
                     .text_size(DOCK_ARTIST_SIZE)
                     .line_height(DOCK_ARTIST_LINE_HEIGHT)
-                    .text_color(theme.text_secondary)
+                    .text_color(theme.dock_metadata)
             },
         )
         .min_w_0()
@@ -430,7 +430,8 @@ pub fn render_now_playing_dock(
                             .font(tabular_sans_font())
                             .text_size(px(9.))
                             .line_height(px(10.))
-                            .text_color(theme.text_muted)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.dock_metadata)
                             .child(format_duration(playback.position.as_secs())),
                     )
                     .child(div().flex_1().min_w_0().child(scrub_slider(
@@ -445,7 +446,8 @@ pub fn render_now_playing_dock(
                             .font(tabular_sans_font())
                             .text_size(px(9.))
                             .line_height(px(10.))
-                            .text_color(theme.text_muted)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.dock_metadata)
                             .child(format_duration(playback.duration.as_secs())),
                     ),
             )
@@ -463,6 +465,7 @@ pub fn render_now_playing_dock(
         .justify_center()
         .child(
             LiquidGlass::new("now-playing-dock", GlassKind::Dock, theme)
+                .with_readable_body()
                 .with_individual_icon_hover()
                 .on_hover(move |entered, _, cx| {
                     dock_hover.update(cx, |hover, cx| {

@@ -99,6 +99,7 @@ pub struct LiquidGlass {
     theme: CortlandTheme,
     kind: GlassKind,
     clarity: GlassClarity,
+    readable_body: bool,
     active: bool,
     individual_icon_hover: bool,
     embedded_button: Option<EmbeddedButton>,
@@ -128,6 +129,7 @@ impl LiquidGlass {
             theme,
             kind,
             clarity: GlassClarity::default(),
+            readable_body: false,
             active: false,
             individual_icon_hover: false,
             embedded_button: None,
@@ -152,6 +154,11 @@ impl LiquidGlass {
 
     pub fn clarity(mut self, clarity: GlassClarity) -> Self {
         self.clarity = clarity;
+        self
+    }
+
+    pub(crate) fn with_readable_body(mut self) -> Self {
+        self.readable_body = true;
         self
     }
 
@@ -609,7 +616,9 @@ impl RenderOnce for LiquidGlass {
                 // Metal owns the corner so GPUI never splits the lens into strips.
                 let corner_fraction = effective_radius / self.width.min(self.height).max(1.);
                 let material_parameter = match self.clarity {
-                    GlassClarity::Clear => f32::from(self.active),
+                    GlassClarity::Clear => {
+                        f32::from(self.active) + 0.25 * f32::from(self.readable_body)
+                    }
                     GlassClarity::Frosted => FROSTED_GLASS_BEVEL_WIDTH * window.scale_factor(),
                     GlassClarity::Tinted => window.scale_factor(),
                 };
@@ -644,6 +653,7 @@ impl RenderOnce for LiquidGlass {
                         dark,
                         active: self.active,
                         clarity: self.clarity,
+                        readable_body: self.readable_body && self.clarity == GlassClarity::Clear,
                         reduce_transparency: self.theme.reduce_transparency,
                         tint: glass_tint,
                         uv_rect: lens_uv,

@@ -45,6 +45,7 @@ pub struct GlassLensKey {
     pub dark: bool,
     pub active: bool,
     pub clarity: GlassClarity,
+    pub readable_body: bool,
     pub reduce_transparency: bool,
     pub tint_rgba: [u8; 4],
     /// Quantized normalized window position (u0, v0, uw, vh in 0..100) for backdrop sampling
@@ -60,6 +61,7 @@ pub struct GlassLensParams {
     pub dark: bool,
     pub active: bool,
     pub clarity: GlassClarity,
+    pub readable_body: bool,
     pub reduce_transparency: bool,
     pub tint: Hsla,
     /// Normalized window UV rect `[u0, v0, uw, vh]` where the glass surface sits.
@@ -84,6 +86,7 @@ pub fn cached_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsse
         dark: params.dark,
         active: params.active,
         clarity: params.clarity,
+        readable_body: params.readable_body,
         reduce_transparency: params.reduce_transparency,
         tint_rgba: [r, g, b, a].map(|channel| (channel * 255.0).round() as u8),
         region: params
@@ -427,7 +430,25 @@ pub fn bake_glass_lens(params: GlassLensParams, backdrop: Option<&BackdropAsset>
                 *c = (1.0 - (1.0 - *c) * (1.0 - specular.clamp(0.0, 0.85))).clamp(0.0, 1.0);
             }
 
-            let out_alpha = if tinted {
+            if params.readable_body {
+                // Roll off glare after lighting so the interior preserves contrast.
+                let toward_foreground = color.map(|c| if params.dark { c } else { 1.0 - c });
+                let [r, g, b] = toward_foreground;
+                let brightness = (0.2126 * r * r + 0.7152 * g * g + 0.0722 * b * b).sqrt();
+                let excess = (brightness - 0.18).max(0.0);
+                let rolloff = 1.0 - 1.0 / (1.0 + excess / 0.08);
+                let gain = 1.0
+                    - smoothstep(0.0, 3.0 * scale, depth) * excess / brightness.max(1e-4) * rolloff;
+                color = toward_foreground.map(|c| {
+                    if params.dark {
+                        c * gain
+                    } else {
+                        1.0 - c * gain
+                    }
+                });
+            }
+
+            let out_alpha = if tinted || params.readable_body {
                 // Unfiltered scene pixels would show through the baked artwork field.
                 aa_alpha
             } else if params.reduce_transparency {
@@ -537,6 +558,7 @@ mod tests {
             dark: true,
             active: false,
             clarity: GlassClarity::Clear,
+            readable_body: false,
             reduce_transparency: false,
             tint: theme.glass_frosted,
             uv_rect: [0.2, 0.8, 0.5, 0.1],
@@ -620,6 +642,7 @@ mod tests {
                 dark: true,
                 active: false,
                 clarity: GlassClarity::Tinted,
+                readable_body: false,
                 reduce_transparency: false,
                 tint: dark_theme.glass_tinted,
                 uv_rect: [0.1, 0.1, 0.8, 0.8],
@@ -675,6 +698,7 @@ mod tests {
                 dark: true,
                 active: false,
                 clarity: GlassClarity::Tinted,
+                readable_body: false,
                 reduce_transparency: true,
                 tint: rt_theme.glass_tinted,
                 uv_rect: [0.1, 0.1, 0.8, 0.8],
@@ -703,6 +727,7 @@ mod tests {
                 dark: false,
                 active: false,
                 clarity: GlassClarity::Tinted,
+                readable_body: false,
                 reduce_transparency: false,
                 tint: light_theme.glass_tinted,
                 uv_rect: [0.1, 0.1, 0.8, 0.8],

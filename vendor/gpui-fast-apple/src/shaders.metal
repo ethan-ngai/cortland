@@ -1546,6 +1546,7 @@ fragment float4 lg_glass_fragment(
   float tint_strength = clamp(quad.background.colors[0].percentage, 0.0, 0.96);
   float material_parameter = quad.background.colors[1].percentage;
   bool active = !frosted && !tinted && material_parameter > 0.5;
+  bool readable_body = !frosted && !tinted && fract(material_parameter) > 0.1;
   float4 tint_rgba = hsla_to_rgba(quad.background.colors[0].color);
 
   // Convex squircle lens geometry in device pixels (calibrated for Apple Liquid Glass's
@@ -1756,6 +1757,16 @@ fragment float4 lg_glass_fragment(
   float spec_gain = dark ? 0.60 : 0.78;
   float specular = ((key_lobe + counter_lobe) * bevel_band * 0.36 + dir_edge * 0.78 + fresnel * 0.30) * spec_gain;
   color = clamp(1.0 - (1.0 - color) * (1.0 - clamp(specular, 0.0, 0.90)), 0.0, 1.0);
+
+  if (readable_body) {
+    // Match the baked lens shoulder and keep the outer specular rim.
+    float3 toward_foreground = dark ? color : 1.0 - color;
+    float brightness = sqrt(dot(toward_foreground * toward_foreground, float3(0.2126, 0.7152, 0.0722)));
+    float excess = max(brightness - 0.18, 0.0);
+    float rolloff = 1.0 - 1.0 / (1.0 + excess / 0.08);
+    float gain = 1.0 - smoothstep(0.0, 3.0, depth) * excess / max(brightness, 1e-4) * rolloff;
+    color = dark ? toward_foreground * gain : 1.0 - toward_foreground * gain;
+  }
 
   return float4(color, aa_alpha * tint_rgba.a);
 }
