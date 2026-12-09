@@ -20,8 +20,9 @@ use crate::{
         scroll_edge_blur::ScrollEdgeSurface,
     },
     theme::{
-        FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON, FULLSCREEN_CHROME_INSET,
-        FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE, fullscreen_chrome_height, tabular_sans_font,
+        AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON,
+        FULLSCREEN_CHROME_INSET, FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE,
+        fullscreen_chrome_height, tabular_sans_font,
     },
 };
 use gpui_kit::{
@@ -569,7 +570,6 @@ impl CortlandApp {
         let timestamp = |seconds| div().child(format_duration(seconds));
         div()
             .w(width)
-            .relative()
             .flex()
             .flex_col()
             .gap(gap)
@@ -597,7 +597,8 @@ impl CortlandApp {
                             .text_color(theme.text_muted)
                             .child(timestamp(playback.position.as_secs()))
                             .child(timestamp(playback.duration.as_secs())),
-                    ),
+                    )
+                    .child(quality.mt_1().h(AUDIO_QUALITY_LINE_HEIGHT)),
             )
             .child(transport_controls(
                 self,
@@ -609,16 +610,6 @@ impl CortlandApp {
             .when(self.can_adjust_volume(), |el| {
                 el.child(volume_controls(self, &theme, width - px(28.), cx))
             })
-            // Anchor below the controls so format changes never move the playbar.
-            .child(
-                div()
-                    .absolute()
-                    .top_full()
-                    .left_0()
-                    .w_full()
-                    .pt_3()
-                    .child(quality),
-            )
     }
 
     fn fullscreen_tab_button(&self, tab: CompanionTab, cx: &mut Context<Self>) -> SpringIconButton {
