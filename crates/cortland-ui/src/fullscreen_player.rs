@@ -1,0 +1,524 @@
+use super::{AMBIENT_GRADIENT_ANGLE, AmbientGradient, BACKDROP_SPRING, CortlandApp};
+use crate::{
+    artwork::CoverImage,
+    assets::CortlandIcon,
+    components::{
+        explicit_badge::explicit_badge,
+        glass::{SpringIconButton, format_duration},
+        item_menu::MenuTarget,
+        lyrics_panel::{CompanionTab, render_companion_content},
+        now_playing_dock::{
+            TransportSize, fade_detail, favorite_button, scrub_slider, transport_controls,
+            volume_controls,
+        },
+    },
+    theme::{
+        FULLSCREEN_ARTIST_SIZE, FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE, tabular_sans_font,
+    },
+};
+use gpui_kit::{
+    base::{Placement, Spring, spring},
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::time::Duration;
+
+const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
+
+#[derive(Default, PartialEq, Eq)]
+enum NativeFullscreen {
+    #[default]
+    Windowed,
+    Borrowed,
+    Entering,
+    Owned,
+    Leaving,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum FullscreenArtwork {
+    Bundled(String),
+    Remote(String),
+}
+
+pub(super) struct FullscreenPlayer {
+    open: bool,
+    tab: Option<CompanionTab>,
+    last_tab: CompanionTab,
+    native: NativeFullscreen,
+    scene_epoch: u32,
+    pub(super) artwork_source: Option<FullscreenArtwork>,
+    pub(super) artwork: Option<CoverImage>,
+}
+
+impl Default for FullscreenPlayer {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: Some(CompanionTab::Lyrics),
+            last_tab: CompanionTab::Lyrics,
+            native: NativeFullscreen::Windowed,
+            scene_epoch: 0,
+            artwork_source: None,
+            artwork: None,
+        }
+    }
+}
+
+impl FullscreenPlayer {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    fn set_open(&mut self, open: bool) {
+        self.open = open;
+        self.scene_epoch += 1;
+    }
+
+    // A second shortcut during a native transition updates the desired scene immediately.
+    // Issue the opposite native toggle only once the platform reports the first change.
+    fn sync_native(&mut self, fullscreen: bool) -> bool {
+        use NativeFullscreen::*;
+        match (&self.native, fullscreen) {
+            (Windowed, true) if self.open => self.native = Borrowed,
+            (Windowed, false) if self.open => {
+                self.native = Entering;
+                return true;
+            }
+            (Entering, true) if self.open => self.native = Owned,
+            (Entering | Owned, true) if !self.open => {
+                self.native = Leaving;
+                return true;
+            }
+            (Owned | Borrowed, false) => {
+                if self.open {
+                    self.set_open(false);
+                }
+                self.native = Windowed;
+            }
+            (Borrowed, true) if !self.open => self.native = Windowed,
+            (Leaving, false) if self.open => {
+                self.native = Entering;
+                return true;
+            }
+            (Leaving, false) => self.native = Windowed,
+            _ => {}
+        }
+        false
+    }
+}
+
+pub(super) fn is_shortcut(key: &Keystroke) -> bool {
+    let modifiers = key.modifiers;
+    key.key.eq_ignore_ascii_case("f")
+        && modifiers.platform
+        && modifiers.shift
+        && !modifiers.control
+        && !modifiers.alt
+        && !modifiers.function
+}
+
+impl CortlandApp {
+    pub(super) fn visible_companion(&self) -> Option<CompanionTab> {
+        if self.fullscreen_player.open {
+            self.fullscreen_player.tab
+        } else {
+            self.companion_open.then_some(self.companion_tab)
+        }
+    }
+
+    pub(crate) fn toggle_fullscreen_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.fullscreen_player.open;
+        self.tooltips.dismiss(cx);
+        self.close_item_menu(window, cx);
+        if self.settings_open() {
+            self.close_settings(window, cx);
+        }
+        self.dismiss_search_preview(cx);
+        self.focus_handle.focus(window, cx);
+        self.fullscreen_player.set_open(open);
+        if open {
+            self.load_playing_artwork(cx);
+        }
+        self.load_playing_lyrics(open, cx);
+        self.sync_fullscreen_player(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn sync_fullscreen_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.fullscreen_player.open;
+        let fullscreen =
+            window.is_fullscreen() || cfg!(target_os = "macos") && window.is_simple_fullscreen();
+        if self.fullscreen_player.sync_native(fullscreen) {
+            window.defer(cx, |window, _| {
+                #[cfg(target_os = "macos")]
+                window.toggle_simple_fullscreen();
+                #[cfg(not(target_os = "macos"))]
+                window.toggle_fullscreen();
+            });
+        }
+        if was_open && !self.fullscreen_player.open {
+            self.tooltips.dismiss(cx);
+            self.close_item_menu(window, cx);
+            self.focus_handle.focus(window, cx);
+            self.load_playing_lyrics(false, cx);
+        }
+    }
+
+    pub(super) fn toggle_fullscreen_companion(
+        &mut self,
+        tab: CompanionTab,
+        cx: &mut Context<Self>,
+    ) {
+        let player = &mut self.fullscreen_player;
+        player.tab = (player.tab != Some(tab)).then_some(tab);
+        player.last_tab = tab;
+        self.load_playing_lyrics(true, cx);
+        cx.notify();
+    }
+
+    pub(super) fn fullscreen_scene_opacity(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> f32 {
+        let target = self.fullscreen_player.scene_epoch as f32;
+        let progress = spring(
+            "fullscreen-scene",
+            target,
+            SCENE_SPRING.with_travel(!self.theme.reduce_motion),
+            window,
+            cx,
+        );
+        0.25 + 0.75 * (progress - target + 1.).clamp(0., 1.)
+    }
+
+    pub(super) fn render_fullscreen_player(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        window.with_id("fullscreen-player", |window| {
+            let theme = self.theme;
+            let surface = self.fullscreen_surface(window, cx);
+            let [top, bottom] = surface;
+            let viewport = window.viewport_size();
+            let stage_width = f32::from(viewport.width).min(1360.);
+            let panel_width = stage_width * 0.49;
+            let panel_t = spring(
+                "fullscreen-companion",
+                if self.fullscreen_player.tab.is_some() {
+                    1.
+                } else {
+                    0.
+                },
+                SCENE_SPRING.with_travel(!theme.reduce_motion),
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            let artwork_size = viewport.width * (0.58 + 0.09 * (1. - panel_t));
+            let artwork_size = artwork_size.min(viewport.height * 1.16);
+            let artwork_left = (viewport.width - artwork_size) * 0.5 * (1. - panel_t);
+            let controls_width = px((stage_width * 0.36).clamp(240., 420.));
+            let artwork = fade_detail(
+                "fullscreen-artwork",
+                self.fullscreen_player.artwork.clone(),
+                PartialEq::eq,
+                !theme.reduce_motion,
+                window,
+                cx,
+                |artwork, _, _, _| {
+                    div()
+                        .size(artwork_size)
+                        .when_some(artwork.clone(), |frame, image| {
+                            frame
+                                .child(img(image).size(artwork_size).object_fit(ObjectFit::Contain))
+                        })
+                },
+            );
+
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .bg(linear_gradient(
+                    AMBIENT_GRADIENT_ANGLE,
+                    linear_color_stop(top, 0.),
+                    linear_color_stop(bottom, 1.),
+                ))
+                .child(div().absolute().top_0().left(artwork_left).child(artwork))
+                .child(
+                    div().flex().flex_none().justify_end().px_5().pt_4().child(
+                        SpringIconButton::new(
+                            "exit-fullscreen-player",
+                            CortlandIcon::Minimize,
+                            36.,
+                            19.,
+                            false,
+                            theme.text_primary,
+                            theme.accent_soft,
+                            theme.row_hover,
+                            cx.listener(|app, _, window, cx| {
+                                app.toggle_fullscreen_player(window, cx)
+                            }),
+                        )
+                        .tooltip(
+                            "Exit Fullscreen Player",
+                            theme,
+                            Placement::Bottom,
+                        ),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w(px(stage_width))
+                        .mx_auto()
+                        .flex()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_end()
+                                .pb_8()
+                                .child(self.render_fullscreen_controls(controls_width, window, cx)),
+                        )
+                        .when(panel_t > 0.01, |stage| {
+                            stage.child(
+                                div()
+                                    .flex_none()
+                                    .w(px(panel_width * panel_t))
+                                    .overflow_hidden()
+                                    .opacity(panel_t)
+                                    .child(render_companion_content(
+                                        self,
+                                        self.fullscreen_player.last_tab,
+                                        panel_width,
+                                        surface,
+                                        true,
+                                        window,
+                                        cx,
+                                    )),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .gap_2()
+                        .px_5()
+                        .pb_4()
+                        .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
+                        .child(self.fullscreen_tab_button(CompanionTab::Queue, cx)),
+                )
+                .children(self.render_playback_error(window, cx))
+        })
+    }
+
+    fn fullscreen_surface(&self, window: &mut Window, cx: &mut Context<Self>) -> [Hsla; 2] {
+        let target = self
+            .current_track()
+            .map_or([self.theme.background; 2], |track| {
+                let tones = self.track_cover_art(track).waveform_gradient;
+                self.theme.fullscreen_ambient([tones[1].0, tones[4].1])
+            });
+        let ambient = window.use_keyed_state("fullscreen-ambient", cx, |_, _| {
+            AmbientGradient::new(target)
+        });
+        ambient.update(cx, |ambient, cx| {
+            ambient.retarget(target);
+            let progress = spring(
+                "fullscreen-ambient-motion",
+                ambient.epoch as f32,
+                BACKDROP_SPRING.with_travel(!self.theme.reduce_motion),
+                window,
+                cx,
+            );
+            ambient.sample(progress)
+        })
+    }
+
+    fn render_fullscreen_controls(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let playback = self.playback_state();
+        let track = self.current_track();
+        let metadata = fade_detail(
+            "fullscreen-track",
+            track.map(|track| (track.title.clone(), track.artist.clone(), track.explicit)),
+            PartialEq::eq,
+            !theme.reduce_motion,
+            window,
+            cx,
+            |track, active, _, _| {
+                let (title, artist, explicit) = track.as_ref().map_or(
+                    ("Nothing Playing", "Select a song", false),
+                    |(title, artist, explicit)| (title.as_str(), artist.as_str(), *explicit),
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(FULLSCREEN_TITLE_SIZE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.to_owned()),
+                            )
+                            .when(explicit && active, |el| el.child(explicit_badge(theme))),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(FULLSCREEN_ARTIST_SIZE)
+                            .text_color(theme.text_secondary)
+                            .child(artist.to_owned()),
+                    )
+            },
+        );
+        let menu = track.map(|track| {
+            let target = MenuTarget::song(&track.id);
+            SpringIconButton::new(
+                "fullscreen-track-menu",
+                CortlandIcon::Ellipsis,
+                28.,
+                18.,
+                false,
+                theme.text_secondary,
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(move |app, event: &ClickEvent, window, cx| {
+                    app.open_item_menu(target.clone(), event.position(), window, cx);
+                }),
+            )
+            .tooltip("Song Actions", theme, Placement::Top)
+        });
+        let timestamp = |seconds| div().child(format_duration(seconds));
+        div()
+            .w(width)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pt_2()
+                    .child(metadata.flex_1().min_w_0())
+                    .children(favorite_button(self, theme, true, window, cx))
+                    .children(menu),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(scrub_slider(self, &theme, px(16.), cx))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .font(tabular_sans_font())
+                            .text_size(FULLSCREEN_TIME_SIZE)
+                            .text_color(theme.text_muted)
+                            .child(timestamp(playback.position.as_secs()))
+                            .child(timestamp(playback.duration.as_secs())),
+                    ),
+            )
+            .child(transport_controls(
+                self,
+                &theme,
+                TransportSize::Expanded,
+                window,
+                cx,
+            ))
+            .when(self.can_adjust_volume(), |el| {
+                el.child(volume_controls(self, &theme, width - px(28.), cx))
+            })
+    }
+
+    fn fullscreen_tab_button(&self, tab: CompanionTab, cx: &mut Context<Self>) -> SpringIconButton {
+        let theme = self.theme;
+        let active = self.fullscreen_player.tab == Some(tab);
+        let (id, icon, label) = match tab {
+            CompanionTab::Lyrics => ("fullscreen-lyrics", CortlandIcon::LyricsOutline, "Lyrics"),
+            CompanionTab::Queue => ("fullscreen-queue", CortlandIcon::QueueList, "Playing Next"),
+        };
+        let button = SpringIconButton::new(
+            id,
+            icon,
+            36.,
+            20.,
+            active,
+            if active {
+                theme.accent_text
+            } else {
+                theme.text_secondary
+            },
+            theme.accent_soft,
+            theme.row_hover,
+            cx.listener(move |app, _, _, cx| app.toggle_companion(tab, cx)),
+        )
+        .tooltip(label, theme, Placement::Top);
+        if tab == CompanionTab::Lyrics {
+            button.active_glyph(CortlandIcon::LyricsFilled, theme.accent_text)
+        } else {
+            button
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FullscreenPlayer;
+
+    #[test]
+    fn closing_during_native_entry_reverses_once_fullscreen_is_observed() {
+        let mut player = FullscreenPlayer::default();
+        player.set_open(true);
+        assert!(player.sync_native(false));
+        player.set_open(false);
+        assert!(!player.sync_native(false));
+        assert!(player.sync_native(true));
+        assert!(!player.sync_native(true));
+        assert!(!player.sync_native(false));
+    }
+
+    #[test]
+    fn closing_inside_an_existing_fullscreen_window_preserves_fullscreen() {
+        let mut player = FullscreenPlayer::default();
+        player.set_open(true);
+        assert!(!player.sync_native(true));
+        player.set_open(false);
+        assert!(!player.sync_native(true));
+    }
+
+    #[test]
+    fn leaving_fullscreen_via_the_window_restores_browsing() {
+        let mut player = FullscreenPlayer::default();
+        player.set_open(true);
+        assert!(player.sync_native(false));
+        assert!(!player.sync_native(true));
+        assert!(!player.sync_native(false));
+        assert!(!player.is_open());
+    }
+}

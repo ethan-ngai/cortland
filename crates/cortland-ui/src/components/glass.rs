@@ -450,6 +450,11 @@ impl RenderOnce for PlayPauseButton {
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(if self.is_playing { "Pause" } else { "Play" })
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|style| style.opacity(0.72))
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
                 hover_state.update(cx, |s, cx| {
@@ -593,6 +598,11 @@ impl RenderOnce for VolumeIconButton {
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(if show_mute { "Unmute" } else { "Mute" })
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|style| style.opacity(0.72))
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
                 hover_state.update(cx, |s, cx| {
@@ -1001,6 +1011,7 @@ mod artwork_reveal_tests {
 #[derive(IntoElement)]
 pub struct HairlineSlider {
     id: SharedString,
+    accessibility_label: Option<SharedString>,
     state: Entity<SliderState>,
     fill_color: Hsla,
     track_color: Hsla,
@@ -1025,6 +1036,7 @@ impl HairlineSlider {
     ) -> Self {
         Self {
             id: id.into(),
+            accessibility_label: None,
             state: state.clone(),
             fill_color,
             track_color,
@@ -1034,6 +1046,11 @@ impl HairlineSlider {
             scroll_epoch: None,
             on_scroll_change: None,
         }
+    }
+
+    pub(crate) fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     pub(crate) fn scroll_epoch(mut self, epoch: Rc<Cell<u64>>) -> Self {
@@ -1287,6 +1304,10 @@ impl RenderOnce for HairlineSlider {
             })
             .child(
                 BaseSlider::new(&self.state)
+                    .map(|slider| match self.accessibility_label {
+                        Some(label) => slider.accessibility_label(label),
+                        None => slider,
+                    })
                     .axis(Axis::Horizontal)
                     .w_full()
                     .h(self.hit_height)

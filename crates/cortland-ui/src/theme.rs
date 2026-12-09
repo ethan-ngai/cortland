@@ -66,6 +66,14 @@ pub(crate) const TOOLTIP_TEXT_SIZE: Pixels = px(12.0);
 pub(crate) const LOADING_INDICATOR_COMPACT: f32 = 0.875;
 pub(crate) const LOADING_INDICATOR_INLINE: f32 = 1.125;
 pub(crate) const LOADING_INDICATOR_CENTERED: f32 = 1.5;
+pub(crate) const FULLSCREEN_TITLE_SIZE: Rems = rems(1.375);
+pub(crate) const FULLSCREEN_ARTIST_SIZE: Rems = rems(1.);
+pub(crate) const FULLSCREEN_TIME_SIZE: Rems = rems(0.75);
+
+pub(crate) fn fullscreen_lyric_size(panel_width: f32) -> f32 {
+    (panel_width * 0.07).clamp(28., 48.)
+}
+
 pub(crate) const DOCK_RADIUS: Pixels = px(33.5);
 pub(crate) const DOCK_TITLE_SIZE: Pixels = px(14.);
 pub(crate) const DOCK_TITLE_LINE_HEIGHT: Pixels = px(16.);
@@ -190,6 +198,16 @@ pub struct CortlandTheme {
 }
 
 impl CortlandTheme {
+    pub(crate) fn fullscreen_ambient(self, artwork: [Hsla; 2]) -> [Hsla; 2] {
+        if !self.ambient_backdrop {
+            return [self.background; 2];
+        }
+        [
+            self.background.blend(artwork[0].alpha(0.32)),
+            self.background.blend(artwork[1].alpha(0.16)),
+        ]
+    }
+
     pub(crate) fn queue_swipe_background(self, play_next: f32) -> Hsla {
         let append = rgb(0xf5a95a);
         let next = rgb(0x8494f9);

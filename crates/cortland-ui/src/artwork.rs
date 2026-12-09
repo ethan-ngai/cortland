@@ -145,13 +145,6 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
         FilterType::Lanczos3,
     );
 
-    // C2 quintic smootherstep (zero 1st and 2nd derivative at endpoints so there
-    // are never visible Mach bands or rectangular feather creases).
-    let smootherstep = |edge0: f32, edge1: f32, x: f32| -> f32 {
-        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-        t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-    };
-
     let columns: [(f32, f32); PORTRAIT_WIDTH as usize] = std::array::from_fn(|x| {
         let nx = x as f32 / (out_w - 1) as f32;
         (nx, 1.0 - smootherstep(0.84, 1.0, nx))
@@ -184,6 +177,37 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
     }
 
     CoverImage::from_rgba(rgba)
+}
+
+// Zero slope and curvature at each end keep soft artwork edges free of seams.
+fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+pub(crate) fn load_fullscreen_artwork(id: &str) -> Option<CoverImage> {
+    Some(bake_fullscreen_artwork(decode_bundled_cover(id)?))
+}
+
+pub(crate) fn bake_remote_fullscreen_artwork(bytes: &[u8]) -> Option<CoverImage> {
+    Some(bake_fullscreen_artwork(decode_remote_artwork(bytes)?))
+}
+
+fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> CoverImage {
+    const SIDE: u32 = 1024;
+    let mut pixels = resize_artwork_to_fill(decoded, SIDE, SIDE).into_rgba8();
+    let positions = |value| value as f32 / (SIDE - 1) as f32;
+    let side_alpha: [_; SIDE as usize] = std::array::from_fn(|x| {
+        let t = positions(x as u32);
+        smootherstep(0., 0.08, t) * (1. - smootherstep(0.55, 0.88, t))
+    });
+    for (y, row) in pixels.rows_mut().enumerate() {
+        let bottom = 1. - smootherstep(0.46, 1., positions(y as u32));
+        for (pixel, side) in row.zip(&side_alpha) {
+            pixel[3] = (f32::from(pixel[3]) * side * bottom).round() as u8;
+        }
+    }
+    CoverImage::from_rgba(pixels)
 }
 
 /// Baked artwork pixels and the lifetime of their uploaded atlas entries.

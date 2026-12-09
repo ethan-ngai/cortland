@@ -1,4 +1,4 @@
-use super::*;
+use super::{fullscreen_player::FullscreenArtwork, *};
 use crate::{
     artwork::{
         ArtworkWithBleed, ColdCover, ColdImage, bake_remote_backdrops, bake_remote_card,
@@ -806,7 +806,7 @@ impl CortlandApp {
     }
 
     pub(super) fn load_playing_lyrics(&mut self, retry: bool, cx: &mut Context<Self>) {
-        if !self.companion_open || self.companion_tab != CompanionTab::Lyrics {
+        if self.visible_companion() != Some(CompanionTab::Lyrics) {
             return;
         }
         let (Some(live), Some(id)) = (&mut self.live, self.playback.current_track_id.clone())
@@ -3000,6 +3000,7 @@ impl CortlandApp {
                         .unwrap()
                         .recording_albums
                         .insert(isrc, Some(album));
+                    app.load_fullscreen_artwork(cx);
                     app.start_artwork(cx);
                 } else if result.is_err() {
                     app.live.as_mut().unwrap().recording_albums.remove(&isrc);
@@ -3009,6 +3010,7 @@ impl CortlandApp {
     }
 
     pub(super) fn load_playing_artwork(&mut self, cx: &mut Context<Self>) {
+        self.load_fullscreen_artwork(cx);
         if self.live.is_none() {
             return;
         }
@@ -3022,6 +3024,64 @@ impl CortlandApp {
         self.queue_playing_release_fallback();
         self.load_recording_album(cx);
         self.start_artwork(cx);
+    }
+
+    pub(super) fn load_fullscreen_artwork(&mut self, cx: &mut Context<Self>) {
+        if !self.fullscreen_player.is_open() {
+            return;
+        }
+        let source = self.current_track().and_then(|track| {
+            let album = self
+                .playing_album()
+                .or_else(|| self.canonical_album_for_track(track));
+            if self.is_live() {
+                track
+                    .artwork_url
+                    .clone()
+                    .or_else(|| album?.artwork_url.clone())
+                    .map(FullscreenArtwork::Remote)
+            } else {
+                album.map(|album| FullscreenArtwork::Bundled(album.id.clone()))
+            }
+        });
+        if self.fullscreen_player.artwork_source == source {
+            return;
+        }
+        self.fullscreen_player.artwork_source = source.clone();
+        self.fullscreen_player.artwork = None;
+        let Some(source) = source else { return };
+        let requested = source.clone();
+        let finish = move |app: &mut Self, image: Option<CoverImage>| {
+            if app.fullscreen_player.artwork_source.as_ref() == Some(&requested) {
+                if image.is_none() {
+                    app.fullscreen_player.artwork_source = None;
+                }
+                app.fullscreen_player.artwork = image;
+            }
+        };
+        match source {
+            FullscreenArtwork::Remote(url) => self.catalog_request(
+                cx,
+                move |provider| {
+                    let url = provider.artwork_rendition(&url, 1024);
+                    let bytes = provider.artwork_shared(&url)?;
+                    Ok(crate::artwork::bake_remote_fullscreen_artwork(&bytes))
+                },
+                move |app, result, _| finish(app, result.ok().flatten()),
+            ),
+            FullscreenArtwork::Bundled(id) => cx
+                .spawn(async move |this, cx| {
+                    let image = cx
+                        .background_executor()
+                        .spawn(async move { crate::artwork::load_fullscreen_artwork(&id) })
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        finish(app, image);
+                        cx.notify();
+                    });
+                })
+                .detach(),
+        }
     }
 
     fn trim_covers(&mut self, cx: &mut Context<Self>) -> bool {

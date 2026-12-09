@@ -788,6 +788,20 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                     theme,
                 ),
                 SettingRowSpec::new(
+                    "Fullscreen Player",
+                    "Show or hide the fullscreen player.",
+                    "shortcut hotkey fullscreen now playing",
+                    keycap_group(
+                        &[if cx.platform_info().is_mac() {
+                            "⌘⇧F"
+                        } else {
+                            "Super+Shift+F"
+                        }],
+                        theme,
+                    ),
+                    theme,
+                ),
+                SettingRowSpec::new(
                     "Toggle Lyrics",
                     "Show or hide the synced lyrics companion panel.",
                     "shortcut hotkey panel navigation",

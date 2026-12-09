@@ -71,39 +71,7 @@ fn render_track_details(
             )
         });
     let travel = !theme.reduce_motion && !cx.reduce_motion();
-    let favorite = track.is_some_and(|track| app.is_track_favorited(&track.id));
-    let show_heart = track.is_some() && (dock_hovered || favorite);
-    let heart_alpha = spring(
-        "dock-favorite-reveal",
-        if show_heart { 1.0_f32 } else { 0.0 },
-        DOCK_LINK_SPRING.with_travel(travel),
-        window,
-        cx,
-    )
-    .clamp(0., 1.);
-    let heart = track.map(|track| {
-        let id = track.id.clone();
-        div().flex_none().opacity(heart_alpha).child(
-            SpringIconButton::new(
-                "dock-favorite",
-                CortlandIcon::HeartOutline,
-                22.,
-                14.,
-                favorite,
-                theme.text_secondary,
-                theme.row_hover.alpha(0.0),
-                theme.row_hover.alpha(0.0),
-                cx.listener(move |this, _, _, cx| this.toggle_favorite_track(&id, cx)),
-            )
-            .active_glyph(CortlandIcon::HeartFilled, theme.accent_text)
-            .accessibility_label(if favorite {
-                "Remove from favorites"
-            } else {
-                "Add to favorites"
-            })
-            .disabled(!show_heart || app.favorite_write_pending(&track.id)),
-        )
-    });
+    let heart = favorite_button(app, *theme, dock_hovered, window, cx);
 
     window.with_id("dock-track-details", |window| {
         let cover = fade_detail(
@@ -222,7 +190,51 @@ fn render_track_details(
     })
 }
 
-fn fade_detail<T: Clone + 'static>(
+pub(crate) fn favorite_button(
+    app: &CortlandApp,
+    theme: CortlandTheme,
+    reveal: bool,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Option<Div> {
+    let track = app.current_track();
+    let travel = !theme.reduce_motion && !cx.reduce_motion();
+    let favorite = track.is_some_and(|track| app.is_track_favorited(&track.id));
+    let show_heart = track.is_some() && (reveal || favorite);
+    let heart_alpha = spring(
+        "dock-favorite-reveal",
+        if show_heart { 1.0_f32 } else { 0.0 },
+        DOCK_LINK_SPRING.with_travel(travel),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    track.map(|track| {
+        let id = track.id.clone();
+        div().flex_none().opacity(heart_alpha).child(
+            SpringIconButton::new(
+                "dock-favorite",
+                CortlandIcon::HeartOutline,
+                22.,
+                14.,
+                favorite,
+                theme.text_secondary,
+                theme.row_hover.alpha(0.0),
+                theme.row_hover.alpha(0.0),
+                cx.listener(move |this, _, _, cx| this.toggle_favorite_track(&id, cx)),
+            )
+            .active_glyph(CortlandIcon::HeartFilled, theme.accent_text)
+            .accessibility_label(if favorite {
+                "Remove from favorites"
+            } else {
+                "Add to favorites"
+            })
+            .disabled(!show_heart || app.favorite_write_pending(&track.id)),
+        )
+    })
+}
+
+pub(crate) fn fade_detail<T: Clone + 'static>(
     channel: &'static str,
     value: T,
     matches: impl Fn(&T, &T) -> bool,
@@ -381,31 +393,9 @@ pub fn render_now_playing_dock(
     let raw_dock_w = (metrics.stage_w - 28.0).clamp(420.0, 700.0);
     let dock_w = ((raw_dock_w / 24.0).floor() * 24.0).clamp(420.0, 700.0);
     let compact = dock_w < 580.0;
-    let skip_btn = if compact { 27.0 } else { 31.0 };
-    let skip_icon = DOCK_SKIP_ICON_SIZE - if compact { 2.0 } else { 0.0 };
-    let play_btn = if compact { 33.0 } else { 36.0 };
-    let play_icon = DOCK_PLAY_ICON_SIZE - if compact { 2.5 } else { 0.0 };
-    let util_btn = if compact { 20.0 } else { 22.0 };
     let vol_w = if compact { 36.0 } else { 52.0 };
-    let [back_steps, forward_steps] = app.transport_slide_steps();
-
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
-
-    let pending = app.playback_pending();
-    let pending_t = spring(
-        "dock-playback-pending",
-        if pending { 1.0_f32 } else { 0.0 },
-        Spring::new(Duration::from_millis(150)).with_travel(!theme.reduce_motion),
-        window,
-        cx,
-    )
-    .clamp(0., 1.);
-    let volume = playback.volume;
-    let repeat_icon = match playback.repeat {
-        RepeatMode::One => CortlandIcon::RepeatOne,
-        RepeatMode::Off | RepeatMode::All => CortlandIcon::Repeat,
-    };
 
     div()
         .absolute()
@@ -433,83 +423,7 @@ pub fn render_now_playing_dock(
                 .items_center()
                 .gap(rems(if compact { 0.625 } else { 1.0 }))
                 // Left: Sculpted filled transport controls with spring bounce
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .gap(rems(if compact { 0.1875 } else { 0.25 }))
-                        .child(SpringIconButton::new(
-                            "dock-shuffle",
-                            CortlandIcon::Shuffle,
-                            util_btn,
-                            14.0,
-                            playback.shuffle,
-                            if playback.shuffle {
-                                theme.accent_text
-                            } else {
-                                theme.text_secondary
-                            },
-                            theme.accent_soft,
-                            theme.row_hover,
-                            cx.listener(|this, _, _, cx| this.toggle_shuffle(cx)),
-                        ))
-                        .child(
-                            SpringIconButton::new(
-                                "dock-prev",
-                                CortlandIcon::SkipBack,
-                                skip_btn,
-                                skip_icon,
-                                false,
-                                theme.text_primary.alpha(0.92),
-                                theme.accent_soft,
-                                theme.row_hover,
-                                cx.listener(|this, _, _, cx| this.prev_track(cx)),
-                            )
-                            .slide_on_step(-DOCK_SKIP_TRAVEL, back_steps),
-                        )
-                        .child(
-                            div().relative().size(px(play_btn)).flex_none()
-                                .child(div().opacity(1. - pending_t).child(PlayPauseButton::new(
-                                    "dock-play-pause", playback.is_playing, play_btn, play_icon,
-                                    theme.text_primary, theme.row_hover,
-                                    cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)),
-                                )))
-                                .when(pending_t > 0.01, |button| button.child(
-                                    div().absolute().inset_0().flex().items_center().justify_center()
-                                        .opacity(pending_t).child(loading_indicator(&theme, theme.text_primary)),
-                                )),
-                        )
-                        .child(
-                            SpringIconButton::new(
-                                "dock-next",
-                                CortlandIcon::SkipForward,
-                                skip_btn,
-                                skip_icon,
-                                false,
-                                theme.text_primary.alpha(0.92),
-                                theme.accent_soft,
-                                theme.row_hover,
-                                cx.listener(|this, _, _, cx| this.next_track(cx)),
-                            )
-                            .slide_on_step(DOCK_SKIP_TRAVEL, forward_steps),
-                        )
-                        .child(SpringIconButton::new(
-                            "dock-repeat",
-                            repeat_icon,
-                            util_btn,
-                            14.0,
-                            playback.repeat != RepeatMode::Off,
-                            if playback.repeat != RepeatMode::Off {
-                                theme.accent_text
-                            } else {
-                                theme.text_secondary
-                            },
-                            theme.accent_soft,
-                            theme.row_hover,
-                            cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
-                        )),
-                )
+                .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none())
                 // Center: Squircle cover + song/artist row above compact bottom scrub bar with timestamps
                 .child(
                     div()
@@ -537,19 +451,7 @@ pub fn render_now_playing_dock(
                                         .child(format_duration(playback.position.as_secs())),
                                 )
                                 .child(div().flex_1().min_w_0().child(
-                                    HairlineSlider::new(
-                                        "dock-scrub-slider",
-                                        app.scrub_slider(),
-                                        theme.scrubber_fill,
-                                        theme.scrubber_track,
-                                        theme.text_primary,
-                                        3.0,
-                                        px(10.),
-                                    )
-                                    .scroll_epoch(app.scrub_epoch())
-                                    .on_scroll_change(cx.listener(|app, ratio, _, cx| {
-                                        app.scroll_seek(*ratio, cx);
-                                    })),
+                                    scrub_slider(app, &theme, px(10.), cx),
                                 ))
                                 .child(
                                     div()
@@ -603,24 +505,227 @@ pub fn render_now_playing_dock(
                                 this.toggle_companion(CompanionTab::Queue, cx)
                             }),
                         ))
-                        .when(app.can_adjust_volume(), |controls| controls.child(VolumeIconButton::new(
-                            "dock-mute",
-                            volume,
-                            28.0,
+                        .child(SpringIconButton::new(
+                            "dock-fullscreen",
+                            CortlandIcon::Maximize,
+                            28.,
                             DOCK_RIGHT_ICON_SIZE,
+                            false,
                             theme.text_secondary,
+                            theme.accent_soft,
                             theme.row_hover,
-                            cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
-                        ))
-                        .child(div().w(px(vol_w)).pr_1().child(HairlineSlider::new(
-                            "dock-volume-slider",
-                            app.volume_slider(),
-                            theme.text_primary.alpha(0.86),
-                            theme.scrubber_track,
-                            theme.text_primary,
-                            4.0,
-                            px(16.),
-                        )))),
+                            cx.listener(|app, _, window, cx| app.toggle_fullscreen_player(window, cx)),
+                        ).tooltip("Fullscreen Player", theme, Placement::Top))
+                        .when(app.can_adjust_volume(), |controls| {
+                            controls.child(volume_controls(app, &theme, px(vol_w), cx))
+                        })
                 ),
+        )
+}
+
+pub(crate) enum TransportSize {
+    Compact,
+    Dock,
+    Expanded,
+}
+
+pub(crate) fn transport_controls(
+    app: &CortlandApp,
+    theme: &CortlandTheme,
+    size: TransportSize,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let playback = app.playback_state();
+    let (skip_btn, skip_icon, play_btn, play_icon, util_btn, gap) = match size {
+        TransportSize::Compact => (
+            27.,
+            DOCK_SKIP_ICON_SIZE - 2.,
+            33.,
+            DOCK_PLAY_ICON_SIZE - 2.5,
+            20.,
+            0.1875,
+        ),
+        TransportSize::Dock => (
+            31.,
+            DOCK_SKIP_ICON_SIZE,
+            36.,
+            DOCK_PLAY_ICON_SIZE,
+            22.,
+            0.25,
+        ),
+        TransportSize::Expanded => (48., 31., 56., 39., 34., 0.25),
+    };
+    let [back_steps, forward_steps] = app.transport_slide_steps();
+
+    let pending = app.playback_pending();
+    let pending_t = spring(
+        "dock-playback-pending",
+        if pending { 1.0_f32 } else { 0.0 },
+        Spring::new(Duration::from_millis(150)).with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let repeat_icon = match playback.repeat {
+        RepeatMode::One => CortlandIcon::RepeatOne,
+        RepeatMode::Off | RepeatMode::All => CortlandIcon::Repeat,
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(rems(gap))
+        .child(
+            SpringIconButton::new(
+                "dock-shuffle",
+                CortlandIcon::Shuffle,
+                util_btn,
+                14.0,
+                playback.shuffle,
+                if playback.shuffle {
+                    theme.accent_text
+                } else {
+                    theme.text_secondary
+                },
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(|this, _, _, cx| this.toggle_shuffle(cx)),
+            )
+            .accessibility_label("Shuffle"),
+        )
+        .child(
+            SpringIconButton::new(
+                "dock-prev",
+                CortlandIcon::SkipBack,
+                skip_btn,
+                skip_icon,
+                false,
+                theme.text_primary.alpha(0.92),
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(|this, _, _, cx| this.prev_track(cx)),
+            )
+            .slide_on_step(-DOCK_SKIP_TRAVEL, back_steps)
+            .accessibility_label("Previous Track"),
+        )
+        .child(
+            div()
+                .relative()
+                .size(px(play_btn))
+                .flex_none()
+                .child(div().opacity(1. - pending_t).child(PlayPauseButton::new(
+                    "dock-play-pause",
+                    playback.is_playing,
+                    play_btn,
+                    play_icon,
+                    theme.text_primary,
+                    theme.row_hover,
+                    cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)),
+                )))
+                .when(pending_t > 0.01, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(pending_t)
+                            .child(loading_indicator(theme, theme.text_primary)),
+                    )
+                }),
+        )
+        .child(
+            SpringIconButton::new(
+                "dock-next",
+                CortlandIcon::SkipForward,
+                skip_btn,
+                skip_icon,
+                false,
+                theme.text_primary.alpha(0.92),
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(|this, _, _, cx| this.next_track(cx)),
+            )
+            .slide_on_step(DOCK_SKIP_TRAVEL, forward_steps)
+            .accessibility_label("Next Track"),
+        )
+        .child(
+            SpringIconButton::new(
+                "dock-repeat",
+                repeat_icon,
+                util_btn,
+                14.0,
+                playback.repeat != RepeatMode::Off,
+                if playback.repeat != RepeatMode::Off {
+                    theme.accent_text
+                } else {
+                    theme.text_secondary
+                },
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(|this, _, _, cx| this.cycle_repeat(cx)),
+            )
+            .accessibility_label(match playback.repeat {
+                RepeatMode::Off => "Repeat Off",
+                RepeatMode::All => "Repeat All",
+                RepeatMode::One => "Repeat One",
+            }),
+        )
+}
+
+pub(crate) fn scrub_slider(
+    app: &CortlandApp,
+    theme: &CortlandTheme,
+    height: Pixels,
+    cx: &mut Context<CortlandApp>,
+) -> HairlineSlider {
+    HairlineSlider::new(
+        "playback-scrub-slider",
+        app.scrub_slider(),
+        theme.scrubber_fill,
+        theme.scrubber_track,
+        theme.text_primary,
+        3.,
+        height,
+    )
+    .accessibility_label("Playback Position")
+    .scroll_epoch(app.scrub_epoch())
+    .on_scroll_change(cx.listener(|app, ratio, _, cx| app.scroll_seek(*ratio, cx)))
+}
+
+pub(crate) fn volume_controls(
+    app: &CortlandApp,
+    theme: &CortlandTheme,
+    slider_width: Pixels,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .child(VolumeIconButton::new(
+            "playback-mute",
+            app.playback_state().volume,
+            28.,
+            DOCK_RIGHT_ICON_SIZE,
+            theme.text_secondary,
+            theme.row_hover,
+            cx.listener(|app, _, _, cx| app.toggle_mute(cx)),
+        ))
+        .child(
+            div().w(slider_width).pr_1().child(
+                HairlineSlider::new(
+                    "playback-volume-slider",
+                    app.volume_slider(),
+                    theme.text_primary.alpha(0.86),
+                    theme.scrubber_track,
+                    theme.text_primary,
+                    4.,
+                    px(16.),
+                )
+                .accessibility_label("Volume"),
+            ),
         )
 }

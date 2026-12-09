@@ -2,6 +2,8 @@
 mod browse_page;
 #[path = "discovery.rs"]
 mod discovery;
+#[path = "fullscreen_player.rs"]
+mod fullscreen_player;
 #[path = "item_actions.rs"]
 mod item_actions;
 #[path = "library_pages.rs"]
@@ -252,6 +254,7 @@ pub struct CortlandApp {
     tooltips: Tooltips,
     companion_open: bool,
     companion_tab: CompanionTab,
+    fullscreen_player: fullscreen_player::FullscreenPlayer,
     notes_expanded: bool,
     artist_bio_open: bool,
     search_input: Option<Entity<InputState>>,
@@ -634,6 +637,7 @@ impl CortlandApp {
             tooltips: Tooltips::new(cx),
             companion_open: true,
             companion_tab,
+            fullscreen_player: fullscreen_player::FullscreenPlayer::default(),
             notes_expanded: false,
             artist_bio_open: false,
             search_input: None,
@@ -1593,6 +1597,7 @@ impl CortlandApp {
         }];
         self.queue_cursor = Some(0);
         self.ad_hoc_playing_track = Some(track);
+        self.load_fullscreen_artwork(cx);
         cx.notify();
     }
 
@@ -2000,6 +2005,7 @@ impl CortlandApp {
             self.playback.is_playing = true;
         } else if let Some(track) = self.library_track(&id).cloned() {
             self.start_track(&track);
+            self.load_fullscreen_artwork(cx);
         }
     }
 
@@ -2158,6 +2164,10 @@ impl CortlandApp {
     }
 
     pub fn toggle_companion(&mut self, tab: CompanionTab, cx: &mut Context<Self>) {
+        if self.fullscreen_player.is_open() {
+            self.toggle_fullscreen_companion(tab, cx);
+            return;
+        }
         if self.companion_open && self.companion_tab == tab {
             self.companion_open = false;
         } else {
@@ -2374,7 +2384,7 @@ impl CortlandApp {
                         }
                         true
                     }
-                    "f" if !app.settings_open() => {
+                    "f" if !app.settings_open() && !app.fullscreen_player.is_open() => {
                         app.focus_search(window, cx);
                         true
                     }
@@ -2468,7 +2478,9 @@ impl CortlandApp {
         }
 
         if key == "escape" {
-            if self.artist_bio_open {
+            if self.fullscreen_player.is_open() {
+                self.toggle_fullscreen_player(window, cx);
+            } else if self.artist_bio_open {
                 self.close_artist_bio(cx);
             } else if self.notes_expanded {
                 self.close_notes(cx);
@@ -2633,6 +2645,7 @@ mod ambient_gradient_tests {
 
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_fullscreen_player(window, cx);
         self.begin_stage_artwork_draw(window, cx);
         self.sync_sliders(window, cx);
         let first_render = self.search_input.is_none();
@@ -2702,13 +2715,20 @@ impl Render for CortlandApp {
         );
         let [backdrop_top, backdrop_bottom] = gradient.sample(progress);
 
+        let fullscreen = self.fullscreen_player.is_open();
+        let scene_opacity = self.fullscreen_scene_opacity(window, cx);
         div()
             .id("cortland-root")
             .font(ui_font())
             .track_focus(&self.focus_handle)
             // Focused buttons arm on key-down and click on key-up.
             .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "space" {
+                if fullscreen_player::is_shortcut(&event.keystroke) {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        app.toggle_fullscreen_player(window, cx);
+                    }
+                } else if event.keystroke.key == "space" {
                     app.handle_key_down(event, window, cx);
                 }
             }))
@@ -2723,6 +2743,29 @@ impl Render for CortlandApp {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.text_primary)
+            .child(div().size_full().relative().opacity(scene_opacity).child(
+                if fullscreen {
+                    self.render_fullscreen_player(window, cx).into_any_element()
+                } else {
+                    self.render_browsing_scene(backdrop_top, backdrop_bottom, stage_opacity, window, cx).into_any_element()
+                }
+            ))
+            .child(self.tooltips.overlay.clone())
+            .children(self.render_settings(window, cx))
+            .children(render_item_menu(self, window, cx))
+    }
+}
+
+impl CortlandApp {
+    fn render_browsing_scene(
+        &mut self,
+        backdrop_top: Hsla,
+        backdrop_bottom: Hsla,
+        stage_opacity: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div().relative().size_full()
             .child(div().absolute().inset_0().size_full().bg(linear_gradient(
                 AMBIENT_GRADIENT_ANGLE,
                 linear_color_stop(backdrop_top, 0.),
@@ -2766,9 +2809,6 @@ impl Render for CortlandApp {
             // Floating Liquid Glass editorial notes & artist bio sheet overlays
             .child(render_editorial_sheet(self, window, cx))
             .child(render_artist_bio_sheet(self, window, cx))
-            .child(self.tooltips.overlay.clone())
-            .children(self.render_settings(window, cx))
-            .children(render_item_menu(self, window, cx))
     }
 }
 

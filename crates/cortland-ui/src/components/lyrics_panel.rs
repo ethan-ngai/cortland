@@ -103,8 +103,34 @@ pub fn render_companion_panel(
         return div().w(px(0.)).h_full().overflow_hidden();
     }
 
+    let panel_w = app.viewport_metrics(window).companion_w;
+    div()
+        .w(px(panel_w * open_t))
+        .h_full()
+        .flex_none()
+        .overflow_hidden()
+        .opacity(open_t)
+        .child(render_companion_content(
+            app,
+            app.companion_tab(),
+            panel_w,
+            app.displayed_ambient_stops(),
+            false,
+            window,
+            cx,
+        ))
+}
+
+pub(crate) fn render_companion_content(
+    app: &CortlandApp,
+    tab: CompanionTab,
+    panel_w: f32,
+    surface: [Hsla; 2],
+    fullscreen: bool,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
     let theme = app.theme();
-    let tab = app.companion_tab();
     let lyrics = app.current_lyrics();
     let playhead = app.lyrics_playhead();
     let loading = app.lyrics_loading();
@@ -120,14 +146,13 @@ pub fn render_companion_panel(
         } else {
             0.0
         },
-        TAB_SPRING,
+        TAB_SPRING.with_travel(!theme.reduce_motion),
         window,
         cx,
     )
     .clamp(0.0, 1.0);
     let lyrics_alpha = (1.0 - tab_t).clamp(0.0, 1.0);
-    if app.companion_open()
-        && tab == CompanionTab::Lyrics
+    if tab == CompanionTab::Lyrics
         && app.playback_state().is_playing
         && !app.playback_pending()
         && !theme.reduce_motion
@@ -146,9 +171,6 @@ pub fn render_companion_panel(
     }
     let queue_alpha = tab_t;
 
-    let metrics = app.viewport_metrics(window);
-    let panel_w = metrics.companion_w;
-    let surface = app.displayed_ambient_stops();
     let lyrics_scroll = window
         .use_keyed_state("lyrics-scroll-handle", cx, |_, _| ScrollHandle::new())
         .read(cx)
@@ -158,70 +180,62 @@ pub fn render_companion_panel(
         .read(cx)
         .clone();
 
+    // Fixed inner width prevents line rewrap during the opening spring.
     div()
-        .w(px(panel_w * open_t))
+        .relative()
+        .w(px(panel_w))
         .h_full()
         .flex_none()
-        .overflow_hidden()
-        .opacity(open_t)
-        .child(
-            // Fixed inner width matching current viewport breakpoint so lyrics and queue
-            // never reflow or re-wrap while the outer clip container springs open and closed.
-            div()
-                .relative()
-                .w(px(panel_w))
-                .h_full()
-                .flex_none()
-                .when(lyrics_alpha > 0.01, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .flex_col()
-                            .opacity(lyrics_alpha)
-                            .child(render_lyrics_body(
-                                app.playback_state().current_track_id.clone(),
-                                lyrics,
-                                playhead,
-                                writers,
-                                loading,
-                                app.lyrics_status(),
-                                panel_w,
-                                &app.app_settings().lyrics,
-                                &theme,
-                                &lyrics_scroll,
-                                window,
-                                cx,
-                            ))
-                            .when(!loading && !lyrics.is_empty(), |el| {
-                                el.child(scroll_edge_blur(
-                                    &lyrics_scroll,
-                                    Axis::Vertical,
-                                    surface,
-                                    COMPANION_SCROLL_EDGE_LENGTHS,
-                                ))
-                            }),
-                    )
-                })
-                .when(queue_alpha > 0.01, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .flex_col()
-                            .opacity(queue_alpha)
-                            .child(render_queue_body(app, &theme, &queue_scroll, window, cx))
-                            .child(scroll_edge_blur(
-                                &queue_scroll,
-                                Axis::Vertical,
-                                surface,
-                                COMPANION_SCROLL_EDGE_LENGTHS,
-                            )),
-                    )
-                }),
-        )
+        .when(lyrics_alpha > 0.01, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .opacity(lyrics_alpha)
+                    .child(render_lyrics_body(
+                        app.playback_state().current_track_id.clone(),
+                        lyrics,
+                        playhead,
+                        writers,
+                        loading,
+                        app.lyrics_status(),
+                        panel_w,
+                        fullscreen,
+                        &app.app_settings().lyrics,
+                        &theme,
+                        &lyrics_scroll,
+                        window,
+                        cx,
+                    ))
+                    .when(!loading && !lyrics.is_empty(), |el| {
+                        el.child(scroll_edge_blur(
+                            &lyrics_scroll,
+                            Axis::Vertical,
+                            surface,
+                            COMPANION_SCROLL_EDGE_LENGTHS,
+                        ))
+                    }),
+            )
+        })
+        .when(queue_alpha > 0.01, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .opacity(queue_alpha)
+                    .child(render_queue_body(app, &theme, &queue_scroll, window, cx))
+                    .child(scroll_edge_blur(
+                        &queue_scroll,
+                        Axis::Vertical,
+                        surface,
+                        COMPANION_SCROLL_EDGE_LENGTHS,
+                    )),
+            )
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -233,6 +247,7 @@ fn render_lyrics_body(
     loading: bool,
     status: &'static str,
     panel_w: f32,
+    fullscreen: bool,
     settings: &LyricsSettings,
     theme: &CortlandTheme,
     lyrics_scroll: &ScrollHandle,
@@ -336,6 +351,11 @@ fn render_lyrics_body(
     let has_duet = lyrics
         .iter()
         .any(|line| line.vocalist == LyricVocalist::Secondary);
+    let scale = if fullscreen {
+        scale * crate::theme::fullscreen_lyric_size(panel_w) / 26.
+    } else {
+        scale
+    };
     let inactive_size = scale * if compact { 21.0 } else { 24.5 };
     let active_size = scale * if compact { 23.5 } else { 27.0 };
     let inactive_line_h = scale * if compact { 27.0 } else { 31.0 };
