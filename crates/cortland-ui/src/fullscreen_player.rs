@@ -590,15 +590,25 @@ impl CortlandApp {
                     .child(scrub_slider("fullscreen-scrub", px(16.), window, cx))
                     .child(
                         div()
+                            .relative()
                             .flex()
+                            .items_center()
                             .justify_between()
+                            .min_h(AUDIO_QUALITY_LINE_HEIGHT)
                             .font(tabular_sans_font())
                             .text_size(FULLSCREEN_TIME_SIZE)
                             .text_color(theme.text_muted)
                             .child(timestamp(playback.position.as_secs()))
-                            .child(timestamp(playback.duration.as_secs())),
-                    )
-                    .child(quality.mt_1().h(AUDIO_QUALITY_LINE_HEIGHT)),
+                            .child(timestamp(playback.duration.as_secs()))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(quality.w_full().h(AUDIO_QUALITY_LINE_HEIGHT)),
+                            ),
+                    ),
             )
             .child(transport_controls(
                 self,
