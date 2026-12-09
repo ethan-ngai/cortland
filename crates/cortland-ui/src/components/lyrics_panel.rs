@@ -124,6 +124,7 @@ pub fn render_companion_panel(
 pub(crate) struct FullscreenCompanion {
     pub(crate) padding: Pixels,
     pub(crate) text_scale: f32,
+    pub(crate) follow_anchor: Option<f32>,
 }
 
 pub(crate) fn render_companion_content(
@@ -414,9 +415,12 @@ fn render_lyrics_body(
         .map(|(idx, _, _)| LyricsFollowTarget::Break(idx))
         .or_else(|| follow_index.map(LyricsFollowTarget::Line));
     let gap = if compact { 16.0 } else { 20.0 };
-    let top_padding = fullscreen.map_or(56., |style| f32::from(style.padding));
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
-    let follow_anchor = viewport * 0.30;
+    let compact_anchor = fullscreen.and_then(|style| style.follow_anchor);
+    let follow_anchor = viewport * compact_anchor.unwrap_or(0.30);
+    let top_padding = fullscreen
+        .map_or(56., |style| f32::from(style.padding))
+        .max(compact_anchor.map_or(0., |fraction| viewport * fraction));
     let bottom_padding = (viewport - follow_anchor - active_line_h).max(120.0);
     let mut line_top = top_padding;
     let mut follow_top = top_padding;

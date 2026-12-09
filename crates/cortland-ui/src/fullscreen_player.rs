@@ -10,7 +10,7 @@ use crate::{
         audio_quality_badge::AudioQualityBadge,
         explicit_badge::explicit_badge,
         fullscreen_backdrop::{FullscreenBackdrop, artwork_spill},
-        glass::{SpringIconButton, format_duration},
+        glass::{SpringIconButton, cover_image, format_duration},
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
         lyrics_panel::{CompanionTab, FullscreenCompanion, render_companion_content},
@@ -23,8 +23,9 @@ use crate::{
     },
     theme::{
         AUDIO_QUALITY_LINE_HEIGHT, FULLSCREEN_ARTIST_SIZE, FULLSCREEN_CHROME_BUTTON,
-        FULLSCREEN_CHROME_INSET, FULLSCREEN_SCRUB_HEIGHT, FULLSCREEN_TIME_SIZE,
-        FULLSCREEN_TITLE_SIZE, tabular_sans_font,
+        FULLSCREEN_CHROME_INSET, FULLSCREEN_COMPACT_ARTIST_SIZE, FULLSCREEN_COMPACT_COVER_SIZE,
+        FULLSCREEN_COMPACT_TITLE_SIZE, FULLSCREEN_COMPACT_TRANSPORT_WIDTH, FULLSCREEN_SCRUB_HEIGHT,
+        FULLSCREEN_TIME_SIZE, FULLSCREEN_TITLE_SIZE, tabular_sans_font,
     },
 };
 use gpui_kit::{
@@ -236,6 +237,7 @@ impl CortlandApp {
             let still_surface = FullscreenBackdrop(self.fullscreen_surface(window, cx));
             let motion = self
                 .current_track()
+                .filter(|_| layout.artwork_opacity > 0.)
                 .and_then(|track| self.track_album_id(track))
                 .and_then(|album| self.album_motion_source(album, cx))
                 .map(|(provider, url)| {
@@ -333,6 +335,7 @@ impl CortlandApp {
                         .top(layout.artwork.top())
                         .left(layout.artwork.left())
                         .size(artwork_size)
+                        .opacity(layout.artwork_opacity)
                         .when(spill_opacity > 0., |cover| {
                             cover
                                 .child(
@@ -366,7 +369,7 @@ impl CortlandApp {
                         .top(layout.track.top())
                         .w(layout.track.size.width)
                         .h(layout.track.size.height)
-                        .child(self.render_fullscreen_metadata(layout.text_scale, window, cx)),
+                        .child(self.render_fullscreen_metadata(&layout, window, cx)),
                 )
                 .child(
                     div()
@@ -377,7 +380,11 @@ impl CortlandApp {
                         .child(self.render_fullscreen_controls(&layout, window, cx)),
                 )
                 .when(panel_t > 0.01, |scene| {
-                    let padding = (layout.panel.size.height * 0.12).min(px(108.));
+                    let padding = if layout.compact {
+                        (layout.panel.size.height * 0.055).min(px(30.))
+                    } else {
+                        (layout.panel.size.height * 0.12).min(px(108.))
+                    };
                     scene.child(
                         div()
                             .absolute()
@@ -395,26 +402,21 @@ impl CortlandApp {
                                 Some(FullscreenCompanion {
                                     padding,
                                     text_scale: layout.text_scale,
+                                    follow_anchor: layout.lyric_anchor,
                                 }),
                                 window,
                                 cx,
                             )),
                     )
                 })
-                .child(
-                    div()
-                        .absolute()
-                        .left(
-                            layout.controls.right()
-                                - FULLSCREEN_CHROME_BUTTON * 2.
-                                - rems(0.5).to_pixels(window.rem_size()),
-                        )
-                        .top(layout.tabs_top)
-                        .flex()
-                        .gap_2()
-                        .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
-                        .child(self.fullscreen_tab_button(CompanionTab::Queue, cx)),
-                )
+                .when(!layout.compact, |scene| {
+                    scene.child(
+                        self.render_fullscreen_tabs(cx)
+                            .absolute()
+                            .right(window.viewport_size().width - layout.controls.right())
+                            .top(layout.tabs_top),
+                    )
+                })
                 .child(
                     div()
                         .absolute()
@@ -487,13 +489,43 @@ impl CortlandApp {
 
     fn render_fullscreen_metadata(
         &self,
-        text_scale: f32,
+        layout: &FullscreenLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = self.theme;
         let track = self.current_track();
         let rem = window.rem_size();
+        let title_size = if layout.compact {
+            FULLSCREEN_COMPACT_TITLE_SIZE
+        } else {
+            FULLSCREEN_TITLE_SIZE
+        };
+        let artist_size = if layout.compact {
+            FULLSCREEN_COMPACT_ARTIST_SIZE
+        } else {
+            FULLSCREEN_ARTIST_SIZE
+        };
+        let text_scale = layout.text_scale;
+        let cover_size = FULLSCREEN_COMPACT_COVER_SIZE
+            .to_pixels(rem)
+            .min(layout.track.size.height);
+        let thumbnail = fade_detail(
+            "fullscreen-thumbnail",
+            track
+                .filter(|_| layout.artwork_in_track > 0.)
+                .map(|_| self.playing_cover()),
+            PartialEq::eq,
+            !theme.reduce_motion && !cx.reduce_motion(),
+            window,
+            cx,
+            |art, _, _, _| {
+                div().children(
+                    art.clone()
+                        .map(|art| cover_image(art, cover_size, px(0.), &theme, false)),
+                )
+            },
+        );
         let metadata = fade_detail(
             "fullscreen-track",
             track.map(|track| (track.title.clone(), track.artist.clone(), track.explicit)),
@@ -519,7 +551,7 @@ impl CortlandApp {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(FULLSCREEN_TITLE_SIZE.to_pixels(rem) * text_scale)
+                                    .text_size(title_size.to_pixels(rem) * text_scale)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title.to_owned()),
                             )
@@ -528,7 +560,7 @@ impl CortlandApp {
                     .child(
                         div()
                             .truncate()
-                            .text_size(FULLSCREEN_ARTIST_SIZE.to_pixels(rem) * text_scale)
+                            .text_size(artist_size.to_pixels(rem) * text_scale)
                             .text_color(theme.text_secondary)
                             .child(artist.to_owned()),
                     )
@@ -556,6 +588,16 @@ impl CortlandApp {
             .flex()
             .items_center()
             .gap_2()
+            .when(layout.artwork_in_track > 0. && track.is_some(), |row| {
+                row.child(
+                    thumbnail
+                        .flex_none()
+                        .w(cover_size * layout.artwork_in_track)
+                        .h(cover_size)
+                        .overflow_hidden()
+                        .opacity(layout.artwork_in_track),
+                )
+            })
             .child(metadata.flex_1().min_w_0())
             .children(favorite_button(self, theme, true, window, cx))
             .children(menu)
@@ -630,14 +672,34 @@ impl CortlandApp {
                             ),
                     ),
             )
-            .child(transport_controls(
-                self,
-                &theme,
-                layout.transport,
-                window,
-                cx,
-            ))
-            .when(self.can_adjust_volume(), |el| {
+            .child(
+                transport_controls(self, &theme, layout.transport, window, cx).when(
+                    layout.compact,
+                    |transport| {
+                        transport
+                            .w_full()
+                            .max_w(FULLSCREEN_COMPACT_TRANSPORT_WIDTH)
+                            .mx_auto()
+                    },
+                ),
+            )
+            .when(layout.compact, |player| {
+                let tabs_width =
+                    FULLSCREEN_CHROME_BUTTON * 2. + rems(1.).to_pixels(window.rem_size());
+                let volume_width =
+                    (layout.controls.size.width - tabs_width - VOLUME_BUTTON_SIZE).max(px(0.));
+                player.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .when(self.can_adjust_volume(), |row| {
+                            row.child(volume_controls(self, &theme, volume_width, cx))
+                        })
+                        .child(self.render_fullscreen_tabs(cx).ml_auto()),
+                )
+            })
+            .when(!layout.compact && self.can_adjust_volume(), |el| {
                 el.child(volume_controls(
                     self,
                     &theme,
@@ -645,6 +707,15 @@ impl CortlandApp {
                     cx,
                 ))
             })
+    }
+
+    fn render_fullscreen_tabs(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .gap_2()
+            .child(self.fullscreen_tab_button(CompanionTab::Lyrics, cx))
+            .child(self.fullscreen_tab_button(CompanionTab::Queue, cx))
     }
 
     fn fullscreen_tab_button(&self, tab: CompanionTab, cx: &mut Context<Self>) -> SpringIconButton {
