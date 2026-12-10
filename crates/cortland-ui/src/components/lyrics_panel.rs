@@ -17,8 +17,8 @@ use crate::{
         viewport_visual::{viewport_element_with_style, viewport_elements},
     },
     theme::{
-        CortlandTheme, LYRICS_SCROLL_EDGE_LENGTHS, QUEUE_SCROLL_EDGE_LENGTHS, display_font,
-        tabular_sans_font,
+        CortlandTheme, LYRICS_EMPTY_ICON_SIZE, LYRICS_SCROLL_EDGE_LENGTHS,
+        QUEUE_SCROLL_EDGE_LENGTHS, display_font, tabular_sans_font,
     },
 };
 use cortland_core::{
@@ -383,6 +383,7 @@ fn render_lyrics_body(
 
     if lyrics.is_empty() {
         let (empty_alpha, empty_y) = line_enter(0.0, 0.26);
+        let text_scale = fullscreen.map_or(1., |style| style.text_scale);
         return div()
             .flex_1()
             .px_6()
@@ -391,9 +392,18 @@ fn render_lyrics_body(
             .flex()
             .flex_col()
             .justify_center()
+            .gap_2()
             .text_center()
-            .text_size(px(13. * fullscreen.map_or(1., |style| style.text_scale)))
+            .text_size(px(13. * text_scale))
             .text_color(theme.text_muted)
+            .child(
+                icon(
+                    CortlandIcon::LyricsOutline,
+                    LYRICS_EMPTY_ICON_SIZE.to_pixels(window.rem_size()) * text_scale,
+                    theme.text_muted,
+                )
+                .self_center(),
+            )
             .child(status)
             .into_any_element();
     }

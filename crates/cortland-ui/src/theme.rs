@@ -36,6 +36,7 @@ pub(crate) fn browse_page_inset(stage_width: f32) -> Rems {
         rems(2.)
     }
 }
+pub(crate) const LYRICS_EMPTY_ICON_SIZE: Rems = rems(2.);
 pub(crate) const LYRICS_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(52.)];
 pub(crate) const QUEUE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(54.), px(38.)];
 pub(crate) const SHELF_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(36.), px(48.)];
