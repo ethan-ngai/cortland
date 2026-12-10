@@ -188,7 +188,7 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - Music videos use 16:9 squircle artwork across shelves. In mixed shelves, widen video cards to match the height of adjacent square covers. In compact rows, keep the artwork height consistent across media types. Song and video tiles share the dimmed artwork and play, pause, and waveform transitions used in song rows.
 - The album Shuffle action starts playback with shuffle enabled. The dock toggle changes the queue order without interrupting the current song.
 - The outline favorite icon appears beside the title on dock hover and uses `text_secondary` until the favorite button is hovered. A favorited song keeps its filled icon visible. Apply feedback to the glyph on a clear background. A compact badge before the utility controls identifies active Dolby Atmos or Lossless playback.
-- Leave the dock’s track area blank when no song is loaded. Show artwork, metadata, scrubber, timestamps, and the playback-quality badge only for a loaded song.
+- Center the background-free Liquid Glass Cortland ribbon in the dock’s track area when no song is loaded. Crossfade it with the track content as a song loads, honoring Reduce Motion. Show artwork, metadata, scrubber, timestamps, and the playback-quality badge only for a loaded song.
 
 ## Playing Next
 

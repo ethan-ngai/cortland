@@ -38,11 +38,16 @@ pub fn register_fonts(cx: &App) {
         .expect("failed to register bundled Cortland Sans fonts");
 }
 
-/// Unified asset source serving Cortland's sculpted Apple-style SVG icons first
-/// and falling back to `gpui_kit::assets::AllAssets` for standard UI glyphs.
+/// Serves Cortland's bundled artwork and glyphs before the standard UI assets.
 pub struct CortlandAssets;
 
-const CUSTOM_ICONS: &[(&str, &[u8])] = &[
+pub(crate) const CORTLAND_GLASS_RIBBON: &str = "cortland/brand/ribbon-glass.png";
+
+const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
+    (
+        CORTLAND_GLASS_RIBBON,
+        include_bytes!("../assets/brand/cortland-ribbon-glass.png"),
+    ),
     (
         "cortland/infinity.svg",
         include_bytes!("../assets/icons/infinity.svg"),
@@ -139,7 +144,7 @@ const CUSTOM_ICONS: &[(&str, &[u8])] = &[
 
 impl AssetSource for CortlandAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = CUSTOM_ICONS.iter().find(|(p, _)| *p == path) {
+        if let Some((_, bytes)) = CUSTOM_ASSETS.iter().find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         AllAssets.load(path)
@@ -147,9 +152,9 @@ impl AssetSource for CortlandAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut items = AllAssets.list(path)?;
-        for (icon_path, _) in CUSTOM_ICONS {
-            if icon_path.starts_with(path) {
-                items.push(SharedString::from(*icon_path));
+        for (asset_path, _) in CUSTOM_ASSETS {
+            if asset_path.starts_with(path) {
+                items.push(SharedString::from(*asset_path));
             }
         }
         Ok(items)

@@ -1,6 +1,6 @@
 use crate::{
     app::CortlandApp,
-    assets::CortlandIcon,
+    assets::{CORTLAND_GLASS_RIBBON, CortlandIcon},
     components::{
         artist_credit_line::ArtistCreditLine,
         audio_quality_badge::AudioQualityBadge,
@@ -553,6 +553,18 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                         .min_w_0()
                         .h_full()
                         .children(track_content)
+                        .when(track_opacity < 1., |center| {
+                            center.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .opacity(1. - track_opacity)
+                                    .child(img(CORTLAND_GLASS_RIBBON).size(DOCK_COVER_SIZE)),
+                            )
+                        })
                         .child(
                             div()
                                 .absolute()
