@@ -544,36 +544,9 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                 .flex()
                 .items_center()
                 .gap(rems(utility_gap))
-                .children((track_opacity < 1.).then(|| {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(1. - track_opacity)
-                        .child(img(CORTLAND_GLASS_RIBBON).size(DOCK_COVER_SIZE))
-                }))
                 // Left: Sculpted filled transport controls with spring bounce
                 .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none().mr(rems(track_gap - utility_gap)))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .children(track_content)
-                        .child(
-                            div()
-                                .absolute()
-                                .top(expand_top)
-                                .left_0()
-                                .right_0()
-                                .flex()
-                                .justify_center()
-                                .child(expand_button),
-                        ),
-                )
+                .child(div().flex_1().min_w_0().h_full().children(track_content))
                 // Right: Lyrics, Queue, Mute + spring-expanding continuous volume slider
                 .child(
                     div()
@@ -617,6 +590,31 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                         .when(app.can_adjust_volume(), |controls| {
                             controls.child(volume_controls(app, &theme, px(vol_w), cx))
                         })
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(track_opacity < 1., |overlay| {
+                            overlay.child(
+                                img(CORTLAND_GLASS_RIBBON)
+                                    .size(DOCK_COVER_SIZE)
+                                    .opacity(1. - track_opacity),
+                            )
+                        })
+                        .child(
+                            div()
+                                .absolute()
+                                .top(expand_top)
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .justify_center()
+                                .child(expand_button),
+                        ),
                 ),
         );
     (dock, bounds)
