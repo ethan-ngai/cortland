@@ -1,19 +1,10 @@
 use super::*;
 use crate::components::item_menu::MenuTarget;
 use cortland_core::{LibraryUpdate, SearchResultId, traits::LibraryRating};
-use std::time::Instant;
-
-const MEMBERSHIP_RECHECK: Duration = Duration::from_secs(60);
 
 #[derive(PartialEq, Eq)]
 enum FeedbackRead {
     Current,
-    Superseded,
-}
-
-enum MembershipRead {
-    Pending,
-    Missing(Instant),
     Superseded,
 }
 
@@ -22,11 +13,11 @@ pub(super) struct ItemLibrary {
     feedback_writes: HashSet<SearchResultId>,
     feedback_reads: HashMap<SearchResultId, FeedbackRead>,
     add_writes: HashSet<SearchResultId>,
-    membership_reads: HashMap<SearchResultId, MembershipRead>,
+    membership_reads: HashSet<SearchResultId>,
 }
 
 impl CortlandApp {
-    fn can_add_item(&self, item: &SearchResultId) -> bool {
+    pub(super) fn can_add_item(&self, item: &SearchResultId) -> bool {
         !matches!(item, SearchResultId::Artist(_))
             && !item.is_library_resource()
             && !self.is_broadcast_item(item)
@@ -37,24 +28,13 @@ impl CortlandApp {
         matches!(item, SearchResultId::Song(id) if self.stations.broadcast_track().is_some_and(|track| track.id == *id))
     }
 
-    fn menu_item_in_library(&self, item: &SearchResultId) -> bool {
+    pub(super) fn menu_item_in_library(&self, item: &SearchResultId) -> bool {
         self.added_items.contains(item)
             || self.known_library_item(item)
             || matches!(item, SearchResultId::Playlist(id) if self.editable_playlist_id(id).is_some())
     }
 
-    pub(super) fn can_show_library_add(&self, item: &SearchResultId) -> bool {
-        self.can_add_item(item)
-            && !self.menu_item_in_library(item)
-            && !self.item_add_pending(item)
-            && (!self.is_live()
-                || matches!(
-                    self.item_library.membership_reads.get(item),
-                    Some(MembershipRead::Missing(_))
-                ))
-    }
-
-    fn item_add_pending(&self, item: &SearchResultId) -> bool {
+    pub(super) fn item_add_pending(&self, item: &SearchResultId) -> bool {
         self.item_library.add_writes.contains(item)
     }
 
@@ -80,16 +60,10 @@ impl CortlandApp {
         if self.can_add_item(item)
             && !self.menu_item_in_library(item)
             && !self.item_add_pending(item)
-            && match self.item_library.membership_reads.get(item) {
-                None => true,
-                Some(MembershipRead::Missing(checked)) => checked.elapsed() >= MEMBERSHIP_RECHECK,
-                _ => false,
-            }
+            && !self.item_library.membership_reads.contains(item)
         {
             let item = item.clone();
-            self.item_library
-                .membership_reads
-                .insert(item.clone(), MembershipRead::Pending);
+            self.item_library.membership_reads.insert(item.clone());
             self.catalog_request(
                 cx,
                 {
@@ -97,20 +71,9 @@ impl CortlandApp {
                     move |provider| provider.library_contains(&item)
                 },
                 move |app, result, _| {
-                    if !matches!(
-                        app.item_library.membership_reads.remove(&item),
-                        Some(MembershipRead::Pending)
-                    ) {
-                        return;
-                    }
-                    match result {
-                        Ok(true) => app.mark_item_in_library(&item),
-                        Ok(false) => {
-                            app.item_library
-                                .membership_reads
-                                .insert(item, MembershipRead::Missing(Instant::now()));
-                        }
-                        Err(_) => {}
+                    app.item_library.membership_reads.remove(&item);
+                    if let Ok(true) = result {
+                        app.mark_item_in_library(&item);
                     }
                 },
             );
@@ -148,16 +111,6 @@ impl CortlandApp {
             || self.item_add_pending(&item)
         {
             return;
-        }
-        // An in-flight read may have started before the write.
-        if let Some(read) = self.item_library.membership_reads.get_mut(&item) {
-            match read {
-                MembershipRead::Pending => *read = MembershipRead::Superseded,
-                MembershipRead::Missing(_) => {
-                    self.item_library.membership_reads.remove(&item);
-                }
-                MembershipRead::Superseded => {}
-            }
         }
         self.item_library.add_writes.insert(item.clone());
         self.catalog_request(

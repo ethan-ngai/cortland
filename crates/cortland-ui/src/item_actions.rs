@@ -385,11 +385,13 @@ impl CortlandApp {
             }
         }
 
-        rows.extend(MenuRow::when_available(
-            "Add to Library",
-            AddToLibrary,
-            self.can_show_library_add(item),
-        ));
+        if self.can_add_item(item) && !self.menu_item_in_library(item) {
+            rows.extend(MenuRow::when_available(
+                "Add to Library",
+                AddToLibrary,
+                !self.item_add_pending(item),
+            ));
+        }
         let can_append_song =
             (song.is_some() && !self.is_broadcast_item(item)) || target.music_video.is_some();
         if can_append_song || target.collection_id().is_some() {
