@@ -644,7 +644,11 @@ impl ItemMenuRow {
             }
             MenuAction::Shuffle => CortlandIcon::Shuffle,
             MenuAction::AddToLibrary => CortlandIcon::AddToLibrary,
-            MenuAction::Playlists => CortlandIcon::AddToPlaylist,
+            MenuAction::Playlists | MenuAction::NewPlaylist => CortlandIcon::AddToPlaylist,
+            MenuAction::EditPlaylist => CortlandIcon::SlidersHorizontal,
+            MenuAction::DeletePlaylist => CortlandIcon::Trash,
+            MenuAction::MovePlaylistTrack(-1) => CortlandIcon::ChevronUp,
+            MenuAction::MovePlaylistTrack(_) => CortlandIcon::ChevronDown,
             MenuAction::AppendTo(_) => CortlandIcon::AllPlaylists,
             MenuAction::RemoveFromPlaylist | MenuAction::RemoveFromQueue => CortlandIcon::ListMinus,
             MenuAction::PinPlaylist(true) => CortlandIcon::Pin,

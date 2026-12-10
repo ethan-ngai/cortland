@@ -76,7 +76,7 @@ pub(crate) struct Attributes {
     pub(crate) title: Option<LocalizedText>,
     pub(crate) reason: Option<LocalizedText>,
     pub(crate) can_edit: bool,
-    is_public: bool,
+    is_public: Option<bool>,
     tags: Option<Vec<String>>,
     album_name: String,
     isrc: Option<String>,
@@ -311,6 +311,7 @@ impl Resource {
         let mut collection = Collection {
             id: self.id.clone(),
             playlist_editable: a.can_edit,
+            playlist_public: a.is_public,
             playlist_share_url: self.playlist_share_url(),
             kind: if playlist {
                 CollectionKind::Playlist
@@ -431,7 +432,7 @@ impl Resource {
             {
                 self.apple_music_url()
             }
-            "library-playlists" if self.attributes.is_public => {
+            "library-playlists" if self.attributes.is_public == Some(true) => {
                 self.apple_music_url().or_else(|| {
                     self.related("catalog")
                         .find(|item| item.kind == "playlists")?

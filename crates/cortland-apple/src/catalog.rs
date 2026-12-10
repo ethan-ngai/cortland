@@ -8,8 +8,8 @@ use cortland_core::traits::{
 use cortland_core::{
     AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistPage,
     ArtistPresentation, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
-    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistPage, PlaylistPreview,
-    SearchResultId, TokenProvider, Track,
+    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistDetails, PlaylistPage,
+    PlaylistPreview, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -53,7 +53,14 @@ const ARTIST_VIEWS: &str = concat!(
 enum LibraryWrite<'a> {
     Post,
     Put,
-    WebPut(&'a str),
+    // The public API does not expose these playlist writes.
+    Web(&'a str, WebPlaylistMethod),
+    Delete,
+}
+
+enum WebPlaylistMethod {
+    Put,
+    Patch,
     Delete,
 }
 
@@ -258,9 +265,9 @@ impl AppleCatalog {
         query: Option<(&str, &str)>,
         body: Option<impl serde::Serialize>,
         method: LibraryWrite<'_>,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<ureq::Body> {
         let user_token = match method {
-            LibraryWrite::WebPut(token) => token.to_owned(),
+            LibraryWrite::Web(token, _) => token.to_owned(),
             _ => self.tokens.media_user_token()?.ok_or_else(|| {
                 CoreError::AuthRequired("Connect Apple Music to modify your library".into())
             })?,
@@ -271,7 +278,7 @@ impl AppleCatalog {
             .extend(["v1", "me"])
             .extend(segments);
         route_library_pins(&mut url);
-        if matches!(method, LibraryWrite::WebPut(_)) {
+        if matches!(method, LibraryWrite::Web(_, _)) {
             url.set_host(Some(WEB_API_HOST)).unwrap();
         }
         if let Some((name, value)) = query {
@@ -280,12 +287,18 @@ impl AppleCatalog {
         let token = self.tokens.developer_or_web_token()?;
         let mut request = match method {
             LibraryWrite::Post => self.agent.post(url.as_str()),
-            LibraryWrite::Put | LibraryWrite::WebPut(_) => self.agent.put(url.as_str()),
+            LibraryWrite::Put | LibraryWrite::Web(_, WebPlaylistMethod::Put) => {
+                self.agent.put(url.as_str())
+            }
+            LibraryWrite::Web(_, WebPlaylistMethod::Patch) => self.agent.patch(url.as_str()),
+            LibraryWrite::Web(_, WebPlaylistMethod::Delete) => {
+                self.agent.delete(url.as_str()).force_send_body()
+            }
             LibraryWrite::Delete => self.agent.delete(url.as_str()).force_send_body(),
         }
         .header("Authorization", format!("Bearer {token}"))
         .header("Music-User-Token", &user_token);
-        if matches!(method, LibraryWrite::WebPut(_)) {
+        if matches!(method, LibraryWrite::Web(_, _)) {
             request = request
                 .header("Origin", "https://music.apple.com")
                 .header("Media-User-Token", &user_token)
@@ -302,7 +315,7 @@ impl AppleCatalog {
                 response.status()
             )));
         }
-        Ok(())
+        Ok(response.into_body())
     }
 
     fn get<T: DeserializeOwned>(&self, url: &Url) -> CoreResult<T> {
@@ -329,35 +342,48 @@ impl AppleCatalog {
         first(self.request(&url, Some(token))?, id)
     }
 
-    fn remove_playlist_track(
-        &self,
-        id: &str,
-        index: usize,
-        visible_tracks: &[String],
-    ) -> CoreResult<()> {
-        let token = self.tokens.media_user_token()?.ok_or_else(|| {
-            CoreError::AuthRequired("Connect Apple Music to edit your playlists".into())
-        })?;
-        let mut playlist = self.personal_playlist_resource(id, &token)?;
+    fn editable_playlist(&self, id: &str, include_tracks: bool) -> CoreResult<(Resource, String)> {
+        let token = self.library_token()?;
+        let playlist = if include_tracks {
+            self.personal_playlist_resource(id, &token)?
+        } else {
+            let mut url = Url::parse(API).unwrap();
+            url.path_segments_mut()
+                .unwrap()
+                .extend(["v1", "me", "library", "playlists", id]);
+            first(self.request(&url, Some(&token))?, id)?
+        };
         if playlist.id != id
             || playlist.kind != "library-playlists"
             || !playlist.attributes.can_edit
         {
             return Err(CoreError::Unavailable("Editing this Apple Music playlist"));
         }
+        Ok((playlist, token))
+    }
+
+    fn replace_playlist_tracks(
+        &self,
+        id: &str,
+        index: usize,
+        destination: Option<usize>,
+        visible_tracks: &[String],
+    ) -> CoreResult<()> {
+        let (mut playlist, token) = self.editable_playlist(id, true)?;
         let page = playlist.relationships.remove("tracks").ok_or_else(|| {
             CoreError::Network("Apple Music did not return the playlist tracks".into())
         })?;
         let raw_tracks =
             self.pages_with_query(page, Some(&token), PERSONAL_PLAYLIST_TRACK_OPTIONS)?;
-        let body = playlist_without_track(raw_tracks, index, visible_tracks)?;
+        let body = playlist_track_replacement(raw_tracks, index, destination, visible_tracks)?;
         // The web player replaces the playlist relationship. Keep original library IDs and types.
         self.write_library(
             &["library", "playlists", id, "tracks"],
             None,
             Some(body),
-            LibraryWrite::WebPut(&token),
+            LibraryWrite::Web(&token, WebPlaylistMethod::Put),
         )
+        .map(drop)
     }
 
     fn enrich_library_tracks(&self, tracks: &mut [Track]) {
@@ -962,6 +988,37 @@ impl CatalogProvider for AppleCatalog {
             }))
     }
 
+    fn create_playlist(
+        &self,
+        details: PlaylistDetails,
+        tracks: Vec<SearchResultId>,
+    ) -> CoreResult<Collection> {
+        let mut body = serde_json::json!({ "attributes": details });
+        if !tracks.is_empty() {
+            let data = tracks
+                .iter()
+                .map(playlist_track)
+                .collect::<CoreResult<Vec<_>>>()?;
+            body["relationships"] = serde_json::json!({ "tracks": { "data": data } });
+        }
+        let response = self
+            .write_library(
+                &["library", "playlists"],
+                None,
+                Some(body),
+                LibraryWrite::Post,
+            )?
+            .read_json::<Page>()
+            .map_err(map_http_error)?;
+        let resource = first(response, "new playlist")?;
+        if resource.kind != "library-playlists" || resource.id.is_empty() {
+            return Err(CoreError::Network(
+                "Apple Music did not return the created playlist".into(),
+            ));
+        }
+        Ok(resource.collection(Vec::new()))
+    }
+
     fn update_library(&self, update: LibraryUpdate) -> CoreResult<()> {
         match update {
             LibraryUpdate::Add(item) => {
@@ -1021,31 +1078,50 @@ impl CatalogProvider for AppleCatalog {
                     LibraryWrite::Delete
                 },
             ),
-            LibraryUpdate::AppendTracks { playlist, songs } => self.write_library(
+            LibraryUpdate::AppendTracks { playlist, tracks } => self.write_library(
                 &["library", "playlists", &playlist, "tracks"],
                 None,
                 Some(PlaylistTracks {
-                    data: songs
-                        .into_iter()
-                        .map(|id| PlaylistTrack {
-                            r#type: if id.starts_with("i.") {
-                                "library-songs"
-                            } else {
-                                "songs"
-                            }
-                            .into(),
-                            id,
-                        })
-                        .collect(),
+                    data: tracks
+                        .iter()
+                        .map(playlist_track)
+                        .collect::<CoreResult<Vec<_>>>()?,
                 }),
                 LibraryWrite::Post,
             ),
+            LibraryUpdate::EditPlaylist { playlist, edits } => {
+                let (_, token) = self.editable_playlist(&playlist, false)?;
+                self.write_library(
+                    &["library", "playlists", &playlist],
+                    None,
+                    Some(serde_json::json!({ "attributes": edits })),
+                    LibraryWrite::Web(&token, WebPlaylistMethod::Patch),
+                )
+            }
+            LibraryUpdate::DeletePlaylist { playlist } => {
+                let (_, token) = self.editable_playlist(&playlist, false)?;
+                self.write_library(
+                    &["library", "playlists", &playlist],
+                    None,
+                    None::<()>,
+                    LibraryWrite::Web(&token, WebPlaylistMethod::Delete),
+                )
+            }
+            LibraryUpdate::MovePlaylistTrack {
+                playlist,
+                from,
+                to,
+                visible_tracks,
+            } => {
+                return self.replace_playlist_tracks(&playlist, from, Some(to), &visible_tracks);
+            }
             LibraryUpdate::RemovePlaylistTrack {
                 playlist,
                 index,
                 visible_tracks,
-            } => self.remove_playlist_track(&playlist, index, &visible_tracks),
+            } => return self.replace_playlist_tracks(&playlist, index, None, &visible_tracks),
         }
+        .map(drop)
     }
 
     fn fetch_personal_playlist(&self, id: &str) -> CoreResult<Collection> {
@@ -1653,9 +1729,30 @@ struct PlaylistTrack {
     r#type: String,
 }
 
-fn playlist_without_track(
+fn playlist_track(track: &SearchResultId) -> CoreResult<PlaylistTrack> {
+    if !matches!(
+        track,
+        SearchResultId::Song(_) | SearchResultId::MusicVideo(_)
+    ) {
+        return Err(CoreError::Unavailable(
+            "This item cannot be added to a playlist",
+        ));
+    }
+    let (kind, id) = resource_parts(track);
+    Ok(PlaylistTrack {
+        id: id.to_owned(),
+        r#type: if track.is_library_resource() {
+            format!("library-{kind}")
+        } else {
+            kind.to_owned()
+        },
+    })
+}
+
+fn playlist_track_replacement(
     mut raw_tracks: Vec<Resource>,
     index: usize,
+    destination: Option<usize>,
     visible_tracks: &[String],
 ) -> CoreResult<PlaylistTracks> {
     // The UI omits unplayable entries. Compare its full snapshot and map its index back.
@@ -1670,7 +1767,25 @@ fn playlist_without_track(
             "The playlist changed. Choose the track again after it refreshes".into(),
         ));
     };
-    raw_tracks.remove(raw_index);
+    if let Some(to) = destination {
+        // Rotate only playable slots so unsupported entries stay at their original positions.
+        let slots = visible_entries
+            .get(index.min(to)..=index.max(to))
+            .ok_or_else(|| {
+                CoreError::Network("The playlist position is no longer available".into())
+            })?;
+        if index < to {
+            for pair in slots.windows(2) {
+                raw_tracks.swap(pair[0].0, pair[1].0);
+            }
+        } else {
+            for pair in slots.windows(2).rev() {
+                raw_tracks.swap(pair[0].0, pair[1].0);
+            }
+        }
+    } else {
+        raw_tracks.remove(raw_index);
+    }
     if raw_tracks
         .iter()
         .any(|entry| entry.id.is_empty() || entry.kind.is_empty())
@@ -2160,11 +2275,12 @@ mod tests {
                 {"id": "i.first", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}},
                 {"id": "i.upload", "type": "library-songs"},
                 {"id": "i.second", "type": "library-songs", "attributes": {"playParams": {"catalogId": "20"}}},
-                {"id": "i.first", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}}
+                {"id": "i.duplicate", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}}
             ])).unwrap()
         };
         let body =
-            playlist_without_track(tracks(), 2, &["10".into(), "20".into(), "10".into()]).unwrap();
+            playlist_track_replacement(tracks(), 2, None, &["10".into(), "20".into(), "10".into()])
+                .unwrap();
         assert_eq!(
             serde_json::to_value(body).unwrap(),
             serde_json::json!({"data": [
@@ -2174,8 +2290,25 @@ mod tests {
             ]}),
         );
         assert!(
-            playlist_without_track(tracks(), 1, &["20".into(), "10".into(), "10".into()]).is_err()
+            playlist_track_replacement(tracks(), 1, None, &["20".into(), "10".into(), "10".into()])
+                .is_err()
         );
+
+        let snapshot = ["10".into(), "20".into(), "10".into()];
+        for (from, to, expected) in [
+            (0, 1, ["i.second", "i.upload", "i.first", "i.duplicate"]),
+            (2, 0, ["i.duplicate", "i.upload", "i.first", "i.second"]),
+        ] {
+            let moved = playlist_track_replacement(tracks(), from, Some(to), &snapshot).unwrap();
+            assert!(
+                moved
+                    .data
+                    .iter()
+                    .map(|track| track.id.as_str())
+                    .eq(expected)
+            );
+        }
+        assert!(playlist_track_replacement(tracks(), 0, Some(3), &snapshot).is_err());
     }
 
     #[test]

@@ -897,7 +897,7 @@ fn black_bands(image: &image::DynamicImage, horizontal: bool) -> (u32, u32) {
     }
 }
 
-fn decode_remote_image(bytes: &[u8]) -> Option<image::DynamicImage> {
+pub(crate) fn decode_remote_image(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -907,6 +907,23 @@ fn decode_remote_image(bytes: &[u8]) -> Option<image::DynamicImage> {
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
     reader.decode().ok()
+}
+
+pub(crate) fn playlist_cover_preset(index: u8, side: u32) -> image::DynamicImage {
+    let (start, end): ([u8; 3], [u8; 3]) = match index {
+        0 => ([64, 21, 38], [244, 138, 85]),
+        1 => ([13, 44, 74], [89, 213, 190]),
+        _ => ([43, 29, 78], [222, 148, 192]),
+    };
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(side, side, |x, y| {
+        let x = x as f32 / side as f32;
+        let y = y as f32 / side as f32;
+        let ribbon = (x * 5. + y * 4. + (y * 5.).sin()).sin();
+        let light = (0.12 + y * 0.68 + ribbon * 0.18).clamp(0., 1.);
+        image::Rgb(std::array::from_fn(|i| {
+            (f32::from(start[i]) * (1. - light) + f32::from(end[i]) * light) as u8
+        }))
+    }))
 }
 
 // 2× Retina for the 236pt hero cover.

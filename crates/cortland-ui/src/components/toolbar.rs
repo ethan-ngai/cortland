@@ -26,6 +26,11 @@ pub fn render_toolbar(
     let can_share = menu_target
         .as_ref()
         .is_some_and(|target| app.page_share_link(target).is_some());
+    let edit_playlist = menu_target
+        .as_ref()
+        .and_then(|target| target.collection_id())
+        .filter(|id| app.can_manage_playlist(id))
+        .map(str::to_owned);
     let motion = Spring::new(Duration::from_millis(160))
         .with_travel(!theme.reduce_motion && !cx.reduce_motion());
     let actions_opacity = spring(
@@ -39,6 +44,14 @@ pub fn render_toolbar(
     let share_width = spring(
         "toolbar-share-width",
         34. * f32::from(can_share),
+        motion,
+        window,
+        cx,
+    )
+    .clamp(0., 34.);
+    let edit_width = spring(
+        "toolbar-edit-width",
+        34. * f32::from(edit_playlist.is_some()),
         motion,
         window,
         cx,
@@ -142,12 +155,36 @@ pub fn render_toolbar(
         .children((menu_target.is_some() || actions_opacity > 0.01).then(|| {
             div().opacity(actions_opacity).child(
                 LiquidGlass::new("toolbar-actions", GlassKind::Pill, theme)
-                    .glass_size(34. + share_width, 34.)
+                    .glass_size(34. + share_width + edit_width, 34.)
                     .backdrop(backdrop, backdrop_id)
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_end()
+                    .children(edit_playlist.map(|id| {
+                        div()
+                            .w(px(edit_width))
+                            .flex()
+                            .justify_center()
+                            .overflow_hidden()
+                            .opacity(edit_width / 34.)
+                            .child(
+                                SpringIconButton::new(
+                                    "toolbar-edit-playlist",
+                                    CortlandIcon::SlidersHorizontal,
+                                    26.,
+                                    14.,
+                                    false,
+                                    theme.text_primary,
+                                    theme.accent_soft,
+                                    theme.row_hover,
+                                    cx.listener(move |app, _, window, cx| {
+                                        app.open_playlist_editor(&id, false, window, cx);
+                                    }),
+                                )
+                                .tooltip("Edit Playlist", theme),
+                            )
+                    }))
                     .children(can_share.then(|| {
                         div()
                             .w(px(share_width))

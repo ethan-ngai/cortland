@@ -128,7 +128,9 @@ impl CortlandApp {
                     return;
                 }
                 let result = result.map(|PlaylistPage { folder_title, folders, playlists, .. }| {
-                    let playlist_ids: Vec<_> = playlists.iter().map(|item| item.id.clone()).collect();
+                    let playlist_ids: Vec<_> = playlists.iter()
+                            .filter(|item| !app.playlist_editor.is_deleted(&item.id))
+                            .map(|item| item.id.clone()).collect();
                     app.cache_browse_results(CatalogResults {
                             library_playlist_ids: playlist_ids.iter().cloned().collect(),
                             collections: playlists,
@@ -158,6 +160,10 @@ impl CortlandApp {
         }
         self.load_playlist_page(cx);
         cx.notify();
+    }
+
+    pub(super) fn clear_playlist_folder_cache(&mut self) {
+        self.playlist_pages.folders.clear();
     }
 
     pub(super) fn refresh_playlist_root(&mut self, cx: &mut Context<Self>) {
@@ -195,7 +201,11 @@ impl CortlandApp {
                     app.playlist_pages.pins_failed = true;
                     return;
                 };
-                let mut ids: Vec<_> = collections.iter().map(|item| item.id.clone()).collect();
+                let mut ids: Vec<_> = collections
+                    .iter()
+                    .filter(|item| !app.playlist_editor.is_deleted(&item.id))
+                    .map(|item| item.id.clone())
+                    .collect();
                 app.cache_browse_results(CatalogResults {
                     library_playlist_ids: ids.iter().cloned().collect(),
                     collections,

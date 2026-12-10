@@ -133,6 +133,10 @@ pub(crate) enum MenuAction {
     AddToLibrary,
     Playlists,
     AppendTo(String),
+    NewPlaylist,
+    EditPlaylist,
+    DeletePlaylist,
+    MovePlaylistTrack(i8),
     RemoveFromPlaylist,
     PinPlaylist(bool),
     SuggestLess(bool),
@@ -243,7 +247,9 @@ impl MenuRow {
     fn destructive(&self) -> bool {
         matches!(
             self.command,
-            MenuAction::RemoveFromPlaylist | MenuAction::RemoveFromQueue
+            MenuAction::RemoveFromPlaylist
+                | MenuAction::RemoveFromQueue
+                | MenuAction::DeletePlaylist
         )
     }
 }

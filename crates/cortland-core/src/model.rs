@@ -168,6 +168,8 @@ pub struct Collection {
     #[serde(default)]
     pub playlist_editable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_public: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playlist_share_url: Option<String>,
     pub kind: CollectionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]

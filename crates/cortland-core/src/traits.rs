@@ -51,6 +51,40 @@ pub enum LibraryRating {
     Dislike,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistDetails {
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_public: Option<bool>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistEdits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_public: Option<bool>,
+}
+
+impl PlaylistDetails {
+    pub fn changes_since(self, previous: &Self) -> Option<PlaylistEdits> {
+        let edits = PlaylistEdits {
+            name: (self.name != previous.name.trim()).then_some(self.name),
+            description: (self.description != previous.description).then_some(self.description),
+            is_public: self
+                .is_public
+                .filter(|public| Some(*public) != previous.is_public),
+        };
+        (edits.name.is_some() || edits.description.is_some() || edits.is_public.is_some())
+            .then_some(edits)
+    }
+}
+
 pub enum LibraryUpdate {
     Add(SearchResultId),
     Favorite(SearchResultId),
@@ -61,7 +95,20 @@ pub enum LibraryUpdate {
     },
     AppendTracks {
         playlist: String,
-        songs: Vec<String>,
+        tracks: Vec<SearchResultId>,
+    },
+    EditPlaylist {
+        playlist: String,
+        edits: PlaylistEdits,
+    },
+    DeletePlaylist {
+        playlist: String,
+    },
+    MovePlaylistTrack {
+        playlist: String,
+        from: usize,
+        to: usize,
+        visible_tracks: Vec<String>,
     },
     RemovePlaylistTrack {
         playlist: String,
@@ -224,6 +271,14 @@ pub trait CatalogProvider: Send + Sync {
 
     fn library_rating(&self, _item: &SearchResultId) -> CoreResult<Option<LibraryRating>> {
         Err(CoreError::Unavailable("Apple Music ratings"))
+    }
+
+    fn create_playlist(
+        &self,
+        _details: PlaylistDetails,
+        _tracks: Vec<SearchResultId>,
+    ) -> CoreResult<Collection> {
+        Err(CoreError::Unavailable("Creating playlists"))
     }
 
     fn update_library(&self, _update: LibraryUpdate) -> CoreResult<()> {

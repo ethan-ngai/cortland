@@ -312,6 +312,19 @@ pub fn render_sidebar(
                         .flex_col()
                         .gap(px(2.))
                         .child(section_label("Playlists", &theme, expansion))
+                        .when(app.can_create_playlist(), |list| {
+                            list.child(SpringNavRow::new(
+                                "nav-new-playlist",
+                                "New Playlist",
+                                CortlandIcon::AddToPlaylist,
+                                false,
+                                theme,
+                                expansion,
+                                cx.listener(|app, _, window, cx| {
+                                    app.open_new_playlist(Vec::new(), window, cx);
+                                }),
+                            ))
+                        })
                         .children(
                             SpringNavRow::new(
                                 "nav-all-playlists",

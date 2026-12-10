@@ -10,7 +10,7 @@ use crate::{
     },
     views::search::{ArtworkCaption, SearchHit, artwork_tile, compact_song_result},
 };
-use cortland_core::{CatalogResults, CoreResult, LibraryUpdate};
+use cortland_core::{CatalogResults, CoreResult, LibraryUpdate, SearchResultId};
 use std::cell::RefCell;
 
 const CONTROL_SIZE: f32 = 32.;
@@ -185,7 +185,7 @@ impl CortlandApp {
             cx,
             LibraryUpdate::AppendTracks {
                 playlist: id.clone(),
-                songs: vec![song_id.clone()],
+                tracks: vec![SearchResultId::Song(song_id.clone())],
             },
             {
                 let id = id.clone();

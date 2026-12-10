@@ -1550,6 +1550,8 @@ pub struct SettingsActionButton {
     id: SharedString,
     label: SharedString,
     glyph: Option<CortlandIcon>,
+    leading: Option<AnyElement>,
+    primary: bool,
     destructive: bool,
     disabled: bool,
     theme: CortlandTheme,
@@ -1567,6 +1569,8 @@ impl SettingsActionButton {
             id: id.into(),
             label: label.into(),
             glyph: None,
+            leading: None,
+            primary: false,
             destructive: false,
             disabled: false,
             theme,
@@ -1576,6 +1580,16 @@ impl SettingsActionButton {
 
     pub fn icon(mut self, glyph: CortlandIcon) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+
+    pub fn primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
         self
     }
 
@@ -1625,12 +1639,18 @@ impl RenderOnce for SettingsActionButton {
         )
         .clamp(0.0, 1.0);
 
-        let rest_bg = if self.destructive {
+        let rest_bg = if self.primary {
+            self.theme.primary_button_bg
+        } else if self.destructive {
             self.theme.accent_soft
         } else {
             self.theme.settings_control_bg
         };
-        let hover_bg = if self.destructive {
+        let hover_bg = if self.primary {
+            self.theme
+                .primary_button_bg
+                .blend(self.theme.primary_button_fg.alpha(0.14))
+        } else if self.destructive {
             self.theme
                 .accent
                 .alpha((self.theme.accent_soft.a + 0.10).min(0.32))
@@ -1638,7 +1658,9 @@ impl RenderOnce for SettingsActionButton {
             self.theme.settings_control_hover
         };
         let bg = lerp_color(rest_bg, hover_bg, hover_t);
-        let fg = if self.destructive {
+        let fg = if self.primary {
+            self.theme.primary_button_fg
+        } else if self.destructive {
             self.theme.accent_text
         } else {
             lerp_color(self.theme.text_secondary, self.theme.text_primary, hover_t)
@@ -1718,6 +1740,7 @@ impl RenderOnce for SettingsActionButton {
                 }
             })
             .when_some(self.glyph, |el, glyph| el.child(icon(glyph, px(13.), fg)))
+            .children(self.leading)
             .child(self.label)
     }
 }

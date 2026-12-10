@@ -6,6 +6,7 @@ actions!(
     cortland_menu,
     [
         Settings,
+        NewPlaylist,
         Find,
         Back,
         Forward,
@@ -47,8 +48,9 @@ pub fn install_app_menu(cx: &mut App) {
     } else {
         "ctrl"
     };
-    let bindings: [(&str, Box<dyn Action>); 15] = [
+    let bindings: [(&str, Box<dyn Action>); 16] = [
         (",", Box::new(Settings)),
+        ("n", Box::new(NewPlaylist)),
         ("f", Box::new(Find)),
         ("[", Box::new(Back)),
         ("]", Box::new(Forward)),
@@ -131,7 +133,11 @@ fn menus(native: bool) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Find…", Find),
     ];
-    let mut file = vec![MenuItem::action("Close Window", CloseWindow)];
+    let mut file = vec![
+        MenuItem::action("New Playlist…", NewPlaylist),
+        MenuItem::separator(),
+        MenuItem::action("Close Window", CloseWindow),
+    ];
     if !native {
         file.insert(0, MenuItem::action("Settings…", Settings));
         file.extend([
@@ -192,6 +198,9 @@ impl CortlandApp {
     }
 
     pub(super) fn menu_actions(&self, root: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        if self.playlist_editor.is_open() {
+            return root;
+        }
         let browsing = !self.fullscreen_player.is_open() && !self.settings_open();
         let current = self.current_track();
         let ready = !self.playback_pending();
@@ -219,6 +228,11 @@ impl CortlandApp {
                     }))
                 },
             )
+            .when(browsing && self.can_create_playlist(), |root| {
+                root.on_action(cx.listener(|app, _: &NewPlaylist, window, cx| {
+                    app.open_new_playlist(Vec::new(), window, cx);
+                }))
+            })
             .when(browsing && self.can_go_back(), |root| {
                 root.on_action(
                     cx.listener(|app, _: &Back, window, cx| app.navigate_back(window, cx)),

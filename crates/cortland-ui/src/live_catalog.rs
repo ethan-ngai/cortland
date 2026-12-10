@@ -979,6 +979,8 @@ impl CortlandApp {
                 match result {
                     Ok(()) => {
                         live.personal_playlists = scan.order;
+                        app.playlist_editor
+                            .retain_created(&mut live.personal_playlists);
                         app.finish_personal_playlists(Ok(scan.favorite), cx);
                     }
                     Err(error) => {
@@ -996,9 +998,11 @@ impl CortlandApp {
     fn append_personal_playlists(
         &mut self,
         request: u64,
-        page: PlaylistPage,
+        mut page: PlaylistPage,
         cx: &mut Context<Self>,
     ) {
+        page.playlists
+            .retain(|playlist| !self.playlist_editor.is_deleted(&playlist.id));
         let live = self.live.as_mut().unwrap();
         if live.playlists_request != request {
             return;
@@ -1190,6 +1194,9 @@ impl CortlandApp {
     }
 
     pub(super) fn can_request_collection_tracks(&self, id: &str) -> bool {
+        if self.playlist_editor.is_deleted(id) {
+            return false;
+        }
         self.library
             .collection(id)
             .is_some_and(|item| !item.tracks.is_empty())
@@ -1199,6 +1206,9 @@ impl CortlandApp {
     }
 
     pub(super) fn load_collection(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.playlist_editor.is_deleted(&id) {
+            return;
+        }
         if self.stage_view == StageView::Collection
             && self.active_collection_id == id
             && let Some(collection) = self.library.collection(&id)
@@ -1426,6 +1436,9 @@ impl CortlandApp {
             self.stage_view == StageView::Collection && self.active_collection_id == collection.id;
         let was_ready = active && self.stage_ready();
         let id = collection.id.clone();
+        if self.playlist_editor.is_deleted(&id) {
+            return;
+        }
         self.cache_collection(collection, true, CoverUse::Thumbnail);
         self.apply_collection_update(&id, complete, was_ready, cx);
     }
@@ -1502,6 +1515,83 @@ impl CortlandApp {
         }
     }
 
+    pub(super) fn register_created_playlist(
+        &mut self,
+        collection: Collection,
+        cx: &mut Context<Self>,
+    ) {
+        let id = collection.id.clone();
+        self.playlist_editor.mark_created(id.clone());
+        let live = self.live.as_mut().unwrap();
+        live.known_personal_playlists.insert(id.clone());
+        if !live.personal_playlists.contains(&id) {
+            live.personal_playlists.insert(0, id.clone());
+        }
+        self.cache_collection_summary(collection);
+        self.refresh_playlist_root(cx);
+        self.select_collection(&id, cx);
+        self.load_personal_playlists(cx);
+    }
+
+    pub(super) fn apply_playlist_details(
+        &mut self,
+        id: &str,
+        edits: cortland_core::PlaylistEdits,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut collection) = self.library.collection(id).cloned() {
+            if let Some(name) = edits.name {
+                collection.title = name;
+            }
+            if let Some(description) = edits.description {
+                collection.editorial_notes = (!description.is_empty()).then_some(description);
+            }
+            if let Some(public) = edits.is_public {
+                collection.playlist_public = Some(public);
+                if !public {
+                    collection.playlist_share_url = None;
+                }
+            }
+            self.library.upsert_collection(collection, true);
+        }
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.collections.contains_key(id))
+        {
+            self.refresh_edited_playlist(id.to_owned(), cx);
+        } else {
+            self.load_collection(id.to_owned(), cx);
+        }
+    }
+
+    pub(super) fn forget_deleted_playlist(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.set_playlist_pin(id, false, cx);
+        self.playlist_editor.mark_deleted(id, cx);
+        let live = self.live.as_mut().unwrap();
+        live.personal_playlists.retain(|playlist| playlist != id);
+        live.known_personal_playlists.remove(id);
+        live.playlist_scan.order.retain(|playlist| playlist != id);
+        self.saved_collections.remove(id);
+        self.clear_playlist_folder_cache();
+        if self.active_collection_id == id && self.stage_view == StageView::Collection {
+            self.select_nav(SidebarNav::AllPlaylists, cx);
+        } else if matches!(
+            self.stage_view,
+            StageView::AllPlaylists | StageView::PlaylistFolder
+        ) {
+            self.load_playlist_page(cx);
+        }
+        self.back_history.retain(|entry| {
+            entry.destination.stage != StageView::Collection
+                || entry.destination.collection_id != id
+        });
+        self.forward_history.retain(|entry| {
+            entry.destination.stage != StageView::Collection
+                || entry.destination.collection_id != id
+        });
+    }
+
     pub(super) fn refresh_edited_playlist(&mut self, id: String, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         if matches!(live.collections.get(&id), Some(LoadState::Loading)) {
@@ -1525,9 +1615,11 @@ impl CortlandApp {
     }
 
     pub(super) fn is_personal_playlist(&self, id: &str) -> bool {
-        self.live
-            .as_ref()
-            .is_some_and(|live| live.is_personal_playlist(id))
+        !self.playlist_editor.is_deleted(id)
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.is_personal_playlist(id))
     }
 
     pub(crate) fn open_artist_credit(
@@ -2476,6 +2568,9 @@ impl CortlandApp {
     }
 
     fn cache_collection_summary(&mut self, collection: Collection) {
+        if self.playlist_editor.is_deleted(&collection.id) {
+            return;
+        }
         self.remember_album_artist_url(&collection);
         self.library.upsert_collection(collection, false);
     }
@@ -2502,6 +2597,9 @@ impl CortlandApp {
         width: Pixels,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        if self.playlist_editor.cover(id).is_some() {
+            return None;
+        }
         let (request, location) = self.live.as_ref()?.cover_request(url?, width);
         self.demand_artwork_request(id, request, location, cx.weak_entity())
     }

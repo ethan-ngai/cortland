@@ -23,6 +23,8 @@ pub use music_video::{MusicVideoHost, MusicVideoPlayback, MusicVideoSource};
 #[path = "player.rs"]
 mod player;
 pub use player::PlaybackCheckpoint;
+#[path = "playlist_editor.rs"]
+mod playlist_editor;
 #[path = "playlist_footer.rs"]
 mod playlist_footer;
 #[path = "playlist_pages.rs"]
@@ -224,6 +226,7 @@ pub struct CortlandApp {
     playlist_pages: playlist_pages::PlaylistPages,
     playlist_footers: HashMap<String, playlist_footer::PlaylistFooter>,
     playlist_writes: HashSet<String>,
+    playlist_editor: playlist_editor::PlaylistEditorState,
     item_library: item_library::ItemLibrary,
     live_player: Option<LivePlayer>,
     stations: station::StationPlayback,
@@ -618,6 +621,7 @@ impl CortlandApp {
             playlist_pages: Default::default(),
             playlist_footers: HashMap::new(),
             playlist_writes: HashSet::new(),
+            playlist_editor: playlist_editor::PlaylistEditorState::default(),
             item_library: item_library::ItemLibrary::default(),
             live_player,
             preferences: SettingsState::new(settings, demo, save, cx),
@@ -864,9 +868,9 @@ impl CortlandApp {
     }
 
     fn cached_cover(&self, id: &str) -> Option<&CoverArt> {
-        self.live
-            .as_ref()
-            .and_then(|live| live.cover(id))
+        self.playlist_editor
+            .cover(id)
+            .or_else(|| self.live.as_ref().and_then(|live| live.cover(id)))
             .or_else(|| self.cover_cache.get(id))
     }
 
@@ -1280,7 +1284,9 @@ impl CortlandApp {
         } else if self.stage_view == StageView::Collection
             && let Some(live) = &self.live
         {
-            live.backdrop(&self.active_collection_id, self.theme.mode)
+            self.playlist_editor
+                .backdrop(&source_id, self.theme.mode)
+                .or_else(|| live.backdrop(&source_id, self.theme.mode))
                 .cloned()
                 .unwrap_or_else(|| neutral_backdrop(self.theme))
         } else {
@@ -1299,9 +1305,13 @@ impl CortlandApp {
         source_id: &str,
         palette: ArtworkPalette,
     ) -> BackdropAsset {
-        self.live
-            .as_ref()
-            .and_then(|live| live.backdrop(source_id, self.theme.mode))
+        self.playlist_editor
+            .backdrop(source_id, self.theme.mode)
+            .or_else(|| {
+                self.live
+                    .as_ref()
+                    .and_then(|live| live.backdrop(source_id, self.theme.mode))
+            })
             .or_else(|| {
                 self.backdrop_cache.get(&PaletteBackdropKey::new(
                     source_id,
@@ -1368,7 +1378,11 @@ impl CortlandApp {
         if self.stage_view == StageView::Collection
             && let Some(live) = &self.live
         {
-            if let Some(backdrop) = live.backdrop(&self.active_collection_id, self.theme.mode) {
+            if let Some(backdrop) = self
+                .playlist_editor
+                .backdrop(&self.active_collection_id, self.theme.mode)
+                .or_else(|| live.backdrop(&self.active_collection_id, self.theme.mode))
+            {
                 return (backdrop.gradient_top, backdrop.gradient_bottom);
             }
             // Keep the canvas while a new collection or its cover is pending.
@@ -1516,7 +1530,10 @@ impl CortlandApp {
     }
 
     pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !id.is_empty() && (self.live.is_some() || self.library.collection(id).is_some()) {
+        if !id.is_empty()
+            && !self.playlist_editor.is_deleted(id)
+            && (self.live.is_some() || self.library.collection(id).is_some())
+        {
             self.navigate(
                 Destination {
                     stage: StageView::Collection,
@@ -2518,6 +2535,10 @@ impl CortlandApp {
             return;
         }
 
+        if self.playlist_editor.is_open() {
+            return;
+        }
+
         if self.settings_open() {
             if key == "escape" {
                 self.close_settings(window, cx);
@@ -2808,7 +2829,8 @@ impl Render for CortlandApp {
                 self.render_settings(window, cx)
                     .map(|sheet| sheet.when(inset > Pixels::ZERO, |sheet| sheet.pt(inset))),
             )
-            .children(render_item_menu(self, &protected_bounds, window, cx));
+            .children(render_item_menu(self, &protected_bounds, window, cx))
+            .children(playlist_editor::render(self, cx));
         root.when(inset > Pixels::ZERO, |root| {
             app_menu::with_app_menu(root, self, window, cx)
         })
