@@ -5,7 +5,7 @@ use crate::{
     components::{
         artwork_intent::ArtworkIntentTarget,
         favorite_glyph::favorite_glyph,
-        glass::{ArtworkReveal, icon},
+        glass::{ArtworkReveal, SpringIconButton, icon},
         image_replacement::image_replacement,
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         loading_indicator::loading_indicator,
@@ -311,20 +311,38 @@ pub fn render_sidebar(
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(section_label("Playlists", &theme, expansion))
-                        .when(app.can_create_playlist(), |list| {
-                            list.child(SpringNavRow::new(
-                                "nav-new-playlist",
-                                "New Playlist",
-                                CortlandIcon::AddToPlaylist,
-                                false,
-                                theme,
-                                expansion,
-                                cx.listener(|app, _, window, cx| {
-                                    app.open_new_playlist(Vec::new(), window, cx);
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(section_label("Playlists", &theme, expansion)),
+                                )
+                                .when(app.can_create_playlist(), |header| {
+                                    header
+                                        .child(
+                                            SpringIconButton::new(
+                                                "nav-new-playlist",
+                                                CortlandIcon::Plus,
+                                                24.,
+                                                13.,
+                                                false,
+                                                theme.text_secondary,
+                                                theme.sidebar_item_active,
+                                                theme.sidebar_item_hover,
+                                                cx.listener(|app, _, window, cx| {
+                                                    app.open_new_playlist(Vec::new(), window, cx);
+                                                }),
+                                            )
+                                            .tooltip("New Playlist", theme),
+                                        )
+                                        .child(div().flex_basis(px(0.)).flex_grow(1. - expansion))
                                 }),
-                            ))
-                        })
+                        )
                         .children(
                             SpringNavRow::new(
                                 "nav-all-playlists",
