@@ -719,40 +719,41 @@ impl RenderOnce for ItemMenuRow {
             window,
             cx,
         );
-        let leading = if let Some(art) = self.artwork {
-            let side = ITEM_MENU_ARTWORK_SIZE.to_pixels(window.rem_size());
+        let leading = if self.quick && self.artwork.is_none() {
+            glyph
+        } else {
             div()
-                .relative()
                 .flex_none()
                 .size(ITEM_MENU_ARTWORK_SIZE)
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(!art.round, |frame| frame.rounded_sm())
-                .when(art.round, |frame| {
-                    frame.rounded(ArtworkShape::Artist.radius(side))
-                })
-                .overflow_hidden()
-                .bg(self.theme.row_hover)
                 .child(div().opacity(1. - image_opacity).child(glyph))
-                .when_some(art.image, |frame, image| {
+                .when_some(self.artwork, |frame, art| {
+                    let side = ITEM_MENU_ARTWORK_SIZE.to_pixels(window.rem_size());
                     let shape = if art.round {
                         ArtworkShape::Artist
                     } else {
                         ArtworkShape::Cover(Pixels::ZERO)
                     };
-                    frame.child(
-                        shape
-                            .image(image, side)
-                            .absolute()
-                            .inset_0()
-                            .opacity(image_opacity),
-                    )
+                    frame
+                        .relative()
+                        .when(!art.round, |frame| frame.rounded_sm())
+                        .when(art.round, |frame| frame.rounded(shape.radius(side)))
+                        .overflow_hidden()
+                        .bg(self.theme.row_hover)
+                        .when_some(art.image, |frame, image| {
+                            frame.child(
+                                shape
+                                    .image(image, side)
+                                    .absolute()
+                                    .inset_0()
+                                    .opacity(image_opacity),
+                            )
+                        })
+                        .children(art.demand)
                 })
-                .children(art.demand)
                 .into_any_element()
-        } else {
-            glyph
         };
         let label = self.subtitle.as_ref().map_or_else(
             || self.label.clone(),

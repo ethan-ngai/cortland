@@ -175,24 +175,12 @@ impl MenuRow {
         if let Some(subtitle) = &self.subtitle {
             label_width = label_width.max(text_width(subtitle, ITEM_MENU_SUBTITLE_SIZE));
         }
-        let leading = if matches!(
-            self.command,
-            MenuAction::GoToAlbum(_)
-                | MenuAction::GoToArtist { .. }
-                | MenuAction::AppendTo(_)
-                | MenuAction::Queue(QueuePlacement::AfterSource)
-                | MenuAction::MoveQueue(QueuePlacement::AfterSource)
-        ) {
-            ITEM_MENU_ARTWORK_SIZE
-        } else {
-            ITEM_MENU_ICON_SIZE
-        };
         let trailing = if self.command == MenuAction::Playlists {
             ITEM_MENU_ICON_SIZE + ITEM_MENU_ICON_GAP
         } else {
             rems(0.)
         };
-        label_width + (leading + trailing + ITEM_MENU_ICON_GAP).to_pixels(rem)
+        label_width + (ITEM_MENU_ARTWORK_SIZE + trailing + ITEM_MENU_ICON_GAP).to_pixels(rem)
     }
 
     fn height(&self) -> Rems {
