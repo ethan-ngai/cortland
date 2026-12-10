@@ -119,9 +119,10 @@ pub(crate) fn render_companion_with_bounds(
     let panel_w = app.viewport_metrics(window).companion_w;
     let width = px(panel_w * open_t);
     let viewport = window.viewport_size();
+    let top = app.app_menu_inset(window);
     let bounds = Bounds::new(
-        point(viewport.width - width, px(0.)),
-        size(width, viewport.height),
+        point(viewport.width - width, top),
+        size(width, viewport.height - top),
     );
     let panel = div()
         .w(width)

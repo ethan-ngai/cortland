@@ -1,3 +1,6 @@
+#[path = "app_menu.rs"]
+mod app_menu;
+pub use app_menu::install_app_menu;
 #[path = "autoplay.rs"]
 mod autoplay;
 #[path = "browse_page.rs"]
@@ -257,7 +260,6 @@ pub struct CortlandApp {
     search_input: Option<Entity<InputState>>,
     search_query: SharedString,
     search_preview_open: bool,
-    window_shortcuts: Option<Subscription>,
     saved_collections: HashSet<String>,
     favorite_tracks: HashSet<String>,
     favorite_artists: HashSet<String>,
@@ -659,7 +661,6 @@ impl CortlandApp {
             search_input: None,
             search_query: SharedString::default(),
             search_preview_open: false,
-            window_shortcuts: None,
             saved_collections,
             favorite_tracks,
             favorite_artists: HashSet::new(),
@@ -2442,39 +2443,6 @@ impl CortlandApp {
         )
         .detach();
         self.search_input = Some(input);
-
-        let window_id = window.window_handle().window_id();
-        let app = cx.weak_entity();
-        self.window_shortcuts = Some(cx.intercept_keystrokes(move |event, window, cx| {
-            let key = &event.keystroke;
-            if window.window_handle().window_id() != window_id
-                || !key.modifiers.secondary(cx)
-                || key.modifiers.alt
-                || key.modifiers.shift
-            {
-                return;
-            }
-            if app
-                .update(cx, |app, cx| match key.key.as_str() {
-                    "," => {
-                        if app.settings_open() {
-                            app.close_settings(window, cx);
-                        } else {
-                            app.open_settings(window, cx);
-                        }
-                        true
-                    }
-                    "f" if !app.settings_open() && !app.fullscreen_player.is_open() => {
-                        app.focus_search(window, cx);
-                        true
-                    }
-                    _ => false,
-                })
-                .unwrap_or(false)
-            {
-                cx.stop_propagation();
-            }
-        }));
     }
 
     fn start_track(&mut self, track: &Track) {
@@ -2589,15 +2557,11 @@ impl CortlandApp {
         }
         let steps = &self.app_settings().keybindings;
         let seek_step = Duration::from_secs(u64::from(steps.seek_step_secs));
-        let volume_step = steps.volume_step_pct;
         match key {
             "left" => self.seek_to(self.playback.position.saturating_sub(seek_step), cx),
             "right" => self.seek_to(self.playback.position.saturating_add(seek_step), cx),
-            "=" | "+" => self.set_volume(
-                self.playback.volume.saturating_add(volume_step).min(100),
-                cx,
-            ),
-            "-" => self.set_volume(self.playback.volume.saturating_sub(volume_step), cx),
+            "=" | "+" => self.step_volume(true, cx),
+            "-" => self.step_volume(false, cx),
             "space" => {
                 cx.stop_propagation();
                 if !event.is_held {
@@ -2800,23 +2764,24 @@ impl Render for CortlandApp {
         } else {
             self.render_browsing_scene(backdrop_top, backdrop_bottom, stage_opacity, window, cx)
         };
-        div()
+        let root = div()
             .id("cortland-root")
             .font(ui_font())
             .track_focus(&self.focus_handle)
             // Focused buttons arm on key-down and click on key-up.
             .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                if fullscreen_player::is_shortcut(&event.keystroke) {
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        app.toggle_fullscreen_player(window, cx);
-                    }
-                } else if event.keystroke.key == "space" {
+                if event.keystroke.key == "space"
+                    && !app_menu::menu_has_focus(window)
+                    && !gpui_kit::base::GlobalState::is_in_deferred_context(cx)
+                {
                     app.handle_key_down(event, window, cx);
                 }
             }))
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "space" {
+                if event.keystroke.key != "space"
+                    && !app_menu::menu_has_focus(window)
+                    && !gpui_kit::base::GlobalState::is_in_deferred_context(cx)
+                {
                     app.handle_key_down(event, window, cx);
                 }
             }))
@@ -2825,11 +2790,26 @@ impl Render for CortlandApp {
             .size_full()
             .overflow_hidden()
             .bg(theme.background)
-            .text_color(theme.text_primary)
-            .child(div().size_full().relative().opacity(scene_opacity).child(scene))
-            .child(self.tooltips.overlay.clone())
-            .children(self.render_settings(window, cx))
-            .children(render_item_menu(self, &protected_bounds, window, cx))
+            .text_color(theme.text_primary);
+        let inset = self.app_menu_inset(window);
+        let root =
+            self.menu_actions(root, cx)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .top(inset)
+                        .opacity(scene_opacity)
+                        .child(scene),
+                )
+                .child(self.tooltips.overlay.clone())
+                .children(self.render_settings(window, cx).map(|sheet| {
+                    sheet.when(inset > Pixels::ZERO, |sheet| sheet.top(inset).h_auto())
+                }))
+                .children(render_item_menu(self, &protected_bounds, window, cx));
+        root.when(inset > Pixels::ZERO, |root| {
+            app_menu::with_app_menu(root, self, window, cx)
+        })
     }
 }
 

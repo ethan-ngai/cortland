@@ -1,0 +1,459 @@
+use super::*;
+use cortland_core::{SettingsSection, media_session::MediaCommand};
+use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+
+actions!(
+    cortland_menu,
+    [
+        Settings,
+        Find,
+        Back,
+        Forward,
+        Sidebar,
+        NowPlaying,
+        FullscreenPlayer,
+        Lyrics,
+        Queue,
+        PlayPause,
+        Stop,
+        NextTrack,
+        PreviousTrack,
+        Shuffle,
+        Repeat,
+        VolumeUp,
+        VolumeDown,
+        LibrarySongs,
+        LibraryAlbums,
+        LibraryArtists,
+        Playlists,
+        FavoriteSongs,
+        AccountSettings,
+        KeyboardShortcuts,
+        CloseWindow,
+        Minimize,
+        Zoom,
+        Quit,
+    ]
+);
+
+actions!(
+    cortland_menu,
+    [Hide, HideOthers, ShowAll, FocusMenuBar, LeaveMenuBar]
+);
+
+pub fn install_app_menu(cx: &mut App) {
+    let primary = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let bindings: [(&str, Box<dyn Action>); 15] = [
+        (",", Box::new(Settings)),
+        ("f", Box::new(Find)),
+        ("[", Box::new(Back)),
+        ("]", Box::new(Forward)),
+        ("l", Box::new(NowPlaying)),
+        ("shift-f", Box::new(FullscreenPlayer)),
+        ("alt-l", Box::new(Lyrics)),
+        ("alt-u", Box::new(Queue)),
+        (".", Box::new(Stop)),
+        ("left", Box::new(PreviousTrack)),
+        ("right", Box::new(NextTrack)),
+        ("up", Box::new(VolumeUp)),
+        ("down", Box::new(VolumeDown)),
+        ("w", Box::new(CloseWindow)),
+        ("q", Box::new(Quit)),
+    ];
+    let bindings = bindings.map(|(key, action)| {
+        KeyBinding::load(&format!("{primary}-{key}"), action, None, false, None, cx)
+            .expect("valid menu shortcut")
+    });
+    cx.bind_keys(bindings);
+    if !cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("f10", FocusMenuBar, None),
+            KeyBinding::new("escape", LeaveMenuBar, Some(MENU_CONTEXT)),
+        ]);
+    }
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
+    ]);
+
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, |w| w.remove_window()));
+    cx.on_action(|_: &Minimize, cx| with_active_window(cx, |w| w.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| with_active_window(cx, |w| w.zoom_window()));
+    #[cfg(target_os = "macos")]
+    {
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+        cx.set_menus(menus(true));
+    }
+}
+
+fn with_active_window(cx: &mut App, run: impl FnOnce(&mut Window) + 'static) {
+    if let Some(active) = cx.active_window() {
+        // Global actions can run while their originating window is borrowed.
+        cx.defer(move |cx| {
+            let _ = active.update(cx, |_, window, _| run(window));
+        });
+    }
+}
+
+fn menus(native: bool) -> Vec<Menu> {
+    let mut menus = Vec::new();
+    if native {
+        menus.push(Menu::new("Cortland").items([
+            MenuItem::action("Settings…", Settings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide Cortland", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit Cortland", Quit),
+        ]));
+    }
+
+    let edit = [
+        MenuItem::os_action("Undo", Undo, OsAction::Undo),
+        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", Cut, OsAction::Cut),
+        MenuItem::os_action("Copy", Copy, OsAction::Copy),
+        MenuItem::os_action("Paste", Paste, OsAction::Paste),
+        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::separator(),
+        MenuItem::action("Find…", Find),
+    ];
+    let mut file = vec![MenuItem::action("Close Window", CloseWindow)];
+    if !native {
+        file.insert(0, MenuItem::action("Settings…", Settings));
+        file.extend([
+            MenuItem::separator(),
+            MenuItem::action("Quit Cortland", Quit),
+        ]);
+    }
+    menus.extend([
+        Menu::new("File").items(file),
+        Menu::new("Edit").items(edit),
+        Menu::new("View").items([
+            MenuItem::action("Back", Back),
+            MenuItem::action("Forward", Forward),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Sidebar", Sidebar),
+            MenuItem::action("Show Current Song", NowPlaying),
+            MenuItem::action("Toggle Fullscreen Player", FullscreenPlayer),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Lyrics", Lyrics),
+            MenuItem::action("Toggle Queue", Queue),
+        ]),
+        Menu::new("Controls").items([
+            MenuItem::action("Play / Pause", PlayPause),
+            MenuItem::action("Stop", Stop),
+            MenuItem::action("Next Track", NextTrack),
+            MenuItem::action("Previous Track", PreviousTrack),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Shuffle", Shuffle),
+            MenuItem::action("Cycle Repeat", Repeat),
+            MenuItem::separator(),
+            MenuItem::action("Volume Up", VolumeUp),
+            MenuItem::action("Volume Down", VolumeDown),
+        ]),
+        Menu::new("Library").items([
+            MenuItem::action("Artists", LibraryArtists),
+            MenuItem::action("Albums", LibraryAlbums),
+            MenuItem::action("Songs", LibrarySongs),
+            MenuItem::separator(),
+            MenuItem::action("Playlists", Playlists),
+            MenuItem::action("Favorite Songs", FavoriteSongs),
+        ]),
+        Menu::new("Account").items([MenuItem::action("Storage & Account…", AccountSettings)]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action(if native { "Zoom" } else { "Maximize / Restore" }, Zoom),
+        ]),
+        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts)]),
+    ]);
+    menus
+}
+
+impl CortlandApp {
+    pub(crate) fn app_menu_inset(&self, window: &Window) -> Pixels {
+        if !cfg!(target_os = "macos") && !self.fullscreen_player.is_open() {
+            return crate::theme::APP_MENU_HEIGHT.to_pixels(window.rem_size());
+        }
+        Pixels::ZERO
+    }
+
+    pub(super) fn menu_actions(&self, root: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let browsing = !self.fullscreen_player.is_open() && !self.settings_open();
+        let current = self.current_track();
+        let ready = !self.playback_pending();
+        let can_skip = ready && self.stations.broadcast_track().is_none() && current.is_some();
+        root.on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(|_: &Quit, _, cx| cx.quit())
+            .on_action(cx.listener(|app, _: &Settings, window, cx| {
+                if app.settings_open() {
+                    app.close_settings(window, cx);
+                } else {
+                    app.open_settings(window, cx);
+                }
+            }))
+            .when(
+                !self.fullscreen_player.is_open() || self.settings_open(),
+                |root| {
+                    root.on_action(cx.listener(|app, _: &Find, window, cx| {
+                        if app.settings_open() {
+                            app.focus_settings_search(window, cx);
+                        } else {
+                            app.focus_search(window, cx);
+                        }
+                    }))
+                },
+            )
+            .when(browsing && self.can_go_back(), |root| {
+                root.on_action(
+                    cx.listener(|app, _: &Back, window, cx| app.navigate_back(window, cx)),
+                )
+            })
+            .when(browsing && self.can_go_forward(), |root| {
+                root.on_action(
+                    cx.listener(|app, _: &Forward, window, cx| app.navigate_forward(window, cx)),
+                )
+            })
+            .when(browsing, |root| {
+                root.on_action(cx.listener(|app, _: &Sidebar, _, cx| app.toggle_sidebar(cx)))
+                    .on_action(cx.listener(|app, _: &LibraryArtists, _, cx| {
+                        app.select_nav(SidebarNav::Artists, cx)
+                    }))
+                    .on_action(cx.listener(|app, _: &LibraryAlbums, _, cx| {
+                        app.select_nav(SidebarNav::Albums, cx)
+                    }))
+                    .on_action(cx.listener(|app, _: &LibrarySongs, _, cx| {
+                        app.select_nav(SidebarNav::Songs, cx)
+                    }))
+                    .on_action(cx.listener(|app, _: &Playlists, _, cx| {
+                        app.select_nav(SidebarNav::AllPlaylists, cx)
+                    }))
+                    .on_action(cx.listener(|app, _: &FavoriteSongs, _, cx| {
+                        app.select_nav(SidebarNav::FavoriteSongs, cx)
+                    }))
+            })
+            .when(
+                browsing && current.is_some_and(|track| self.can_open_playing_context(track)),
+                |root| {
+                    root.on_action(
+                        cx.listener(|app, _: &NowPlaying, _, cx| app.open_playing_context(cx)),
+                    )
+                },
+            )
+            .on_action(cx.listener(|app, _: &FullscreenPlayer, window, cx| {
+                app.toggle_fullscreen_player(window, cx)
+            }))
+            .when(!self.settings_open(), |root| {
+                root.on_action(cx.listener(|app, _: &Lyrics, _, cx| {
+                    app.toggle_companion(CompanionTab::Lyrics, cx)
+                }))
+                .on_action(cx.listener(|app, _: &Queue, _, cx| {
+                    app.toggle_companion(CompanionTab::Queue, cx)
+                }))
+            })
+            .when(ready, |root| {
+                root.on_action(cx.listener(|app, _: &PlayPause, _, cx| app.toggle_play_pause(cx)))
+            })
+            .when(current.is_some() || !ready, |root| {
+                root.on_action(cx.listener(|app, _: &Stop, _, cx| {
+                    app.handle_media_command(MediaCommand::Stop, cx)
+                }))
+            })
+            .when(can_skip, |root| {
+                root.on_action(cx.listener(|app, _: &NextTrack, _, cx| app.next_track(cx)))
+                    .on_action(cx.listener(|app, _: &PreviousTrack, _, cx| app.prev_track(cx)))
+            })
+            .on_action(cx.listener(|app, _: &Shuffle, _, cx| app.toggle_shuffle(cx)))
+            .on_action(cx.listener(|app, _: &Repeat, _, cx| app.cycle_repeat(cx)))
+            .when(self.can_adjust_volume(), |root| {
+                root.on_action(cx.listener(|app, _: &VolumeUp, _, cx| app.step_volume(true, cx)))
+                    .on_action(cx.listener(|app, _: &VolumeDown, _, cx| app.step_volume(false, cx)))
+            })
+            .on_action(cx.listener(|app, _: &AccountSettings, window, cx| {
+                app.open_settings(window, cx);
+                app.select_settings_section(SettingsSection::Storage, window, cx);
+            }))
+            .on_action(cx.listener(|app, _: &KeyboardShortcuts, window, cx| {
+                app.open_settings(window, cx);
+                app.select_settings_section(SettingsSection::Keybindings, window, cx);
+            }))
+    }
+
+    pub(super) fn step_volume(&mut self, up: bool, cx: &mut Context<Self>) {
+        let current = self.playback.volume;
+        let step = self.app_settings().keybindings.volume_step_pct;
+        let volume = if up {
+            current.saturating_add(step).min(100)
+        } else {
+            current.saturating_sub(step)
+        };
+        self.set_volume(volume, cx);
+    }
+}
+
+const MENU_CONTEXT: &str = "CortlandMenuBar";
+
+pub(super) fn menu_has_focus(window: &Window) -> bool {
+    window
+        .context_stack()
+        .iter()
+        .any(|context| context.contains(MENU_CONTEXT))
+}
+
+struct MenuFocus {
+    first: FocusHandle,
+    interrupted: RefCell<Option<FocusHandle>>,
+}
+
+fn menu_focus(window: &mut Window, cx: &mut App) -> Rc<MenuFocus> {
+    window
+        .use_keyed_state("app-menu-focus", cx, |_, cx| {
+            Rc::new(MenuFocus {
+                first: cx.focus_handle(),
+                interrupted: RefCell::new(None),
+            })
+        })
+        .read(cx)
+        .clone()
+}
+
+pub(super) fn with_app_menu(
+    root: Stateful<Div>,
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let focus = menu_focus(window, cx);
+    let enter = focus.clone();
+    root.on_action(move |_: &FocusMenuBar, window, cx| {
+        if !menu_has_focus(window) {
+            *enter.interrupted.borrow_mut() = window.focused(cx);
+            enter.first.focus(window, cx);
+        }
+    })
+    .child(render_app_menu(app, focus, window, cx))
+}
+
+#[derive(Default)]
+struct MenuTriggerState {
+    hovered: bool,
+    open: bool,
+}
+
+fn render_app_menu(
+    app: &CortlandApp,
+    focus: Rc<MenuFocus>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    use gpui_kit::component::{
+        Sizable, TitleBar,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
+    };
+    let theme = app.theme();
+    let fallback = app.focus_handle.clone();
+    let pointer_focus = focus.clone();
+    let leave_focus = focus.clone();
+    let leave_fallback = fallback.clone();
+    let variant = ButtonCustomVariant::new(cx).foreground(theme.text_primary);
+    let motion = Spring::new(Duration::from_millis(165))
+        .with_travel(!theme.reduce_motion && !cx.reduce_motion());
+    let menus = div()
+        .id("cortland-menu-bar")
+        .role(Role::MenuBar)
+        .key_context(MENU_CONTEXT)
+        .capture_any_mouse_down(move |_, window, cx| {
+            if !menu_has_focus(window) {
+                *pointer_focus.interrupted.borrow_mut() = window.focused(cx);
+            }
+        })
+        .on_action(move |_: &LeaveMenuBar, window, cx| {
+            let target = leave_focus.interrupted.borrow().clone();
+            target.as_ref().unwrap_or(&leave_fallback).focus(window, cx);
+        })
+        .h_full()
+        .flex()
+        .items_center()
+        .occlude()
+        .children(menus(false).into_iter().enumerate().map(|(index, menu)| {
+            let fallback = fallback.clone();
+            let OwnedMenu { name, items, .. } = menu.owned();
+            let focus = focus.clone();
+            let state = window.use_keyed_state(("app-menu-trigger", index), cx, |_, _| {
+                MenuTriggerState::default()
+            });
+            let visual = state.read(cx);
+            let highlight = spring(
+                ("app-menu-highlight", name.clone()),
+                f32::from(visual.hovered || visual.open),
+                motion,
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            let hover_state = state.clone();
+            Button::new(name.clone())
+                .custom(variant)
+                .small()
+                .label(name)
+                .bg(theme.row_hover.opacity(highlight))
+                .on_hover(move |hovered, _, cx| {
+                    hover_state.update(cx, |state, cx| {
+                        state.hovered = *hovered;
+                        cx.notify();
+                    });
+                })
+                .when(index == 0, |button| button.track_focus(&focus.first))
+                .dropdown_menu(move |mut popup, window, _| {
+                    let target = focus
+                        .interrupted
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| fallback.clone());
+                    popup = popup.action_context(target.clone());
+                    for item in &items {
+                        popup = match item {
+                            OwnedMenuItem::Separator => popup.separator(),
+                            OwnedMenuItem::Action { name, action, .. } => popup.item(
+                                PopupMenuItem::new(name.clone())
+                                    .action(action.boxed_clone())
+                                    .disabled(
+                                        !window.is_action_available_in(action.as_ref(), &target),
+                                    ),
+                            ),
+                            _ => popup,
+                        };
+                    }
+                    popup
+                })
+                .on_open_change(move |open, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.open = *open;
+                        cx.notify();
+                    });
+                })
+        }));
+    div().absolute().top_0().left_0().right_0().child(
+        TitleBar::new()
+            .h(crate::theme::APP_MENU_HEIGHT)
+            .bg(theme.settings_nav_bg)
+            .border_color(theme.sidebar_border)
+            .child(menus),
+    )
+}

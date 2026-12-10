@@ -582,8 +582,9 @@ pub(crate) fn render_search_preview(
     let rem = window.rem_size();
     let inset = SEARCH_INSET.to_pixels(rem);
     let height = SEARCH_HEIGHT.to_pixels(rem);
+    let menu_inset = app.app_menu_inset(window);
     let input_bounds = Bounds::new(
-        point(inset, SIDEBAR_CONTENT_TOP),
+        point(inset, menu_inset + SIDEBAR_CONTENT_TOP),
         size(
             px(app.viewport_metrics(window).sidebar_w) - inset * 2.,
             height,
@@ -604,7 +605,7 @@ pub(crate) fn render_search_preview(
         + PREVIEW_HIT_HEIGHT.to_pixels(rem) * hit_count as f32
         + separator_height;
     let top = SIDEBAR_CONTENT_TOP + height + px(6. + (1.0 - progress) * 6.);
-    let available_height = (window.viewport_size().height - top - px(8.)).max(px(1.));
+    let available_height = (window.viewport_size().height - menu_inset - top - px(8.)).max(px(1.));
     let panel_height = content_height.min(available_height);
     let (backdrop, backdrop_id) = app.active_backdrop();
     let scroll = scroll_handle("search-preview-scroll-handle", window, cx);

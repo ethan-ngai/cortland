@@ -799,7 +799,14 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                     "Global Search",
                     "Focus the sidebar search field from anywhere.",
                     "shortcut hotkey find navigation",
-                    keycap_group(&["⌘F"], theme),
+                    keycap_group(
+                        &[if cfg!(target_os = "macos") {
+                            "⌘F"
+                        } else {
+                            "Ctrl+F"
+                        }],
+                        theme,
+                    ),
                     theme,
                 ),
                 SettingRowSpec::new(
@@ -810,7 +817,7 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                         &[if cx.platform_info().is_mac() {
                             "⌘⇧F"
                         } else {
-                            "Super+Shift+F"
+                            "Ctrl+Shift+F"
                         }],
                         theme,
                     ),

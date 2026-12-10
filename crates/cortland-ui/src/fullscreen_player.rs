@@ -124,16 +124,6 @@ impl FullscreenPlayer {
     }
 }
 
-pub(super) fn is_shortcut(key: &Keystroke) -> bool {
-    let modifiers = key.modifiers;
-    key.key.eq_ignore_ascii_case("f")
-        && modifiers.platform
-        && modifiers.shift
-        && !modifiers.control
-        && !modifiers.alt
-        && !modifiers.function
-}
-
 impl CortlandApp {
     pub(super) fn visible_companion(&self) -> Option<CompanionTab> {
         if self.fullscreen_player.open {

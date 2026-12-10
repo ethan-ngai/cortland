@@ -53,6 +53,7 @@ fn main() -> ExitCode {
     };
     application().with_assets(CortlandAssets).run(move |cx| {
         init(cx);
+        cortland_ui::app::install_app_menu(cx);
         register_fonts(cx);
         gpui_kit::component::Theme::global_mut(cx).font_family = "Cortland Sans UI".into();
 
@@ -76,6 +77,7 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
         }),
         window_background: WindowBackgroundAppearance::Blurred,
         window_min_size: Some(size(px(960.), px(620.))),
+        app_owns_titlebar_drag: !cfg!(target_os = "macos"),
         ..WindowOptions::default()
     };
     open_window(options, cx, |_window, cx| {

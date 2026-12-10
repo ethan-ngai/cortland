@@ -206,7 +206,7 @@ impl CortlandApp {
         cx.notify();
     }
 
-    fn select_settings_section(
+    pub(super) fn select_settings_section(
         &mut self,
         section: SettingsSection,
         window: &mut Window,
