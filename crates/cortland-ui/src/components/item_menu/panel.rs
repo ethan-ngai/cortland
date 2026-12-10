@@ -645,7 +645,7 @@ impl ItemMenuRow {
             MenuAction::Shuffle => CortlandIcon::Shuffle,
             MenuAction::AddToLibrary => CortlandIcon::AddToLibrary,
             MenuAction::Playlists | MenuAction::NewPlaylist => CortlandIcon::AddToPlaylist,
-            MenuAction::EditPlaylist => CortlandIcon::SlidersHorizontal,
+            MenuAction::EditPlaylist => CortlandIcon::Pencil,
             MenuAction::DeletePlaylist => CortlandIcon::Trash,
             MenuAction::MovePlaylistTrack(-1) => CortlandIcon::ChevronUp,
             MenuAction::MovePlaylistTrack(_) => CortlandIcon::ChevronDown,

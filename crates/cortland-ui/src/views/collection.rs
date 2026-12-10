@@ -222,6 +222,52 @@ pub fn render_collection_stage(
         )
     });
 
+    let management_button = if collection.kind == CollectionKind::Album {
+        Some(
+            LiquidGlass::new("hero-save", GlassKind::Pill, theme)
+                .active(is_saved)
+                .glass_circle(38.)
+                .backdrop(backdrop.clone(), backdrop_id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|app, _, _, cx| app.toggle_save_collection(cx)))
+                .child(icon(
+                    CortlandIcon::library_save(is_saved),
+                    px(15.5),
+                    if is_saved {
+                        theme.accent_text
+                    } else {
+                        theme.text_primary.alpha(0.92)
+                    },
+                )),
+        )
+    } else if app.can_manage_playlist(&collection.id) {
+        let id = collection.id.clone();
+        Some(
+            LiquidGlass::new("hero-edit-playlist", GlassKind::Pill, theme)
+                .glass_circle(38.)
+                .backdrop(backdrop.clone(), backdrop_id)
+                .child(
+                    SpringIconButton::new(
+                        "hero-edit-playlist-button",
+                        CortlandIcon::Pencil,
+                        38.,
+                        15.5,
+                        false,
+                        theme.text_primary.alpha(0.92),
+                        theme.accent_soft,
+                        theme.row_hover,
+                        cx.listener(move |app, _, window, cx| {
+                            app.open_playlist_editor(&id, false, window, cx);
+                        }),
+                    )
+                    .tooltip("Edit Playlist", theme),
+                ),
+        )
+    } else {
+        None
+    };
     let motion = app.album_motion(collection, window, cx);
     let mut hero = Some(
         div()
@@ -292,7 +338,7 @@ pub fn render_collection_stage(
                         .when_some(inline_snippet, |parent, snippet| {
                             parent.child(snippet)
                         })
-                        // Hero Liquid Glass action row: Shuffle, Play pill, Save (+)
+                        // Collection actions
                         .child(
                             div()
                                 .pt_3()
@@ -349,31 +395,7 @@ pub fn render_collection_stage(
                                     ))
                                     .child("Play"),
                                 )
-                                .child(
-                                    LiquidGlass::new(
-                                        "hero-save",
-                                        GlassKind::Pill,
-                                        theme,
-                                    )
-                                    .active(is_saved)
-                                    .glass_circle(38.0)
-                                    .backdrop(backdrop.clone(), backdrop_id)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_save_collection(cx)
-                                    }))
-                                    .child(icon(
-                                        CortlandIcon::library_save(is_saved),
-                                        px(15.5),
-                                        if is_saved {
-                                            theme.accent_text
-                                        } else {
-                                            theme.text_primary.alpha(0.92)
-                                        },
-                                    )),
-                                ),
+                                .children(management_button),
                         ),
                     ),
             )
