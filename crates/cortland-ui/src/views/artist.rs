@@ -4,8 +4,13 @@ use crate::{
     assets::CortlandIcon,
     components::{
         artwork_intent::ArtworkIntentTarget,
+        artwork_tile::{
+            ArtworkTileLayout, TileCaption, TileCaptionStyle, album_subtitle_action,
+            album_subtitle_destination, artwork_subtitle,
+        },
         collection_play::CollectionPlay,
-        explicit_badge::{title_with_explicit_badge, wrapped_title_with_explicit_badge},
+        destination_link::DestinationLinkAction,
+        explicit_badge::wrapped_title_with_explicit_badge,
         favorite_glyph::favorite_glyph,
         glass::{
             SpringIconButton, artist_portrait, cover_image, icon, opaque_sheet, sheet_progress,
@@ -1363,6 +1368,7 @@ impl RenderOnce for SpringTopSongRow {
 struct SpringAlbumCard {
     album: ArtistReleaseSummary,
     subtitle: Option<String>,
+    subtitle_action: Option<(DestinationLinkAction, String)>,
     cover: CoverImage,
     demand: Option<AnyElement>,
     width: f32,
@@ -1384,13 +1390,16 @@ impl SpringAlbumCard {
             .as_deref()
             .filter(|_| stage == StageView::AppearsOn)
             .and_then(|id| app.library().collection(id))
-            .map(|album| album.subtitle.as_str())
-            .filter(|credit| !credit.is_empty());
+            .filter(|album| !album.subtitle.is_empty());
         Self {
             album: release.clone(),
             subtitle: artist_credit
-                .map(str::to_owned)
+                .map(|album| album.subtitle.clone())
                 .or_else(|| (release.release_year > 0).then(|| release.release_year.to_string())),
+            subtitle_action: artist_credit.and_then(|album| {
+                album_subtitle_destination(app, album)
+                    .map(|id| album_subtitle_action(album, id, cx))
+            }),
             cover: app.cover_for(&release.id),
             demand: app.demand_registered_cover(&release.id, cx),
             width,
@@ -1444,6 +1453,32 @@ impl RenderOnce for SpringAlbumCard {
             )
         });
         let prefetch = collection_id.map(|id| ArtworkIntentTarget::new(self.app.clone(), id));
+        let style = TileCaptionStyle::ArtistRelease;
+        let subtitle = self.subtitle.map(|text| {
+            let size = style.subtitle_size();
+            let subtitle = match self.subtitle_action {
+                Some(action) => artwork_subtitle(
+                    &self.album.id,
+                    text,
+                    None,
+                    size,
+                    action,
+                    &theme,
+                    (window, cx),
+                ),
+                None => TileCaption::plain_subtitle(text, size, &theme),
+            };
+            subtitle.text_color(theme.text_muted)
+        });
+        let caption = TileCaption {
+            title: &self.album.title,
+            subtitle,
+            explicit: self.album.explicit,
+            style,
+            heading: None,
+            description: None,
+        }
+        .render(&theme);
 
         div()
             .id(SharedString::from(format!("album-card-{}", self.album.id)))
@@ -1451,9 +1486,6 @@ impl RenderOnce for SpringAlbumCard {
             .relative()
             .children(self.demand)
             .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2()
             .when(collection_id.is_some(), |el| el.cursor_pointer())
             .when_some(prefetch.as_ref(), |card, target| target.track_pointer(card))
             .on_hover(move |entered, _, cx| {
@@ -1472,44 +1504,24 @@ impl RenderOnce for SpringAlbumCard {
                 card.on_mouse_down(MouseButton::Right, menu)
             })
             .on_click(self.on_open)
-            .child(lifted_artwork_slot(
-                px(self.width),
-                px(hover_t * 3.0),
-                div()
-                    .child(cover_image(
-                        self.cover,
-                        px(self.width),
-                        px(12.),
-                        &theme,
-                        true,
-                    ))
-                    .children(play),
-            ))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(title_with_explicit_badge(
+                ArtworkTileLayout::Shelf.render(
+                    lifted_artwork_slot(
+                        px(self.width),
+                        px(hover_t * 3.0),
                         div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_primary)
-                            .child(self.album.title),
-                        self.album.explicit,
-                        theme,
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.))
-                            .text_color(theme.text_muted)
-                            .children(self.subtitle),
+                            .child(cover_image(
+                                self.cover,
+                                px(self.width),
+                                px(12.),
+                                &theme,
+                                true,
+                            ))
+                            .children(play),
                     ),
+                    caption,
+                    &theme,
+                ),
             )
     }
 }

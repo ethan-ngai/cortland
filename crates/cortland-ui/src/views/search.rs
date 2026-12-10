@@ -3,8 +3,12 @@ use crate::{
     assets::CortlandIcon,
     components::{
         artwork_intent::ArtworkIntentTarget,
+        artwork_tile::{
+            ArtworkTileLayout, CATALOG_CAPTION_GAP, CATALOG_SUBTITLE_SIZE, CATALOG_TITLE_SIZE,
+            TileCaption, TileCaptionStyle, album_subtitle_action, album_subtitle_destination,
+            artwork_subtitle,
+        },
         collection_play::CollectionPlay,
-        explicit_badge::title_with_explicit_badge,
         glass::{ArtworkReveal, ArtworkShape, SpringIconButton, icon},
         item_menu::MenuTarget,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
@@ -20,7 +24,6 @@ use crate::{
         viewport_visual::{viewport_elements, viewport_visual},
     },
     theme::{
-        BROWSE_COVER_CAPTION_GAP, BROWSE_COVER_SUBTITLE_SIZE, BROWSE_COVER_TITLE_SIZE,
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT,
         SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
         browse_page_inset, display_font,
@@ -40,11 +43,6 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 mod grid_viewport;
 use grid_viewport::ArtworkGridViewport;
 
-const CATALOG_TITLE_SIZE: Rems = rems(0.875);
-const CATALOG_SUBTITLE_SIZE: Rems = rems(0.75);
-const CATALOG_CAPTION_GAP: Rems = rems(0.125);
-const ARTWORK_TILE_PADDING: Rems = rems(0.5);
-const ARTWORK_TILE_GAP: Rems = rems(0.5);
 const SONG_RESULT_ROW_PADDING: Rems = rems(0.375);
 const SEARCH_HEIGHT: Rems = rems(2.);
 const SEARCH_INSET: Rems = rems(0.625);
@@ -181,7 +179,9 @@ impl<'a> SearchHit<'a> {
     fn creator(self) -> Option<&'a str> {
         match self {
             Self::Artist(_) => None,
-            Self::Collection(collection) => Some(&collection.subtitle),
+            Self::Collection(collection) => {
+                (!collection.subtitle.is_empty()).then_some(&collection.subtitle)
+            }
             Self::Song(track, _) => Some(&track.artist),
             Self::ArtistSong(artist, _) => Some(&artist.name),
         }
@@ -960,10 +960,10 @@ fn search_result_item(
                     app,
                     hit,
                     id,
-                    ArtworkTileLayout::eager(width),
+                    ArtworkTileSlot::eager(width),
                     ArtworkCaption::Creator,
-                    play,
-                    hovered,
+                    (play, hovered),
+                    (window, cx),
                 )
                 .relative()
                 .children(hit.demand_release_covers(app, cx)),
@@ -985,12 +985,12 @@ pub(crate) enum ArtworkCaption {
     Custom(Option<String>),
 }
 
-struct ArtworkTileLayout {
+struct ArtworkTileSlot {
     width: Pixels,
     clipped_caption_height: Option<Pixels>,
 }
 
-impl ArtworkTileLayout {
+impl ArtworkTileSlot {
     fn eager(width: Pixels) -> Self {
         Self {
             width,
@@ -1003,17 +1003,17 @@ fn artwork_card(
     app: &CortlandApp,
     hit: SearchHit<'_>,
     id: SharedString,
-    layout: ArtworkTileLayout,
+    layout: ArtworkTileSlot,
     caption: ArtworkCaption,
-    play: Option<CollectionPlay>,
-    hovered: bool,
+    (play, hovered): (Option<CollectionPlay>, bool),
+    (window, cx): (&mut Window, &mut Context<CortlandApp>),
 ) -> Div {
     let theme = app.theme();
     let size = (layout.width - px(16.)).max(px(1.));
     let placeholder = app.placeholder_cover();
     let artwork = if let Some(playback_id) = hit.playback_id() {
         SongArtwork {
-            id,
+            id: id.clone(),
             cover: app.song_cover_art(playback_id, hit.artwork_id()).clone(),
             size,
             theme,
@@ -1027,7 +1027,7 @@ fn artwork_card(
         .into_any_element()
     } else {
         ArtworkReveal::with_shape(
-            id,
+            id.clone(),
             app.cover_for(hit.artwork_id()),
             placeholder,
             size,
@@ -1037,7 +1037,30 @@ fn artwork_card(
         .release_evicted()
         .into_any_element()
     };
-    let compact = matches!(caption, ArtworkCaption::CompactCreator);
+    let style = if matches!(caption, ArtworkCaption::CompactCreator) {
+        TileCaptionStyle::Compact
+    } else {
+        TileCaptionStyle::Catalog
+    };
+    let linked_subtitle = match (hit, &caption) {
+        (
+            SearchHit::Collection(album),
+            ArtworkCaption::Creator
+            | ArtworkCaption::CompactCreator
+            | ArtworkCaption::KindAndCreator,
+        ) => album_subtitle_destination(app, album).map(|artist| {
+            artwork_subtitle(
+                &id,
+                album.subtitle.clone(),
+                matches!(caption, ArtworkCaption::KindAndCreator).then(|| hit.kind()),
+                style.subtitle_size(),
+                album_subtitle_action(album, artist, cx),
+                &theme,
+                (window, cx),
+            )
+        }),
+        _ => None,
+    };
     let use_song_row_text = matches!(
         caption,
         ArtworkCaption::Creator | ArtworkCaption::KindAndCreator
@@ -1051,9 +1074,12 @@ fn artwork_card(
     } else {
         None
     };
-    // Keep the tile and nested Play control in the native focus order. Only
-    // the two noninteractive slots can defer their contents.
-    let (artwork, caption) = if let Some(height) = layout.clipped_caption_height {
+    let plain = move |text| TileCaption::plain_subtitle(text, style.subtitle_size(), &theme);
+    // Prepaint-only captions cannot register a tab stop during layout.
+    let (artwork, caption) = if let Some(height) = layout
+        .clipped_caption_height
+        .filter(|_| linked_subtitle.is_none())
+    {
         let title = hit.title().to_owned();
         let explicit = hit.is_explicit();
         let artwork = viewport_visual(size, || artwork).into_any_element();
@@ -1062,8 +1088,7 @@ fn artwork_card(
             move |bounds, window, _| {
                 let nearby = window.content_mask().bounds.dilate(size);
                 [nearby.intersects(&bounds).then(|| {
-                    catalog_item_text(&title, subtitle, explicit, &theme, compact)
-                        .w_full()
+                    catalog_item_text(&title, subtitle.map(plain), explicit, &theme, style)
                         .into_any_element()
                 })]
             },
@@ -1074,18 +1099,21 @@ fn artwork_card(
         let caption = if use_song_row_text {
             song_hit_text(hit, subtitle, &theme)
         } else {
-            catalog_item_text(hit.title(), subtitle, hit.is_explicit(), &theme, compact)
+            catalog_item_text(
+                hit.title(),
+                linked_subtitle.or_else(|| subtitle.map(plain)),
+                hit.is_explicit(),
+                &theme,
+                style,
+            )
         };
         (artwork, caption.into_any_element())
     };
-    div()
-        .p(ARTWORK_TILE_PADDING)
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(ARTWORK_TILE_GAP)
-        .child(div().relative().child(artwork).children(play))
-        .child(caption)
+    ArtworkTileLayout::Catalog.render(
+        div().relative().child(artwork).children(play),
+        caption,
+        &theme,
+    )
 }
 
 fn collection_play(
@@ -1121,7 +1149,7 @@ pub(crate) fn artwork_tile(
         app,
         group,
         hit,
-        ArtworkTileLayout::eager(width),
+        ArtworkTileSlot::eager(width),
         caption,
         window,
         cx,
@@ -1132,7 +1160,7 @@ fn artwork_tile_with_layout(
     app: &CortlandApp,
     group: &'static str,
     hit: SearchHit<'_>,
-    layout: ArtworkTileLayout,
+    layout: ArtworkTileSlot,
     caption: ArtworkCaption,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
@@ -1141,10 +1169,18 @@ fn artwork_tile_with_layout(
     let play = collection_play(hit, &key, hovered, app, cx);
     let width = layout.width;
     link.w_full().child(
-        artwork_card(app, hit, key, layout, caption, play, hovered)
-            .relative()
-            .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), width - px(16.), cx))
-            .children(hit.demand_release_covers(app, cx)),
+        artwork_card(
+            app,
+            hit,
+            key,
+            layout,
+            caption,
+            (play, hovered),
+            (window, cx),
+        )
+        .relative()
+        .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), width - px(16.), cx))
+        .children(hit.demand_release_covers(app, cx)),
     )
 }
 
@@ -1217,7 +1253,7 @@ pub(crate) fn artwork_grid<'a>(
                     .clone()
                     .reserve(index, width, side, height, rem, opacity);
             }
-            let layout = ArtworkTileLayout {
+            let layout = ArtworkTileSlot {
                 width,
                 clipped_caption_height,
             };
@@ -1630,7 +1666,13 @@ fn hit_subtitle(hit: SearchHit<'_>, show_kind: bool) -> Option<String> {
 fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
     let subtitle = hit_subtitle(hit, show_kind);
     if !matches!(hit, SearchHit::Song(..) | SearchHit::ArtistSong(..)) {
-        return catalog_item_text(hit.title(), subtitle, hit.is_explicit(), theme, false);
+        return catalog_item_text(
+            hit.title(),
+            subtitle.map(|text| TileCaption::plain_subtitle(text, CATALOG_SUBTITLE_SIZE, theme)),
+            hit.is_explicit(),
+            theme,
+            TileCaptionStyle::Catalog,
+        );
     }
     song_hit_text(hit, subtitle, theme)
 }
@@ -1649,47 +1691,20 @@ fn song_hit_text(hit: SearchHit<'_>, subtitle: Option<String>, theme: &CortlandT
 
 fn catalog_item_text(
     title: &str,
-    subtitle: Option<String>,
+    subtitle: Option<Div>,
     explicit: bool,
     theme: &CortlandTheme,
-    compact: bool,
+    style: TileCaptionStyle,
 ) -> Div {
-    let (title_size, subtitle_size, gap) = if compact {
-        (
-            BROWSE_COVER_TITLE_SIZE,
-            BROWSE_COVER_SUBTITLE_SIZE,
-            BROWSE_COVER_CAPTION_GAP,
-        )
-    } else {
-        (
-            CATALOG_TITLE_SIZE,
-            CATALOG_SUBTITLE_SIZE,
-            CATALOG_CAPTION_GAP,
-        )
-    };
-    div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(gap)
-        .child(title_with_explicit_badge(
-            div()
-                .text_size(title_size)
-                .font_weight(FontWeight::MEDIUM)
-                .truncate()
-                .child(title.to_owned()),
-            explicit,
-            *theme,
-        ))
-        .when_some(subtitle, |row, subtitle| {
-            row.child(
-                div()
-                    .truncate()
-                    .text_size(subtitle_size)
-                    .text_color(theme.text_secondary)
-                    .child(subtitle),
-            )
-        })
+    TileCaption {
+        title,
+        explicit,
+        style,
+        heading: None,
+        subtitle,
+        description: None,
+    }
+    .render(theme)
 }
 
 #[cfg(test)]

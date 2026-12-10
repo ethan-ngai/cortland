@@ -5,9 +5,12 @@ use crate::{
     components::{
         artwork_caption::artwork_caption,
         artwork_intent::ArtworkIntentTarget,
+        artwork_tile::{
+            ArtworkTileLayout, TileCaption, TileCaptionStyle, album_subtitle_action,
+            album_subtitle_destination, artwork_subtitle,
+        },
         collection_play::CollectionPlay,
         destination_link::{DestinationLinkAction, destination_link_with_hover},
-        explicit_badge::title_with_explicit_badge,
         glass::{ArtworkShape, SpringIconButton, icon},
         item_menu::{MenuSubject, MenuTarget, subject_menu_trigger},
         loading_indicator::loading_indicator,
@@ -19,9 +22,8 @@ use crate::{
     },
     theme::{
         ARTWORK_CAPTION_INSET, ARTWORK_CAPTION_LINE_HEIGHT, ARTWORK_CAPTION_LINES,
-        ARTWORK_CORNER_FRACTION, BROWSE_COVER_CAPTION_GAP, BROWSE_COVER_SUBTITLE_SIZE,
-        BROWSE_COVER_TILE_SCALE, BROWSE_COVER_TITLE_SIZE, CortlandTheme, MIX_ARTWORK_SIZE,
-        MUSIC_VIDEO_ARTWORK_SIZE, browse_page_inset, display_font,
+        ARTWORK_CORNER_FRACTION, BROWSE_COVER_TILE_SCALE, CortlandTheme, MIX_ARTWORK_SIZE,
+        MUSIC_VIDEO_ARTWORK_SIZE, browse_page_inset,
     },
 };
 use cortland_core::{
@@ -771,77 +773,43 @@ impl CortlandApp {
             .into_div(&theme)
             .pt_0()
         } else {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .w_full()
-                .gap_0p5()
-                .when(compact_caption, |label| label.gap(BROWSE_COVER_CAPTION_GAP))
-                .when_some(
-                    feature.and_then(|feature| feature.heading.clone()),
-                    |label, heading| {
-                        label.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.accent_text)
-                                .truncate()
-                                .child(heading),
-                        )
-                    },
-                )
-                .child(title_with_explicit_badge(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(title.to_owned())
-                        .when(compact_caption, |title| {
-                            title.text_size(BROWSE_COVER_TITLE_SIZE)
-                        })
-                        .when(
-                            discovery_layout == Some(DiscoveryLayout::Feature),
-                            |label| label.font(display_font()).text_size(rems(1.25)),
-                        ),
-                    explicit,
-                    theme,
-                ))
-                .when(mix.is_none() && !subtitle.is_empty(), |label| {
-                    label.child(
-                        div()
-                            .text_sm()
-                            .when(compact_caption, |subtitle| {
-                                subtitle.text_size(BROWSE_COVER_SUBTITLE_SIZE)
-                            })
-                            .text_color(theme.text_secondary)
-                            .truncate()
-                            .child(subtitle.to_owned()),
-                    )
-                })
-                .when_some(
-                    feature.and_then(|feature| feature.description.clone()),
-                    |label, description| {
-                        label.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.text_secondary)
-                                .truncate()
-                                .child(description),
-                        )
-                    },
-                )
+            let style = match discovery_layout {
+                Some(DiscoveryLayout::Feature) => TileCaptionStyle::Feature,
+                _ if compact_caption => TileCaptionStyle::Compact,
+                _ => TileCaptionStyle::Browse,
+            };
+            let subtitle = (mix.is_none() && !subtitle.is_empty()).then(|| {
+                let size = style.subtitle_size();
+                if let DiscoveryItem::Collection { collection, .. } = item
+                    && let Some(id) = album_subtitle_destination(self, collection)
+                {
+                    return artwork_subtitle(
+                        &key,
+                        subtitle.to_owned(),
+                        None,
+                        size,
+                        album_subtitle_action(collection, id, cx),
+                        &theme,
+                        (window, cx),
+                    );
+                }
+                TileCaption::plain_subtitle(subtitle.to_owned(), size, &theme)
+            });
+            TileCaption {
+                title,
+                explicit,
+                style,
+                heading: feature.and_then(|feature| feature.heading.as_deref()),
+                subtitle,
+                description: feature.and_then(|feature| feature.description.as_deref()),
+            }
+            .render(&theme)
         };
-        let content = div().w_full().min_w_0().flex().when_else(
-            discovery_layout == Some(DiscoveryLayout::Rows),
-            |content| {
-                content
-                    .items_center()
-                    .gap_3()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(theme.row_divider)
-            },
-            |content| content.flex_col().gap_2(),
-        );
+        let layout = if discovery_layout == Some(DiscoveryLayout::Rows) {
+            ArtworkTileLayout::Row
+        } else {
+            ArtworkTileLayout::Shelf
+        };
         let playback = match item {
             DiscoveryItem::Song(track) => {
                 Some((self.is_current_track(&track.id), self.playback.is_playing))
@@ -958,16 +926,16 @@ impl CortlandApp {
                         play
                     }
                 });
-                content
-                    .child(
-                        artwork_frame
-                            .child(placeholder)
-                            .child(thumb)
-                            .children(motion)
-                            .children(caption_overlay)
-                            .children(play),
-                    )
-                    .child(label)
+                layout.render(
+                    artwork_frame
+                        .child(placeholder)
+                        .child(thumb)
+                        .children(motion)
+                        .children(caption_overlay)
+                        .children(play),
+                    label,
+                    &theme,
+                )
             },
             (action, accessible_label),
             match item {

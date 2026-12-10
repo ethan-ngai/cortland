@@ -1,10 +1,13 @@
 use super::{
-    ARTWORK_TILE_GAP, ARTWORK_TILE_PADDING, ArtworkCaption, ArtworkTileLayout, SearchHit,
-    artwork_grid_cell, artwork_tile_with_layout, hit_key, result_hover,
+    ArtworkCaption, ArtworkTileSlot, SearchHit, artwork_grid_cell, artwork_tile_with_layout,
+    hit_key, result_hover,
 };
 use crate::{
     app::CortlandApp,
     components::{
+        artwork_tile::{
+            ARTWORK_TILE_GAP, ARTWORK_TILE_PADDING, artwork_subtitle_id, has_album_artist_subtitle,
+        },
         collection_play::CollectionPlay,
         viewport_visual::{OffscreenGap, viewport_elements},
     },
@@ -20,10 +23,12 @@ struct GridFocus {
     eager_items: HashSet<SearchResultId>,
 }
 
+#[derive(Clone)]
 struct MountedTile {
     id: SearchResultId,
     tile: FocusHandle,
     play: Option<FocusHandle>,
+    subtitle: Option<FocusHandle>,
     hover: Option<Entity<bool>>,
 }
 
@@ -32,6 +37,7 @@ pub(super) struct ArtworkGridViewport {
     group: &'static str,
     show_kind: bool,
     items: Vec<Option<SearchResultId>>,
+    artist_subtitles: Vec<bool>,
     focus: Rc<RefCell<GridFocus>>,
     focused: Option<SearchResultId>,
     hovered: Vec<SearchResultId>,
@@ -75,8 +81,10 @@ impl ArtworkGridViewport {
         let current = window.focused(cx);
         let focused = current.as_ref().and_then(|current| {
             state.mounted.iter().find_map(|item| {
-                (&item.tile == current || item.play.as_ref() == Some(current))
-                    .then(|| item.id.clone())
+                (&item.tile == current
+                    || item.play.as_ref() == Some(current)
+                    || item.subtitle.as_ref() == Some(current))
+                .then(|| item.id.clone())
             })
         });
         let hovered = state
@@ -97,6 +105,10 @@ impl ArtworkGridViewport {
             group,
             show_kind,
             items: hits.iter().copied().map(item_id).collect(),
+            artist_subtitles: hits
+                .iter()
+                .map(|hit| matches!(hit, SearchHit::Collection(album) if has_album_artist_subtitle(album)))
+                .collect(),
             focused,
             hovered,
             eager_focus,
@@ -115,7 +127,7 @@ impl ArtworkGridViewport {
         mounted: bool,
         window: &mut Window,
         cx: &mut App,
-    ) -> (FocusHandle, Option<FocusHandle>) {
+    ) -> MountedTile {
         let item = self.items[index]
             .as_ref()
             .expect("clipped tile has a catalog id");
@@ -127,45 +139,57 @@ impl ArtworkGridViewport {
         };
         let key = hit_key(self.group, kind, id);
         let hover = mounted.then(|| result_hover(&key, window, cx));
+        let subtitle_id = artwork_subtitle_id(&key);
         let key = ElementId::from(key);
         // GPUI scopes RenderOnce state by type. Reuse the handles of the tile
-        // link and its nested Play button when a proxy becomes focused.
-        let (tile, play) = window.with_element_namespace(type_name::<Link>(), |window| {
+        // link and its nested controls when a proxy becomes focused.
+        let (tile, play, subtitle) = window.with_element_namespace(type_name::<Link>(), |window| {
             let tile = window
                 .use_keyed_state(key.clone(), cx, |_, cx| cx.focus_handle())
                 .read(cx)
                 .clone();
-            let play = has_play.then(|| {
-                window.with_element_namespace(key.clone(), |window| {
+            let (play, subtitle) = window.with_element_namespace(key.clone(), |window| {
+                let play = has_play.then(|| {
                     window.with_element_namespace(type_name::<CollectionPlay>(), |window| {
                         CollectionPlay::focus_handle(key, window, cx)
                     })
-                })
+                });
+                let subtitle = self.artist_subtitles[index].then(|| {
+                    window.with_element_namespace(type_name::<Link>(), |window| {
+                        window
+                            .use_keyed_state(subtitle_id, cx, |_, cx| cx.focus_handle())
+                            .read(cx)
+                            .clone()
+                    })
+                });
+                (play, subtitle)
             });
-            (tile, play)
+            (tile, play, subtitle)
         });
-        self.focus.borrow_mut().mounted.push(MountedTile {
+        let mounted = MountedTile {
             id: item.clone(),
-            tile: tile.clone(),
-            play: play.clone(),
+            tile,
+            play,
+            subtitle,
             hover,
-        });
-        (tile, play)
+        };
+        self.focus.borrow_mut().mounted.push(mounted.clone());
+        mounted
     }
 
     fn close_gap(&self, window: &mut Window, cx: &mut App) -> [Option<AnyElement>; 2] {
         let Some(gap) = self.gap.borrow_mut().close() else {
             return [None, None];
         };
-        let (first, first_play) = self.handles(gap.start, false, window, cx);
+        let first = self.handles(gap.start, false, window, cx);
         let last = if gap.len() == 1 {
-            first_play
+            first.subtitle.or(first.play)
         } else {
-            let (last, last_play) = self.handles(gap.end - 1, false, window, cx);
-            last_play.or(Some(last))
+            let last = self.handles(gap.end - 1, false, window, cx);
+            last.subtitle.or(last.play).or(Some(last.tile))
         };
         // Both entrances are registered in place, before the next materialized tile.
-        [Some(first), last].map(|handle| {
+        [Some(first.tile), last].map(|handle| {
             handle.map(|handle| {
                 div()
                     .id(ElementId::from(&handle))
@@ -218,8 +242,10 @@ impl ArtworkGridViewport {
                             if !eager_items.contains(item) {
                                 return false;
                             }
-                            let (tile, play) = self.handles(index, false, window, cx);
-                            &tile == focused || play.as_ref() == Some(focused)
+                            let tile = self.handles(index, false, window, cx);
+                            &tile.tile == focused
+                                || tile.play.as_ref() == Some(focused)
+                                || tile.subtitle.as_ref() == Some(focused)
                         });
                 if retained_focus
                     || self.focused.as_ref() == Some(item)
@@ -248,7 +274,7 @@ impl ArtworkGridViewport {
                                     app,
                                     self.group,
                                     hit,
-                                    ArtworkTileLayout::eager(width),
+                                    ArtworkTileSlot::eager(width),
                                     caption,
                                     window,
                                     cx,

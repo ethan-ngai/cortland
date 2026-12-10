@@ -118,20 +118,20 @@ pub(super) fn render(
                     albums
                         .iter()
                         .map(|album| {
-                            let subtitle = if versions {
-                                release_date_label(
+                            let caption = if versions {
+                                ArtworkCaption::Custom(release_date_label(
                                     album.release_date.as_deref(),
                                     album.release_year,
-                                )
+                                ))
                             } else {
-                                Some(album.subtitle.clone()).filter(|name| !name.is_empty())
+                                ArtworkCaption::Creator
                             };
                             artwork_tile(
                                 app,
                                 key,
                                 SearchHit::Collection(album),
                                 px(layout.column_width),
-                                ArtworkCaption::Custom(subtitle),
+                                caption,
                                 window,
                                 cx,
                             )
