@@ -192,7 +192,8 @@ impl CortlandApp {
         if let MenuSubject::Item(target) = &subject {
             self.refresh_item_menu_state(&target.item, cx);
         }
-        if self.item_menu_rows(&subject, cx).is_empty() {
+        let rows = self.item_menu_rows(&subject, cx);
+        if rows.is_empty() {
             self.close_item_menu(window, cx);
             return;
         }
@@ -212,11 +213,10 @@ impl CortlandApp {
             ..ItemMenu::default()
         };
         self.focus_handle.focus(window, cx);
-        if let Some(MenuSubject::Item(target)) = self.item_menu.subject.clone()
-            && let Some(track) = self.menu_song(&target)
-        {
-            let id = self.track_artist_id(&track).map(str::to_owned);
-            self.load_menu_artist(id, track.artist, cx);
+        for row in rows {
+            if let MenuAction::GoToArtist { id, name } = row.command {
+                self.load_menu_artist(id, name, cx);
+            }
         }
         cx.notify();
     }
@@ -421,7 +421,9 @@ impl CortlandApp {
         }
         self.append_feedback_rows(&mut rows, item);
         if let Some(track) = song.as_ref() {
-            if let Some(id) = self.track_album_id(track) {
+            if let Some(id) = self.track_album_id(track)
+                && !self.is_viewing_album(id)
+            {
                 let title = self
                     .library
                     .collection(id)
@@ -430,31 +432,17 @@ impl CortlandApp {
                     .unwrap_or(&track.album);
                 rows.push(MenuRow::new("Go to Album", GoToAlbum(id.to_owned())).subtitle(title));
             }
-            if let Some(id) = self
-                .track_artist_id(track)
-                .map(|id| Some(id.to_owned()))
-                .or_else(|| self.track_artist_name_target(&track.artist))
-            {
-                let name = id
-                    .as_deref()
-                    .and_then(|id| self.library.artist(id))
-                    .map(|artist| artist.name.as_str())
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or(&track.artist);
-                rows.push(
-                    MenuRow::new(
-                        "Go to Artist",
-                        GoToArtist {
-                            id,
-                            name: track.artist.clone(),
-                        },
-                    )
-                    .subtitle(name),
-                );
-            }
+            rows.extend(self.go_to_artist_row(
+                self.track_artist_id(track).map(str::to_owned),
+                &track.artist,
+            ));
             if target.now_playing && self.can_open_playing_context(track) {
                 rows.push(MenuRow::new("Show Playing Context", ShowPlayingContext));
             }
+        } else if let SearchResultId::Album(id) = item
+            && let Some(album) = self.library.collection(id)
+        {
+            rows.extend(self.go_to_artist_row(self.artist_id_for(album), &album.subtitle));
         }
         self.append_link_rows(
             &mut rows,
@@ -462,6 +450,61 @@ impl CortlandApp {
             target.music_video.is_some(),
         );
         rows
+    }
+
+    fn is_viewing_album(&self, id: &str) -> bool {
+        if self.stage_view != StageView::Collection || self.fullscreen_player.is_open() {
+            return false;
+        }
+        self.active_collection().is_some_and(|album| {
+            album.kind == CollectionKind::Album
+                && (album.id == id
+                    || library_album_catalog_id(album).unwrap_or(&album.id)
+                        == self
+                            .library
+                            .collection(id)
+                            .and_then(library_album_catalog_id)
+                            .unwrap_or(id))
+        })
+    }
+
+    fn go_to_artist_row(&self, id: Option<String>, name: &str) -> Option<MenuRow> {
+        let id = id
+            .filter(|id| !id.is_empty() && (self.is_live() || self.library.artist(id).is_some()))
+            .or_else(|| {
+                self.editorial_artist_credit(name)
+                    .map(|credit| credit.id.clone())
+            })
+            .map(Some)
+            .or_else(|| self.track_artist_name_target(name))?;
+        if self.stage_view == StageView::Artist
+            && !self.fullscreen_player.is_open()
+            && id.as_deref().map_or_else(
+                || {
+                    self.active_artist()
+                        .is_some_and(|artist| artist.name.eq_ignore_ascii_case(name))
+                },
+                |id| id == self.active_artist_id,
+            )
+        {
+            return None;
+        }
+        let subtitle = id
+            .as_deref()
+            .and_then(|id| self.library.artist(id))
+            .map(|artist| artist.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(name);
+        Some(
+            MenuRow::new(
+                "Go to Artist",
+                MenuAction::GoToArtist {
+                    id,
+                    name: name.to_owned(),
+                },
+            )
+            .subtitle(subtitle),
+        )
     }
 
     fn available_playlist_destinations(&self) -> impl Iterator<Item = &Collection> {
@@ -1110,6 +1153,20 @@ impl CortlandApp {
         }
         cx.notify();
     }
+}
+
+fn library_album_catalog_id(album: &Collection) -> Option<&str> {
+    // Library albums keep a separate ID and carry the catalog release in their share URL.
+    if album.kind != CollectionKind::Album || !album.id.starts_with("l.") {
+        return None;
+    }
+    let url = album.album_details.as_ref()?.url.as_deref()?;
+    let (_, path) = url
+        .strip_prefix("https://music.apple.com/")?
+        .split_once("/album/")?;
+    let path = path.split(['?', '#']).next()?;
+    let id = path.trim_end_matches('/').rsplit('/').next()?;
+    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
 }
 
 fn media_share_link(link: &DiscoveryLink) -> Option<(&str, &str)> {
