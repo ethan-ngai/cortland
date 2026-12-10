@@ -78,7 +78,7 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
         window_background: WindowBackgroundAppearance::Blurred,
         window_min_size: Some(size(px(960.), px(620.))),
         app_owns_titlebar_drag: !cfg!(target_os = "macos"),
-        ..WindowOptions::default()
+        ..app_window_defaults()
     };
     open_window(options, cx, |_window, cx| {
         let session_path = services.session_path.clone();
@@ -105,6 +105,24 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
         cx.new(|_| PlayerWindowContent(app))
     })?;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn app_window_defaults() -> WindowOptions {
+    WindowOptions {
+        app_id: Some("cortland".into()),
+        icon: Some(Arc::new(
+            image::load_from_memory(include_bytes!("../linux/cortland.png"))
+                .expect("embedded Cortland icon should be a valid PNG")
+                .into_rgba8(),
+        )),
+        ..WindowOptions::default()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn app_window_defaults() -> WindowOptions {
+    WindowOptions::default()
 }
 
 struct PlayerWindowContent(Entity<CortlandApp>);

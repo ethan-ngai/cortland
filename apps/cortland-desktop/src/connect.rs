@@ -31,7 +31,7 @@ use gpui_kit::{
 };
 use zeroize::Zeroizing;
 
-use crate::{AppleSetup, ConnectLaunch, Services, open_player, preferences};
+use crate::{AppleSetup, ConnectLaunch, Services, app_window_defaults, open_player, preferences};
 
 const FOCUS_SPRING: Spring = Spring::new(Duration::from_millis(150)).with_damping(0.92);
 const BUTTON_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.72);
@@ -47,7 +47,7 @@ pub(crate) fn open(launch: ConnectLaunch, cx: &mut App) -> gpui_kit::Result<()> 
         }),
         window_background: WindowBackgroundAppearance::Blurred,
         is_resizable: false,
-        ..WindowOptions::default()
+        ..app_window_defaults()
     };
     open_window(options, cx, |window, cx| {
         sync_appearance(window, cx);
