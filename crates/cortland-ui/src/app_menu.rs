@@ -306,6 +306,25 @@ impl CortlandApp {
     }
 }
 
+pub(super) fn style_in_window_menu(theme: CortlandTheme, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+
+    // Kit draws the popup and caption controls. Match their default surfaces to Cortland.
+    gpui_kit::component::Theme::update(cx, |kit| {
+        kit.radius = crate::theme::APP_MENU_POPUP_RADIUS;
+        kit.colors.popover = theme.settings_dropdown_bg;
+        kit.colors.popover_foreground = theme.text_primary;
+        kit.colors.foreground = theme.text_primary;
+        kit.colors.muted_foreground = theme.text_muted;
+        kit.colors.accent = theme.row_hover;
+        kit.colors.accent_foreground = theme.text_primary;
+        kit.colors.secondary_hover = theme.row_hover;
+        kit.colors.secondary_foreground = theme.text_primary;
+    });
+}
+
 const MENU_CONTEXT: &str = "CortlandMenuBar";
 
 pub(super) fn menu_has_focus(window: &Window) -> bool {
@@ -371,7 +390,7 @@ fn render_app_menu(
     let pointer_focus = focus.clone();
     let leave_focus = focus.clone();
     let leave_fallback = fallback.clone();
-    let variant = ButtonCustomVariant::new(cx).foreground(theme.text_primary);
+    let variant = ButtonCustomVariant::new(cx).foreground(theme.text_secondary);
     let motion = Spring::new(Duration::from_millis(165))
         .with_travel(!theme.reduce_motion && !cx.reduce_motion());
     let menus = div()
@@ -411,7 +430,13 @@ fn render_app_menu(
             Button::new(name.clone())
                 .custom(variant)
                 .small()
-                .label(name)
+                .accessibility_label(name.clone())
+                .rounded_full()
+                .child(
+                    div()
+                        .text_size(crate::theme::ITEM_MENU_TEXT_SIZE)
+                        .child(name),
+                )
                 .bg(theme.row_hover.opacity(highlight))
                 .on_hover(move |hovered, _, cx| {
                     hover_state.update(cx, |state, cx| {
@@ -452,8 +477,9 @@ fn render_app_menu(
     div().absolute().top_0().left_0().right_0().child(
         TitleBar::new()
             .h(crate::theme::APP_MENU_HEIGHT)
-            .bg(theme.settings_nav_bg)
-            .border_color(theme.sidebar_border)
+            .pl_3()
+            .bg(transparent_black())
+            .border_b_0()
             .child(menus),
     )
 }

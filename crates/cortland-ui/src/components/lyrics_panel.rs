@@ -127,6 +127,7 @@ pub(crate) fn render_companion_with_bounds(
     let panel = div()
         .w(width)
         .h_full()
+        .pt(top)
         .flex_none()
         .overflow_hidden()
         .opacity(open_t)

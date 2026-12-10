@@ -2290,6 +2290,7 @@ impl CortlandApp {
         let next = CortlandTheme::from_settings(appearance, self.system_appearance, palette);
         self.theme = next;
         cx.set_reduce_motion(next.reduce_motion);
+        app_menu::style_in_window_menu(next, cx);
         self.restyle_search_inputs(cx);
     }
 
@@ -2402,6 +2403,7 @@ impl CortlandApp {
             palette,
         );
         cx.set_reduce_motion(self.theme.reduce_motion);
+        app_menu::style_in_window_menu(self.theme, cx);
         cx.observe_window_appearance(window, Self::update_system_appearance)
             .detach();
         let theme = self.theme;
@@ -2792,21 +2794,21 @@ impl Render for CortlandApp {
             .bg(theme.background)
             .text_color(theme.text_primary);
         let inset = self.app_menu_inset(window);
-        let root =
-            self.menu_actions(root, cx)
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .top(inset)
-                        .opacity(scene_opacity)
-                        .child(scene),
-                )
-                .child(self.tooltips.overlay.clone())
-                .children(self.render_settings(window, cx).map(|sheet| {
-                    sheet.when(inset > Pixels::ZERO, |sheet| sheet.top(inset).h_auto())
-                }))
-                .children(render_item_menu(self, &protected_bounds, window, cx));
+        let root = self
+            .menu_actions(root, cx)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(scene_opacity)
+                    .child(scene),
+            )
+            .child(self.tooltips.overlay.clone())
+            .children(
+                self.render_settings(window, cx)
+                    .map(|sheet| sheet.when(inset > Pixels::ZERO, |sheet| sheet.pt(inset))),
+            )
+            .children(render_item_menu(self, &protected_bounds, window, cx));
         root.when(inset > Pixels::ZERO, |root| {
             app_menu::with_app_menu(root, self, window, cx)
         })
@@ -2822,6 +2824,7 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Div, [Option<Bounds<Pixels>>; 2]) {
+        let menu_inset = self.app_menu_inset(window);
         let (companion, companion_bounds) = render_companion_with_bounds(self, window, cx);
         let stage_right =
             companion_bounds.map_or(window.viewport_size().width, |bounds| bounds.left());
@@ -2841,11 +2844,10 @@ impl CortlandApp {
                     .flex()
                     .child(render_sidebar(self, window, cx))
                     .child(
+                        div().flex_1().min_w_0().h_full().pt(menu_inset).child(
                         div()
                             .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
+                            .size_full()
                             .overflow_hidden()
                             .flex()
                             .child(div().size_full().flex().opacity(stage_opacity).child(match self.stage_view {
@@ -2864,6 +2866,7 @@ impl CortlandApp {
                             .child(render_toolbar(self, window, cx))
                             .child(dock)
                             .children(self.render_playback_error(window, cx)),
+                        ),
                     )
                     .child(companion),
             )

@@ -604,8 +604,8 @@ pub(crate) fn render_search_preview(
         + PREVIEW_SUGGESTION_HEIGHT.to_pixels(rem) * suggestions.len() as f32
         + PREVIEW_HIT_HEIGHT.to_pixels(rem) * hit_count as f32
         + separator_height;
-    let top = SIDEBAR_CONTENT_TOP + height + px(6. + (1.0 - progress) * 6.);
-    let available_height = (window.viewport_size().height - menu_inset - top - px(8.)).max(px(1.));
+    let top = menu_inset + SIDEBAR_CONTENT_TOP + height + px(6. + (1.0 - progress) * 6.);
+    let available_height = (window.viewport_size().height - top - px(8.)).max(px(1.));
     let panel_height = content_height.min(available_height);
     let (backdrop, backdrop_id) = app.active_backdrop();
     let scroll = scroll_handle("search-preview-scroll-handle", window, cx);

@@ -95,10 +95,8 @@ pub fn render_sidebar(
     let scroll = scroll_handle("sidebar-scroll-handle", window, cx);
 
     let metrics = app.viewport_metrics(window);
-    #[cfg(target_os = "macos")]
-    let chrome = sidebar_chrome_near_traffic_lights(expansion, window, &theme);
-    #[cfg(not(target_os = "macos"))]
-    let chrome = None::<(Background, Background)>;
+    let menu_inset = app.app_menu_inset(window);
+    let chrome = sidebar_chrome(expansion, menu_inset, window, &theme);
 
     div()
         .w(px(metrics.sidebar_w))
@@ -375,7 +373,7 @@ pub fn render_sidebar(
         )
         .child(
             div()
-                .pt(SIDEBAR_CONTENT_TOP)
+                .pt(menu_inset + SIDEBAR_CONTENT_TOP)
                 .px_2p5()
                 .pb_2()
                 .child(render_search_box(app, window, cx)),
@@ -561,26 +559,44 @@ fn sidebar_playlist(
         )
 }
 
-#[cfg(target_os = "macos")]
-fn sidebar_chrome_near_traffic_lights(
+fn sidebar_chrome(
     expansion: f32,
+    menu_inset: Pixels,
     window: &Window,
     theme: &CortlandTheme,
 ) -> Option<(Background, Background)> {
-    if expansion == 1.0 {
-        return None;
-    }
+    let (top_opacity, start, end) = if menu_inset > Pixels::ZERO {
+        (
+            0.,
+            Pixels::ZERO,
+            menu_inset + rems(1.).to_pixels(window.rem_size()),
+        )
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            if expansion == 1.0 {
+                return None;
+            }
+            (
+                expansion,
+                TRAFFIC_LIGHT_CLEAR_BOTTOM,
+                TRAFFIC_LIGHT_CLEAR_BOTTOM + TRAFFIC_LIGHT_CLEAR_GAP * 2.,
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = expansion;
+            return None;
+        }
+    };
 
-    // Follow the entire sidebar spring so the tint does not snap near the corner.
-    let gap = f32::from(TRAFFIC_LIGHT_CLEAR_GAP);
     let height = f32::from(window.viewport_size().height).max(1.0);
-    let clear_bottom = f32::from(TRAFFIC_LIGHT_CLEAR_BOTTOM);
-    let fade_start = (clear_bottom / height).clamp(0.0, 1.0);
-    let fade_end = ((clear_bottom + 2.0 * gap) / height).clamp(0.0, 1.0);
+    let fade_start = (f32::from(start) / height).clamp(0.0, 1.0);
+    let fade_end = (f32::from(end) / height).clamp(0.0, 1.0);
     let gradient = |color: Hsla| {
         linear_gradient(
             180.0,
-            linear_color_stop(color.opacity(expansion), fade_start),
+            linear_color_stop(color.opacity(top_opacity), fade_start),
             linear_color_stop(color, fade_end),
         )
     };
