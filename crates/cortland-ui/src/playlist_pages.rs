@@ -35,6 +35,12 @@ pub(super) struct PlaylistPages {
 }
 
 impl CortlandApp {
+    pub(crate) fn shows_collection_tile_subtitle(&self, collection: &Collection) -> bool {
+        collection.kind != CollectionKind::Playlist
+            || !(self.playlist_can_edit(collection)
+                || self.editable_playlist_id(&collection.id).is_some())
+    }
+
     fn select_playlist_folder(&mut self, id: String, cx: &mut Context<Self>) {
         self.navigate(
             Destination {

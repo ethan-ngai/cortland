@@ -526,10 +526,10 @@ impl CortlandApp {
             DiscoveryItem::Collection { collection, .. } => (
                 &collection.id,
                 &collection.title,
-                if self.playlist_can_edit(collection) {
-                    ""
-                } else {
+                if self.shows_collection_tile_subtitle(collection) {
                     &collection.subtitle
+                } else {
+                    ""
                 },
                 CortlandIcon::Albums,
                 Rc::new(cx.listener({
