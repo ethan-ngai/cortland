@@ -3,7 +3,7 @@ Cross-platform native Apple Music client.
 
 ## Apple Music development
 
-Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `cargo run --release` to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
+Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `scripts/run-macos.sh` on macOS or `cargo run --release` on Windows and Linux to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
 
 | Variable | Purpose |
 | --- | --- |
@@ -14,6 +14,8 @@ Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo`
 ### App icon
 
 The [Cortland SVG](crates/cortland-ui/assets/brand/cortland-mark.svg) is the source for the desktop icons. The macOS Liquid Glass appearances are configured in [Cortland.icon](apps/cortland-desktop/macos/Cortland.icon). Run `python3 scripts/generate-app-icons.py` on macOS with Xcode after editing the SVG or the Icon Composer document.
+
+On macOS, `scripts/run-macos.sh` installs and launches the signed release bundle at `~/Applications/Cortland.app`. The installed location lets Control Center resolve the app icon by bundle ID.
 
 On Windows, the executable carries the icon. Run `cortland-desktop.exe --register-shortcut` from its permanent location to register the Start menu shortcut used by the taskbar and system media controls.
 

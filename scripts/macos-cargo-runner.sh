@@ -11,7 +11,13 @@ fi
 
 # Core Audio uses the bundle identifier for per-app spatial audio preferences.
 build_dir="$(cd "$(dirname "$binary")" && pwd -P)"
-bundle="$build_dir/Cortland.app"
+bundle_dir="$build_dir"
+if [[ "${CORTLAND_INSTALL_MACOS_APP:-0}" == 1 ]]; then
+    # Control Center's bundle-ID icon lookup expects an installed application.
+    bundle_dir="$HOME/Applications"
+    mkdir -p "$bundle_dir"
+fi
+bundle="$bundle_dir/Cortland.app"
 executable="$bundle/Contents/MacOS/cortland-desktop"
 metadata="$(cd "$(dirname "$0")/../apps/cortland-desktop/macos" && pwd -P)"
 frameworks="$bundle/Contents/Frameworks"
@@ -47,7 +53,7 @@ bundle_is_current() {
         /usr/bin/codesign --verify --strict "$bundle" 2>/dev/null
 }
 
-lock="$build_dir/.cortland-bundle.lock"
+lock="$bundle_dir/.cortland-bundle.lock"
 attempts=0
 until /usr/bin/shlock -p "$$" -f "$lock"; do
     if (( attempts >= 100 )); then
@@ -70,8 +76,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+if [[ "$bundle_dir" != "$build_dir" && ( -e "$bundle" || -L "$bundle" ) ]]; then
+    existing_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' \
+        "$bundle/Contents/Info.plist" 2>/dev/null || true)"
+    expected_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$metadata/Info.plist")"
+    if [[ "$existing_id" != "$expected_id" || -L "$bundle" ]]; then
+        echo "Cortland cannot install over $bundle." >&2
+        exit 1
+    fi
+fi
 if ! bundle_is_current; then
-    stage="$(mktemp -d "$build_dir/.cortland-bundle.XXXXXX")"
+    stage="$(mktemp -d "$bundle_dir/.cortland-bundle.XXXXXX")"
     prepared="$stage/Cortland.app"
     mkdir -p "$prepared/Contents/"{MacOS,Frameworks,Resources}
     cp "$metadata/Info.plist" "$prepared/Contents/Info.plist"

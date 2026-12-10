@@ -7,4 +7,5 @@ if [[ "$(uname -s)" != Darwin ]]; then
 fi
 
 cd "$(dirname "$0")/.."
+export CORTLAND_INSTALL_MACOS_APP=1
 exec cargo run --release -p cortland-desktop -- "$@"
