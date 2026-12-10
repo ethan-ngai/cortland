@@ -132,7 +132,10 @@ pub(crate) fn lyric_text_scale(size: LyricTextSize) -> f32 {
     }
 }
 
-pub(crate) const DOCK_RADIUS: Pixels = px(33.5);
+pub(crate) const DOCK_HEIGHT: Pixels = px(76.);
+pub(crate) const DOCK_RADIUS: Pixels = px(37.5);
+pub(crate) const DOCK_EXPAND_TOP_INSET: Rems = rems(0.25);
+pub(crate) const DOCK_EXPAND_HIT_HEIGHT: Rems = rems(1.);
 pub(crate) const DOCK_TITLE_SIZE: Pixels = px(14.);
 pub(crate) const DOCK_TITLE_LINE_HEIGHT: Pixels = px(16.);
 pub(crate) const DOCK_ARTIST_SIZE: Pixels = px(12.5);

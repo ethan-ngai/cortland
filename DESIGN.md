@@ -99,7 +99,7 @@ rounded:
   sm: "6px"
   md: "12px"
   lg: "20px"
-  dock: "33.5px"
+  dock: "37.5px"
   full: "9999px"
 
 spacing:
@@ -148,8 +148,8 @@ Use references to tune specific details such as spacing and hierarchy within Cor
   - Let the sharp cover fill the top-left of a height-bounded composition. When transport and a readable companion fit side by side, place the controls below the cover so they clear its edges. As vertical space runs out, center a compact player beside the companion. When the columns run out of width, use a portrait player with consistent side gutters and controls inside the display safe area. Let the cover fill the width when it fits, with the title near its bottom fade. Keep the controls anchored across Artwork, Lyrics, and Queue. Use a prominent play and skip row, a full-width volume row, and a separate row for shuffle, repeat, and companion toggles. With a companion open, put a sharp thumbnail beside the title and keep the active lyric near the center of the reading area. On short, wide screens, share one row between volume and companion toggles. With the companion closed, expand the cover and center the controls in the available space beside or below it. Give lyrics a wider reading measure than the queue. Hold the reading column steady as it opens and match scroll fades to the visible artwork spill.
   - Grow fullscreen typography gradually with logical screen height. Use extra width to fit more words per line and bound text growth so the transport and queue stay readable. Apply the listener’s lyric text-size preference on top of this scale.
 - **Personal mixes:** Use 3:4 portrait artwork with a three-line caption over a lower contrast scrim. Loop the portrait artwork silently while the card is mostly visible. With Reduce Motion, show its still frame.
-- **Signature Floating Now Playing Dock:** `68px`-tall Liquid Glass surface with nearly semicircular ends (`rounded.dock`, `33.5px`) and `420px–700px` responsive width, hovering `18px` above the bottom edge. Tight outer insets give the transport and utility controls room to flank the flexible track and scrub area. The artist line aligns with the bottom of the `36×36` squircle artwork, above a continuous hairline scrub bar with medium-weight tabular timestamps. Use opaque neutral gray for the artist and timestamps. The glass interior compresses backdrop tones that approach the foreground, preserving artwork hue and the specular rim. Play/pause and skip glyphs are `24.5px–27px` and `20.5px–22.5px`. Lyrics, queue, and volume glyphs are `18.5px`.
-  - Center a small upward chevron above the scrubber at the dock’s top edge. Reveal it on dock hover and open the fullscreen player on one click.
+- **Signature Floating Now Playing Dock:** `76px`-tall Liquid Glass surface with nearly semicircular ends (`rounded.dock`, `37.5px`) and `420px–700px` responsive width, hovering `18px` above the bottom edge. Tight outer insets give the transport and utility controls room to flank the flexible track and scrub area. The artist line aligns with the bottom of the `36×36` squircle artwork, above a continuous hairline scrub bar with medium-weight tabular timestamps. Use opaque neutral gray for the artist and timestamps. The glass interior compresses backdrop tones that approach the foreground, preserving artwork hue and the specular rim. Play/pause and skip glyphs are `24.5px–27px` and `20.5px–22.5px`. Lyrics, queue, and volume glyphs are `18.5px`.
+  - Center a small upward chevron above the scrubber with a `0.25rem` top inset. Reserve its hit area above the track details. Reveal it on dock hover and open the fullscreen player on one click.
 - **Stable Layout During Interaction:** Reserve room for shelf arrows. Opening or closing lyrics may change available width. Keep artist shelves vertically anchored through the transition.
 
 ## Elevation & Depth

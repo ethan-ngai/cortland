@@ -19,9 +19,9 @@ use crate::{
     },
     theme::{
         CortlandTheme, DOCK_ARTIST_LINE_HEIGHT, DOCK_ARTIST_SIZE, DOCK_COVER_RADIUS,
-        DOCK_COVER_SIZE, DOCK_PLAY_ICON_SIZE, DOCK_RADIUS, DOCK_RIGHT_ICON_SIZE,
-        DOCK_SKIP_ICON_SIZE, DOCK_SKIP_TRAVEL, DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE,
-        EXPLICIT_BADGE_GAP, tabular_sans_font,
+        DOCK_COVER_SIZE, DOCK_EXPAND_HIT_HEIGHT, DOCK_EXPAND_TOP_INSET, DOCK_HEIGHT,
+        DOCK_PLAY_ICON_SIZE, DOCK_RIGHT_ICON_SIZE, DOCK_SKIP_ICON_SIZE, DOCK_SKIP_TRAVEL,
+        DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE, EXPLICIT_BADGE_GAP, tabular_sans_font,
     },
 };
 use cortland_core::{AudioQuality, PcmRate, RepeatMode, Track};
@@ -400,7 +400,7 @@ pub(crate) fn render_now_playing_dock_with_bounds(
     // and the dock never overflows the center stage even at 960px with the companion panel open.
     let raw_dock_w = (metrics.stage_w - 28.0).clamp(420.0, 700.0);
     let dock_w = ((raw_dock_w / 24.0).floor() * 24.0).clamp(420.0, 700.0);
-    let dock_height = px(68.);
+    let dock_height = DOCK_HEIGHT;
     let dock_bottom = px(18.);
     let stage_left = px(metrics.sidebar_w);
     let stage_width = stage_right - stage_left;
@@ -418,12 +418,14 @@ pub(crate) fn render_now_playing_dock_with_bounds(
     let track_gap = if compact { 0.625 } else { 1.0 };
     let utility_gap = if compact { 0.1875 } else { 0.4375 };
     let quality_slot_width = 1.125;
+    let expand_top = DOCK_EXPAND_TOP_INSET.to_pixels(window.rem_size());
+    let expand_height = DOCK_EXPAND_HIT_HEIGHT.to_pixels(window.rem_size());
 
     let track_content = track.map(|track| {
         div()
             .relative()
             .h_full()
-            .pt_3()
+            .pt(expand_top + expand_height)
             .pb(px(4.))
             .flex()
             .flex_col()
@@ -502,7 +504,7 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                 theme.text_secondary.opacity(opacity),
             ))
         })),
-        16.,
+        expand_height.into(),
         13.,
         false,
         theme.text_secondary,
@@ -536,7 +538,6 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                     });
                 })
                 .glass_size(dock_w, dock_height.into())
-                .radius(DOCK_RADIUS)
                 .backdrop(backdrop, backdrop_id)
                 .max_w_full()
                 .px(rems(if compact { 0.5 } else { 0.625 }))
@@ -555,7 +556,7 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                         .child(
                             div()
                                 .absolute()
-                                .top_0()
+                                .top(expand_top)
                                 .left_0()
                                 .right_0()
                                 .flex()
