@@ -471,7 +471,7 @@ impl CortlandApp {
 
     pub(crate) fn playlist_menu_rows(&self) -> Vec<MenuRow> {
         self.can_create_playlist()
-            .then(|| MenuRow::new("New Playlist…", MenuAction::NewPlaylist))
+            .then(|| MenuRow::new("New Playlist", MenuAction::NewPlaylist))
             .into_iter()
             .chain(self.available_playlist_destinations().map(|playlist| {
                 MenuRow::new(
