@@ -544,6 +544,16 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                 .flex()
                 .items_center()
                 .gap(rems(utility_gap))
+                .children((track_opacity < 1.).then(|| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(1. - track_opacity)
+                        .child(img(CORTLAND_GLASS_RIBBON).size(DOCK_COVER_SIZE))
+                }))
                 // Left: Sculpted filled transport controls with spring bounce
                 .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none().mr(rems(track_gap - utility_gap)))
                 .child(
@@ -553,18 +563,6 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                         .min_w_0()
                         .h_full()
                         .children(track_content)
-                        .when(track_opacity < 1., |center| {
-                            center.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .opacity(1. - track_opacity)
-                                    .child(img(CORTLAND_GLASS_RIBBON).size(DOCK_COVER_SIZE)),
-                            )
-                        })
                         .child(
                             div()
                                 .absolute()
