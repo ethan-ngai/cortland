@@ -16,6 +16,7 @@ executable="$bundle/Contents/MacOS/cortland-desktop"
 metadata="$(cd "$(dirname "$0")/../apps/cortland-desktop/macos" && pwd -P)"
 frameworks="$bundle/Contents/Frameworks"
 resources="$bundle/Contents/Resources"
+registration=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 bridge=libcortland_spatial.dylib
 bridge_source=""
 while IFS= read -r rpath; do
@@ -36,24 +37,58 @@ if [[ -z "$bridge_source" ]]; then
     exit 1
 fi
 
-install_bundle_file() {
-    local source="$1" destination="$2" staged
-    if [[ -f "$destination" && ! "$source" -nt "$destination" ]]; then
-        return
-    fi
-    # Replace mapped files atomically in case a previous build is running.
-    staged="$(mktemp "$(dirname "$destination")/.cortland.XXXXXX")"
-    if ! cp -p "$source" "$staged" || ! mv -f "$staged" "$destination"; then
-        rm -f "$staged"
-        return 1
-    fi
+bundle_is_current() {
+    [[ -f "$bundle/Contents/_CodeSignature/CodeResources" &&
+       -f "$executable" && ! "$binary" -nt "$executable" &&
+       -f "$frameworks/$bridge" && ! "$bridge_source" -nt "$frameworks/$bridge" ]] &&
+        cmp -s "$metadata/Info.plist" "$bundle/Contents/Info.plist" &&
+        cmp -s "$metadata/Cortland.icns" "$resources/Cortland.icns" &&
+        cmp -s "$metadata/Assets.car" "$resources/Assets.car" &&
+        /usr/bin/codesign --verify --strict "$bundle" 2>/dev/null
 }
 
-mkdir -p "$(dirname "$executable")" "$frameworks" "$resources"
-install_bundle_file "$metadata/Info.plist" "$bundle/Contents/Info.plist"
-install_bundle_file "$metadata/Cortland.icns" "$resources/Cortland.icns"
-install_bundle_file "$metadata/Assets.car" "$resources/Assets.car"
-install_bundle_file "$bridge_source" "$frameworks/$bridge"
-install_bundle_file "$binary" "$executable"
+lock="$build_dir/.cortland-bundle.lock"
+attempts=0
+until /usr/bin/shlock -p "$$" -f "$lock"; do
+    if (( attempts >= 100 )); then
+        echo "Timed out waiting for the Cortland app bundle." >&2
+        exit 1
+    fi
+    attempts=$((attempts + 1))
+    sleep 0.1
+done
+stage=""
+cleanup() {
+    if [[ -n "$stage" ]]; then
+        if [[ -d "$stage/Previous.app" && ! -e "$bundle" ]]; then
+            mv "$stage/Previous.app" "$bundle"
+        fi
+        rm -rf "$stage"
+    fi
+    rm -f "$lock"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+if ! bundle_is_current; then
+    stage="$(mktemp -d "$build_dir/.cortland-bundle.XXXXXX")"
+    prepared="$stage/Cortland.app"
+    mkdir -p "$prepared/Contents/"{MacOS,Frameworks,Resources}
+    cp "$metadata/Info.plist" "$prepared/Contents/Info.plist"
+    cp "$metadata/"{Cortland.icns,Assets.car} "$prepared/Contents/Resources/"
+    cp "$bridge_source" "$prepared/Contents/Frameworks/$bridge"
+    cp "$binary" "$prepared/Contents/MacOS/cortland-desktop"
+
+    # Seal the icon resources under the same code identity macOS sees in Info.plist.
+    /usr/bin/codesign --force --sign - "$prepared"
+    /usr/bin/codesign --verify --strict "$prepared"
+    if [[ -d "$bundle" ]]; then
+        mv "$bundle" "$stage/Previous.app"
+    fi
+    mv "$prepared" "$bundle"
+fi
+"$registration" -f "$bundle"
+cleanup
+trap - EXIT HUP INT TERM
 
 exec "$executable" "$@"
