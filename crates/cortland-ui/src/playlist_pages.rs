@@ -7,7 +7,9 @@ use crate::{
         loading_indicator::{centered_loading_indicator, delayed_loading_opacity},
     },
     theme::ARTWORK_CORNER_FRACTION,
-    views::search::{SearchHit, artwork_grid, artwork_tile_grid, result_link},
+    views::search::{
+        ArtworkCaption, SearchHit, artwork_grid, artwork_tile, artwork_tile_grid, result_link,
+    },
 };
 use cortland_core::{CatalogResults, CoreError, PlaylistFolder, PlaylistPage};
 
@@ -312,6 +314,9 @@ impl CortlandApp {
         let folders = folder.map_or(&[][..], |folder| folder.folders.as_slice());
         let mut playlists: Vec<_> = if root {
             self.personal_playlists()
+                .into_iter()
+                .filter(|playlist| !self.playlist_pin_ids().contains(&playlist.id))
+                .collect()
         } else {
             folder
                 .into_iter()
@@ -324,7 +329,37 @@ impl CortlandApp {
         }
         let pending = self.is_live()
             && (folder_result.is_none() || root && self.playlist_pages.favorites.is_none());
+        let pins: Vec<_> = if root {
+            self.pinned_playlists().collect()
+        } else {
+            Vec::new()
+        };
         let mut content = div().flex().flex_col().gap_6();
+        if root {
+            let grid = artwork_tile_grid(
+                self,
+                "pinned-playlist-grid",
+                pins.len(),
+                Some(rems(7.5)),
+                window,
+                cx,
+                |index, width, window, cx| {
+                    artwork_tile(
+                        self,
+                        "pinned-playlists",
+                        SearchHit::Collection(pins[index]),
+                        width,
+                        ArtworkCaption::Creator,
+                        window,
+                        cx,
+                    )
+                    .into_any_element()
+                },
+            );
+            if !pins.is_empty() {
+                content = content.child(playlist_section("Pinned", grid));
+            }
+        }
         if let Some(Err(error)) = folder_result {
             content = content.child(self.catalog_error_status(error, cx));
         }
@@ -336,6 +371,7 @@ impl CortlandApp {
                 self,
                 "playlist-folder-grid",
                 folders.len(),
+                None,
                 window,
                 cx,
                 |index, width, window, cx| {
@@ -344,31 +380,23 @@ impl CortlandApp {
             ));
         }
         if !playlists.is_empty() {
-            content = content.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .when(root, |grid| {
-                        grid.child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("My Playlists"),
-                        )
-                    })
-                    .child(artwork_grid(
-                        self,
-                        "personal-playlists",
-                        playlists.into_iter().map(SearchHit::Collection),
-                        false,
-                        window,
-                        cx,
-                    )),
+            let grid = artwork_grid(
+                self,
+                "personal-playlists",
+                playlists.into_iter().map(SearchHit::Collection),
+                false,
+                window,
+                cx,
             );
+            content = if root {
+                content.child(playlist_section("My Playlists", grid))
+            } else {
+                content.child(grid)
+            };
         } else if !pending
             && !matches!(folder_result, Some(Err(_)))
             && folders.is_empty()
+            && pins.is_empty()
             && self.personal_playlists_error().is_none()
         {
             content = content.child(fallback("No playlists."));
@@ -445,6 +473,20 @@ impl CortlandApp {
             )
             .into_any_element()
     }
+}
+
+fn playlist_section(title: &'static str, grid: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(grid)
 }
 
 fn set_pinned(ids: &mut Vec<String>, id: &str, pinned: bool) {

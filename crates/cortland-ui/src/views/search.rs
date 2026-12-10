@@ -1228,16 +1228,18 @@ pub(crate) fn artwork_tile_grid(
     app: &CortlandApp,
     id: &'static str,
     count: usize,
+    max_tile_width: Option<Rems>,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
     mut tile: impl FnMut(usize, Pixels, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
 ) -> Div {
-    let geometry = artwork_grid_geometry(app, window);
+    let (width, gap) = artwork_grid_geometry(app, window);
+    let width = max_tile_width.map_or(width, |max| width.min(max.to_pixels(window.rem_size())));
     render_artwork_tile_grid(
         app,
         id,
         count,
-        geometry,
+        (width, gap),
         window,
         cx,
         |index, width, opacity, window, cx| {
