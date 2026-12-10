@@ -45,6 +45,28 @@ def write_ico(directory):
     (APP / "windows/Cortland.ico").write_bytes(header + images)
 
 
+def compile_glass_icon(directory):
+    metadata = APP / "macos"
+    icon = metadata / "Cortland.icon"
+    (icon / "Assets/Ribbon.png").write_bytes((directory / "1024.png").read_bytes())
+    compiled = directory / "compiled"
+    compiled.mkdir()
+    subprocess.run(
+        [
+            "xcrun", "actool", icon,
+            "--compile", compiled,
+            "--app-icon", icon.stem,
+            "--platform", "macosx",
+            "--minimum-deployment-target", "12.0",
+            "--output-partial-info-plist", compiled / "partial.plist",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    # Keep the transparent ICNS for systems without the glass rendition.
+    (metadata / "Assets.car").write_bytes((compiled / "Assets.car").read_bytes())
+
+
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
@@ -62,6 +84,7 @@ def main():
         )
         write_ico(directory)
         (APP / "linux/cortland.png").write_bytes((directory / "128.png").read_bytes())
+        compile_glass_icon(directory)
 
 
 if __name__ == "__main__":

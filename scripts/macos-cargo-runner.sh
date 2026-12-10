@@ -15,6 +15,7 @@ bundle="$build_dir/Cortland.app"
 executable="$bundle/Contents/MacOS/cortland-desktop"
 metadata="$(cd "$(dirname "$0")/../apps/cortland-desktop/macos" && pwd -P)"
 frameworks="$bundle/Contents/Frameworks"
+resources="$bundle/Contents/Resources"
 bridge=libcortland_spatial.dylib
 bridge_source=""
 while IFS= read -r rpath; do
@@ -48,14 +49,10 @@ install_bundle_file() {
     fi
 }
 
-mkdir -p "$(dirname "$executable")" "$frameworks"
+mkdir -p "$(dirname "$executable")" "$frameworks" "$resources"
 install_bundle_file "$metadata/Info.plist" "$bundle/Contents/Info.plist"
-if [[ -f "$metadata/Cortland.icns" ]]; then
-    mkdir -p "$bundle/Contents/Resources"
-    install_bundle_file "$metadata/Cortland.icns" "$bundle/Contents/Resources/Cortland.icns"
-else
-    rm -f "$bundle/Contents/Resources/Cortland.icns"
-fi
+install_bundle_file "$metadata/Cortland.icns" "$resources/Cortland.icns"
+install_bundle_file "$metadata/Assets.car" "$resources/Assets.car"
 install_bundle_file "$bridge_source" "$frameworks/$bridge"
 install_bundle_file "$binary" "$executable"
 
