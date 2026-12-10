@@ -4,6 +4,8 @@ pub mod media_session;
 #[cfg(target_os = "macos")]
 pub mod music_video;
 #[cfg(target_os = "macos")]
+pub mod pointer_tracking;
+#[cfg(target_os = "macos")]
 #[path = "share/macos.rs"]
 pub mod share;
 #[cfg(target_os = "windows")]

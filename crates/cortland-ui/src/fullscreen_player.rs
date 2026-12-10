@@ -165,6 +165,13 @@ impl CortlandApp {
         let was_open = self.fullscreen_player.open;
         let fullscreen =
             window.is_fullscreen() || cfg!(target_os = "macos") && window.is_simple_fullscreen();
+        #[cfg(target_os = "macos")]
+        if !fullscreen && matches!(self.fullscreen_player.native, NativeFullscreen::Leaving) {
+            // AppKit can lose mouse tracking when the window's titled style is restored.
+            window.on_next_frame(|window, _| {
+                cortland_platform::pointer_tracking::enable_mouse_move_events(window);
+            });
+        }
         if self.fullscreen_player.sync_native(fullscreen) {
             window.defer(cx, |window, _| {
                 #[cfg(target_os = "macos")]
