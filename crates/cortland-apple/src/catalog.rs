@@ -37,7 +37,8 @@ const WEBP_MIN_SIDE: u32 = 144;
 const MAX_INITIAL_ARTWORK_CAPACITY: u64 = 2 * 1024 * 1024;
 const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber,url";
 const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber,url";
-const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[("extend[library-playlists]", "tags")];
+const LIBRARY_PLAYLIST_TAGS: (&str, &str) = ("extend[library-playlists]", "tags");
+const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[LIBRARY_PLAYLIST_TAGS];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
 const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
@@ -889,10 +890,10 @@ impl CatalogProvider for AppleCatalog {
         let mut relationship = None;
         if let Some(id) = id {
             let mut detail = url.clone();
+            // The single-folder endpoint rejects limit, even with included children.
             detail
                 .query_pairs_mut()
-                .append_pair("include", "children")
-                .extend_pairs(LIBRARY_PLAYLIST_OPTIONS);
+                .extend_pairs([("include", "children"), LIBRARY_PLAYLIST_TAGS]);
             let page = self
                 .request::<Page>(&detail, Some(&token))?
                 .resolve_resources();
