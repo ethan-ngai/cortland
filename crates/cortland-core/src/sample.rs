@@ -272,9 +272,10 @@ fn angel() -> Collection {
     with_tracks(
         Collection {
             id: "angel".into(),
-            playlist_editable: false,
+            playlist_editable: None,
             playlist_public: None,
             playlist_share_url: None,
+            playlist_catalog_id: None,
             kind: CollectionKind::Album,
             explicit_rating: None,
             title: "Angel".into(),
@@ -344,9 +345,10 @@ fn secret_of_us() -> Collection {
     with_tracks(
         Collection {
             id: "secret-of-us".into(),
-            playlist_editable: false,
+            playlist_editable: None,
             playlist_public: None,
             playlist_share_url: None,
+            playlist_catalog_id: None,
             kind: CollectionKind::Album,
             explicit_rating: None,
             title: "The Secret of Us".into(),
@@ -388,9 +390,10 @@ fn found_heaven() -> Collection {
     with_tracks(
         Collection {
             id: "found-heaven".into(),
-            playlist_editable: false,
+            playlist_editable: None,
             playlist_public: None,
             playlist_share_url: None,
+            playlist_catalog_id: None,
             kind: CollectionKind::Album,
             explicit_rating: None,
             title: "Found Heaven".into(),
@@ -428,9 +431,10 @@ fn guts() -> Collection {
     with_tracks(
         Collection {
             id: "guts".into(),
-            playlist_editable: false,
+            playlist_editable: None,
             playlist_public: None,
             playlist_share_url: None,
+            playlist_catalog_id: None,
             kind: CollectionKind::Album,
             explicit_rating: Some(true),
             title: "GUTS".into(),
@@ -468,9 +472,10 @@ fn late_night_drive() -> Collection {
     with_tracks(
         Collection {
             id: "late-night-drive".into(),
-            playlist_editable: true,
+            playlist_editable: Some(true),
             playlist_public: None,
             playlist_share_url: None,
+            playlist_catalog_id: None,
             kind: CollectionKind::Playlist,
             explicit_rating: None,
             title: "Late Night Drive".into(),

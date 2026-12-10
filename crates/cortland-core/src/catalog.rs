@@ -241,6 +241,22 @@ impl CatalogCache {
                     collection.explicit_rating = rating;
                     previous.explicit_rating = rating;
                 }
+                if previous.kind == CollectionKind::Playlist
+                    && collection.kind == CollectionKind::Playlist
+                {
+                    collection.playlist_editable =
+                        collection.playlist_editable.or(previous.playlist_editable);
+                    if replace {
+                        collection.playlist_catalog_id = collection
+                            .playlist_catalog_id
+                            .or_else(|| previous.playlist_catalog_id.clone());
+                    } else {
+                        previous.playlist_editable = collection.playlist_editable;
+                        if collection.playlist_catalog_id.is_some() {
+                            previous.playlist_catalog_id = collection.playlist_catalog_id.take();
+                        }
+                    }
+                }
                 if replace {
                     self.collection_track_revisions[position] += 1;
                     *previous = collection;
@@ -386,6 +402,42 @@ mod tests {
         assert_eq!(stored.portrait_id, summary.portrait_id);
         assert_eq!(stored.artwork_url, summary.artwork_url);
         assert_eq!(stored.web_url, summary.web_url);
+    }
+
+    #[test]
+    fn playlist_catalog_identity_survives_partial_and_full_refreshes() {
+        let sample = crate::sample_library();
+        let mut playlist = sample
+            .collections()
+            .iter()
+            .find(|collection| collection.kind == CollectionKind::Playlist)
+            .unwrap()
+            .clone();
+        playlist.playlist_editable = None;
+        let mut cache = CatalogCache::default();
+        cache.upsert_collection(playlist.clone(), true);
+
+        let mut summary = playlist.clone();
+        summary.tracks.clear();
+        summary.playlist_editable = Some(true);
+        summary.playlist_catalog_id = Some("pl.u-owned".to_owned());
+        cache.upsert_collection(summary, false);
+        let stored = cache.collection(&playlist.id).unwrap();
+        assert_eq!(stored.playlist_catalog_id.as_deref(), Some("pl.u-owned"));
+        assert_eq!(stored.tracks.len(), playlist.tracks.len());
+        assert!(stored.can_edit_playlist());
+
+        let id = playlist.id.clone();
+        cache.upsert_collection(playlist, true);
+        assert_eq!(
+            cache
+                .collection(&id)
+                .unwrap()
+                .playlist_catalog_id
+                .as_deref(),
+            Some("pl.u-owned")
+        );
+        assert!(cache.collection(&id).unwrap().can_edit_playlist());
     }
 
     #[test]

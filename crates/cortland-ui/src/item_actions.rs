@@ -151,13 +151,18 @@ impl CortlandApp {
 
     pub(crate) fn open_item_menu(
         &mut self,
-        target: MenuTarget,
+        mut target: MenuTarget,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.settings_open() {
             return;
+        }
+        if let SearchResultId::Playlist(id) = &mut target.item
+            && let Some(library_id) = self.editable_playlist_id(id)
+        {
+            *id = library_id.to_owned();
         }
         self.open_menu(MenuSubject::Item(Rc::new(target)), position, window, cx);
     }
@@ -906,8 +911,7 @@ impl CortlandApp {
     }
 
     pub(super) fn playlist_can_edit(&self, collection: &Collection) -> bool {
-        collection.kind == CollectionKind::Playlist
-            && collection.playlist_editable
+        collection.can_edit_playlist()
             && !self.playlist_editor.is_deleted(&collection.id)
             && (!self.is_live() || self.is_personal_playlist(&collection.id))
     }
@@ -986,7 +990,7 @@ impl CortlandApp {
         }
         if let Some(tracks) = self.library.matching_collection_tracks_mut(|collection| {
             collection.id == *playlist
-                && collection.playlist_editable
+                && collection.can_edit_playlist()
                 && collection
                     .tracks
                     .get(*index)
@@ -1022,8 +1026,7 @@ impl CortlandApp {
                     return;
                 };
                 let Some(collection) = self.library.collection(playlist).filter(|collection| {
-                    collection.playlist_editable
-                        && self.is_personal_playlist(playlist)
+                    self.playlist_can_edit(collection)
                         && self.collection_load_complete(playlist)
                         && collection.tracks.get(*index).is_some_and(
                             |track| matches!(&item, SearchResultId::Song(id) if *id == track.id),
@@ -1134,7 +1137,7 @@ impl CortlandApp {
                     let tracks = self.menu_tracks(target);
                     if let Some(playlist_tracks) =
                         self.library.matching_collection_tracks_mut(|item| {
-                            item.id == playlist && item.playlist_editable
+                            item.id == playlist && item.can_edit_playlist()
                         })
                     {
                         playlist_tracks.extend(tracks);

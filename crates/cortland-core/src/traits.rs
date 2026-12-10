@@ -200,6 +200,11 @@ pub trait CatalogProvider: Send + Sync {
         Ok(AlbumDiscovery::default())
     }
 
+    /// Signed-in, editable library counterpart of a catalog playlist.
+    fn editable_library_playlist_for_catalog(&self, _id: &str) -> CoreResult<Option<Collection>> {
+        Ok(None)
+    }
+
     fn fetch_personal_playlists(&self, _publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {
         Ok(())
     }

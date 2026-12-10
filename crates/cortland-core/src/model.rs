@@ -165,12 +165,14 @@ pub struct LyricSpan {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collection {
     pub id: String,
-    #[serde(default)]
-    pub playlist_editable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_editable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playlist_public: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playlist_share_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_catalog_id: Option<String>,
     pub kind: CollectionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit_rating: Option<bool>,
@@ -213,6 +215,10 @@ pub struct AlbumPresentation {
 }
 
 impl Collection {
+    pub fn can_edit_playlist(&self) -> bool {
+        self.kind == CollectionKind::Playlist && self.playlist_editable == Some(true)
+    }
+
     pub fn is_explicit(&self) -> bool {
         self.kind == CollectionKind::Album && self.explicit_rating == Some(true)
     }

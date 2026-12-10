@@ -356,7 +356,7 @@ impl AppleCatalog {
         };
         if playlist.id != id
             || playlist.kind != "library-playlists"
-            || !playlist.attributes.can_edit
+            || playlist.attributes.can_edit != Some(true)
         {
             return Err(CoreError::Unavailable("Editing this Apple Music playlist"));
         }
@@ -826,6 +826,50 @@ impl CatalogProvider for AppleCatalog {
             Err(error) => return Err(error),
         };
         Ok(self.album_discovery_from_views(album))
+    }
+
+    fn editable_library_playlist_for_catalog(&self, id: &str) -> CoreResult<Option<Collection>> {
+        let Some(token) = self.tokens.media_user_token()? else {
+            return Ok(None);
+        };
+        let url = self.catalog_url(&["playlists", id, "library"])?;
+        let page = match self.request::<Page>(&url, Some(&token)) {
+            Ok(page) => page.resolve_resources(),
+            Err(CoreError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut playlists = page
+            .data
+            .into_iter()
+            .filter(|item| item.kind == "library-playlists" && item.id.starts_with("p."));
+        let Some(mut playlist) = playlists.next() else {
+            return Ok(None);
+        };
+        if playlists.next().is_some() || page.next.is_some() {
+            return Ok(None);
+        }
+        // Relationship responses can contain only a resource identifier.
+        if playlist.attributes.can_edit.is_none() {
+            let mut url = Url::parse(API).unwrap();
+            url.path_segments_mut().unwrap().extend([
+                "v1",
+                "me",
+                "library",
+                "playlists",
+                &playlist.id,
+            ]);
+            let details = first(self.request(&url, Some(&token))?, &playlist.id)?;
+            if details.id != playlist.id || details.kind != playlist.kind {
+                return Ok(None);
+            }
+            playlist = details;
+        }
+        let mut collection = playlist.collection(Vec::new());
+        if !collection.can_edit_playlist() {
+            return Ok(None);
+        }
+        collection.playlist_catalog_id = Some(id.to_owned());
+        Ok(Some(collection))
     }
 
     fn fetch_personal_playlists(&self, publish: &mut dyn FnMut(PlaylistPage)) -> CoreResult<()> {

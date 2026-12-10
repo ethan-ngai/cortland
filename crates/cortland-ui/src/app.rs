@@ -1042,11 +1042,15 @@ impl CortlandApp {
     pub(crate) fn open_collection_at_track(
         &mut self,
         id: &str,
-        jump: TrackJump,
+        mut jump: TrackJump,
         cx: &mut Context<Self>,
     ) {
-        self.select_collection(id, cx);
-        if self.stage_view == StageView::Collection && self.active_collection_id == id {
+        let destination = self.editable_playlist_id(id).unwrap_or(id).to_owned();
+        self.select_collection(&destination, cx);
+        if self.stage_view == StageView::Collection && self.active_collection_id == destination {
+            if destination != id {
+                jump.source_index = None;
+            }
             self.track_jump.replace(Some(jump));
             cx.notify();
         }
@@ -1490,7 +1494,12 @@ impl CortlandApp {
         }
     }
 
-    fn apply_navigation(&mut self, entry: NavigationEntry, cx: &mut Context<Self>) {
+    fn apply_navigation(&mut self, mut entry: NavigationEntry, cx: &mut Context<Self>) {
+        if entry.destination.stage == StageView::Collection
+            && let Some(id) = self.editable_playlist_id(&entry.destination.collection_id)
+        {
+            entry.destination.collection_id = id.to_owned();
+        }
         self.item_menu.open = false;
         self.cancel_artwork_intent();
         self.discard_stage_artwork_demand();
@@ -1520,20 +1529,39 @@ impl CortlandApp {
     }
 
     pub fn select_collection(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = self.editable_playlist_id(id).unwrap_or(id).to_owned();
         if !id.is_empty()
-            && !self.playlist_editor.is_deleted(id)
-            && (self.live.is_some() || self.library.collection(id).is_some())
+            && !self.playlist_editor.is_deleted(&id)
+            && (self.live.is_some() || self.library.collection(&id).is_some())
         {
             self.navigate(
                 Destination {
                     stage: StageView::Collection,
-                    collection_id: id.to_owned(),
+                    collection_id: id,
                     nav: SidebarNav::Collection,
                     ..self.destination()
                 },
                 cx,
             );
         }
+    }
+
+    pub(super) fn prefer_open_library_playlist(&mut self, cx: &mut Context<Self>) {
+        if self.stage_view != StageView::Collection {
+            return;
+        }
+        let Some(id) = self.editable_playlist_id(&self.active_collection_id) else {
+            return;
+        };
+        let mut entry = self.navigation_entry();
+        entry.destination.collection_id = id.to_owned();
+        let jump = self.track_jump.take().map(|mut jump| {
+            jump.source_index = None;
+            jump
+        });
+        // The library copy replaces this history entry.
+        self.apply_navigation(entry, cx);
+        self.track_jump.replace(jump);
     }
 
     pub fn select_artist(&mut self, id: &str, cx: &mut Context<Self>) {

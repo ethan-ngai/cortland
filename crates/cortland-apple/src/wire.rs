@@ -75,7 +75,7 @@ pub(crate) struct Attributes {
     pub(crate) kind: String,
     pub(crate) title: Option<LocalizedText>,
     pub(crate) reason: Option<LocalizedText>,
-    pub(crate) can_edit: bool,
+    pub(crate) can_edit: Option<bool>,
     is_public: Option<bool>,
     tags: Option<Vec<String>>,
     album_name: String,
@@ -115,6 +115,7 @@ pub(crate) struct LocalizedText {
 #[serde(rename_all = "camelCase")]
 struct PlayParameters {
     catalog_id: Option<String>,
+    global_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -310,9 +311,10 @@ impl Resource {
         let playlist = matches!(self.kind.as_str(), "playlists" | "library-playlists");
         let mut collection = Collection {
             id: self.id.clone(),
-            playlist_editable: a.can_edit,
+            playlist_editable: a.can_edit.filter(|_| self.kind == "library-playlists"),
             playlist_public: a.is_public,
             playlist_share_url: self.playlist_share_url(),
+            playlist_catalog_id: self.playlist_catalog_id(),
             kind: if playlist {
                 CollectionKind::Playlist
             } else {
@@ -422,6 +424,24 @@ impl Resource {
 
     fn apple_music_url(&self) -> Option<String> {
         apple_music_url(&self.attributes.url).map(Into::into)
+    }
+
+    fn playlist_catalog_id(&self) -> Option<String> {
+        if self.kind != "library-playlists" {
+            return None;
+        }
+        self.related("catalog")
+            .find(|item| item.kind == "playlists")
+            .map(|item| item.id.clone())
+            .or_else(|| {
+                let params = self.attributes.play_params.as_ref()?;
+                params
+                    .global_id
+                    .as_ref()
+                    .or(params.catalog_id.as_ref())
+                    .cloned()
+            })
+            .filter(|id| id.starts_with("pl."))
     }
 
     fn playlist_share_url(&self) -> Option<String> {
@@ -672,6 +692,36 @@ fn rgb(value: Option<&str>) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_catalog_identity_is_independent_of_sharing_and_editability() {
+        let mut wire = serde_json::json!({
+            "id": "p.owned",
+            "type": "library-playlists",
+            "attributes": {
+                "canEdit": true,
+                "isPublic": false,
+                "playParams": { "globalId": "pl.u-owned" }
+            },
+        });
+        let decode = |wire| {
+            serde_json::from_value::<Resource>(wire)
+                .unwrap()
+                .collection(Vec::new())
+        };
+        let playlist = decode(wire.clone());
+        assert_eq!(playlist.playlist_catalog_id.as_deref(), Some("pl.u-owned"));
+        assert!(playlist.can_edit_playlist());
+        assert!(playlist.playlist_share_url.is_none());
+
+        wire["attributes"]["canEdit"] = false.into();
+        wire["relationships"] = serde_json::json!({
+            "catalog": { "data": [{ "id": "pl.linked", "type": "playlists" }] }
+        });
+        let playlist = decode(wire);
+        assert_eq!(playlist.playlist_catalog_id.as_deref(), Some("pl.linked"));
+        assert!(!playlist.can_edit_playlist());
+    }
 
     #[test]
     fn playlist_links_require_catalog_or_public_library_metadata() {

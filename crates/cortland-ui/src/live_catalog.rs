@@ -54,6 +54,7 @@ pub(super) struct LiveCatalog {
     album_discovery: HashMap<String, Option<AlbumDiscovery>>,
     album_presentations: HashMap<String, Option<AlbumPresentation>>,
     playlist_refresh: HashSet<String>,
+    resolving_playlists: HashSet<String>,
     restored_collection: Option<PlaybackCollection>,
     artists: HashMap<String, LoadState>,
     artist_url_hints: HashMap<String, String>,
@@ -545,6 +546,7 @@ impl LiveCatalog {
             album_discovery: HashMap::new(),
             album_presentations: HashMap::new(),
             playlist_refresh: HashSet::new(),
+            resolving_playlists: HashSet::new(),
             restored_collection: None,
             artists: HashMap::new(),
             artist_url_hints: HashMap::new(),
@@ -776,7 +778,8 @@ impl LiveCatalog {
     }
 
     fn is_personal_playlist(&self, id: &str) -> bool {
-        self.personal_playlists.iter().any(|item| item == id)
+        id.starts_with("p.")
+            || self.personal_playlists.iter().any(|item| item == id)
             || self.known_personal_playlists.contains(id)
             || self
                 .restored_collection(id)
@@ -1023,6 +1026,7 @@ impl CortlandApp {
         for playlist in page.playlists {
             self.cache_collection_summary(playlist);
         }
+        self.prefer_open_library_playlist(cx);
         if favorite.is_some() {
             self.finish_personal_playlists(Ok(favorite), cx);
         }
@@ -1074,6 +1078,7 @@ impl CortlandApp {
             StageView::Collection if self.live.is_none() => self.load_playlist_footer(cx),
             _ if self.live.is_none() => {}
             StageView::Collection if !self.active_collection_id.is_empty() => {
+                self.resolve_open_playlist(cx);
                 self.load_collection(self.active_collection_id.clone(), cx);
                 self.load_playlist_footer(cx);
             }
@@ -1100,7 +1105,49 @@ impl CortlandApp {
     }
 
     pub(crate) fn play_collection_from_card(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.request_collection_play(id, false, cx);
+        let id = self.editable_playlist_id(id).unwrap_or(id).to_owned();
+        self.request_collection_play(&id, false, cx);
+    }
+
+    pub(super) fn editable_playlist_id(&self, catalog_id: &str) -> Option<&str> {
+        if !self.is_live() || !catalog_id.starts_with("pl.") || catalog_id.starts_with("pl.pm-") {
+            return None;
+        }
+        let mut matches = self.library.collections().iter().filter(|playlist| {
+            playlist.playlist_catalog_id.as_deref() == Some(catalog_id)
+                && self.playlist_can_edit(playlist)
+        });
+        let id = matches.next()?.id.as_str();
+        matches.next().is_none().then_some(id)
+    }
+
+    fn resolve_open_playlist(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_collection_id.clone();
+        if !id.starts_with("pl.") || id.starts_with("pl.pm-") {
+            return;
+        }
+        let live = self.live.as_mut().unwrap();
+        if !live.resolving_playlists.insert(id.clone()) {
+            return;
+        }
+        let requested = id.clone();
+        self.catalog_request(
+            cx,
+            move |provider| provider.editable_library_playlist_for_catalog(&requested),
+            move |app, result, cx| {
+                let live = app.live.as_mut().unwrap();
+                live.resolving_playlists.remove(&id);
+                let Ok(Some(playlist)) = result else {
+                    return;
+                };
+                if app.playlist_editor.is_deleted(&playlist.id) {
+                    return;
+                }
+                live.known_personal_playlists.insert(playlist.id.clone());
+                app.cache_collection_summary(playlist);
+                app.prefer_open_library_playlist(cx);
+            },
+        );
     }
 
     pub(super) fn request_collection_play(
