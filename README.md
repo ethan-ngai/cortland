@@ -15,7 +15,9 @@ Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo`
 
 The [Cortland SVG](crates/cortland-ui/assets/brand/cortland-mark.svg) is the source for the desktop icons. The macOS Liquid Glass appearances are configured in [Cortland.icon](apps/cortland-desktop/macos/Cortland.icon). Run `python3 scripts/generate-app-icons.py` on macOS with Xcode after editing the SVG or the Icon Composer document.
 
-On Linux, X11 reads the icon from the window. For launcher and Wayland taskbar icons, install the desktop entry and SVG into the user data directory. The launcher expects `cortland-desktop` on `PATH`.
+On Windows, the executable carries the icon. Run `cortland-desktop.exe --register-shortcut` from its permanent location to register the Start menu shortcut used by the taskbar and system media controls.
+
+On Linux, X11 reads the icon from the window. For launcher, Wayland taskbar, and MPRIS media-control icons, install the desktop entry and SVG into the user data directory. The launcher expects `cortland-desktop` on `PATH`.
 
 ```sh
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"

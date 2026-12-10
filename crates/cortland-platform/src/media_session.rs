@@ -6,6 +6,9 @@ use cortland_core::{
 };
 use playwire::{Capabilities, Event, MediaControls, PlaybackState, PlayerConfig, Repeat, Track};
 
+#[cfg(target_os = "linux")]
+pub const DESKTOP_ENTRY: &str = "cortland";
+
 #[derive(Clone)]
 pub struct MediaArtwork(Arc<NativeArtwork>);
 
@@ -59,9 +62,9 @@ impl MediaSession {
         #[cfg(target_os = "windows")] window: &impl raw_window_handle::HasWindowHandle,
         send: impl Fn(MediaCommand) + Send + Sync + 'static,
     ) -> playwire::Result<Self> {
-        let config = PlayerConfig::new("Cortland")
-            .desktop_entry("cortland")
-            .track_id_prefix("/cortland/track");
+        let config = PlayerConfig::new("Cortland").track_id_prefix("/cortland/track");
+        #[cfg(target_os = "linux")]
+        let config = config.desktop_entry(DESKTOP_ENTRY);
         #[cfg(target_os = "windows")]
         let config = {
             let handle = window
@@ -70,7 +73,9 @@ impl MediaSession {
             let raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw() else {
                 return Err(playwire::Error::Config("Expected a Win32 window".into()));
             };
-            config.hwnd(handle.hwnd.get() as u64)
+            config
+                .hwnd(handle.hwnd.get() as u64)
+                .app_media_id(crate::windows_shell::APP_ID)
         };
         let controls = MediaControls::new(config, move |event| {
             if let Some(command) = media_command(event) {

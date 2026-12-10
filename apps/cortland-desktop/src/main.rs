@@ -6,6 +6,8 @@ mod music_video;
 mod playhead;
 mod preferences;
 mod session;
+#[cfg(target_os = "windows")]
+mod windows_shortcut;
 
 use cortland_apple::{AppleCatalog, StaticTokenProvider};
 use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preference};
@@ -24,7 +26,16 @@ use std::{
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
-    let startup = match (first.as_deref(), args.next()) {
+    let second = args.next();
+    #[cfg(target_os = "windows")]
+    if first
+        .as_deref()
+        .is_some_and(|arg| arg == "--register-shortcut")
+        && second.is_none()
+    {
+        return windows_shortcut::register();
+    }
+    let startup = match (first.as_deref(), second) {
         (None, None) => configure_services(),
         (Some(flag), None) if flag == "--demo" => Services::demo().map(Startup::Player),
         (Some(flag), None) if flag == "--connect" => configure_connect_only(),
@@ -38,6 +49,8 @@ fn main() -> ExitCode {
             println!(
                 "Usage: cortland-desktop [--demo | --connect | --connect-fixture]\n\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
             );
+            #[cfg(target_os = "windows")]
+            println!("  --register-shortcut  Register the Start menu and media-controls icon");
             return ExitCode::SUCCESS;
         }
         _ => Err(CoreError::Settings(
@@ -52,6 +65,8 @@ fn main() -> ExitCode {
         }
     };
     application().with_assets(CortlandAssets).run(move |cx| {
+        #[cfg(target_os = "windows")]
+        cx.set_app_identity(cortland_platform::windows_shell::APP_ID, "Cortland");
         init(cx);
         cortland_ui::app::install_app_menu(cx);
         register_fonts(cx);
@@ -110,7 +125,7 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
 #[cfg(target_os = "linux")]
 fn app_window_defaults() -> WindowOptions {
     WindowOptions {
-        app_id: Some("cortland".into()),
+        app_id: Some(cortland_platform::media_session::DESKTOP_ENTRY.into()),
         icon: Some(Arc::new(
             image::load_from_memory(include_bytes!("../linux/cortland.png"))
                 .expect("embedded Cortland icon should be a valid PNG")
