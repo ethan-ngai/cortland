@@ -391,6 +391,7 @@ fn render_lyrics_body(
             .flex()
             .flex_col()
             .justify_center()
+            .text_center()
             .text_size(px(13. * fullscreen.map_or(1., |style| style.text_scale)))
             .text_color(theme.text_muted)
             .child(status)
