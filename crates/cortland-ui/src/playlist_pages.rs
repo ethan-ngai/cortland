@@ -349,7 +349,7 @@ impl CortlandApp {
                         "pinned-playlists",
                         SearchHit::Collection(pins[index]),
                         width,
-                        ArtworkCaption::Creator,
+                        ArtworkCaption::CompactCreator,
                         window,
                         cx,
                     )

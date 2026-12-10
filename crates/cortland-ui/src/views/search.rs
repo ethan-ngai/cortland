@@ -20,6 +20,7 @@ use crate::{
         viewport_visual::{viewport_elements, viewport_visual},
     },
     theme::{
+        BROWSE_COVER_CAPTION_GAP, BROWSE_COVER_SUBTITLE_SIZE, BROWSE_COVER_TITLE_SIZE,
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT,
         SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
         browse_page_inset, display_font,
@@ -976,6 +977,7 @@ fn search_result_item(
 
 pub(crate) enum ArtworkCaption {
     Creator,
+    CompactCreator,
     KindAndCreator,
     Custom(Option<String>),
 }
@@ -1032,28 +1034,32 @@ fn artwork_card(
         .release_evicted()
         .into_any_element()
     };
+    let compact = matches!(caption, ArtworkCaption::CompactCreator);
+    let use_song_row_text = matches!(
+        caption,
+        ArtworkCaption::Creator | ArtworkCaption::KindAndCreator
+    ) && matches!(hit, SearchHit::Song(..) | SearchHit::ArtistSong(..));
+    let subtitle = if hit.shows_artwork_subtitle(app) {
+        match caption {
+            ArtworkCaption::Creator | ArtworkCaption::CompactCreator => hit_subtitle(hit, false),
+            ArtworkCaption::KindAndCreator => hit_subtitle(hit, true),
+            ArtworkCaption::Custom(subtitle) => subtitle,
+        }
+    } else {
+        None
+    };
     // Keep the tile and nested Play control in the native focus order. Only
     // the two noninteractive slots can defer their contents.
-    let caption = if hit.shows_artwork_subtitle(app) {
-        caption
-    } else {
-        ArtworkCaption::Custom(None)
-    };
     let (artwork, caption) = if let Some(height) = layout.clipped_caption_height {
         let title = hit.title().to_owned();
         let explicit = hit.is_explicit();
-        let subtitle = match caption {
-            ArtworkCaption::Creator => hit_subtitle(hit, false),
-            ArtworkCaption::KindAndCreator => hit_subtitle(hit, true),
-            ArtworkCaption::Custom(subtitle) => subtitle,
-        };
         let artwork = viewport_visual(size, || artwork).into_any_element();
         let caption = viewport_elements(
             gpui_kit::size(relative(1.).into(), height.into()),
             move |bounds, window, _| {
                 let nearby = window.content_mask().bounds.dilate(size);
                 [nearby.intersects(&bounds).then(|| {
-                    catalog_item_text(&title, subtitle, explicit, &theme)
+                    catalog_item_text(&title, subtitle, explicit, &theme, compact)
                         .w_full()
                         .into_any_element()
                 })]
@@ -1062,12 +1068,10 @@ fn artwork_card(
         .into_any_element();
         (artwork, caption)
     } else {
-        let caption = match caption {
-            ArtworkCaption::Creator => hit_text(hit, &theme, false),
-            ArtworkCaption::KindAndCreator => hit_text(hit, &theme, true),
-            ArtworkCaption::Custom(subtitle) => {
-                catalog_item_text(hit.title(), subtitle, hit.is_explicit(), &theme)
-            }
+        let caption = if use_song_row_text {
+            song_hit_text(hit, subtitle, &theme)
+        } else {
+            catalog_item_text(hit.title(), subtitle, hit.is_explicit(), &theme, compact)
         };
         (artwork, caption.into_any_element())
     };
@@ -1622,15 +1626,18 @@ fn hit_subtitle(hit: SearchHit<'_>, show_kind: bool) -> Option<String> {
 
 fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
     let subtitle = hit_subtitle(hit, show_kind);
-    let explicit = hit.is_explicit();
     if !matches!(hit, SearchHit::Song(..) | SearchHit::ArtistSong(..)) {
-        return catalog_item_text(hit.title(), subtitle, explicit, theme);
+        return catalog_item_text(hit.title(), subtitle, hit.is_explicit(), theme, false);
     }
+    song_hit_text(hit, subtitle, theme)
+}
+
+fn song_hit_text(hit: SearchHit<'_>, subtitle: Option<String>, theme: &CortlandTheme) -> Div {
     SongRowText {
         title: hit.title().to_owned().into(),
         title_weight: FontWeight::MEDIUM,
         title_color: theme.text_primary,
-        explicit,
+        explicit: hit.is_explicit(),
         title_accessory: None,
         subtitle: subtitle.map(|text| song_row_subtitle(text, theme).into_any_element()),
     }
@@ -1642,15 +1649,29 @@ fn catalog_item_text(
     subtitle: Option<String>,
     explicit: bool,
     theme: &CortlandTheme,
+    compact: bool,
 ) -> Div {
+    let (title_size, subtitle_size, gap) = if compact {
+        (
+            BROWSE_COVER_TITLE_SIZE,
+            BROWSE_COVER_SUBTITLE_SIZE,
+            BROWSE_COVER_CAPTION_GAP,
+        )
+    } else {
+        (
+            CATALOG_TITLE_SIZE,
+            CATALOG_SUBTITLE_SIZE,
+            CATALOG_CAPTION_GAP,
+        )
+    };
     div()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(CATALOG_CAPTION_GAP)
+        .gap(gap)
         .child(title_with_explicit_badge(
             div()
-                .text_size(CATALOG_TITLE_SIZE)
+                .text_size(title_size)
                 .font_weight(FontWeight::MEDIUM)
                 .truncate()
                 .child(title.to_owned()),
@@ -1661,7 +1682,7 @@ fn catalog_item_text(
             row.child(
                 div()
                     .truncate()
-                    .text_size(CATALOG_SUBTITLE_SIZE)
+                    .text_size(subtitle_size)
                     .text_color(theme.text_secondary)
                     .child(subtitle),
             )
