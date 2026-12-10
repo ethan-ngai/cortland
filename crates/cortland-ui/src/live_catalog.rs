@@ -1567,7 +1567,7 @@ impl CortlandApp {
 
     pub(super) fn forget_deleted_playlist(&mut self, id: &str, cx: &mut Context<Self>) {
         self.set_playlist_pin(id, false, cx);
-        self.playlist_editor.mark_deleted(id, cx);
+        self.playlist_editor.mark_deleted(id);
         let live = self.live.as_mut().unwrap();
         live.personal_playlists.retain(|playlist| playlist != id);
         live.known_personal_playlists.remove(id);
@@ -2597,9 +2597,6 @@ impl CortlandApp {
         width: Pixels,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if self.playlist_editor.cover(id).is_some() {
-            return None;
-        }
         let (request, location) = self.live.as_ref()?.cover_request(url?, width);
         self.demand_artwork_request(id, request, location, cx.weak_entity())
     }

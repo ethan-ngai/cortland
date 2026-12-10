@@ -1,6 +1,3 @@
-#[path = "playlist_editor/cover.rs"]
-mod cover;
-
 use super::*;
 use crate::components::{
     glass::opaque_sheet,
@@ -8,18 +5,14 @@ use crate::components::{
     settings_controls::{SettingsActionButton, SettingsToggle},
 };
 use cortland_core::{LibraryUpdate, PlaylistDetails};
-use cover::{cover_controls, valid_cover_id};
 use gpui_kit::base::{
     Dialog,
     input::{Input, Textarea, TextareaState},
 };
-use std::path::PathBuf;
 
 #[derive(Default)]
 pub(super) struct PlaylistEditorState {
     dialog: Option<PlaylistDialog>,
-    cover_path: Option<PathBuf>,
-    covers: HashMap<String, LocalCover>,
     created: HashSet<String>,
     deleted: HashSet<String>,
     serial: u64,
@@ -50,22 +43,9 @@ enum DialogMode {
     },
 }
 
-struct LocalCover {
-    art: CoverArt,
-    backdrops: [BackdropAsset; 2],
-}
-
 impl PlaylistEditorState {
     pub(super) fn is_open(&self) -> bool {
         self.dialog.is_some()
-    }
-
-    pub(super) fn cover(&self, id: &str) -> Option<&CoverArt> {
-        Some(&self.covers.get(id)?.art)
-    }
-
-    pub(super) fn backdrop(&self, id: &str, mode: AppearanceMode) -> Option<&BackdropAsset> {
-        Some(&self.covers.get(id)?.backdrops[usize::from(mode == AppearanceMode::Dark)])
     }
 
     pub(super) fn is_deleted(&self, id: &str) -> bool {
@@ -76,18 +56,9 @@ impl PlaylistEditorState {
         self.created.insert(id);
     }
 
-    pub(super) fn mark_deleted(&mut self, id: &str, cx: &mut Context<CortlandApp>) {
+    pub(super) fn mark_deleted(&mut self, id: &str) {
         self.created.remove(id);
         self.deleted.insert(id.to_owned());
-        self.covers.remove(id);
-        if let Some(store) = self.cover_path.as_ref().filter(|_| valid_cover_id(id)) {
-            let path = store.join(format!("{id}.png"));
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = std::fs::remove_file(path);
-                })
-                .detach();
-        }
     }
 
     pub(super) fn retain_created(&mut self, ids: &mut Vec<String>) {
@@ -495,11 +466,6 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                 .flex()
                 .flex_col()
                 .gap_3()
-                .children(
-                    id.as_ref()
-                        .filter(|id| app.playlist_editor.cover_path.is_some() && valid_cover_id(id))
-                        .map(|id| cover_controls(app, id, dialog.busy, cx)),
-                )
                 .child(field("Name", Input::new(name), theme))
                 .child(field("Description", Textarea::new(description), theme))
                 .children(source.as_ref().map(|source| {

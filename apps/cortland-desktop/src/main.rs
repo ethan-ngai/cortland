@@ -97,13 +97,11 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
     };
     open_window(options, cx, |_window, cx| {
         let session_path = services.session_path.clone();
-        let covers_path = services.settings_path.with_file_name("playlist-covers");
         let restore = services.settings.general.startup_behavior
             == cortland_core::StartupBehavior::RestoreLastSession;
         let app = cx.new(|cx| create_app(services, cx));
         app.update(cx, |app, cx| {
             session::attach(app, session_path, restore, cx);
-            app.set_playlist_covers_path(covers_path, cx);
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 let mut share_sheet = cortland_platform::share::ShareSheet::default();

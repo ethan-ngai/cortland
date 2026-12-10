@@ -868,9 +868,9 @@ impl CortlandApp {
     }
 
     fn cached_cover(&self, id: &str) -> Option<&CoverArt> {
-        self.playlist_editor
-            .cover(id)
-            .or_else(|| self.live.as_ref().and_then(|live| live.cover(id)))
+        self.live
+            .as_ref()
+            .and_then(|live| live.cover(id))
             .or_else(|| self.cover_cache.get(id))
     }
 
@@ -1284,9 +1284,7 @@ impl CortlandApp {
         } else if self.stage_view == StageView::Collection
             && let Some(live) = &self.live
         {
-            self.playlist_editor
-                .backdrop(&source_id, self.theme.mode)
-                .or_else(|| live.backdrop(&source_id, self.theme.mode))
+            live.backdrop(&self.active_collection_id, self.theme.mode)
                 .cloned()
                 .unwrap_or_else(|| neutral_backdrop(self.theme))
         } else {
@@ -1305,13 +1303,9 @@ impl CortlandApp {
         source_id: &str,
         palette: ArtworkPalette,
     ) -> BackdropAsset {
-        self.playlist_editor
-            .backdrop(source_id, self.theme.mode)
-            .or_else(|| {
-                self.live
-                    .as_ref()
-                    .and_then(|live| live.backdrop(source_id, self.theme.mode))
-            })
+        self.live
+            .as_ref()
+            .and_then(|live| live.backdrop(source_id, self.theme.mode))
             .or_else(|| {
                 self.backdrop_cache.get(&PaletteBackdropKey::new(
                     source_id,
@@ -1378,11 +1372,7 @@ impl CortlandApp {
         if self.stage_view == StageView::Collection
             && let Some(live) = &self.live
         {
-            if let Some(backdrop) = self
-                .playlist_editor
-                .backdrop(&self.active_collection_id, self.theme.mode)
-                .or_else(|| live.backdrop(&self.active_collection_id, self.theme.mode))
-            {
+            if let Some(backdrop) = live.backdrop(&self.active_collection_id, self.theme.mode) {
                 return (backdrop.gradient_top, backdrop.gradient_bottom);
             }
             // Keep the canvas while a new collection or its cover is pending.

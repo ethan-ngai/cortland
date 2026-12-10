@@ -1550,7 +1550,6 @@ pub struct SettingsActionButton {
     id: SharedString,
     label: SharedString,
     glyph: Option<CortlandIcon>,
-    leading: Option<AnyElement>,
     primary: bool,
     destructive: bool,
     disabled: bool,
@@ -1569,7 +1568,6 @@ impl SettingsActionButton {
             id: id.into(),
             label: label.into(),
             glyph: None,
-            leading: None,
             primary: false,
             destructive: false,
             disabled: false,
@@ -1580,11 +1578,6 @@ impl SettingsActionButton {
 
     pub fn icon(mut self, glyph: CortlandIcon) -> Self {
         self.glyph = Some(glyph);
-        self
-    }
-
-    pub fn leading(mut self, element: impl IntoElement) -> Self {
-        self.leading = Some(element.into_any_element());
         self
     }
 
@@ -1740,7 +1733,6 @@ impl RenderOnce for SettingsActionButton {
                 }
             })
             .when_some(self.glyph, |el, glyph| el.child(icon(glyph, px(13.), fg)))
-            .children(self.leading)
             .child(self.label)
     }
 }
