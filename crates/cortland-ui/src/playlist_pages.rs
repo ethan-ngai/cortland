@@ -35,17 +35,6 @@ pub(super) struct PlaylistPages {
 }
 
 impl CortlandApp {
-    pub(crate) fn collection_tile_subtitle<'a>(
-        &self,
-        collection: &'a Collection,
-    ) -> Option<&'a str> {
-        collection_tile_subtitle(
-            collection,
-            self.account_name(),
-            self.playlist_can_edit(collection),
-        )
-    }
-
     fn select_playlist_folder(&mut self, id: String, cx: &mut Context<Self>) {
         self.navigate(
             Destination {
@@ -494,45 +483,5 @@ fn set_pinned(ids: &mut Vec<String>, id: &str, pinned: bool) {
         ids.retain(|pin| pin != id);
     } else if !ids.iter().any(|pin| pin == id) {
         ids.push(id.to_owned());
-    }
-}
-
-fn collection_tile_subtitle<'a>(
-    collection: &'a Collection,
-    account_name: Option<&str>,
-    editable: bool,
-) -> Option<&'a str> {
-    let subtitle = collection.subtitle.as_str();
-    // Home can represent a playlist as a catalog item with only a curator credit.
-    let own_playlist = collection.kind == CollectionKind::Playlist
-        && (editable || account_name.is_some_and(|name| name == subtitle.trim()));
-    (!own_playlist).then_some(subtitle)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::collection_tile_subtitle;
-    use cortland_core::{CollectionKind, sample_library};
-
-    #[test]
-    fn catalog_playlist_tiles_omit_the_signed_in_curator() {
-        let mut tile = sample_library().collections()[0].clone();
-        tile.id = "pl.catalog".into();
-        tile.kind = CollectionKind::Playlist;
-        tile.subtitle = " Listener Name ".into();
-        assert_eq!(
-            collection_tile_subtitle(&tile, Some("Listener Name"), false),
-            None
-        );
-        assert_eq!(
-            collection_tile_subtitle(&tile, Some("Another Name"), false),
-            Some(" Listener Name ")
-        );
-        assert_eq!(collection_tile_subtitle(&tile, None, true), None);
-        tile.kind = CollectionKind::Album;
-        assert_eq!(
-            collection_tile_subtitle(&tile, Some("Listener Name"), false),
-            Some(" Listener Name ")
-        );
     }
 }

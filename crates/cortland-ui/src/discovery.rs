@@ -526,8 +526,11 @@ impl CortlandApp {
             DiscoveryItem::Collection { collection, .. } => (
                 &collection.id,
                 &collection.title,
-                self.collection_tile_subtitle(collection)
-                    .unwrap_or_default(),
+                if self.playlist_can_edit(collection) {
+                    ""
+                } else {
+                    &collection.subtitle
+                },
                 CortlandIcon::Albums,
                 Rc::new(cx.listener({
                     let id = collection.id.clone();

@@ -910,7 +910,7 @@ impl CortlandApp {
             .filter(|collection| self.playlist_can_edit(collection))
     }
 
-    pub(super) fn playlist_can_edit(&self, collection: &Collection) -> bool {
+    pub(crate) fn playlist_can_edit(&self, collection: &Collection) -> bool {
         collection.can_edit_playlist()
             && !self.playlist_editor.is_deleted(&collection.id)
             && (!self.is_live() || self.is_personal_playlist(&collection.id))

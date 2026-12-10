@@ -188,7 +188,7 @@ impl<'a> SearchHit<'a> {
     }
 
     fn shows_artwork_subtitle(self, app: &CortlandApp) -> bool {
-        !matches!(self, Self::Collection(collection) if app.collection_tile_subtitle(collection).is_none())
+        !matches!(self, Self::Collection(collection) if app.playlist_can_edit(collection))
     }
 
     fn kind(self) -> &'static str {
