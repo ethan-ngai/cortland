@@ -1,20 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <title>Cortland</title>
   <defs>
-    <linearGradient id="cortland-upper-face" gradientUnits="userSpaceOnUse" x1="23" y1="64" x2="105" y2="30">
-      <stop offset="0" stop-color="#FFB7A8"/>
-      <stop offset=".46" stop-color="#EC807A"/>
-      <stop offset="1" stop-color="#9C3B44"/>
+    <linearGradient id="cortland-upper-face" gradientUnits="userSpaceOnUse" x1="23" y1="65" x2="100" y2="40">
+      <stop offset="0" stop-color="#F5A99A"/>
+      <stop offset=".46" stop-color="#E07D73"/>
+      <stop offset="1" stop-color="#A6484B"/>
     </linearGradient>
-    <linearGradient id="cortland-lower-face" gradientUnits="userSpaceOnUse" x1="99" y1="72" x2="62" y2="109">
-      <stop offset="0" stop-color="#CB6964"/>
-      <stop offset="1" stop-color="#933741"/>
+    <radialGradient id="cortland-upper-light" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+                    gradientTransform="translate(29 50) rotate(-29) scale(46 23)">
+      <stop offset="0" stop-color="#FFD0BC" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#FFD0BC" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cortland-lower-face" gradientUnits="userSpaceOnUse" x1="97" y1="74" x2="51" y2="111">
+      <stop offset="0" stop-color="#CB7167"/>
+      <stop offset=".56" stop-color="#B35652"/>
+      <stop offset="1" stop-color="#984047"/>
     </linearGradient>
-    <linearGradient id="cortland-fold" gradientUnits="userSpaceOnUse" x1="40" y1="53" x2="69" y2="114">
-      <stop offset="0" stop-color="#83323B"/>
-      <stop offset=".56" stop-color="#BA5A56"/>
-      <stop offset="1" stop-color="#F3A093"/>
+    <radialGradient id="cortland-lower-shadow" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+                    gradientTransform="translate(51 94) rotate(-12) scale(18 28)">
+      <stop offset="0" stop-color="#60232F" stop-opacity=".58"/>
+      <stop offset="1" stop-color="#60232F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cortland-fold" gradientUnits="userSpaceOnUse" x1="38" y1="51" x2="50" y2="107">
+      <stop offset="0" stop-color="#83333E"/>
+      <stop offset=".56" stop-color="#AA494C"/>
+      <stop offset=".85" stop-color="#BE5E55"/>
+      <stop offset="1" stop-color="#D98674"/>
     </linearGradient>
+    <radialGradient id="cortland-fold-shadow" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+                    gradientTransform="translate(37 57) rotate(-39) scale(32 10)">
+      <stop offset="0" stop-color="#56212C" stop-opacity=".50"/>
+      <stop offset="1" stop-color="#56212C" stop-opacity="0"/>
+    </radialGradient>
+    <path id="cortland-lower-surface" d="M 0,88 H 49 V 64 H 128 V 128 H 0 Z"/>
+    <path id="cortland-fold-surface"
+          d="M 54.8326,44.8405
+             C 49.8,44.8405 28.6,56.4 19,82
+             L 0,89 V 128 H 83 V 107.1625 H 61.8311
+             C 56.2,107.1625 52,93.8 52,78
+             V 72 H 58 V 46
+             C 56.885,45.4202 55.7701,44.8405 54.8326,44.8405
+             Z"/>
     <clipPath id="cortland-silhouette">
       <path d="M 22,60
                C 22,56.65 22,53.3 23.183,49.85
@@ -55,16 +81,10 @@
   </defs>
   <g clip-path="url(#cortland-silhouette)">
     <rect width="128" height="128" fill="url(#cortland-upper-face)"/>
-    <path fill="url(#cortland-lower-face)" d="M 0,88 H 49 V 64 H 128 V 128 H 0 Z"/>
-    <!-- Both ends of the fold meet the silhouette at its horizontal tangents. -->
-    <path fill="url(#cortland-fold)"
-          d="M 54.8326,44.8405
-             C 53.1,44.8405 51.5,46 49,47.5
-             C 39,53.5 26,63 20,80
-             L 0,89 V 128 H 83 V 107.1625 H 61.8311
-             C 57.0311,107.1625 52,95 52,78
-             V 72 H 58 V 46
-             C 56.885,45.4202 55.7701,44.8405 54.8326,44.8405
-             Z"/>
+    <rect width="128" height="128" fill="url(#cortland-upper-light)"/>
+    <use href="#cortland-lower-surface" fill="url(#cortland-lower-face)"/>
+    <use href="#cortland-lower-surface" fill="url(#cortland-lower-shadow)"/>
+    <use href="#cortland-fold-surface" fill="url(#cortland-fold)"/>
+    <use href="#cortland-fold-surface" fill="url(#cortland-fold-shadow)"/>
   </g>
 </svg>
