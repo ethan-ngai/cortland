@@ -437,6 +437,8 @@ fn render_lyrics_body(
     } else {
         scale
     };
+    let font_size = scale * if compact { 23.0 } else { 26.0 };
+    let line_h = scale * if compact { 29.0 } else { 32.5 };
     let inactive_size = scale * if compact { 21.0 } else { 24.5 };
     let active_size = scale * if compact { 23.5 } else { 27.0 };
     let inactive_line_h = scale * if compact { 27.0 } else { 31.0 };
