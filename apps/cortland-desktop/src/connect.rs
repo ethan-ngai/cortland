@@ -31,7 +31,7 @@ use gpui_kit::{
 };
 use zeroize::Zeroizing;
 
-use crate::{AppleSetup, ConnectLaunch, Services, app_window_defaults, open_player, preferences};
+use crate::{AppleSetup, ConnectLaunch, Services, app_window_defaults, open_player};
 
 const FOCUS_SPRING: Spring = Spring::new(Duration::from_millis(150)).with_damping(0.92);
 const BUTTON_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.72);
@@ -363,10 +363,8 @@ impl ConnectWindow {
             storefront: existing.and_then(|s| s.storefront.clone()),
             account_email: existing.and_then(|s| s.account_email.clone()),
         };
-        if let Err(error) = next
-            .sign_in()
-            .and_then(|_| preferences::save(&preferences::connection_path()?, &next))
-        {
+        // Only services() commits a connection, after successful authentication.
+        if let Err(error) = next.sign_in() {
             self.error = Some(match error {
                 CoreError::AuthRequired(message) => message,
                 other => other.to_string(),
@@ -489,7 +487,21 @@ impl ConnectWindow {
             .spawn(move || {
                 let stage_sender = send.clone();
                 let attempt_counter = std::cell::Cell::new(0_u32);
-                let mut setup = setup;
+                let mut setup = if setup
+                    .account_email
+                    .as_ref()
+                    .is_some_and(|previous| !previous.eq_ignore_ascii_case(&email))
+                {
+                    if std::env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_some() {
+                        let _ = send.send_blocking(Update::Finished(Err(CoreError::Settings(
+                            "Use a different profile folder for another Apple Account.".into(),
+                        ))));
+                        return;
+                    }
+                    setup.fresh_account()
+                } else {
+                    setup
+                };
                 let result = setup.sign_in().and_then(|login| {
                     setup.account_email = Some(email.to_string());
                     login.authenticate_with_progress(
