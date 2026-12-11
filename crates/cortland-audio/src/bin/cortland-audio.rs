@@ -1,9 +1,9 @@
 use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preference};
 use cortland_audio::streaming::{StreamConfig, sign_in};
 use cortland_core::{
-    AudioQuality, CoreError, CoreResult, PlaybackEngine, PlaybackPreference, PlaybackState,
+    AudioQuality, CoreError, CoreResult, PcmRate, PlaybackEngine, PlaybackPreference, PlaybackState,
 };
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -127,7 +127,52 @@ fn preference_name(value: &PlaybackPreference) -> &'static str {
     }
 }
 
-fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Value, Failure> {
+// State is polled frequently. Serialize its fields directly instead of
+// building a JSON tree and copying it again into the response envelope.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply {
+    Success { id: u64, ok: bool, result: Payload },
+    Failure(Value),
+}
+
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum Payload {
+    Hello(Value),
+    State {
+        duration: u64,
+        pcm_rate: Option<PcmRate>,
+        position: u64,
+        quality: Option<Quality>,
+        status: &'static str,
+        track_id: Option<String>,
+        volume: u8,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "mode",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Quality {
+    Aac,
+    Stereo,
+    DolbyAudio,
+    Atmos,
+    Lossless {
+        bits: Option<u8>,
+        sample_rate: Option<u32>,
+    },
+    Hires {
+        bits: Option<u8>,
+        sample_rate: Option<u32>,
+    },
+}
+
+fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Payload, Failure> {
     let Params {
         track_id,
         position,
@@ -142,14 +187,14 @@ fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Value,
         percent,
     ) {
         ("hello", None, None, None, None) => {
-            return Ok(json!({
+            return Ok(Payload::Hello(json!({
                 "protocolVersion": 1,
                 "coreVersion": env!("CARGO_PKG_VERSION"),
                 "formats": engine.supported_preferences().iter().map(preference_name).collect::<Vec<_>>(),
                 "liveRadio": false
-            }));
+            })));
         }
-        ("state", None, None, None, None) => return Ok(state_json(engine.refresh()?)),
+        ("state", None, None, None, None) => return Ok(state_payload(engine.refresh()?)),
         ("play", Some(track_id), position, quality, None) if !track_id.trim().is_empty() => {
             let preference = parse_preference(quality.as_deref().unwrap_or("automatic"))
                 .map_err(|_| Failure::INVALID)?;
@@ -175,10 +220,10 @@ fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Value,
     }
 
     // Each command already updates the engine snapshot. State polls report asynchronous failures.
-    Ok(state_json(engine.state()))
+    Ok(state_payload(engine.state()))
 }
 
-fn state_json(state: PlaybackState) -> Value {
+fn state_payload(state: PlaybackState) -> Payload {
     let status = if state.is_buffering {
         "buffering"
     } else if state.is_playing {
@@ -191,37 +236,41 @@ fn state_json(state: PlaybackState) -> Value {
         "idle"
     };
     let quality = state.active_quality.map(|quality| match quality {
-        AudioQuality::Aac256 => json!({"mode": "aac"}),
-        AudioQuality::LossyStereo => json!({"mode": "stereo"}),
-        AudioQuality::DolbyAudio => json!({"mode": "dolbyAudio"}),
-        AudioQuality::DolbyAtmos => json!({"mode": "atmos"}),
+        AudioQuality::Aac256 => Quality::Aac,
+        AudioQuality::LossyStereo => Quality::Stereo,
+        AudioQuality::DolbyAudio => Quality::DolbyAudio,
+        AudioQuality::DolbyAtmos => Quality::Atmos,
         AudioQuality::Lossless {
             sample_rate_hz,
             bit_depth,
-        } => {
-            json!({"mode": "lossless", "sampleRate": sample_rate_hz, "bits": bit_depth})
-        }
+        } => Quality::Lossless {
+            bits: bit_depth,
+            sample_rate: sample_rate_hz,
+        },
         AudioQuality::HiResLossless {
             sample_rate_hz,
             bit_depth,
-        } => {
-            json!({"mode": "hires", "sampleRate": sample_rate_hz, "bits": bit_depth})
-        }
+        } => Quality::Hires {
+            bits: bit_depth,
+            sample_rate: sample_rate_hz,
+        },
     });
 
-    json!({
-        "status": status,
-        "trackId": state.current_track_id,
-        "position": u64::try_from(state.position.as_millis()).unwrap_or(u64::MAX),
-        "duration": u64::try_from(state.duration.as_millis()).unwrap_or(u64::MAX),
-        "volume": state.volume,
-        "quality": quality,
-        "pcmRate": state.pcm_rate
-    })
+    Payload::State {
+        duration: u64::try_from(state.duration.as_millis()).unwrap_or(u64::MAX),
+        pcm_rate: state.pcm_rate,
+        position: u64::try_from(state.position.as_millis()).unwrap_or(u64::MAX),
+        quality,
+        status,
+        track_id: state.current_track_id,
+        volume: state.volume,
+    }
 }
 
-fn failure_reply(id: Option<u64>, failure: Failure) -> Value {
-    json!({"id": id, "ok": false, "error": {"code": failure.code, "message": failure.message}})
+fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
+    Reply::Failure(
+        json!({"id": id, "ok": false, "error": {"code": failure.code, "message": failure.message}}),
+    )
 }
 
 fn serve(
@@ -230,6 +279,7 @@ fn serve(
     mut engine: NativePlaybackEngine,
 ) -> io::Result<()> {
     let mut line = Vec::new();
+    let mut response = Vec::new();
     while let Some(oversized) = read_request(&mut input, &mut line)? {
         let reply = if oversized {
             failure_reply(
@@ -244,15 +294,21 @@ fn serve(
                 Ok(request) => {
                     let id = request.id;
                     match execute(&mut engine, request) {
-                        Ok(result) => json!({"id": id, "ok": true, "result": result}),
+                        Ok(result) => Reply::Success {
+                            id,
+                            ok: true,
+                            result,
+                        },
                         Err(failure) => failure_reply(Some(id), failure),
                     }
                 }
                 Err(id) => failure_reply(id, Failure::INVALID),
             }
         };
-        serde_json::to_writer(&mut output, &reply)?;
-        output.write_all(b"\n")?;
+        response.clear();
+        serde_json::to_writer(&mut response, &reply)?;
+        response.push(b'\n');
+        output.write_all(&response)?;
         output.flush()?;
     }
     Ok(())
@@ -311,7 +367,62 @@ mod tests {
             is_buffering: true,
             ..PlaybackState::default()
         };
-        assert_eq!(state_json(state)["status"], "buffering");
+        assert_eq!(
+            serde_json::to_value(state_payload(state)).unwrap()["status"],
+            "buffering"
+        );
+    }
+
+    #[test]
+    fn state_replies_preserve_wire_fields_and_nullable_quality_details() {
+        for (quality, expected) in [
+            (None, Value::Null),
+            (Some(AudioQuality::Aac256), json!({"mode":"aac"})),
+            (Some(AudioQuality::DolbyAudio), json!({"mode":"dolbyAudio"})),
+            (Some(AudioQuality::LossyStereo), json!({"mode":"stereo"})),
+            (Some(AudioQuality::DolbyAtmos), json!({"mode":"atmos"})),
+            (
+                Some(AudioQuality::Lossless {
+                    sample_rate_hz: None,
+                    bit_depth: None,
+                }),
+                json!({"mode":"lossless","bits":null,"sampleRate":null}),
+            ),
+            (
+                Some(AudioQuality::HiResLossless {
+                    sample_rate_hz: Some(96000),
+                    bit_depth: Some(24),
+                }),
+                json!({"mode":"hires","bits":24,"sampleRate":96000}),
+            ),
+        ] {
+            let state = PlaybackState {
+                current_track_id: Some("id".into()),
+                volume: 84,
+                position: Duration::from_millis(170),
+                duration: Duration::MAX,
+                active_quality: quality,
+                pcm_rate: Some(PcmRate {
+                    source_hz: 44100,
+                    output_hz: 48000,
+                }),
+                ..PlaybackState::default()
+            };
+            let reply = Reply::Success {
+                id: 1,
+                ok: true,
+                result: state_payload(state),
+            };
+            assert_eq!(
+                serde_json::to_value(reply).unwrap(),
+                json!({
+                    "id":1,"ok":true,"result":{
+                        "status":"paused","trackId":"id","volume":84,"position":170,"duration":u64::MAX,
+                        "quality":expected,"pcmRate":{"sourceHz":44100,"outputHz":48000}
+                    }
+                })
+            );
+        }
     }
 
     #[test]
