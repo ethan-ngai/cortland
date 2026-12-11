@@ -262,6 +262,9 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Suggested songs"))
     }
 
+    /// Drop cached subscriber responses before an explicit refresh. Must not perform I/O.
+    fn invalidate_library_cache(&self) {}
+
     fn fetch_library_page(
         &self,
         _section: LibrarySection,

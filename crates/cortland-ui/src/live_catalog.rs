@@ -2287,6 +2287,34 @@ impl CortlandApp {
             .and_then(|result| result.as_ref().err())
     }
 
+    pub(super) fn refresh_library(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = &mut self.live else { return };
+        live.provider.invalidate_library_cache();
+        live.known_library_items.clear();
+        self.added_items.clear();
+        self.reset_search_scope(cx);
+        self.invalidate_library_sections(cx);
+        self.clear_playlist_folder_cache();
+        self.load_personal_playlists(cx);
+        self.load_playlist_pins(cx);
+        if matches!(
+            self.stage_view,
+            StageView::AllPlaylists | StageView::PlaylistFolder
+        ) {
+            self.load_playlist_page(cx);
+        }
+        if let Some(id) = self.favorite_playlist_id() {
+            self.refresh_edited_playlist(id.to_owned(), cx);
+        }
+        if self.stage_view == StageView::Collection
+            && self.is_personal_playlist(&self.active_collection_id)
+            && self.favorite_playlist_id() != Some(self.active_collection_id.as_str())
+        {
+            self.refresh_edited_playlist(self.active_collection_id.clone(), cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn reset_search_scope(&mut self, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.preview_search = None;

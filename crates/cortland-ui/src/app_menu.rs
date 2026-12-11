@@ -26,6 +26,7 @@ actions!(
         Mute,
         VolumeUp,
         VolumeDown,
+        RefreshLibrary,
         LibrarySongs,
         LibraryAlbums,
         LibraryArtists,
@@ -51,10 +52,11 @@ pub fn install_app_menu(cx: &mut App) {
     } else {
         "ctrl"
     };
-    let bindings: [(&str, Box<dyn Action>); 16] = [
+    let bindings: [(&str, Box<dyn Action>); 17] = [
         (",", Box::new(Settings)),
         ("n", Box::new(NewPlaylist)),
         ("f", Box::new(Find)),
+        ("r", Box::new(RefreshLibrary)),
         ("[", Box::new(Back)),
         ("]", Box::new(Forward)),
         ("l", Box::new(NowPlaying)),
@@ -184,6 +186,8 @@ fn menus(native: bool) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Playlists", Playlists),
             MenuItem::action("Favorite Songs", FavoriteSongs),
+            MenuItem::separator(),
+            MenuItem::action("Refresh Library", RefreshLibrary),
         ]),
         Menu::new("Account").items([MenuItem::action("Storage & Account…", AccountSettings)]),
         Menu::new("Window").items([
@@ -238,6 +242,11 @@ impl CortlandApp {
                 root.on_action(cx.listener(|app, _: &NewPlaylist, window, cx| {
                     app.open_new_playlist(Vec::new(), window, cx);
                 }))
+            })
+            .when(browsing && self.is_live(), |root| {
+                root.on_action(
+                    cx.listener(|app, _: &RefreshLibrary, _, cx| app.refresh_library(cx)),
+                )
             })
             .when(browsing && self.can_go_back(), |root| {
                 root.on_action(
