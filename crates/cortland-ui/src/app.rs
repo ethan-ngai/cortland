@@ -739,6 +739,10 @@ impl CortlandApp {
         }
 
         if app.live.is_some() {
+            // Home needs no window geometry. Start it ahead of sidebar work and first paint.
+            if let StageView::Discovery(page) = app.stage_view {
+                app.load_discovery(page, cx);
+            }
             app.load_account_profile(cx);
             app.load_personal_playlists(cx);
             app.load_playlist_pins(cx);
