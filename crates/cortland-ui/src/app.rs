@@ -182,6 +182,8 @@ struct Destination {
 pub struct SavedPage {
     destination: Destination,
     search_query: Option<String>,
+    #[serde(default)]
+    recent_searches: Vec<String>,
     collection: Option<PlaybackCollection>,
 }
 
@@ -262,6 +264,7 @@ pub struct CortlandApp {
     artist_bio_open: bool,
     search_input: Option<Entity<InputState>>,
     search_query: SharedString,
+    recent_searches: Vec<String>,
     search_preview_open: bool,
     saved_collections: HashSet<String>,
     favorite_tracks: HashSet<String>,
@@ -300,6 +303,17 @@ pub struct CortlandApp {
     theme: CortlandTheme,
     system_appearance: AppearanceMode,
     focus_handle: FocusHandle,
+}
+
+fn remember_search(recent: &mut Vec<String>, query: &str) {
+    let query = query.trim();
+    if query.is_empty() || query.len() > 256 || query.contains("://") {
+        return;
+    }
+    let key = query.to_lowercase();
+    recent.retain(|previous| previous.to_lowercase() != key);
+    recent.insert(0, query.to_owned());
+    recent.truncate(8);
 }
 
 fn collect_queue<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Vec<QueuedTrack> {
@@ -664,6 +678,7 @@ impl CortlandApp {
             artist_bio_open: false,
             search_input: None,
             search_query: SharedString::default(),
+            recent_searches: Vec::new(),
             search_preview_open: false,
             saved_collections,
             favorite_tracks,
@@ -1413,6 +1428,7 @@ impl CortlandApp {
             None
         };
         SavedPage {
+            recent_searches: self.recent_searches.clone(),
             destination: self.destination(),
             search_query: self
                 .stage_view
@@ -1420,6 +1436,27 @@ impl CortlandApp {
                 .then(|| self.search_query.to_string()),
             collection,
         }
+    }
+
+    pub fn restore_recent_searches(&mut self, page: &SavedPage) {
+        self.recent_searches.clear();
+        for query in page.recent_searches.iter().take(8).rev() {
+            remember_search(&mut self.recent_searches, query);
+        }
+    }
+
+    pub(crate) fn recent_searches(&self) -> &[String] {
+        if self.private_session() {
+            &[]
+        } else {
+            &self.recent_searches
+        }
+    }
+
+    pub(crate) fn remove_recent_search(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
+        self.recent_searches
+            .retain(|item| query.is_some_and(|query| item != query));
+        cx.notify();
     }
 
     pub fn restore_page(&mut self, mut page: SavedPage, cx: &mut Context<Self>) {
@@ -2441,6 +2478,9 @@ impl CortlandApp {
             }
             return;
         }
+        if !self.private_session() {
+            remember_search(&mut self.recent_searches, query);
+        }
         self.search_input().update(cx, |input, cx| {
             if input.value().as_ref() != query {
                 input.set_value(query.to_owned(), window, cx);
@@ -2970,6 +3010,24 @@ impl CortlandApp {
 #[cfg(test)]
 mod queue_tests {
     use super::{QueuedTrack, TrackJump, append_playlist_tracks, reorder_playback, sample_library};
+
+    #[test]
+    fn recent_searches_are_bounded_deduplicated_and_exclude_links() {
+        let mut recent = Vec::new();
+        for n in 0..10 {
+            super::remember_search(&mut recent, &format!("Artist {n}"));
+        }
+        super::remember_search(&mut recent, "  artist 3 ");
+        super::remember_search(
+            &mut recent,
+            "https://music.apple.com/us/song/42?token=example",
+        );
+        assert_eq!(recent.len(), 8);
+        assert_eq!(recent[0], "artist 3");
+        assert_eq!(recent[1], "Artist 9");
+        assert_eq!(recent[7], "Artist 2");
+        assert!(!recent.iter().any(|item| item == "Artist 3"));
+    }
 
     #[test]
     fn playlist_pagination_does_not_reinsert_removed_tail_occurrences() {

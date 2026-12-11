@@ -234,6 +234,9 @@ pub(super) fn attach(
     cx: &mut Context<CortlandApp>,
 ) {
     let checkpoints = Checkpoints::open(path);
+    if let Some(Session::Current(session)) = &checkpoints.last_saved {
+        app.restore_recent_searches(&session.page);
+    }
     if restore {
         if let Some(playback) = checkpoints
             .last_saved

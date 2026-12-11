@@ -604,7 +604,8 @@ pub(crate) fn render_search_preview(
     let theme = app.theme();
     let query = app.search_input().read(cx).value();
     let query = query.trim();
-    let open = app.search_preview_open() && !query.is_empty();
+    let open =
+        app.search_preview_open() && (!query.is_empty() || !app.recent_searches().is_empty());
     let fetching = open && app.search_fetching(query);
     let loading_opacity = spring(
         "search-preview-loading",
@@ -639,7 +640,15 @@ pub(crate) fn render_search_preview(
     let query = query.as_ref();
 
     let (hits, mut suggestions) = preview_hits(app, query);
-    suggestions.push(query);
+    let recents = query.is_empty();
+    if recents {
+        suggestions.extend(app.recent_searches().iter().map(String::as_str));
+    } else {
+        suggestions.push(query);
+    }
+    if suggestions.is_empty() {
+        return div().into_any_element();
+    }
 
     let rem = window.rem_size();
     let inset = SEARCH_INSET.to_pixels(rem);
@@ -655,7 +664,8 @@ pub(crate) fn render_search_preview(
 
     let hit_count = hits.len().min(PREVIEW_HIT_LIMIT);
     let has_hits = hit_count > 0;
-    let row_count = suggestions.len() + hit_count + usize::from(has_hits);
+    let suggestion_rows = suggestions.len() + usize::from(recents);
+    let row_count = suggestion_rows + hit_count + usize::from(has_hits);
     let separator_height = if has_hits {
         px(1.) + rems(0.5).to_pixels(rem)
     } else {
@@ -663,7 +673,7 @@ pub(crate) fn render_search_preview(
     };
     let content_height = (PREVIEW_PADDING * 2. + rems((row_count - 1) as f32 * 0.25))
         .to_pixels(rem)
-        + PREVIEW_SUGGESTION_HEIGHT.to_pixels(rem) * suggestions.len() as f32
+        + PREVIEW_SUGGESTION_HEIGHT.to_pixels(rem) * suggestion_rows as f32
         + PREVIEW_HIT_HEIGHT.to_pixels(rem) * hit_count as f32
         + separator_height;
     let top = menu_inset + SIDEBAR_CONTENT_TOP + height + px(6. + (1.0 - progress) * 6.);
@@ -687,6 +697,32 @@ pub(crate) fn render_search_preview(
         .gap_1()
         .overflow_y_scroll()
         .restrict_scroll_to_axis()
+        .when(recents, |preview| {
+            preview.child(
+                div()
+                    .h(PREVIEW_SUGGESTION_HEIGHT)
+                    .flex_none()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Recent searches"),
+                    )
+                    .child(
+                        Link::new("clear-recent-searches")
+                            .accessibility_label("Clear all recent searches")
+                            .text_color(theme.accent_text)
+                            .child("Clear All")
+                            .on_activate(
+                                cx.listener(|app, _, _, cx| app.remove_recent_search(None, cx)),
+                            ),
+                    ),
+            )
+        })
         .children(
             suggestions
                 .into_iter()
@@ -694,7 +730,7 @@ pub(crate) fn render_search_preview(
                 .map(|(index, suggestion)| {
                     let submit = suggestion.to_owned();
                     let is_query = suggestion == query;
-                    result_link(
+                    let link = result_link(
                         format!("search-suggestion-{index}").into(),
                         theme,
                         false,
@@ -704,6 +740,7 @@ pub(crate) fn render_search_preview(
                         cx,
                     )
                     .0
+                    .accessibility_label(suggestion.to_owned())
                     .h(PREVIEW_SUGGESTION_HEIGHT)
                     .flex_none()
                     .child(
@@ -715,8 +752,16 @@ pub(crate) fn render_search_preview(
                             .px_2()
                             .text_sm()
                             .child(
-                                icon(CortlandIcon::Search, px(14.), theme.text_secondary)
-                                    .flex_none(),
+                                icon(
+                                    if recents {
+                                        CortlandIcon::Clock
+                                    } else {
+                                        CortlandIcon::Search
+                                    },
+                                    px(14.),
+                                    theme.text_secondary,
+                                )
+                                .flex_none(),
                             )
                             .child(
                                 div()
@@ -749,7 +794,35 @@ pub(crate) fn render_search_preview(
                                         }),
                                 )
                             }),
-                    )
+                    );
+                    if !recents {
+                        return link.into_any_element();
+                    }
+                    let remove = suggestion.to_owned();
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .gap_1()
+                        .child(div().min_w_0().flex_1().child(link))
+                        .child(
+                            SpringIconButton::new(
+                                format!("remove-recent-{index}"),
+                                CortlandIcon::Close,
+                                24.,
+                                11.,
+                                false,
+                                theme.text_secondary,
+                                theme.accent_soft,
+                                theme.row_hover,
+                                cx.listener(move |app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.remove_recent_search(Some(&remove), cx);
+                                }),
+                            )
+                            .tooltip(format!("Remove {suggestion} from recent searches"), theme),
+                        )
+                        .into_any_element()
                 })
                 .collect::<Vec<_>>(),
         )
