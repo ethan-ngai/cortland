@@ -6,8 +6,10 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 - [x] Launch the native sign-in flow with a configured helper and profile. Restore a saved connection and support isolated demo data.
 - [x] Offer first-run setup without environment variables. Check the helper and runtime paths, reject unrelated profile folders and surface setup save errors.
-- [ ] Preflight runtime compatibility, storefront and profile permissions. Preserve the same account’s queue across profile renewal.
-- [ ] Add account switching and sign-out. Stop playback, cancel requests and clear profile-specific caches and history before showing another account.
+- [x] Validate storefront syntax and helper executability on Unix. Preserve the queue and playhead when the saved sign-in email matches during renewal.
+- [ ] Verify runtime compatibility, storefront availability and profile permissions on each OS.
+- [x] Switch saved accounts in a fresh process and profile. Disconnect locally and quit. Preserve the previous connection if sign-in is canceled.
+- [ ] Verify playback and request shutdown, cache isolation and helper credential revocation with two subscriber accounts.
 - [ ] Exercise expired credentials, rejected verification, offline launch, subscription loss and reauthorization without losing the queue.
 - [ ] Distinguish unavailable, explicit-restricted, region-locked and transient failures. Retry only recoverable operations and never silently duplicate writes.
 
@@ -19,7 +21,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [ ] Offer cross-storefront alternatives when linked songs are unavailable.
 - [ ] Route OS link activation on warm and cold launch through the same resolver. Support station and music video links.
 - [x] Keep eight submitted searches per saved session with individual removal and Clear All. Exclude links and private searches.
-- [ ] Support external account isolation for sessions configured only through environment tokens.
+- [x] Separate environment-token playback sessions and search history by token digest and backend.
 - [ ] Verify pagination, keyboard navigation, back/forward scroll restoration and cancellation on slow searches.
 
 ## P0 • Listen
@@ -44,7 +46,8 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [ ] Verify add, remove, favorite, suggest less, pin and playlist mutations against server readback after restart.
 - [ ] Test concurrent playlist edits, duplicate songs, hidden entries, permission loss and rollback. Add conflict recovery.
 - [ ] Represent purchased, uploaded and unmatched library items honestly. Preserve unavailable entries when reordering.
-- [ ] Support multi-selection, bulk queue and playlist edits, duplicate warnings and undo where reversible.
+- [x] Warn before appending duplicate song IDs, including repeats within the selection. Refresh after an uncertain append without retrying it.
+- [ ] Support multi-selection, bulk queue and playlist edits and undo where reversible. Verify duplicates across catalog aliases and music videos.
 
 ## P1 • Media and service coverage
 
@@ -75,4 +78,4 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 On macOS, the offline demo passed menu seek, keyboard seek, mute and restore, text input isolation, Play All, Shuffle, paused restart, recent search removal and clearing, and filtered playback. The combined filter “Peach Lizzy” returned Peach and Play All started it. Clearing the filter restored the list.
 
-Workspace format and strict Clippy passed. The workspace test run passed 310 tests and skipped one benchmark. Live subscriber requests, remote writes, protected media and Windows/Linux hardware remain unverified in this pass.
+Workspace format and strict Clippy passed. The workspace test run passed 315 tests and skipped one benchmark. The isolated switch launch left the saved connection unchanged. Native window inspection failed, so the sign-in form remains unverified. Live subscriber requests, remote writes, protected media and Windows/Linux hardware remain unverified in this pass.

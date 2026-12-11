@@ -74,7 +74,11 @@ The quality tooltip shows the source and output rates when PCM is resampled. The
 
 Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. It runs the independently installed [Native Core v0.2.0 native helper and Apple runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
 
-Run `cargo run -- --connect` to enter the native helper, runtime and profile paths, or use the launch variables below. Choose a dedicated, empty or new profile folder under a private parent. Reauthentication replaces the contents of an existing profile. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can omit the launch variables.
+Run `cargo run -- --connect` to enter the native helper, runtime and profile paths, or use the launch variables below. Choose a dedicated, empty or new profile folder under a private parent. Reauthentication replaces the profile contents. Desktop renewal retains the queue and playback position when the sign-in email matches the saved one. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can omit the launch variables.
+
+For saved connections, **Account → Switch Account…** opens sign-in with a new profile. Canceling leaves the saved connection intact. **Disconnect and Quit** forgets the active connection locally. Both actions leave the old profile, including helper credentials, on disk and do not revoke Apple authorization. Environment-managed profiles use their configured paths instead.
+
+Token-only launches keep separate sessions by backend and token digest. Rotating the user token starts fresh. The previous shared session stays on disk and is never imported automatically.
 
 To create a profile from a terminal instead:
 
