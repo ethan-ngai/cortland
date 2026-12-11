@@ -773,20 +773,34 @@ impl CortlandApp {
             }
             Queue(placement) => {
                 if self.can_queue_from_menu() {
+                    if target.collection_id().is_none() {
+                        if let Some(track) = self.menu_song(target) {
+                            self.enqueue_track(track, placement, cx);
+                        } else {
+                            self.playback_error = Some("No tracks are available.".into());
+                        }
+                        return;
+                    }
                     let generation = self.queue_generation();
-                    self.with_menu_tracks(target, cx, move |app, result, cx| match result {
-                        Ok(tracks)
-                            if app.queue_generation() == generation
-                                && app.can_queue_from_menu() =>
-                        {
-                            app.enqueue_item_tracks(tracks, placement, cx);
-                        }
-                        Ok(_) => {
-                            app.playback_error =
-                                Some("The playing queue changed. Choose the item again.".into());
-                        }
-                        Err(error) => app.playback_error = Some(error),
-                    });
+                    self.with_menu_tracks(
+                        target,
+                        cx,
+                        |track| track.id.clone(),
+                        move |app, result, cx| match result {
+                            Ok(tracks)
+                                if app.queue_generation() == generation
+                                    && app.can_queue_from_menu() =>
+                            {
+                                app.enqueue_track_ids(tracks, placement, cx);
+                            }
+                            Ok(_) => {
+                                app.playback_error = Some(
+                                    "The playing queue changed. Choose the item again.".into(),
+                                );
+                            }
+                            Err(error) => app.playback_error = Some(error),
+                        },
+                    );
                 }
             }
             MoveQueue(placement) => {
@@ -916,29 +930,32 @@ impl CortlandApp {
             && (!self.is_live() || self.is_personal_playlist(&collection.id))
     }
 
-    fn menu_tracks(&self, target: &MenuTarget) -> Vec<Track> {
+    fn menu_tracks<T>(&self, target: &MenuTarget, project: impl Fn(&Track) -> T) -> Vec<T> {
         if let Some(id) = target.collection_id() {
             return self
                 .library
                 .collection(id)
                 .filter(|_| self.collection_load_complete(id))
-                .map_or_else(Vec::new, |collection| collection.tracks.clone());
+                .map_or_else(Vec::new, |collection| {
+                    collection.tracks.iter().map(project).collect()
+                });
         }
-        self.menu_song(target).into_iter().collect()
+        self.menu_song(target).iter().map(project).collect()
     }
 
-    fn with_menu_tracks(
+    fn with_menu_tracks<T: 'static>(
         &mut self,
         target: &MenuTarget,
         cx: &mut Context<Self>,
-        complete: impl FnOnce(&mut Self, Result<Vec<Track>, String>, &mut Context<Self>) + 'static,
+        project: fn(&Track) -> T,
+        complete: impl FnOnce(&mut Self, Result<Vec<T>, String>, &mut Context<Self>) + 'static,
     ) {
         let collection_id = target.collection_id();
         let target = target.clone();
         let complete =
             move |app: &mut Self, result: cortland_core::CoreResult<()>, cx: &mut Context<Self>| {
                 let tracks = result.map_err(|error| error.to_string()).and_then(|()| {
-                    let tracks = app.menu_tracks(&target);
+                    let tracks = app.menu_tracks(&target, project);
                     if tracks.is_empty() {
                         Err("No tracks are available.".into())
                     } else {
@@ -963,18 +980,12 @@ impl CortlandApp {
         if target.music_video.is_some() {
             complete(self, Ok(vec![target.item.clone()]), cx);
         } else {
-            self.with_menu_tracks(target, cx, move |app, result, cx| {
-                complete(
-                    app,
-                    result.map(|tracks| {
-                        tracks
-                            .into_iter()
-                            .map(|track| SearchResultId::Song(track.id))
-                            .collect()
-                    }),
-                    cx,
-                );
-            });
+            self.with_menu_tracks(
+                target,
+                cx,
+                |track| SearchResultId::Song(track.id.clone()),
+                complete,
+            );
         }
     }
 
@@ -1134,7 +1145,7 @@ impl CortlandApp {
                 if self.is_live() {
                     self.refresh_edited_playlist(playlist, cx);
                 } else if self.editable_playlists().any(|item| item.id == playlist) {
-                    let tracks = self.menu_tracks(target);
+                    let tracks = self.menu_tracks(target, Track::clone);
                     if let Some(playlist_tracks) =
                         self.library.matching_collection_tracks_mut(|item| {
                             item.id == playlist && item.can_edit_playlist()

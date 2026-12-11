@@ -193,7 +193,7 @@ impl CortlandApp {
         if !self.playback_pending()
             && let Some(track) = self.queue_song_details(id, artist_song)
         {
-            self.enqueue_item_tracks(vec![track], placement, cx);
+            self.enqueue_track(track, placement, cx);
         }
     }
 
@@ -223,20 +223,30 @@ impl CortlandApp {
             .collect()
     }
 
-    pub(super) fn enqueue_item_tracks(
+    pub(super) fn enqueue_track(
         &mut self,
-        tracks: Vec<Track>,
+        track: Track,
         placement: QueuePlacement,
         cx: &mut Context<Self>,
     ) {
-        if tracks.is_empty() {
+        let id = if self.library_track(&track.id).is_none() {
+            let id = track.id.clone();
+            self.queued_track_details.insert(id.clone(), track);
+            id
+        } else {
+            track.id
+        };
+        self.enqueue_track_ids(vec![id], placement, cx);
+    }
+
+    pub(super) fn enqueue_track_ids(
+        &mut self,
+        ids: Vec<String>,
+        placement: QueuePlacement,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
             return;
-        }
-        for track in &tracks {
-            if self.library_track(&track.id).is_none() {
-                self.queued_track_details
-                    .insert(track.id.clone(), track.clone());
-            }
         }
         let start = self.upcoming_queue_start();
         let upcoming = &self.playback_order[start..];
@@ -270,14 +280,11 @@ impl CortlandApp {
             .map_or(usize::MAX, |id| id - 1);
         Arc::make_mut(&mut self.playback_order).splice(
             insert_at..insert_at,
-            tracks
-                .into_iter()
-                .enumerate()
-                .map(|(index, track)| QueuedTrack {
-                    id: track.id,
-                    source_index: first_id - index,
-                    placement: Some(placement),
-                }),
+            ids.into_iter().enumerate().map(|(index, id)| QueuedTrack {
+                id,
+                source_index: first_id - index,
+                placement: Some(placement),
+            }),
         );
         self.invalidate_enqueued_recommendations(insert_at);
         self.prepare_autoplay(cx);
