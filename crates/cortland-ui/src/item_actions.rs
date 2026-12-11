@@ -820,26 +820,64 @@ impl CortlandApp {
                 suggest_less.then_some(LibraryRating::Dislike),
                 cx,
             ),
-            AppendTo(playlist) if self.is_live() => {
+            AppendTo(playlist) => {
                 if !self.playlist_writes.insert(playlist.clone()) {
                     return;
                 }
-                let target_data = target.clone();
+                let window = window.window_handle();
+                let source = target.clone();
                 self.with_playlist_items(target, cx, move |app, result, cx| {
-                    app.playlist_writes.remove(&playlist);
-                    match result {
-                        Ok(tracks) if app.editable_playlists().any(|item| item.id == playlist) => {
-                            let update = LibraryUpdate::AppendTracks {
-                                playlist: playlist.clone(),
-                                tracks,
-                            };
-                            app.write_item_update(AppendTo(playlist), &target_data, update, cx);
+                    let tracks = match result {
+                        Ok(tracks) => tracks,
+                        Err(error) => {
+                            app.playlist_writes.remove(&playlist);
+                            app.playback_error = Some(error);
+                            cx.notify();
+                            return;
                         }
-                        Ok(_) => {
-                            app.playback_error = Some("This playlist is no longer editable.".into())
+                    };
+                    app.with_collection_loaded(&playlist.clone(), cx, move |app, result, cx| {
+                        app.playlist_writes.remove(&playlist);
+                        if let Err(error) = result {
+                            app.playback_error = Some(error.to_string());
+                            cx.notify();
+                            return;
                         }
-                        Err(error) => app.playback_error = Some(error),
-                    }
+                        let Some(destination) = app
+                            .library
+                            .collection(&playlist)
+                            .filter(|item| app.playlist_can_edit(item))
+                        else {
+                            app.playback_error =
+                                Some("This playlist is no longer editable.".into());
+                            cx.notify();
+                            return;
+                        };
+                        let duplicates = duplicate_count(
+                            destination.tracks.iter().map(|song| song.id.as_str()),
+                            &tracks,
+                        );
+                        let pending = PendingAppend {
+                            playlist,
+                            tracks,
+                            source,
+                        };
+                        if duplicates == 0 {
+                            app.append_checked(pending, cx);
+                        } else {
+                            let name = destination.title.clone();
+                            let entity = cx.weak_entity();
+                            cx.defer(move |cx| {
+                                let _ = window.update(cx, |_, window, cx| {
+                                    let _ = entity.update(cx, |app, cx| {
+                                        app.confirm_duplicates(
+                                            pending, name, duplicates, window, cx,
+                                        );
+                                    });
+                                });
+                            });
+                        }
+                    });
                 });
             }
             RemoveFromPlaylist if self.is_live() => {
@@ -1062,6 +1100,30 @@ impl CortlandApp {
         self.write_item_update(action, target, update, cx);
     }
 
+    pub(super) fn append_checked(&mut self, pending: PendingAppend, cx: &mut Context<Self>) {
+        let PendingAppend {
+            playlist,
+            tracks,
+            source,
+        } = pending;
+        if !self.editable_playlists().any(|item| item.id == playlist) {
+            self.playback_error = Some("This playlist is no longer editable.".into());
+            cx.notify();
+            return;
+        }
+        let action = MenuAction::AppendTo(playlist.clone());
+        if self.is_live() {
+            self.write_item_update(
+                action,
+                &source,
+                LibraryUpdate::AppendTracks { playlist, tracks },
+                cx,
+            );
+        } else {
+            self.apply_item_update(action, &source, cx);
+        }
+    }
+
     fn write_item_update(
         &mut self,
         action: MenuAction,
@@ -1075,6 +1137,12 @@ impl CortlandApp {
                 && let Some((playlist, _)) = &target.collection_row
             {
                 app.refresh_edited_playlist(playlist.clone(), cx);
+            }
+            if result.is_err()
+                && let MenuAction::AppendTo(id) = &action
+            {
+                // Apple may have accepted the append before the response was interrupted.
+                app.refresh_edited_playlist(id.clone(), cx);
             }
             match result {
                 Ok(()) => app.apply_item_update(action, &target, cx),
@@ -1191,4 +1259,39 @@ fn media_share_link(link: &DiscoveryLink) -> Option<(&str, &str)> {
 
 fn owned_link((url, title): (&str, &str)) -> (String, String) {
     (url.to_owned(), title.to_owned())
+}
+
+pub(super) struct PendingAppend {
+    playlist: String,
+    tracks: Vec<SearchResultId>,
+    source: MenuTarget,
+}
+
+fn duplicate_count<'a>(
+    existing: impl Iterator<Item = &'a str>,
+    incoming: &'a [SearchResultId],
+) -> usize {
+    let mut seen = existing.collect::<HashSet<_>>();
+    incoming
+        .iter()
+        .filter(|item| matches!(item, SearchResultId::Song(id) if !seen.insert(id.as_str())))
+        .count()
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::{SearchResultId, duplicate_count};
+    #[test]
+    fn duplicate_warning_counts_occurrences_without_conflating_media_types() {
+        use SearchResultId::{MusicVideo, Song};
+        let incoming = [
+            Song("a".into()),
+            Song("b".into()),
+            Song("b".into()),
+            MusicVideo("a".into()),
+        ];
+        assert_eq!(duplicate_count(["a", "a"].into_iter(), &incoming), 2);
+        assert_eq!(duplicate_count(std::iter::empty(), &incoming), 1);
+        assert_eq!(duplicate_count(["c"].into_iter(), &incoming[..2]), 0);
+    }
 }

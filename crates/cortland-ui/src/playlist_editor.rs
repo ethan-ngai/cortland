@@ -1,3 +1,4 @@
+use super::item_actions::PendingAppend;
 use super::*;
 use crate::components::{
     glass::opaque_sheet,
@@ -28,6 +29,11 @@ struct PlaylistDialog {
 }
 
 enum DialogMode {
+    Duplicates {
+        pending: Option<Box<PendingAppend>>,
+        name: String,
+        count: usize,
+    },
     Details {
         id: Option<String>,
         initial: PlaylistDetails,
@@ -240,6 +246,30 @@ impl CortlandApp {
         name.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    pub(super) fn confirm_duplicates(
+        &mut self,
+        pending: PendingAppend,
+        name: String,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playlist_editor.is_open() {
+            self.playback_error = Some("Finish the open playlist edit and try again.".into());
+            cx.notify();
+            return;
+        }
+        self.show_playlist_dialog(
+            DialogMode::Duplicates {
+                pending: Some(Box::new(pending)),
+                name,
+                count,
+            },
+            window,
+            cx,
+        );
+    }
+
     fn show_playlist_dialog(
         &mut self,
         mode: DialogMode,
@@ -297,7 +327,7 @@ impl CortlandApp {
         else {
             return;
         };
-        match &dialog.mode {
+        match &mut dialog.mode {
             DialogMode::Details {
                 id,
                 initial,
@@ -345,6 +375,13 @@ impl CortlandApp {
                             Err(error) => app.playlist_dialog_error(error, cx),
                         },
                     );
+                }
+            }
+            DialogMode::Duplicates { pending, .. } => {
+                if let Some(pending) = pending.take() {
+                    self.finish_playlist_dialog(cx);
+                    self.append_checked(*pending, cx);
+                    cx.notify();
                 }
             }
             DialogMode::Delete { id, .. } => {
@@ -514,6 +551,22 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
             let loading = source.is_some() && tracks.is_empty() && dialog.error.is_none();
             (title, submit, false, valid, loading, fields)
         }
+        DialogMode::Duplicates { name, count, .. } => (
+            "Add Duplicate Songs?",
+            "Add Anyway",
+            false,
+            true,
+            false,
+            div()
+                .text_sm()
+                .text_color(theme.text_secondary)
+                .child(if *count == 1 {
+                    format!("Adding this selection to “{name}” will create one duplicate.")
+                } else {
+                    format!("Adding this selection to “{name}” will create {count} duplicates.")
+                })
+                .into_any_element(),
+        ),
         DialogMode::Delete { name, .. } => (
             "Delete Playlist?",
             "Delete",
