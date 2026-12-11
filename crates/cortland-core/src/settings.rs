@@ -347,7 +347,14 @@ pub struct IntegrationsSettings {
     pub discord_hide_when_paused: bool,
     pub scrobbling_enabled: bool,
     pub use_listening_history: bool,
+    #[serde(skip)]
     pub private_session: bool,
+}
+
+impl IntegrationsSettings {
+    pub fn records_local_history(&self) -> bool {
+        self.use_listening_history && !self.private_session
+    }
 }
 
 impl Default for IntegrationsSettings {
@@ -528,6 +535,18 @@ pub enum SearchScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_history_respects_private_sessions_and_permanent_opt_out() {
+        let mut settings = IntegrationsSettings::default();
+        assert!(settings.records_local_history());
+        settings.private_session = true;
+        assert!(!settings.records_local_history());
+        settings.use_listening_history = false;
+        settings.private_session = false;
+        assert!(!settings.records_local_history());
+    }
+
     use serde::de::value::{Error, MapDeserializer};
 
     #[test]

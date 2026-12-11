@@ -140,6 +140,19 @@ mod tests {
     }
 
     #[test]
+    fn private_session_ends_at_restart_without_resetting_history_preference() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.integrations.private_session = true;
+        settings.integrations.use_listening_history = false;
+        save_app_settings(&path, &settings).unwrap();
+        let restored = load_app_settings(&path, None).unwrap();
+        assert!(!restored.integrations.private_session);
+        assert!(!restored.integrations.use_listening_history);
+    }
+
+    #[test]
     fn legacy_ambient_backdrop_values_round_trip_as_booleans() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");

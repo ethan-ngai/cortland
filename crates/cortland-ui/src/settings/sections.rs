@@ -1541,8 +1541,8 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
             ),
             toggle_row(
                 "int-listening-history",
-                "Use Listening History",
-                "Allow plays to influence recommendations and Recently Played.",
+                "Save listening history",
+                "Show songs you play in Cortland’s queue history.",
                 "recommendations personal history privacy",
                 integrations.use_listening_history,
                 false,
@@ -1553,7 +1553,7 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
             toggle_row(
                 "int-private-session",
                 "Private listening session",
-                "Temporarily pause history updates, Rich Presence, and scrobbling.",
+                "Pause local history and session saves until you turn this off or quit. Apple Music may still record plays.",
                 "incognito privacy anonymous",
                 integrations.private_session,
                 false,

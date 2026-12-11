@@ -613,6 +613,10 @@ impl CortlandApp {
     }
 
     pub(super) fn record_playback_history(&mut self) {
+        if !self.app_settings().integrations.records_local_history() {
+            self.history_pending = false;
+            return;
+        }
         if self.history_pending
             && self.playback.is_playing
             && !self.playback.is_buffering

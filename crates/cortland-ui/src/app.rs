@@ -2164,6 +2164,15 @@ impl CortlandApp {
             && self.playback.position >= Duration::from_secs(3)
         {
             self.seek_to(Duration::ZERO, cx);
+        } else if !self.app_settings().integrations.records_local_history()
+            && self.history_cursor.is_none()
+        {
+            if let Some(index) = self.queue_index().and_then(|index| index.checked_sub(1)) {
+                self.start_queued_track(index, cx);
+                self.record_transport_slide(Ordering::Less);
+            } else {
+                self.seek_to(Duration::ZERO, cx);
+            }
         } else if let Some(index) = self
             .history_cursor
             .or_else(|| {

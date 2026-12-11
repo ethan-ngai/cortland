@@ -259,14 +259,19 @@ pub(super) fn attach(
         let mut last = SavedCheckpoint::default();
         while changes.recv().await.is_ok() {
             let Ok(next) = this.update(cx, |app, _| {
+                if app.private_session() {
+                    return None;
+                }
                 let page = app.saved_page();
                 let playback = app.playback_checkpoint();
                 let update = last.update(app, &page, playback.as_ref());
-                (page, playback, update)
+                Some((page, playback, update))
             }) else {
                 break;
             };
-            let (page, playback, update) = next;
+            let Some((page, playback, update)) = next else {
+                continue;
+            };
             let Some(update) = update else {
                 continue;
             };
@@ -299,6 +304,9 @@ pub(super) fn attach(
 
     // Quit and window release can race a previously captured checkpoint.
     let save_on_close = move |app: &CortlandApp| {
+        if app.private_session() {
+            return;
+        }
         let page = app.saved_page();
         let playback = app.playback_session();
         if let Err(error) = writer.lock().unwrap().close(page, playback) {
