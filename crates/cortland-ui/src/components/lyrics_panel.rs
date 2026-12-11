@@ -2281,9 +2281,9 @@ fn queue_clear_button(
         theme.destructive_text,
         theme.accent_soft,
         theme.row_hover,
-        move |_, _, cx| {
+        move |_, window, cx| {
             let _ = app.update(cx, |app, cx| {
-                app.clear_queue_section(section, generation, cx)
+                app.request_clear_section(section, generation, window, cx)
             });
         },
     )

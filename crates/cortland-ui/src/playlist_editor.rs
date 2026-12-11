@@ -29,6 +29,10 @@ struct PlaylistDialog {
 }
 
 enum DialogMode {
+    ClearSection {
+        section: QueueSection,
+        generation: u64,
+    },
     Duplicates {
         pending: Option<Box<PendingAppend>>,
         name: String,
@@ -246,6 +250,33 @@ impl CortlandApp {
         name.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    pub(crate) fn request_clear_section(
+        &mut self,
+        section: QueueSection,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playlist_editor.is_open()
+            || self.playback_pending()
+            || generation != self.queue_generation()
+        {
+            return;
+        }
+        if self.app_settings().general.confirm_clear_queue {
+            self.show_playlist_dialog(
+                DialogMode::ClearSection {
+                    section,
+                    generation,
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.clear_queue_section(section, generation, cx);
+        }
+    }
+
     pub(super) fn confirm_duplicates(
         &mut self,
         pending: PendingAppend,
@@ -376,6 +407,14 @@ impl CortlandApp {
                         },
                     );
                 }
+            }
+            DialogMode::ClearSection {
+                section,
+                generation,
+            } => {
+                let (section, generation) = (*section, *generation);
+                self.finish_playlist_dialog(cx);
+                self.clear_queue_section(section, generation, cx);
             }
             DialogMode::Duplicates { pending, .. } => {
                 if let Some(pending) = pending.take() {
@@ -550,6 +589,53 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                 .into_any_element();
             let loading = source.is_some() && tracks.is_empty() && dialog.error.is_none();
             (title, submit, false, valid, loading, fields)
+        }
+        DialogMode::ClearSection {
+            section,
+            generation,
+        } => {
+            let (title, body) = match section {
+                QueueSection::History => (
+                    "Clear History?",
+                    "Remove listening history from this profile. Upcoming songs will stay in the queue.",
+                ),
+                QueueSection::Manual => (
+                    "Clear Queue?",
+                    "Remove your upcoming manual picks. The playback source will stay in the queue.",
+                ),
+                QueueSection::Source => (
+                    "Clear Playback Source?",
+                    "Remove the remaining songs from the playback source. Your manual picks will stay in the queue.",
+                ),
+                QueueSection::AfterSource => (
+                    "Clear Queued After?",
+                    "Remove songs queued after the playback source.",
+                ),
+                QueueSection::Last => (
+                    "Clear Queued Last?",
+                    "Remove songs queued at the end of playback.",
+                ),
+                QueueSection::Autoplay => {
+                    ("Clear Autoplay?", "Remove the upcoming recommendations.")
+                }
+            };
+            let current = *generation == app.queue_generation();
+            (
+                title,
+                "Clear",
+                true,
+                current && !app.playback_pending(),
+                false,
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child(if current {
+                        body
+                    } else {
+                        "The queue changed. Cancel and choose the section again."
+                    })
+                    .into_any_element(),
+            )
         }
         DialogMode::Duplicates { name, count, .. } => (
             "Add Duplicate Songs?",
