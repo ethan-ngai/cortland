@@ -182,7 +182,8 @@ pub trait CatalogProvider: Send + Sync {
         self.fetch_collection(id)
     }
 
-    /// Publishes album metadata before fetching or enriching the remaining tracks.
+    /// A preview with no tracks supplies only a header. A nonempty preview contains
+    /// the full ordered track list and may be played while optional links resolve.
     fn fetch_album_progressively(
         &self,
         id: &str,

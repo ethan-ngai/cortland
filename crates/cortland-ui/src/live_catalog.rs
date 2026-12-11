@@ -1366,7 +1366,23 @@ impl CortlandApp {
                     provider.fetch_album_progressively(&requested, Some(preview))
                 },
                 Self::apply_album_preview,
-                move |app, result, cx| app.finish_collection(id, result, cx),
+                move |app, result, cx| {
+                    if app.collection_loading(&id) {
+                        app.finish_collection(id, result, cx);
+                    } else if let Ok(album) = result
+                        && app.library.collection(&id).is_some_and(|current| {
+                            current
+                                .tracks
+                                .iter()
+                                .map(|t| &t.id)
+                                .eq(album.tracks.iter().map(|t| &t.id))
+                        })
+                    {
+                        // The playable preview already fulfilled queue and menu requests.
+                        app.cache_collection(album, true, CoverUse::Thumbnail);
+                        app.start_artwork(cx);
+                    }
+                },
             );
         }
     }
@@ -1484,6 +1500,10 @@ impl CortlandApp {
     }
 
     fn apply_album_preview(&mut self, preview: Collection, cx: &mut Context<Self>) {
+        if !preview.tracks.is_empty() {
+            self.finish_collection(preview.id.clone(), Ok(preview), cx);
+            return;
+        }
         let active =
             self.stage_view == StageView::Collection && self.active_collection_id == preview.id;
         if let Some(previous) = self.library.collection(&preview.id) {

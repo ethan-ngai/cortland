@@ -119,7 +119,7 @@ impl AppleCatalog {
         let mut album = first(self.request(&url, Some(&token))?, id)?;
         let page = album.relationships.remove("tracks").unwrap_or_default();
         if page.next.is_some()
-            && let Some(publish) = preview.take()
+            && let Some(publish) = preview.as_mut()
         {
             publish(library_album_summary(&album, Vec::new()));
         }
@@ -131,7 +131,8 @@ impl AppleCatalog {
         if let Some(publish) = preview
             && tracks.iter().any(needs_catalog_links)
         {
-            publish(library_album_summary(&album, Vec::new()));
+            // The album is complete. Optional catalog links cannot change track order.
+            publish(library_album_summary(&album, tracks.clone()));
         }
         self.enrich_library_tracks(&mut tracks);
         Ok(library_album_summary(&album, tracks))
@@ -217,6 +218,46 @@ fn library_album_summary(album: &Resource, tracks: Vec<Track>) -> Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_album_publishes_complete_disc_order_before_optional_links() {
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(
+                String::new(),
+                Some("listener".into()),
+            )),
+            Some("us".into()),
+        );
+        let response = br#"{"data":[{"type":"library-albums","id":"l.album","relationships":{
+            "tracks":{"data":[
+                {"type":"library-songs","id":"i.b","attributes":{"trackNumber":2,"playParams":{"catalogId":"22"}}},
+                {"type":"library-songs","id":"i.a","attributes":{"trackNumber":1,"playParams":{"catalogId":"11"}}}
+            ]}
+        }}]}"#;
+        catalog
+            .responses
+            .get_or_fetch(
+                AppleCatalog::library_album_url("l.album").as_str(),
+                Some("listener"),
+                USER_TTL,
+                || Ok(response.to_vec()),
+            )
+            .unwrap();
+        let mut published = Vec::new();
+        let album = catalog
+            .library_album("l.album", Some(&mut |page| published.push(page)))
+            .unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].tracks, album.tracks);
+        assert_eq!(
+            album
+                .tracks
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            ["11", "22"]
+        );
+    }
 
     #[test]
     fn library_preview_keeps_order_and_cursor_before_links_arrive() {
