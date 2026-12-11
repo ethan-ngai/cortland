@@ -253,7 +253,7 @@ impl<'a> SearchHit<'a> {
         }
     }
 
-    fn matches(self, terms: &[&str], scratch: &mut String) -> bool {
+    pub(crate) fn matches(self, terms: &[&str], scratch: &mut String) -> bool {
         let album = match self {
             Self::Song(track, _) => track.album.as_str(),
             Self::ArtistSong(_, song) => song.album_title.as_str(),

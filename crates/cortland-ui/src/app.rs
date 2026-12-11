@@ -1532,7 +1532,7 @@ impl CortlandApp {
     }
 
     fn apply_navigation(&mut self, mut entry: NavigationEntry, cx: &mut Context<Self>) {
-        self.cancel_library_play();
+        self.reset_library_filter();
         if entry.destination.stage == StageView::Collection
             && let Some(id) = self.editable_playlist_id(&entry.destination.collection_id)
         {
@@ -2392,9 +2392,13 @@ impl CortlandApp {
     }
 
     fn restyle_search_inputs(&self, cx: &mut Context<Self>) {
-        for input in [&self.search_input, &self.preferences.search_input]
-            .into_iter()
-            .flatten()
+        for input in [
+            &self.search_input,
+            &self.preferences.search_input,
+            &self.library_pages.filter,
+        ]
+        .into_iter()
+        .flatten()
         {
             input.update(cx, |input, cx| {
                 input.set_editor_style(self.theme.search_input_style());
@@ -2650,6 +2654,17 @@ impl CortlandApp {
         if self.settings_open() {
             if key == "escape" {
                 self.close_settings(window, cx);
+            }
+            return;
+        }
+
+        if let Some(input) = &self.library_pages.filter
+            && input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            if key == "escape" {
+                input.update(cx, |field, cx| field.replace_all("", window, cx));
+                self.focus_handle.focus(window, cx);
+                cx.stop_propagation();
             }
             return;
         }

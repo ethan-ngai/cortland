@@ -1,5 +1,12 @@
 use super::*;
 use crate::{
+    assets::CortlandIcon,
+    components::{
+        glass::{SpringIconButton, icon},
+        liquid_glass::{GlassKind, LiquidGlass},
+    },
+};
+use crate::{
     components::loading_indicator::{
         centered_loading_indicator, delayed_loading_opacity, sized_loading_indicator,
     },
@@ -10,12 +17,14 @@ use cortland_core::{
     CatalogResults, CoreError, CoreResult, LibraryItem, LibraryPage, LibrarySection,
     LibrarySettings, LibrarySortOrder,
 };
-use gpui_kit::base::Link;
+use gpui_kit::base::{Input, Link};
 
 #[derive(Default)]
 pub(super) struct LibraryPages {
     loads: HashMap<LibrarySection, LibraryLoad>,
     next_request: u64,
+    pub(super) filter: Option<Entity<InputState>>,
+    query: String,
 }
 
 #[derive(Default)]
@@ -68,6 +77,119 @@ fn sort_key(hit: SearchHit<'_>, settings: &LibrarySettings) -> (String, String) 
 }
 
 impl CortlandApp {
+    pub(super) fn reset_library_filter(&mut self) {
+        self.library_pages.filter = None;
+        self.library_pages.query.clear();
+        self.cancel_library_play();
+    }
+
+    fn library_filter(
+        &mut self,
+        section: LibrarySection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme();
+        let input = self
+            .library_pages
+            .filter
+            .get_or_insert_with(|| {
+                let label = format!("Filter {}", section.title());
+                let input = cx.new(|cx| {
+                    let mut field = InputState::new(window, cx).placeholder(label.clone());
+                    field.set_editor_style(theme.search_input_style());
+                    field.set_accessibility(
+                        InputAccessibility::new(Some(Role::SearchInput))
+                            .with_label(Some(label.into())),
+                    );
+                    field
+                });
+                cx.subscribe_in(
+                    &input,
+                    window,
+                    move |app, input, event: &InputEvent, window, cx| {
+                        if app.library_pages.filter.as_ref() != Some(input) {
+                            return;
+                        }
+                        match event {
+                            InputEvent::Change => {
+                                app.cancel_library_play();
+                                app.library_pages.query =
+                                    input.read(cx).value().trim().to_lowercase();
+                                app.stage_scroll
+                                    .set_offset(point(Pixels::ZERO, Pixels::ZERO));
+                                if !app.library_pages.query.is_empty()
+                                    && app.library_pages.loads.get(&section).is_some_and(|load| {
+                                        load.next.is_some() && load.error.is_none()
+                                    })
+                                {
+                                    app.load_more_library(section, cx);
+                                }
+                                cx.notify();
+                            }
+                            InputEvent::PressEnter { .. } => app.focus_handle.focus(window, cx),
+                            _ => {}
+                        }
+                    },
+                )
+                .detach();
+                input
+            })
+            .clone();
+        let has_text = !input.read(cx).value().is_empty();
+        let (backdrop, id) = self.active_backdrop();
+        let rem = window.rem_size();
+        let field = input.clone();
+        LiquidGlass::new("library-filter", GlassKind::Pill, theme)
+            .glass_size(
+                f32::from(rems(13.).to_pixels(rem)),
+                f32::from(rems(2.).to_pixels(rem)),
+            )
+            .backdrop(backdrop, id)
+            .px_2()
+            .gap_2()
+            .flex()
+            .items_center()
+            .cursor_text()
+            .on_click(move |_, window, cx| field.update(cx, |field, cx| field.focus(window, cx)))
+            .child(icon(
+                CortlandIcon::Search,
+                rems(0.875).to_pixels(rem),
+                theme.text_secondary,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .text_sm()
+                    .child(Input::new(&input)),
+            )
+            .when(has_text, |bar| {
+                bar.child(
+                    SpringIconButton::new(
+                        "clear-library-filter",
+                        CortlandIcon::Close,
+                        19.,
+                        10.,
+                        false,
+                        theme.text_muted,
+                        theme.accent_soft,
+                        theme.row_hover,
+                        move |_, window, cx| {
+                            cx.stop_propagation();
+                            input.update(cx, |input, cx| {
+                                input.replace_all("", window, cx);
+                                input.focus(window, cx);
+                            });
+                        },
+                    )
+                    .tooltip("Clear filter", theme),
+                )
+            })
+            .into_any_element()
+    }
+
     fn library_hits(&self, section: LibrarySection) -> Vec<SearchHit<'_>> {
         let load = self.library_pages.loads.get(&section);
         let mut hits = if self.is_live() {
@@ -101,6 +223,15 @@ impl CortlandApp {
             }
         } else if !self.is_live() && self.alphabetical_library(section) {
             hits.sort_by_cached_key(|hit| sort_key(*hit, &self.app_settings().library));
+        }
+        if !self.library_pages.query.is_empty() {
+            let terms = self
+                .library_pages
+                .query
+                .split_whitespace()
+                .collect::<Vec<_>>();
+            let mut scratch = String::new();
+            hits.retain(|hit| hit.matches(&terms, &mut scratch));
         }
         hits
     }
@@ -170,7 +301,7 @@ impl CortlandApp {
             return;
         };
         let sorted = self.alphabetical_library(section);
-        let more = sorted
+        let more = (sorted || !self.library_pages.query.is_empty())
             && load.next.is_some()
             && load.error.is_none()
             && self.stage_view == StageView::Library(section);
@@ -365,17 +496,54 @@ impl CortlandApp {
 }
 
 pub(super) fn render(
-    app: &CortlandApp,
+    app: &mut CortlandApp,
     section: LibrarySection,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
+    let filter = app.library_filter(section, window, cx);
     let load = app.library_pages.loads.get(&section);
     let hits = app.library_hits(section);
     let loading = app.is_live() && load.is_none_or(|load| load.pending);
     let error = load.and_then(|load| load.error.as_ref());
     let empty = hits.is_empty();
-    let mut content = div().flex().flex_col().gap_4().flex_none();
+    let mut actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .child(filter);
+    if section == LibrarySection::Songs
+        && !empty
+        && app.can_play_queue()
+        && !app.library_play_pending()
+    {
+        for (label, shuffle) in [("Play All", false), ("Shuffle", true)] {
+            let (link, _) = crate::views::search::result_link(
+                format!("library-{label}").into(),
+                app.theme(),
+                false,
+                None,
+                window,
+                move |app, _, cx| app.play_library_songs(shuffle, cx),
+                cx,
+            );
+            actions = actions.child(
+                link.accessibility_label(label)
+                    .disabled(app.playback_pending())
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(app.theme().accent_text)
+                            .child(label),
+                    ),
+            );
+        }
+    }
+    let mut content = div().flex().flex_col().gap_4().flex_none().child(actions);
     if section == LibrarySection::Songs && app.library_play_pending() {
         content = content.child(
             Link::new("cancel-library-play")
@@ -413,6 +581,7 @@ pub(super) fn render(
         content = content
             .text_color(app.theme().text_secondary)
             .child(match section {
+                _ if !app.library_pages.query.is_empty() => "No matches in this section.",
                 LibrarySection::RecentlyAdded => "No recent additions.",
                 LibrarySection::Artists => "No artists in your library.",
                 LibrarySection::Albums => "No albums in your library.",
