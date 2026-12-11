@@ -415,6 +415,7 @@ impl CortlandApp {
             artwork_url,
             playing: self.playback.is_playing && !self.playback.is_buffering,
             position: self.playback.position,
+            position_epoch: self.playback_position_epoch,
             duration: self.playback.duration,
             volume: self.playback.volume,
             repeat: self.playback.repeat,

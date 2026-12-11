@@ -24,6 +24,8 @@ pub struct MediaSessionState<'a> {
     pub artwork_url: Option<&'a str>,
     pub playing: bool,
     pub position: Duration,
+    /// Advances on transport discontinuities, including small explicit seeks.
+    pub position_epoch: u64,
     pub duration: Duration,
     pub volume: u8,
     pub repeat: RepeatMode,
