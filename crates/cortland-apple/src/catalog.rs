@@ -359,15 +359,17 @@ impl AppleCatalog {
         let response = match body {
             Some(body) => request.send_json(body),
             None => request.send_empty(),
-        }
-        .map_err(map_http_error)?;
+        };
+        // A transport failure can follow a successful write. Reconciliation
+        // must read fresh library state even when the outcome is uncertain.
+        self.responses.invalidate_user();
+        let response = response.map_err(map_http_error)?;
         if !response.status().is_success() {
             return Err(CoreError::Network(format!(
                 "Unexpected Apple Music status {}",
                 response.status()
             )));
         }
-        self.responses.invalidate_user();
         Ok(response.into_body())
     }
 
