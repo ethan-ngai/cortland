@@ -100,16 +100,36 @@ fn play_after_insert_at(upcoming: &[QueuedTrack]) -> usize {
 }
 
 pub(super) fn shuffle_upcoming(queue: &mut [QueuedTrack], pins: &HashSet<usize>, shuffle: bool) {
-    let mutable =
-        |entry: &&mut QueuedTrack| entry.placement.is_none() && !pins.contains(&entry.source_index);
-    let mut slots: Vec<_> = queue.iter_mut().filter(mutable).collect();
-    let mut source: Vec<_> = slots.iter().map(|entry| (**entry).clone()).collect();
-    if shuffle {
-        source.shuffle(&mut rand::rng());
-    } else {
-        source.sort_unstable_by_key(|entry| entry.source_index);
+    let reorder = |source: &mut [QueuedTrack]| {
+        if shuffle {
+            source.shuffle(&mut rand::rng());
+        } else {
+            source.sort_unstable_by_key(|entry| entry.source_index);
+        }
+    };
+    if pins.is_empty() && queue.iter().all(|entry| entry.placement.is_none()) {
+        return reorder(queue);
     }
-    for (slot, entry) in slots.drain(..).zip(source) {
+
+    // Keep manual picks and pinned occurrences in place. Move the remaining
+    // entries out and back without allocating a new ID for each song.
+    let mut source = Vec::with_capacity(queue.len());
+    let mut slots = Vec::with_capacity(queue.len());
+    for entry in queue {
+        if entry.placement.is_none() && !pins.contains(&entry.source_index) {
+            source.push(std::mem::replace(
+                entry,
+                QueuedTrack {
+                    id: String::new(),
+                    source_index: 0,
+                    placement: None,
+                },
+            ));
+            slots.push(entry);
+        }
+    }
+    reorder(&mut source);
+    for (slot, entry) in slots.into_iter().zip(source) {
         *slot = entry;
     }
 }
@@ -325,7 +345,9 @@ impl CortlandApp {
     }
 
     pub(crate) fn has_manual_queue_before_source(&self) -> bool {
-        manual_queue_end(&self.playback_order[self.upcoming_queue_start()..]) > 0
+        self.playback_order
+            .get(self.upcoming_queue_start())
+            .is_some_and(|entry| is_front_pick(entry.placement))
     }
 
     pub(super) fn upcoming_occurrence_position(
@@ -904,6 +926,30 @@ mod tests {
                 "tail"
             ]
         );
+    }
+
+    #[test]
+    fn shuffle_reuses_ids_and_preserves_fixed_occurrences() {
+        for mixed in [false, true] {
+            let mut entries = [0, 1, 2, 3, 4, 5].map(|source_index| QueuedTrack {
+                id: "duplicate".into(),
+                source_index,
+                placement: (mixed && source_index == 2)
+                    .then_some(cortland_core::QueuePlacement::Next),
+            });
+            let ids = entries.each_ref().map(|entry| entry.id.as_ptr());
+            let pins = mixed.then_some(4).into_iter().collect();
+            super::shuffle_upcoming(&mut entries, &pins, true);
+            if mixed {
+                assert_eq!(entries[2].source_index, 2);
+                assert_eq!(entries[4].source_index, 4);
+            }
+            super::shuffle_upcoming(&mut entries, &pins, false);
+            for (i, entry) in entries.iter().enumerate() {
+                assert_eq!(entry.source_index, i);
+                assert_eq!(entry.id.as_ptr(), ids[i]);
+            }
+        }
     }
 
     #[test]
