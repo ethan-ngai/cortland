@@ -91,13 +91,35 @@ pub fn sign_in(helper: PathBuf, runtime: PathBuf, profile: PathBuf) -> CoreResul
 }
 
 #[derive(Clone)]
-pub struct SignIn(Runtime);
+pub struct SignIn {
+    runtime: Runtime,
+    previous_account: Option<String>,
+}
 
 impl SignIn {
     pub fn new(helper: PathBuf, runtime: PathBuf, profile: PathBuf) -> CoreResult<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if helper
+                .metadata()
+                .is_ok_and(|meta| meta.permissions().mode() & 0o111 == 0)
+            {
+                return Err(auth_error("Choose an executable Apple Music helper."));
+            }
+        }
         let runtime = Runtime::new(helper, runtime, profile)?;
         validate_profile_target(runtime.profile())?;
-        Ok(Self(runtime))
+        Ok(Self {
+            runtime,
+            previous_account: None,
+        })
+    }
+
+    /// Pass only the account previously authenticated in this exact profile.
+    pub fn with_previous_account(mut self, account: Option<String>) -> Self {
+        self.previous_account = account;
+        self
     }
 
     pub fn authenticate(
@@ -118,12 +140,12 @@ impl SignIn {
         code: impl FnMut() -> CoreResult<Zeroizing<String>>,
         canceled: &AtomicBool,
     ) -> CoreResult<()> {
-        authenticate(&self.0, username, password, on_stage, code, canceled)
+        authenticate(self, username, password, on_stage, code, canceled)
     }
 }
 
 fn authenticate(
-    runtime: &Runtime,
+    login: &SignIn,
     username: Zeroizing<String>,
     password: Zeroizing<String>,
     mut on_stage: impl FnMut(AuthStage),
@@ -142,6 +164,11 @@ fn authenticate(
         return Err(auth_error("Enter your Apple Account email and password"));
     }
 
+    let runtime = &login.runtime;
+    let renewing = login
+        .previous_account
+        .as_deref()
+        .is_some_and(|previous| previous.trim().eq_ignore_ascii_case(email));
     on_stage(AuthStage::Starting);
     let profile = PendingProfile::create_staging(runtime.profile())?;
 
@@ -173,7 +200,7 @@ fn authenticate(
     child.finish()?;
     check_canceled(canceled)?;
     ProfileTokens::load(profile.path())?;
-    profile.commit()?;
+    profile.commit(renewing)?;
     Ok(())
 }
 
@@ -457,7 +484,26 @@ impl PendingProfile {
         &self.staging
     }
 
-    fn commit(mut self) -> CoreResult<()> {
+    fn preserve(&self, name: &str) -> CoreResult<()> {
+        let source = self.target.join(name);
+        let destination = self.staging.join(name);
+        let failed = || {
+            auth_error(
+                "Could not preserve the saved playback session. The old profile is unchanged.",
+            )
+        };
+        match fs::symlink_metadata(&source) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Ok(meta) if meta.is_file() => {}
+            _ => return Err(failed()),
+        }
+        let mut input = fs::File::open(source).map_err(|_| failed())?;
+        let mut output = fs::File::create_new(destination).map_err(|_| failed())?;
+        io::copy(&mut input, &mut output).map_err(|_| failed())?;
+        output.sync_all().map_err(|_| failed())
+    }
+
+    fn commit(mut self, renewing: bool) -> CoreResult<()> {
         // The user can change the destination while verification is pending.
         validate_profile_target(&self.target)?;
         if !self.target.exists() {
@@ -467,6 +513,17 @@ impl PendingProfile {
             return Ok(());
         }
 
+        // Finish copying before the swap so any failure leaves the working profile intact.
+        self.preserve("cortland-playback.json")?;
+        if renewing {
+            for file in [
+                "cortland-session.json",
+                "cortland-session.playhead-v1",
+                "cortland-session.position.json",
+            ] {
+                self.preserve(file)?;
+            }
+        }
         let parent = self
             .target
             .parent()
@@ -489,12 +546,6 @@ impl PendingProfile {
         }
         self.committed = true;
 
-        // Preserve any legacy playback settings file that lived inside the old profile.
-        let legacy_settings = backup.join("cortland-playback.json");
-        let preserved_settings = self.target.join("cortland-playback.json");
-        if legacy_settings.is_file() && !preserved_settings.exists() {
-            let _ = fs::copy(&legacy_settings, &preserved_settings);
-        }
         let _ = fs::remove_dir_all(&backup);
         Ok(())
     }
@@ -539,7 +590,7 @@ mod tests {
         let pending = PendingProfile::create_staging(&target).unwrap();
         let document = target.join("notes.txt");
         fs::write(&document, "keep").unwrap();
-        assert!(pending.commit().is_err());
+        assert!(pending.commit(false).is_err());
         assert!(PendingProfile::create_staging(&target).is_err());
         assert!(PendingProfile::create_staging(&document).is_err());
         assert_eq!(fs::read_to_string(&document).unwrap(), "keep");
@@ -563,7 +614,7 @@ mod tests {
         let first = PendingProfile::create_staging(&target).unwrap();
         fs::write(first.path().join("DEVELOPER_TOKEN"), "dev-v1").unwrap();
         fs::write(first.path().join("MUSIC_TOKEN"), "music-v1").unwrap();
-        first.commit().unwrap();
+        first.commit(false).unwrap();
         assert_eq!(check_profile(&target), ProfileStatus::Valid);
 
         // Failed/dropped re-auth must leave existing profile intact.
@@ -578,16 +629,37 @@ mod tests {
 
         // Successful re-auth replaces tokens atomically and preserves legacy playback settings.
         fs::write(target.join("cortland-playback.json"), "{}").unwrap();
+        fs::write(target.join("cortland-session.json"), "queue").unwrap();
+        fs::write(target.join("cortland-session.playhead-v1"), "position").unwrap();
+        let conflict = PendingProfile::create_staging(&target).unwrap();
+        fs::write(conflict.path().join("cortland-session.json"), "unexpected").unwrap();
+        assert!(conflict.commit(true).is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("DEVELOPER_TOKEN")).unwrap(),
+            "dev-v1"
+        );
         let second = PendingProfile::create_staging(&target).unwrap();
         fs::write(second.path().join("DEVELOPER_TOKEN"), "dev-v2").unwrap();
         fs::write(second.path().join("MUSIC_TOKEN"), "music-v2").unwrap();
-        second.commit().unwrap();
+        second.commit(true).unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("DEVELOPER_TOKEN")).unwrap(),
             "dev-v2"
         );
         assert!(target.join("cortland-playback.json").is_file());
+        assert_eq!(
+            fs::read_to_string(target.join("cortland-session.json")).unwrap(),
+            "queue"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("cortland-session.playhead-v1")).unwrap(),
+            "position"
+        );
+        let other = PendingProfile::create_staging(&target).unwrap();
+        other.commit(false).unwrap();
+        assert!(!target.join("cortland-session.json").exists());
+        assert!(!target.join("cortland-session.playhead-v1").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -181,6 +181,7 @@ impl AppleSetup {
             self.runtime.clone(),
             self.profile.clone(),
         )
+        .map(|login| login.with_previous_account(self.account_email.clone()))
     }
 
     pub(crate) fn runtime_available(&self) -> bool {
@@ -304,12 +305,15 @@ fn configure_connect_only() -> CoreResult<Startup> {
     ) {
         (Some(helper), Some(runtime), Some(profile)) => {
             let cwd = env::current_dir().map_err(setup_error)?;
+            let profile = cwd.join(profile);
             Some(AppleSetup {
                 helper: cwd.join(helper),
                 runtime: cwd.join(runtime),
-                profile: cwd.join(profile),
+                account_email: saved
+                    .filter(|setup| setup.profile == profile)
+                    .and_then(|s| s.account_email),
+                profile,
                 storefront: storefront_override(),
-                account_email: saved.and_then(|s| s.account_email),
             })
         }
         _ => saved,
@@ -336,12 +340,15 @@ fn configure_services() -> CoreResult<Startup> {
     let setup = match streaming {
         (Some(helper), Some(runtime), Some(profile)) if manifest.is_none() => {
             let cwd = env::current_dir().map_err(setup_error)?;
+            let profile = cwd.join(profile);
             Some(AppleSetup {
                 helper: cwd.join(helper),
                 runtime: cwd.join(runtime),
-                profile: cwd.join(profile),
+                account_email: saved
+                    .filter(|setup| setup.profile == profile)
+                    .and_then(|s| s.account_email),
+                profile,
                 storefront: storefront_override(),
-                account_email: saved.and_then(|s| s.account_email),
             })
         }
         (None, None, None) if manifest.is_none() => saved,

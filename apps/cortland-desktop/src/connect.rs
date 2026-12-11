@@ -355,7 +355,7 @@ impl ConnectWindow {
             return;
         }
 
-        let existing = self.setup.as_ref();
+        let existing = self.setup.as_ref().filter(|setup| setup.profile == profile);
         let next = AppleSetup {
             helper,
             runtime,
@@ -411,7 +411,7 @@ impl ConnectWindow {
             Phase::Email => self.advance_from_email(window, cx),
             Phase::Password => {
                 let email_raw = self.email.read(cx).value().trim().to_string();
-                let email = Zeroizing::new(email_raw.clone());
+                let email = Zeroizing::new(email_raw);
                 let password = Zeroizing::new(self.password.read(cx).value().to_string());
                 if email.is_empty() {
                     self.error = Some("Enter your Apple Account email.".into());
@@ -435,7 +435,7 @@ impl ConnectWindow {
                     self.start_fixture(password, window, cx);
                     return;
                 }
-                let Some(mut setup) = self.setup.clone() else {
+                let Some(setup) = self.setup.clone() else {
                     self.open_runtime_setup(window, cx);
                     return;
                 };
@@ -444,8 +444,6 @@ impl ConnectWindow {
                     self.set_phase(Phase::RuntimeSetup, cx);
                     return;
                 }
-                setup.account_email = Some(email_raw);
-                self.setup = Some(setup.clone());
                 self.show_password = false;
                 self.password.update(cx, |field, cx| {
                     field.set_masked(true, window, cx);
@@ -491,7 +489,9 @@ impl ConnectWindow {
             .spawn(move || {
                 let stage_sender = send.clone();
                 let attempt_counter = std::cell::Cell::new(0_u32);
+                let mut setup = setup;
                 let result = setup.sign_in().and_then(|login| {
+                    setup.account_email = Some(email.to_string());
                     login.authenticate_with_progress(
                         email,
                         password,
