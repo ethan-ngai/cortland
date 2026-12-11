@@ -151,7 +151,9 @@ mod tests {
         let (send, queued) = mpsc::sync_channel(1);
         assert!(lookahead.worker.set(Some(send)).is_ok());
         let mut range = MediaResource {
-            url: url::Url::parse("https://fixture.invalid/segment").unwrap(),
+            url: url::Url::parse("https://fixture.invalid/segment")
+                .unwrap()
+                .into(),
             byte_range: None,
         };
         let old = Arc::new(AtomicBool::new(false));
@@ -192,7 +194,9 @@ mod tests {
         });
         assert!(lookahead.worker.set(Some(worker.unwrap())).is_ok());
         let resource = MediaResource {
-            url: url::Url::parse("https://fixture.invalid/segment").unwrap(),
+            url: url::Url::parse("https://fixture.invalid/segment")
+                .unwrap()
+                .into(),
             byte_range: Some(ByteRange {
                 offset: 0,
                 length: 1,

@@ -185,7 +185,7 @@ impl ByteRange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaResource {
-    pub url: Url,
+    pub url: Arc<Url>,
     pub byte_range: Option<ByteRange>,
 }
 
@@ -195,7 +195,7 @@ pub struct Segment {
     pub duration_seconds: f64,
     pub resource: MediaResource,
     /// Opaque FairPlay URI for the licensed playback backend.
-    pub key_uri: String,
+    pub key_uri: Arc<str>,
 }
 
 #[derive(Debug)]
@@ -283,7 +283,7 @@ impl StreamSource {
     }
 
     pub fn fetch(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
-        let (_, mut response) = self.cdn_request(resource.url.clone(), resource.byte_range)?;
+        let (_, mut response) = self.cdn_request((*resource.url).clone(), resource.byte_range)?;
         if !response.status().is_success() {
             return Err(network_status(response.status().as_u16()));
         }
@@ -748,7 +748,8 @@ fn parse_media_playlist(
 ) -> CoreResult<StreamPlaylist> {
     let mut init = None;
     let mut segments = Vec::<Segment>::new();
-    let mut key_uri = String::new();
+    let mut key_uri = Arc::<str>::default();
+    let mut previous_uri = None;
     let mut protected = false;
     let mut duration = None;
     let mut byte_range = None;
@@ -759,7 +760,10 @@ fn parse_media_playlist(
             let byte_range = attribute(fields, "BYTERANGE")
                 .map(|value| parse_range(value, None))
                 .transpose()?;
-            let map = MediaResource { url, byte_range };
+            let map = MediaResource {
+                url: Arc::new(url),
+                byte_range,
+            };
             if !segments.is_empty() && init.as_ref() != Some(&map) {
                 return Err(playback(
                     "Multiple HLS initialization segments are unsupported",
@@ -771,7 +775,7 @@ fn parse_media_playlist(
             let format = attribute(fields, "KEYFORMAT").unwrap_or("identity");
             let uri = attribute(fields, "URI").unwrap_or("");
             if method == "NONE" {
-                key_uri.clear();
+                key_uri = Arc::default();
                 protected = false;
             } else {
                 protected = true;
@@ -810,7 +814,13 @@ fn parse_media_playlist(
                     "FairPlay authorization for this rendition",
                 ));
             }
-            let url = media_url(base, line)?;
+            // A byte-range playlist often repeats one long signed URI. Only
+            // reuse an exact match previously validated against this same base.
+            let url = match segments.last() {
+                Some(previous) if previous_uri == Some(line) => previous.resource.url.clone(),
+                _ => Arc::new(media_url(base, line)?),
+            };
+            previous_uri = Some(line);
             let previous_end = segments
                 .last()
                 .filter(|segment| segment.resource.url == url)
@@ -1075,8 +1085,10 @@ clear.mp4
         };
         assert_eq!((first.start_seconds, first.duration_seconds), (0.0, 4.005));
         assert_eq!(second.start_seconds, 4.005);
-        assert_eq!(first.key_uri, "skd://fixture-first,revision");
-        assert_eq!(second.key_uri, "skd://fixture-next");
+        assert!(Arc::ptr_eq(&first.resource.url, &second.resource.url));
+        assert!(!Arc::ptr_eq(&first.resource.url, &last.resource.url));
+        assert_eq!(&*first.key_uri, "skd://fixture-first,revision");
+        assert_eq!(&*second.key_uri, "skd://fixture-next");
         assert_eq!(
             second.resource.byte_range,
             Some(ByteRange {
@@ -1086,6 +1098,36 @@ clear.mp4
         );
         assert!(last.key_uri.is_empty());
         assert!(last.resource.byte_range.is_none());
+    }
+
+    #[test]
+    fn byte_ranges_share_key_context_but_validate_each_changed_url() {
+        let manifest = |last: &str| {
+            format!(
+                r#"#EXTM3U
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fixture"
+#EXTINF:4,
+#EXT-X-BYTERANGE:2@0
+song.mp4?revision=1
+#EXTINF:4,
+#EXT-X-BYTERANGE:2
+song.mp4?revision=1
+#EXTINF:4,
+#EXT-X-BYTERANGE:2@4
+{last}
+"#
+            )
+        };
+        let parse = |last| parse_media_playlist(&base(), &manifest(last), AudioQuality::Aac256);
+        let media = parse("song.mp4?revision=2").unwrap();
+        let [first, second, third] = &media.segments[..] else {
+            panic!("wrong segment count");
+        };
+        assert!(Arc::ptr_eq(&first.key_uri, &third.key_uri));
+        assert!(Arc::ptr_eq(&first.resource.url, &second.resource.url));
+        assert_eq!(third.resource.url.query(), Some("revision=2"));
+        assert!(parse("//example.org/song.mp4?revision=1").is_err());
     }
 
     #[test]
