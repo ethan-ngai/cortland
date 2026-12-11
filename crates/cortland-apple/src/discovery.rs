@@ -30,11 +30,21 @@ fn order_home(sections: &mut Vec<DiscoverySection>) {
     }
 }
 
+type Preview<'a> = Option<&'a mut dyn FnMut(Vec<DiscoverySection>)>;
+
+fn publish_prefix(preview: &mut Preview<'_>, sections: &[DiscoverySection]) {
+    if !sections.is_empty()
+        && let Some(publish) = preview.take()
+    {
+        publish(sections.to_vec());
+    }
+}
+
 impl AppleCatalog {
     pub(crate) fn discovery_feed(
         &self,
         page: DiscoveryPage,
-        preview: Option<&mut dyn FnMut(Vec<DiscoverySection>)>,
+        mut preview: Preview<'_>,
     ) -> CoreResult<DiscoveryFeed> {
         let mut account_required = false;
         let token = if page == DiscoveryPage::New {
@@ -49,7 +59,6 @@ impl AppleCatalog {
                     account_required = true;
                     return vec![popular.join().unwrap()];
                 };
-                let recommendations = scope.spawn(|| self.recommendations(token, false));
                 let songs = scope.spawn(|| {
                     self.history_shelf(
                         token,
@@ -77,38 +86,29 @@ impl AppleCatalog {
                         ("rotation", "Heavy Rotation", DiscoveryLayout::Covers),
                     )
                 });
-                let recent = self.history_shelf(
-                    token,
-                    &["recent", "played"],
-                    &[
-                        // Apple rejects the documented curators type on this endpoint.
+                let recent = scope.spawn(|| {
+                    self.history_shelf(
+                        token,
+                        &["recent", "played"],
+                        &[
+                            // Apple rejects the documented curators type on this endpoint.
+                            (
+                                "types",
+                                "albums,library-albums,playlists,library-playlists,artists,stations",
+                            ),
+                            ("include[library-albums]", "catalog"),
+                        ],
                         (
-                            "types",
-                            "albums,library-albums,playlists,library-playlists,artists,stations",
+                            RECENTLY_PLAYED_SECTION,
+                            "Recently Played",
+                            DiscoveryLayout::Covers,
                         ),
-                        ("include[library-albums]", "catalog"),
-                    ],
-                    (
-                        RECENTLY_PLAYED_SECTION,
-                        "Recently Played",
-                        DiscoveryLayout::Covers,
-                    ),
-                );
-                let recommendations = recommendations.join().unwrap();
-                if let Some(preview) = preview
-                    && !(songs.is_finished() && heavy.is_finished() && popular.is_finished())
-                {
-                    // Later shelves cannot precede either of these responses.
-                    let mut sections = [&recommendations, &recent]
-                        .into_iter()
-                        .filter_map(|result| result.as_ref().ok())
-                        .flatten()
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    order_home(&mut sections);
-                    if !sections.is_empty() {
-                        preview(sections);
-                    }
+                    )
+                });
+                let recommendations = self.recommendations(token, false, &mut preview);
+                let recent = recent.join().unwrap();
+                if let Ok(sections) = &recent {
+                    publish_prefix(&mut preview, sections);
                 }
                 vec![
                     recommendations,
@@ -119,9 +119,14 @@ impl AppleCatalog {
                 ]
             }
             DiscoveryPage::New => {
-                let editorial = scope.spawn(|| self.discovery_web("new"));
-                let charts = self.discovery_charts(true);
-                let editorial = editorial.join().unwrap();
+                let charts = scope.spawn(|| self.discovery_charts(true));
+                let editorial = self.discovery_web("new");
+                if !charts.is_finished()
+                    && let Ok(sections) = &editorial
+                {
+                    publish_prefix(&mut preview, sections);
+                }
+                let charts = charts.join().unwrap();
                 if editorial
                     .as_ref()
                     .is_ok_and(|sections| !sections.is_empty())
@@ -138,13 +143,8 @@ impl AppleCatalog {
                 }
             }
             DiscoveryPage::Radio => {
-                let live = scope.spawn(|| {
-                    self.discovery_web("radio")
-                        .or_else(|_| self.live_stations())
-                });
                 let genres = scope.spawn(|| self.station_genres());
-                let mut personal = Vec::new();
-                if let Some(token) = token.as_deref() {
+                let personal = token.as_deref().map(|token| {
                     let recent = scope.spawn(|| {
                         self.history_shelf(
                             token,
@@ -157,11 +157,24 @@ impl AppleCatalog {
                             ),
                         )
                     });
-                    personal.push(self.personal_station(token));
-                    personal.push(recent.join().unwrap());
+                    (scope.spawn(|| self.personal_station(token)), recent)
+                });
+                let live = self
+                    .discovery_web("radio")
+                    .or_else(|_| self.live_stations());
+                if (!genres.is_finished()
+                    || personal.as_ref().is_some_and(|(station, recent)| {
+                        !station.is_finished() || !recent.is_finished()
+                    }))
+                    && let Ok(sections) = &live
+                {
+                    publish_prefix(&mut preview, sections);
                 }
-                let mut requests = vec![live.join().unwrap()];
-                requests.append(&mut personal);
+                let mut requests = vec![live];
+                if let Some((station, recent)) = personal {
+                    requests.push(station.join().unwrap());
+                    requests.push(recent.join().unwrap());
+                }
                 requests.push(genres.join().unwrap());
                 requests
             }
@@ -171,7 +184,10 @@ impl AppleCatalog {
                     return Vec::new();
                 };
                 let personal = scope.spawn(|| self.personal_station(token));
-                vec![self.recommendations(token, true), personal.join().unwrap()]
+                vec![
+                    self.recommendations(token, true, &mut preview),
+                    personal.join().unwrap(),
+                ]
             }
         });
         let mut feed = DiscoveryFeed {
@@ -227,14 +243,29 @@ impl AppleCatalog {
         self.request(&url, Some(token))
     }
 
-    fn recommendations(&self, token: &str, mixes_only: bool) -> Sections {
+    fn recommendations(
+        &self,
+        token: &str,
+        mixes_only: bool,
+        preview: &mut Preview<'_>,
+    ) -> Sections {
         let page = self.discovery_account(&["recommendations"], &[], token)?;
+        // Only the first shelf is guaranteed to precede Recently Played. Its
+        // items are actionable before the optional title links and mix art arrive.
+        if preview.is_some() {
+            let first = recommendation_sections(&page, mixes_only, &HashMap::new(), 1);
+            if !first.is_empty()
+                && let Some(publish) = preview.take()
+            {
+                publish(first);
+            }
+        }
         let subjects = if mixes_only {
             HashMap::new()
         } else {
             self.recommendation_subjects(&page)
         };
-        let mut sections = recommendation_sections(page, mixes_only, &subjects);
+        let mut sections = recommendation_sections(&page, mixes_only, &subjects, usize::MAX);
         let mixes: HashSet<_> = sections
             .iter()
             .flat_map(|section| &section.items)
@@ -513,9 +544,10 @@ fn recommendation_subject(resource: &Resource) -> Option<RecommendationSubject> 
 }
 
 fn recommendation_sections(
-    page: Page,
+    page: &Page,
     mixes_only: bool,
     subjects: &HashMap<String, Resource>,
+    limit: usize,
 ) -> Vec<DiscoverySection> {
     let mut sections = Vec::new();
     let mut mixes = Vec::new();
@@ -555,6 +587,9 @@ fn recommendation_sections(
                     .and_then(recommendation_subject);
                 portrait = false;
                 sections.push(section);
+                if sections.len() == limit {
+                    break;
+                }
             }
         }
     }
@@ -674,6 +709,42 @@ mod tests {
     }
 
     #[test]
+    fn home_preview_keeps_the_first_playable_shelf_ahead_of_recent_history() {
+        let page = |ids: &[&str]| -> Page {
+            serde_json::from_value(serde_json::json!({
+                "data": ids.iter().map(|id| serde_json::json!({
+                    "id": id, "type": "personal-recommendation",
+                    "relationships": { "contents": { "data": [{
+                        "id": id, "type": "albums", "attributes": { "name": id }
+                    }] } }
+                })).collect::<Vec<_>>()
+            }))
+            .unwrap()
+        };
+        let recommendations = page(&["", "first", "second"]);
+        let early = recommendation_sections(&recommendations, false, &HashMap::new(), 1);
+        let mut final_sections =
+            recommendation_sections(&recommendations, false, &HashMap::new(), usize::MAX);
+        let mut recent = final_sections[0].clone();
+        recent.id = RECENTLY_PLAYED_SECTION.into();
+        final_sections.push(recent);
+        order_home(&mut final_sections);
+        assert_eq!(early.len(), 1);
+        assert_eq!(early[0].id, "recommendation-first");
+        assert_eq!(final_sections[0].id, early[0].id);
+        assert_eq!(final_sections[1].id, RECENTLY_PLAYED_SECTION);
+        assert_eq!(final_sections[2].id, "recommendation-second");
+        let mut deliveries = Vec::new();
+        let mut record = |sections| deliveries.push(sections);
+        let mut preview: Preview<'_> = Some(&mut record);
+        publish_prefix(&mut preview, &[]);
+        publish_prefix(&mut preview, &early);
+        publish_prefix(&mut preview, &final_sections);
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].len(), 1);
+    }
+
+    #[test]
     fn recommendations_use_the_title_subject_instead_of_the_first_shelf_item() {
         let page = || {
             serde_json::from_value(serde_json::json!({
@@ -702,8 +773,12 @@ mod tests {
             }
         }))
         .unwrap();
-        let sections =
-            recommendation_sections(page(), false, &HashMap::from([("42".into(), catalog)]));
+        let sections = recommendation_sections(
+            &page(),
+            false,
+            &HashMap::from([("42".into(), catalog)]),
+            usize::MAX,
+        );
         let subject = sections[0].recommendation.as_ref().unwrap();
         assert_eq!(subject.kind, RecommendationKind::Album);
         assert_eq!(subject.name, "The Seed");
@@ -713,7 +788,7 @@ mod tests {
             matches!(&sections[0].items[0], DiscoveryItem::Collection { collection, .. }
             if collection.id == "43")
         );
-        let fallback = recommendation_sections(page(), false, &HashMap::new());
+        let fallback = recommendation_sections(&page(), false, &HashMap::new(), usize::MAX);
         assert_eq!(fallback[0].title, "More Like The Seed");
         assert!(fallback[0].recommendation.is_none());
     }
@@ -740,10 +815,10 @@ mod tests {
             }]
         })).unwrap()
         };
-        let home = recommendation_sections(page(), false, &HashMap::new());
+        let home = recommendation_sections(&page(), false, &HashMap::new(), usize::MAX);
         assert_eq!(home[0].title, "Made for You");
         assert_eq!(home[0].items.len(), 2);
-        let personal = recommendation_sections(page(), true, &HashMap::new());
+        let personal = recommendation_sections(&page(), true, &HashMap::new(), usize::MAX);
         assert_eq!(personal[0].items.len(), 1);
         assert!(matches!(&personal[0].items[0], DiscoveryItem::Collection {
             personal: false, collection, mix: Some(_), ..
