@@ -38,7 +38,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{collections::HashMap, rc::Rc, sync::OnceLock, time::Duration};
 
 mod grid_viewport;
 use grid_viewport::ArtworkGridViewport;
@@ -58,6 +58,7 @@ const PREVIEW_PADDING: Rems = rems(1.);
 const PREVIEW_SUGGESTION_HEIGHT: Rems = rems(2.125);
 const PREVIEW_HIT_HEIGHT: Rems = rems(3.5);
 const PREVIEW_HIT_LIMIT: usize = 5;
+const TOP_RESULT_LIMIT: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,7 +105,7 @@ impl SearchSection {
             Self::Albums => matches!(hit, SearchHit::Collection(album) if album.kind == CollectionKind::Album),
             Self::Playlists => matches!(hit, SearchHit::Collection(playlist) if playlist.kind != CollectionKind::Album),
             Self::Songs => matches!(hit, SearchHit::Song(..) | SearchHit::ArtistSong(..)),
-        }).take(if self == Self::TopResults { 6 } else { hits.len() }).collect()
+        }).take(if self == Self::TopResults { TOP_RESULT_LIMIT } else { hits.len() }).collect()
     }
 
     fn rows_per_column(self) -> usize {
@@ -252,18 +253,27 @@ impl<'a> SearchHit<'a> {
         }
     }
 
-    fn matches(self, terms: &[&str]) -> bool {
+    fn matches(self, terms: &[&str], scratch: &mut String) -> bool {
         let album = match self {
             Self::Song(track, _) => track.album.as_str(),
             Self::ArtistSong(_, song) => song.album_title.as_str(),
             _ => "",
         };
-        let searchable = format!(
-            "{} {} {album}",
-            self.title(),
-            self.creator().unwrap_or_default()
-        )
-        .to_lowercase();
+        scratch.clear();
+        scratch.push_str(self.title());
+        scratch.push(' ');
+        scratch.push_str(self.creator().unwrap_or_default());
+        scratch.push(' ');
+        scratch.push_str(album);
+        // Preserve Unicode context-sensitive lowercasing for non-ASCII metadata.
+        let folded;
+        let searchable = if scratch.is_ascii() {
+            scratch.make_ascii_lowercase();
+            scratch.as_str()
+        } else {
+            folded = scratch.to_lowercase();
+            &folded
+        };
         terms.iter().all(|term| searchable.contains(term))
     }
 }
@@ -275,6 +285,7 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
         return Vec::new();
     }
 
+    let mut scratch = String::new();
     let mut hits: Vec<_> = library
         .artists()
         .iter()
@@ -293,7 +304,7 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
                 .iter()
                 .map(|track| SearchHit::Song(track, &collection.id))
         }))
-        .filter(|hit| hit.matches(&terms))
+        .filter(|hit| hit.matches(&terms, &mut scratch))
         .collect();
 
     hits.sort_by_cached_key(|hit| {
@@ -307,17 +318,44 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
     hits
 }
 
-fn search_hits<'a>(app: &'a CortlandApp, query: &str) -> Vec<SearchHit<'a>> {
+fn suggestion_positions<'a>(titles: impl Iterator<Item = &'a str>, query: &str) -> Vec<usize> {
+    let query_lower = query.to_lowercase();
+    let mut positions = Vec::with_capacity(2);
+    let mut previous = None;
+    for (position, title) in titles.enumerate() {
+        if Some(title) != previous
+            && !title.eq_ignore_ascii_case(query)
+            && title.to_lowercase().starts_with(&query_lower)
+        {
+            positions.push(position);
+            if positions.len() == 2 {
+                break;
+            }
+            previous = Some(title);
+        }
+    }
+    positions
+}
+
+fn preview_hits<'a>(app: &'a CortlandApp, query: &str) -> (Vec<SearchHit<'a>>, Vec<&'a str>) {
     match app.live_search(query) {
-        Some(Ok(results)) => results.hits_for(query),
-        Some(Err(_)) => Vec::new(),
-        None => search(app.library(), query),
+        Some(Ok(results)) => results.preview(query),
+        Some(Err(_)) => (Vec::new(), Vec::new()),
+        None => {
+            let hits = search(app.library(), query);
+            let suggestions = suggestion_positions(hits.iter().map(|hit| hit.title()), query)
+                .into_iter()
+                .map(|position| hits[position].title())
+                .collect();
+            (hits, suggestions)
+        }
     }
 }
 
 pub(crate) struct RankedCatalogResults {
     pub(crate) results: CatalogResults,
     order: Vec<usize>,
+    suggestions: OnceLock<Vec<usize>>,
     scope: SearchScope,
 }
 
@@ -327,6 +365,7 @@ impl RankedCatalogResults {
         Self {
             results,
             order,
+            suggestions: OnceLock::new(),
             scope,
         }
     }
@@ -335,32 +374,53 @@ impl RankedCatalogResults {
         self.project(&self.order)
     }
 
-    fn hits_for(&self, query: &str) -> Vec<SearchHit<'_>> {
+    fn preview(&self, query: &str) -> (Vec<SearchHit<'_>>, Vec<&str>) {
+        // Each ranked snapshot belongs to one trimmed query. A library merge
+        // replaces the snapshot, including suggestions outside the first five.
+        let positions = self.suggestions.get_or_init(|| {
+            suggestion_positions(
+                self.order.iter().map(|&index| self.hit(index).title()),
+                query,
+            )
+        });
+        let suggestions = positions
+            .iter()
+            .map(|&position| self.hit(self.order[position]).title())
+            .collect();
+        (
+            self.project(&self.order[..self.order.len().min(PREVIEW_HIT_LIMIT)]),
+            suggestions,
+        )
+    }
+
+    fn top_hits(&self, query: &str) -> Vec<SearchHit<'_>> {
         // A restored search can retain padding even though its live cache key is trimmed.
-        if query.trim() == query {
-            self.hits()
+        let restored;
+        let order = if query.trim() == query {
+            &self.order
         } else {
-            self.project(&catalog_rank(&self.results, query, self.scope))
-        }
+            restored = catalog_rank(&self.results, query, self.scope);
+            &restored
+        };
+        self.project(&order[..order.len().min(TOP_RESULT_LIMIT)])
     }
 
     fn project(&self, order: &[usize]) -> Vec<SearchHit<'_>> {
+        order.iter().map(|&index| self.hit(index)).collect()
+    }
+
+    fn hit(&self, index: usize) -> SearchHit<'_> {
         // Interpret offsets in the same category order as catalog_hits.
         let artists = self.results.artists.len();
         let collections = self.results.collections.len();
-        order
-            .iter()
-            .map(|&index| {
-                if index < artists {
-                    SearchHit::artist(&self.results.artists[index])
-                } else if index < artists + collections {
-                    SearchHit::Collection(&self.results.collections[index - artists])
-                } else {
-                    let track = &self.results.tracks[index - artists - collections];
-                    SearchHit::Song(track, &track.id)
-                }
-            })
-            .collect()
+        if index < artists {
+            SearchHit::artist(&self.results.artists[index])
+        } else if index < artists + collections {
+            SearchHit::Collection(&self.results.collections[index - artists])
+        } else {
+            let track = &self.results.tracks[index - artists - collections];
+            SearchHit::Song(track, &track.id)
+        }
     }
 }
 
@@ -388,6 +448,7 @@ fn catalog_rank(results: &CatalogResults, query: &str, scope: SearchScope) -> Ve
         .enumerate()
         .map(|(index, id)| (id, index))
         .collect();
+    let mut scratch = String::new();
     hits.sort_by_cached_key(|(_, hit)| {
         let id = match hit {
             SearchHit::Artist(item) => SearchResultId::Artist(item.id.to_owned()),
@@ -398,7 +459,7 @@ fn catalog_rank(results: &CatalogResults, query: &str, scope: SearchScope) -> Ve
         let rank = top_order.get(&id).copied().unwrap_or(usize::MAX);
         let exact = hit.title().to_lowercase() == query;
         let saved = results.library_matches.contains(&id);
-        let preferred = saved && hit.matches(&terms);
+        let preferred = saved && hit.matches(&terms, &mut scratch);
         (
             scope == SearchScope::Library && !saved,
             rank,
@@ -577,21 +638,7 @@ pub(crate) fn render_search_preview(
     let query = last_query.read(cx).clone();
     let query = query.as_ref();
 
-    let hits = search_hits(app, query);
-    let query_lower = query.to_lowercase();
-    let mut suggestions = Vec::new();
-    for hit in &hits {
-        let title = hit.title();
-        if title.to_lowercase().starts_with(&query_lower)
-            && !title.eq_ignore_ascii_case(query)
-            && !suggestions.contains(&title)
-        {
-            suggestions.push(title);
-            if suggestions.len() == 2 {
-                break;
-            }
-        }
-    }
+    let (hits, mut suggestions) = preview_hits(app, query);
     suggestions.push(query);
 
     let rem = window.rem_size();
@@ -766,12 +813,8 @@ pub fn render_search_results(
 ) -> AnyElement {
     let theme = app.theme();
     let query = app.search_query();
-    let hits = search_hits(app, query);
-    let category_order = match app.live_search(query) {
-        Some(Ok(results)) => catalog_hits(&results.results).collect::<Vec<_>>(),
-        _ => hits.clone(),
-    };
-    let results_ready = !matches!(app.live_search(query), Some(Err(None)));
+    let live = app.live_search(query);
+    let results_ready = !matches!(live, Some(Err(None)));
     let transition = window.use_keyed_state("search-query-transition", cx, |_, _| {
         (query.to_owned(), results_ready, 0_u64)
     });
@@ -836,11 +879,24 @@ pub fn render_search_results(
                     None => format!("Results for “{query}”"),
                 }),
         );
-    if let Some(Err(error)) = app.live_search(query) {
-        return viewport(page.when_some(error, |page, error| {
-            page.child(app.catalog_error_status(error, cx))
-        }));
-    }
+    let category_hits;
+    let hits;
+    let category_order = match live {
+        Some(Err(error)) => {
+            return viewport(page.when_some(error, |page, error| {
+                page.child(app.catalog_error_status(error, cx))
+            }));
+        }
+        Some(Ok(results)) => {
+            hits = results.top_hits(query);
+            category_hits = catalog_hits(&results.results).collect::<Vec<_>>();
+            &category_hits
+        }
+        None => {
+            hits = search(app.library(), query);
+            &hits
+        }
+    };
     if hits.is_empty() {
         return viewport(
             page.child(
@@ -858,7 +914,7 @@ pub fn render_search_results(
         &SearchSection::ALL
     };
     for &group in groups {
-        let matching = group.hits(&hits, &category_order);
+        let matching = group.hits(&hits, category_order);
         if matching.is_empty() {
             continue;
         }
@@ -1722,6 +1778,56 @@ fn catalog_item_text(
 mod tests {
     use super::{RankedCatalogResults, SearchScope};
     use cortland_core::{CatalogResults, SearchResultId, sample_library};
+
+    #[test]
+    fn preview_resolves_late_unique_suggestions_and_limits_rows() {
+        let sample = sample_library();
+        let titles = [
+            "X", "x", "other", "more", "last", "X one", "X one", "X two", "X three",
+        ];
+        let results = CatalogResults {
+            tracks: titles
+                .iter()
+                .enumerate()
+                .map(|(index, title)| {
+                    let mut track = sample.default_collection().tracks[0].clone();
+                    track.id = index.to_string();
+                    track.title = title.to_string();
+                    track
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let ranked = RankedCatalogResults::with_scope(results, "x", SearchScope::AppleMusic);
+        for _ in 0..2 {
+            let (hits, suggestions) = ranked.preview("x");
+            assert_eq!(
+                hits.iter().map(|hit| hit.title()).collect::<Vec<_>>(),
+                titles[..5]
+            );
+            assert_eq!(suggestions, ["X one", "X two"]);
+        }
+        assert_eq!(ranked.top_hits("x").len(), 6);
+        assert_eq!(ranked.hits().len(), titles.len());
+    }
+
+    #[test]
+    fn scratch_matches_unicode_and_resets_between_candidates() {
+        let sample = sample_library();
+        let mut track = sample.default_collection().tracks[0].clone();
+        let mut scratch = String::new();
+        track.title = "ΟΣ".into();
+        track.artist = "İpek".into();
+        track.album = "Deluxe".into();
+        assert!(
+            super::SearchHit::Song(&track, "")
+                .matches(&["ος", "i\u{307}pek", "deluxe"], &mut scratch)
+        );
+        track.title = "AAA".into();
+        track.artist = "BBB".into();
+        assert!(!super::SearchHit::Song(&track, "").matches(&["ος"], &mut scratch));
+        assert!(super::SearchHit::Song(&track, "").matches(&["aaa", "bbb"], &mut scratch));
+    }
 
     #[test]
     fn apple_order_survives_exact_and_library_matches() {
