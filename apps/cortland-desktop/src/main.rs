@@ -463,13 +463,12 @@ fn configure_services() -> CoreResult<Startup> {
     };
 
     let (settings, settings_path) = load_settings(None)?;
-    let session_path = settings_path
-        .with_file_name(if engine.is_some() {
-            "local-session.json"
-        } else {
-            "catalog-session.json"
-        })
-        .into();
+    let provider = tokens.as_ref().expect("catalog token checked above");
+    let identity = match provider.media_user_token()? {
+        Some(token) => token,
+        None => provider.developer_or_web_token()?,
+    };
+    let session_path = external_session_path(&settings_path, engine.is_some(), &identity).into();
     Ok(Startup::Player(Services {
         tokens,
         engine,
@@ -485,4 +484,36 @@ fn setup_error(error: std::io::Error) -> CoreError {
     CoreError::Settings(format!(
         "Could not access the Apple Music configuration: {error}"
     ))
+}
+
+fn external_session_path(settings: &Path, local: bool, identity: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let backend = if local { "local" } else { "catalog" };
+    let hash = Sha256::digest(identity.as_bytes());
+    settings.with_file_name(format!("{backend}-session-{hash:x}.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, external_session_path};
+
+    #[test]
+    fn external_sessions_separate_accounts_and_backends_without_exposing_tokens() {
+        let settings = Path::new("config/settings.json");
+        let path = external_session_path(settings, false, "first-subscriber");
+        assert_eq!(
+            path,
+            external_session_path(settings, false, "first-subscriber")
+        );
+        assert_ne!(
+            path,
+            external_session_path(settings, true, "first-subscriber")
+        );
+        assert_ne!(
+            path,
+            external_session_path(settings, false, "other-subscriber")
+        );
+        assert!(!path.to_string_lossy().contains("first-subscriber"));
+        assert_ne!(path, settings.with_file_name("catalog-session.json"));
+    }
 }
