@@ -1494,6 +1494,28 @@ impl CatalogProvider for AppleCatalog {
         if !active() {
             return Ok(None);
         }
+        if let Some(link) = cortland_core::MusicLink::parse(query) {
+            use cortland_core::MusicLink;
+            let (kind, id) = match link {
+                MusicLink::Album { id, song: None } => ("albums", id),
+                MusicLink::Artist(id) => ("artists", id),
+                MusicLink::Playlist(id) => ("playlists", id),
+                MusicLink::Song(id) | MusicLink::Album { song: Some(id), .. } => ("songs", id),
+            };
+            let mut url = self.catalog_url(&[kind, &id])?;
+            if kind == "songs" {
+                url.query_pairs_mut()
+                    .extend_pairs([("relate", "albums"), ("include", "artists")]);
+            }
+            let page: Option<Page> = self.request_while(&url, None, None, active)?;
+            return page
+                .map(|page| {
+                    let mut results = CatalogResults::default();
+                    add_catalog_result(&mut results, first(page, &id)?);
+                    Ok(results)
+                })
+                .transpose();
+        }
         let mut url = self.catalog_url(&["search"])?;
         url.query_pairs_mut().extend_pairs([
             ("term", query),
@@ -1570,6 +1592,9 @@ impl CatalogProvider for AppleCatalog {
     ) -> CoreResult<Option<CatalogResults>> {
         if !active() {
             return Ok(None);
+        }
+        if cortland_core::MusicLink::parse(query).is_some() {
+            return Ok(Some(CatalogResults::default()));
         }
         let Some(token) = self.tokens.media_user_token()? else {
             return Ok(Some(CatalogResults::default()));

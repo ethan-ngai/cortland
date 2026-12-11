@@ -1272,7 +1272,13 @@ impl CortlandApp {
             .collection(&id)
             .map(|item| item.kind)
             .or_else(|| source.map(|source| source.kind))
-            .unwrap_or(CollectionKind::Album);
+            .unwrap_or_else(|| {
+                if id.starts_with("pl.") {
+                    CollectionKind::Playlist
+                } else {
+                    CollectionKind::Album
+                }
+            });
         let personal =
             source.is_some_and(|source| source.personal) || live.is_personal_playlist(&id);
         if !personal

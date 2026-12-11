@@ -2391,6 +2391,36 @@ impl CortlandApp {
         if query.is_empty() {
             return;
         }
+        if self.is_live()
+            && let Some(link) = cortland_core::MusicLink::parse(query)
+            && !matches!(link, cortland_core::MusicLink::Song(_))
+        {
+            use cortland_core::MusicLink;
+            self.dismiss_search_preview(cx);
+            self.focus_handle.focus(window, cx);
+            self.search_input()
+                .update(cx, |input, cx| input.replace_all("", window, cx));
+            match link {
+                MusicLink::Artist(id) => self.select_artist(&id, cx),
+                MusicLink::Album {
+                    id,
+                    song: Some(song),
+                } => self.open_collection_at_track(
+                    &id,
+                    TrackJump {
+                        id: song,
+                        isrc: None,
+                        source_index: None,
+                    },
+                    cx,
+                ),
+                MusicLink::Album { id, .. } | MusicLink::Playlist(id) => {
+                    self.select_collection(&id, cx)
+                }
+                MusicLink::Song(_) => unreachable!(),
+            }
+            return;
+        }
         self.search_input().update(cx, |input, cx| {
             if input.value().as_ref() != query {
                 input.set_value(query.to_owned(), window, cx);

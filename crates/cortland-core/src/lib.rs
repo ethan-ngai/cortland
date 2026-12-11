@@ -3,6 +3,7 @@ mod discovery;
 pub mod media_session;
 pub mod model;
 pub mod sample;
+mod music_link;
 mod settings;
 pub mod traits;
 
@@ -21,6 +22,7 @@ pub use model::{
     LyricSubLine, LyricVocalist, PcmRate, PlaybackCollection, PlaybackSession, PlaybackState,
     QueuePlacement, QueuedTrack, RepeatMode, SearchResultId, Track,
 };
+pub use music_link::MusicLink;
 pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};
 pub use settings::{
     AccentMode, AppSettings, AppearanceSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab,
