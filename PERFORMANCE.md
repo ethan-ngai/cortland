@@ -10,6 +10,44 @@ Measure paired runs from release builds on the same device, display, output, cat
 | Play, pause, seek, skip, and change rendition with stereo, resampled PCM, and Atmos | Time to first audio, underruns, seek and handoff p95, CPU and allocations per decoded second, sample accuracy, queue bytes, CDN throughput and request latency |
 | Revisit cached art and fill a cold cache | Fetches avoided, transferred and copied bytes, writes and metadata operations, eviction latency, cache occupancy and repeated navigation footprint |
 
+## December 11 performance audit
+
+The target is a 90% reduction in each measured cost. These release microbenchmarks isolate work on macOS. They do not establish an app-wide speedup. Times are medians. Counts of calls and allocations are separate from elapsed time.
+
+| Workload | Before | After | Time saved | Scope |
+| --- | ---: | ---: | ---: | --- |
+| 10,000 warm case-insensitive artist lookups | 201.46 ms | 0.275 ms | 99.9% | Five runs per version. Building the lazy name index on first lookup cost 0.388 ms versus 0.000125 ms for a first-row hit. The index retains one folded key per distinct name. |
+| 100 album additions alternating with fallback lookups | 24.13 ms | 0.062 ms | 99.7% | Five runs per version, starting with 2,000 single-track albums. Arbitrary track edits still invalidate the index. |
+| Playlist snapshot validation and slot mapping | 6.694 ms | 0.543 ms | 91.9% | 21 pairs with 10,000 synthetic library songs. Excludes fetch, JSON parsing, rotation and upload. |
+| Editorial credit scan and link resolution | 48.915 µs | 4.000 µs | 91.8% | Nine pairs of 200 warm computations with 16 songs and six mentions. All target ranges matched. Excludes labels, layout and paint. |
+| 20 shuffle and restore cycles, 10,000 songs | 10.294 ms | 4.677 ms | 54.6% | 11 alternating pairs. Source-only queues reorder in place. |
+| Same cycles with 100 pins and 100 manual picks | 14.698 ms | 10.428 ms | 29.1% | Fixed slots stayed in place. Both queue fixtures exclude obtaining unique ownership of the queue and UI effects. |
+| Decode a saved queue with 10,000 tracks | 9.779 ms | 6.291 ms | 35.7% | Ten alternating pairs with identical restored playback. Excludes file I/O and player startup. Legacy playback-only JSON can require a second parse. |
+| Parse 100,000 valid state requests | 18.034 ms | 4.880 ms | 72.9% | 11 alternating pairs. Malformed commands still recover the request ID separately. |
+| Build and serialize a hi-res state reply | 1,135 ns | 162 ns | 85.7% | Reused output buffer. A separate 220-byte example reduced Rust writer calls from 98 to one. No pipe or syscall timings. |
+| Parse 128 full-packet ALAC samples | 368 ns | 259 ns | 29.6% | 11 pairs of 20,000 warm parses. Fresh tables fell from 744 to 327 ns. |
+| Parse 200 full-packet ALAC samples | 543 ns | 373 ns | 31.3% | Same method. Fresh tables fell from 1,071 to 444 ns. Excludes download, decryption, decode and device output. |
+
+Run `cargo run --release -p cortland-core --example catalog_cost` for the catalog workloads and `cargo test --release -p cortland-desktop compare_session_decoding -- --ignored --nocapture` for paired restore timings. The other rows used temporary fixtures.
+
+### Domain coverage and remaining measurements
+
+| Domain | Next measurement or unresolved cost |
+| --- | --- |
+| Launch, sign-in, settings, session recovery | Separate JSON decode, queue cloning, keychain access, helper startup, first paint and first usable signed-in results. Check crash recovery and write latency independently. |
+| Catalog, search and navigation | Profile local search concatenation and Unicode lowercasing per candidate, live result projection and the memory cost of name and album indexes. |
+| Library, playlists and editing | Time complete edit round trips, progressive pagination, refresh and sorting. Include stale snapshots, duplicate recordings and unplayable entries. |
+| Home, discovery, artists, albums and editorial | Compare cold and warm shelf paint, artist continuation requests and link cache misses after metadata changes. |
+| Queue, history, shuffle, autoplay and stations | Measure snapshot copy-on-write, candidate scans over playback order and history, station refill latency and manual picks during long queues. |
+| Layout, scrolling, input, menus and accessibility | Profile eager grid content, focus retention after long scrolls and screen-reader navigation. Record actual presentation intervals and input latency. |
+| Lyrics, transport, fullscreen and animations | Measure per-glyph work, root redraws, covered-window wakeups and power at native refresh rates, including reduced motion. |
+| Artwork, motion, HEVC and music video | Measure redundant decoding of shared cover and backdrop bytes, upload volume, memory pressure, first visible frame and hidden decoder activity. |
+| GPU and glass | Compare Metal, WGPU and D3D blur regions, atlas churn and overdraw with matched pixels on native hardware. |
+| HTTP, cache and cancellation | Trace blocked reads, speculative bytes after skips and concurrent refreshes. In the in-progress response cache, verify FIFO key retention across expiry, publication before flight removal and invalidation during a fetch. |
+| Streaming, licensed playback and audio output | Profile segment copies under lock, packet allocations, resampling, DSP, spatial rendering, callback deadlines and underruns with real devices. |
+| IPC and system integration | Measure end-to-end command latency and Now Playing, SMTC and MPRIS update rates. macOS copies the metadata dictionary when publishing position. Check seek accuracy before coalescing updates. |
+| Builds, packaging and CI | Separate clean and incremental builds, cache reuse, linking, tests and platform packaging on each runner. This pass ran local workspace gates only. |
+
 ## Verified changes
 
 - Idle native audio worker blocks pending commands. Two macOS trials went from 161 and 165 interrupt wakeups per two seconds to zero. PCM queue storage fell 87.5% at common rates. A silent 44.1 kHz ALAC fixture passed pause, seek, resume and EOF through a 48 kHz output.
