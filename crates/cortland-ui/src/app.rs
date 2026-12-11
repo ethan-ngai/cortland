@@ -1,6 +1,6 @@
 #[path = "app_menu.rs"]
 mod app_menu;
-pub use app_menu::install_app_menu;
+pub use app_menu::{AccountAction, install_app_menu};
 #[path = "autoplay.rs"]
 mod autoplay;
 #[path = "browse_page.rs"]
@@ -274,6 +274,7 @@ pub struct CortlandApp {
     suggested_less: HashSet<SearchResultId>,
     queued_track_details: HashMap<String, Track>,
     pub(crate) item_menu: ItemMenu,
+    account_handler: Option<app_menu::AccountHandler>,
     share_handler: Option<item_actions::ShareHandler>,
     ad_hoc_playing_track: Option<Track>,
     playback: PlaybackState,
@@ -689,6 +690,7 @@ impl CortlandApp {
             queued_track_details: HashMap::new(),
             stations: station::StationPlayback::default(),
             item_menu: ItemMenu::default(),
+            account_handler: None,
             share_handler: None,
             ad_hoc_playing_track: None,
             playback_sampled_at: std::time::Instant::now(),

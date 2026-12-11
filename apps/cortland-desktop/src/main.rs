@@ -13,6 +13,7 @@ use cortland_apple::{AppleCatalog, StaticTokenProvider};
 use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preference};
 use cortland_audio::streaming::{ProfileStatus, SignIn, StreamConfig, check_profile};
 use cortland_core::{AppSettings, CoreError, CoreResult, PlaybackEngine, TokenProvider};
+use cortland_ui::app::AccountAction;
 use cortland_ui::{CortlandApp, CortlandAssets, register_fonts, theme::TRAFFIC_LIGHT_INSET};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,7 @@ fn main() -> ExitCode {
         (None, None) => configure_services(),
         (Some(flag), None) if flag == "--demo" => Services::demo().map(Startup::Player),
         (Some(flag), None) if flag == "--connect" => configure_connect_only(),
+        (Some(flag), None) if flag == "--switch-account" => configure_switch(),
         (Some(flag), None) if flag == "--connect-fixture" => Ok(Startup::Connect(ConnectLaunch {
             setup: None,
             notice: None,
@@ -175,7 +177,47 @@ pub(crate) struct AppleSetup {
 }
 
 impl AppleSetup {
+    fn fresh_account(&self) -> Self {
+        Self {
+            helper: self.helper.clone(),
+            runtime: self.runtime.clone(),
+            profile: self
+                .profile
+                .with_file_name(format!("apple-profile-{}", uuid::Uuid::new_v4())),
+            storefront: None,
+            account_email: None,
+        }
+    }
+
+    fn leave_account(&self, action: AccountAction) -> CoreResult<()> {
+        self.leave_saved_account(action, &preferences::connection_path()?)
+    }
+
+    fn leave_saved_account(&self, action: AccountAction, path: &Path) -> CoreResult<()> {
+        if preferences::load::<Self>(path)?.as_ref() != Some(self) {
+            return Err(CoreError::Settings(
+                "The saved account changed in another window. Reopen Cortland.".into(),
+            ));
+        }
+        match action {
+            AccountAction::Disconnect => preferences::save(path, &self.fresh_account()),
+            AccountAction::Switch => {
+                // Process isolation also closes video windows, native playback and media bridges.
+                std::process::Command::new(env::current_exe().map_err(setup_error)?)
+                    .arg("--switch-account")
+                    .spawn()
+                    .map_err(setup_error)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn storefront(&self) -> CoreResult<Option<String>> {
+        normalized_storefront(storefront_override().or_else(|| self.storefront.clone()))
+    }
+
     pub(crate) fn sign_in(&self) -> CoreResult<SignIn> {
+        self.storefront()?;
         SignIn::new(
             self.helper.clone(),
             self.runtime.clone(),
@@ -189,11 +231,12 @@ impl AppleSetup {
     }
 
     pub(crate) fn services(&self) -> CoreResult<Services> {
+        let storefront = self.storefront()?;
         let config = StreamConfig::for_desktop(
             self.helper.clone(),
             self.runtime.clone(),
             self.profile.clone(),
-            storefront_override().or_else(|| self.storefront.clone()),
+            storefront.clone(),
         )?;
         let tokens = config.tokens();
         let legacy_playback_path = Some(self.profile.join("cortland-playback.json"));
@@ -211,13 +254,23 @@ impl AppleSetup {
         Ok(Services {
             tokens: Some(tokens),
             engine: Some(Box::new(engine)),
-            storefront: storefront_override().or_else(|| self.storefront.clone()),
+            storefront,
             settings,
             settings_path,
             session_path: self.profile.join("cortland-session.json").into(),
-            streaming: true,
+            subscriber: Some(Box::new(self.clone())),
         })
     }
+}
+
+fn configure_switch() -> CoreResult<Startup> {
+    let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
+    Ok(Startup::Connect(ConnectLaunch {
+        setup: saved.map(|setup| setup.fresh_account()),
+        notice: Some("Sign in to a different Apple Music account.".into()),
+        reauth: false,
+        fixture: false,
+    }))
 }
 
 pub(crate) struct Services {
@@ -227,7 +280,7 @@ pub(crate) struct Services {
     settings: AppSettings,
     settings_path: PathBuf,
     session_path: Arc<Path>,
-    streaming: bool,
+    subscriber: Option<Box<AppleSetup>>,
 }
 
 impl Services {
@@ -241,7 +294,7 @@ impl Services {
             settings,
             settings_path,
             session_path,
-            streaming: false,
+            subscriber: None,
         })
     }
 }
@@ -273,14 +326,17 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
     let cache = dirs::cache_dir().map(|directory| directory.join("Cortland").join("artwork-v1"));
     let catalog =
         Arc::new(AppleCatalog::new(tokens, services.storefront).with_artwork_cache(cache));
-    match (services.streaming, services.engine) {
-        (true, Some(engine)) => {
+    match (services.subscriber, services.engine) {
+        (Some(setup), Some(engine)) => {
             #[cfg(target_os = "macos")]
             let videos = music_video::NativeMusicVideos::new(catalog.clone(), cx);
-            let app = CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx);
+            let mut app =
+                CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx);
+            if env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_none() {
+                app.set_account_handler(move |action| setup.leave_account(action));
+            }
             #[cfg(target_os = "macos")]
             let app = {
-                let mut app = app;
                 app.set_music_video_host(videos);
                 app
             };
@@ -288,6 +344,17 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
         }
         (_, engine) => CortlandApp::with_catalog(catalog, engine, services.settings, save, cx),
     }
+}
+
+fn normalized_storefront(value: Option<String>) -> CoreResult<Option<String>> {
+    let Some(value) = value else { return Ok(None) };
+    let code = value.trim();
+    if code.len() != 2 || !code.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(CoreError::Settings(
+            "Use a two-letter Apple Music storefront code, such as us or gb.".into(),
+        ));
+    }
+    Ok(Some(code.to_ascii_lowercase()))
 }
 
 fn storefront_override() -> Option<String> {
@@ -472,11 +539,11 @@ fn configure_services() -> CoreResult<Startup> {
     Ok(Startup::Player(Services {
         tokens,
         engine,
-        storefront: storefront_override(),
+        storefront: normalized_storefront(storefront_override())?,
         settings,
         settings_path,
         session_path,
-        streaming: false,
+        subscriber: None,
     }))
 }
 
@@ -495,7 +562,59 @@ fn external_session_path(settings: &Path, local: bool, identity: &str) -> PathBu
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, external_session_path};
+    use super::{AccountAction, AppleSetup, Path, external_session_path, preferences};
+
+    #[test]
+    fn storefront_preflight_rejects_paths_and_preserves_automatic_selection() {
+        assert_eq!(super::normalized_storefront(None).unwrap(), None);
+        assert_eq!(
+            super::normalized_storefront(Some(" GB ".into()))
+                .unwrap()
+                .as_deref(),
+            Some("gb")
+        );
+        for invalid in ["u", "1x", "us/song", "é", "  "] {
+            assert!(super::normalized_storefront(Some(invalid.into())).is_err());
+        }
+    }
+
+    #[test]
+    fn switching_keeps_runtime_paths_and_isolates_subscriber_data() {
+        let old = AppleSetup {
+            helper: "helper".into(),
+            runtime: "runtime".into(),
+            profile: "profiles/alice".into(),
+            account_email: Some("alice@example.test".into()),
+            storefront: Some("us".into()),
+        };
+        let next = old.fresh_account();
+        assert_eq!(next.helper, old.helper);
+        assert_eq!(next.runtime, old.runtime);
+        assert_eq!(next.profile.parent(), old.profile.parent());
+        assert_ne!(next.profile, old.profile);
+        assert_ne!(next.profile, old.fresh_account().profile);
+        assert!(next.account_email.is_none() && next.storefront.is_none());
+        let root = tempfile::tempdir().unwrap();
+        let connection = root.path().join("account.json");
+        preferences::save(&connection, &old).unwrap();
+        assert!(
+            next.leave_saved_account(AccountAction::Disconnect, &connection)
+                .is_err()
+        );
+        assert!(
+            preferences::load::<AppleSetup>(&connection)
+                .unwrap()
+                .as_ref()
+                == Some(&old)
+        );
+        old.leave_saved_account(AccountAction::Disconnect, &connection)
+            .unwrap();
+        let disconnected = preferences::load::<AppleSetup>(&connection)
+            .unwrap()
+            .unwrap();
+        assert!(disconnected.account_email.is_none());
+        assert_ne!(disconnected.profile, old.profile);
+    }
 
     #[test]
     fn external_sessions_separate_accounts_and_backends_without_exposing_tokens() {

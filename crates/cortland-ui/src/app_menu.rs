@@ -2,6 +2,14 @@ use super::*;
 use cortland_core::{SettingsSection, media_session::MediaCommand};
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
+#[derive(Clone, Copy)]
+pub enum AccountAction {
+    Switch,
+    Disconnect,
+}
+
+pub(super) type AccountHandler = Box<dyn Fn(AccountAction) -> CoreResult<()>>;
+
 actions!(
     cortland_menu,
     [
@@ -36,6 +44,8 @@ actions!(
         Playlists,
         FavoriteSongs,
         AccountSettings,
+        SwitchAccount,
+        Disconnect,
         KeyboardShortcuts,
         CloseWindow,
         Minimize,
@@ -196,7 +206,12 @@ fn menus(native: bool) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Refresh Library", RefreshLibrary),
         ]),
-        Menu::new("Account").items([MenuItem::action("Storage & Account…", AccountSettings)]),
+        Menu::new("Account").items([
+            MenuItem::action("Storage & Account…", AccountSettings),
+            MenuItem::separator(),
+            MenuItem::action("Switch Account…", SwitchAccount),
+            MenuItem::action("Disconnect and Quit", Disconnect),
+        ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action(if native { "Zoom" } else { "Maximize / Restore" }, Zoom),
@@ -207,6 +222,26 @@ fn menus(native: bool) -> Vec<Menu> {
 }
 
 impl CortlandApp {
+    pub fn set_account_handler(
+        &mut self,
+        handler: impl Fn(AccountAction) -> CoreResult<()> + 'static,
+    ) {
+        self.account_handler = Some(Box::new(handler));
+    }
+
+    fn leave_account(&mut self, action: AccountAction, cx: &mut Context<Self>) {
+        let Some(handler) = &self.account_handler else {
+            return;
+        };
+        match handler(action) {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                self.playback_error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
     pub(crate) fn app_menu_inset(&self, window: &Window) -> Pixels {
         if !cfg!(target_os = "macos") && !self.fullscreen_player.is_open() {
             return crate::theme::APP_MENU_HEIGHT.to_pixels(window.rem_size());
@@ -347,6 +382,14 @@ impl CortlandApp {
                 root.on_action(cx.listener(|app, _: &VolumeUp, _, cx| app.step_volume(true, cx)))
                     .on_action(cx.listener(|app, _: &Mute, _, cx| app.toggle_mute(cx)))
                     .on_action(cx.listener(|app, _: &VolumeDown, _, cx| app.step_volume(false, cx)))
+            })
+            .when(browsing && self.account_handler.is_some(), |root| {
+                root.on_action(cx.listener(|app, _: &SwitchAccount, _, cx| {
+                    app.leave_account(AccountAction::Switch, cx)
+                }))
+                .on_action(cx.listener(|app, _: &Disconnect, _, cx| {
+                    app.leave_account(AccountAction::Disconnect, cx)
+                }))
             })
             .on_action(cx.listener(|app, _: &AccountSettings, window, cx| {
                 app.open_settings(window, cx);
