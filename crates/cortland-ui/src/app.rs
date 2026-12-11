@@ -2630,11 +2630,10 @@ impl CortlandApp {
         if modifiers.platform || modifiers.control || modifiers.alt {
             return;
         }
-        let steps = &self.app_settings().keybindings;
-        let seek_step = Duration::from_secs(u64::from(steps.seek_step_secs));
         match key {
-            "left" => self.seek_to(self.playback.position.saturating_sub(seek_step), cx),
-            "right" => self.seek_to(self.playback.position.saturating_add(seek_step), cx),
+            "left" => self.step_seek(false, cx),
+            "right" => self.step_seek(true, cx),
+            "m" if !event.is_held => self.toggle_mute(cx),
             "=" | "+" => self.step_volume(true, cx),
             "-" => self.step_volume(false, cx),
             "space" => {

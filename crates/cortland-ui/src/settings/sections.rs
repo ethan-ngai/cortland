@@ -782,6 +782,13 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                     theme,
                 ),
                 SettingRowSpec::new(
+                    "Mute / Unmute",
+                    "Silence playback or restore the previous volume.",
+                    "shortcut hotkey mute sound volume",
+                    keycap_group(&["M"], theme),
+                    theme,
+                ),
+                SettingRowSpec::new(
                     "Shuffle",
                     "Toggle shuffle order for the current queue.",
                     "shortcut hotkey random playback",

@@ -21,6 +21,9 @@ actions!(
         PreviousTrack,
         Shuffle,
         Repeat,
+        SeekBack,
+        SeekForward,
+        Mute,
         VolumeUp,
         VolumeDown,
         LibrarySongs,
@@ -164,12 +167,15 @@ fn menus(native: bool) -> Vec<Menu> {
             MenuItem::action("Stop", Stop),
             MenuItem::action("Next Track", NextTrack),
             MenuItem::action("Previous Track", PreviousTrack),
+            MenuItem::action("Seek Back", SeekBack),
+            MenuItem::action("Seek Forward", SeekForward),
             MenuItem::separator(),
             MenuItem::action("Toggle Shuffle", Shuffle),
             MenuItem::action("Cycle Repeat", Repeat),
             MenuItem::separator(),
             MenuItem::action("Volume Up", VolumeUp),
             MenuItem::action("Volume Down", VolumeDown),
+            MenuItem::action("Mute / Unmute", Mute),
         ]),
         Menu::new("Library").items([
             MenuItem::action("Artists", LibraryArtists),
@@ -294,8 +300,13 @@ impl CortlandApp {
             })
             .on_action(cx.listener(|app, _: &Shuffle, _, cx| app.toggle_shuffle(cx)))
             .on_action(cx.listener(|app, _: &Repeat, _, cx| app.cycle_repeat(cx)))
+            .when(self.can_seek(), |root| {
+                root.on_action(cx.listener(|app, _: &SeekBack, _, cx| app.step_seek(false, cx)))
+                    .on_action(cx.listener(|app, _: &SeekForward, _, cx| app.step_seek(true, cx)))
+            })
             .when(self.can_adjust_volume(), |root| {
                 root.on_action(cx.listener(|app, _: &VolumeUp, _, cx| app.step_volume(true, cx)))
+                    .on_action(cx.listener(|app, _: &Mute, _, cx| app.toggle_mute(cx)))
                     .on_action(cx.listener(|app, _: &VolumeDown, _, cx| app.step_volume(false, cx)))
             })
             .on_action(cx.listener(|app, _: &AccountSettings, window, cx| {
@@ -306,6 +317,14 @@ impl CortlandApp {
                 app.open_settings(window, cx);
                 app.select_settings_section(SettingsSection::Keybindings, window, cx);
             }))
+    }
+
+    pub(super) fn step_seek(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let seconds = f64::from(self.app_settings().keybindings.seek_step_secs);
+        self.handle_media_command(
+            MediaCommand::SeekBy(if forward { seconds } else { -seconds }),
+            cx,
+        );
     }
 
     pub(super) fn step_volume(&mut self, up: bool, cx: &mut Context<Self>) {
