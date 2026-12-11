@@ -8,6 +8,7 @@ use crate::{
 };
 use cortland_core::{
     CatalogResults, CoreError, CoreResult, LibraryItem, LibraryPage, LibrarySection,
+    LibrarySettings, LibrarySortOrder,
 };
 use gpui_kit::base::Link;
 
@@ -22,15 +23,94 @@ struct LibraryLoad {
     request: u64,
     pending: bool,
     items: Vec<SearchResultId>,
+    sorted: std::collections::BTreeSet<((String, String), usize)>,
     seen: HashSet<SearchResultId>,
     visited: HashSet<String>,
     next: Option<String>,
     error: Option<CoreError>,
 }
 
+fn sort_text(text: &str, ignore_articles: bool) -> String {
+    let mut key = text.trim().to_lowercase();
+    if ignore_articles
+        && let Some((article, rest)) = key.split_once(char::is_whitespace)
+        && matches!(article, "the" | "a" | "an")
+        && !rest.trim().is_empty()
+    {
+        key = rest.trim_start().to_owned();
+    }
+    key
+}
+
+fn sort_key(hit: SearchHit<'_>, settings: &LibrarySettings) -> (String, String) {
+    let title = sort_text(hit.title(), settings.ignore_leading_articles);
+    if settings.default_sort == LibrarySortOrder::Artist
+        && let Some(artist) = hit.creator()
+    {
+        (sort_text(artist, settings.ignore_leading_articles), title)
+    } else {
+        (title, String::new())
+    }
+}
+
 impl CortlandApp {
+    fn alphabetical_library(&self, section: LibrarySection) -> bool {
+        section != LibrarySection::RecentlyAdded
+            && self.app_settings().library.default_sort != LibrarySortOrder::RecentlyAdded
+    }
+
+    pub(super) fn reorder_library(&mut self, cx: &mut Context<Self>) {
+        for section in [
+            LibrarySection::Albums,
+            LibrarySection::Artists,
+            LibrarySection::Songs,
+        ] {
+            if let Some(load) = self.library_pages.loads.get_mut(&section) {
+                load.sorted.clear();
+            }
+            self.order_library_page(section, cx);
+        }
+    }
+
+    fn order_library_page(&mut self, section: LibrarySection, cx: &mut Context<Self>) {
+        let Some(load) = self.library_pages.loads.get(&section) else {
+            return;
+        };
+        let sorted = self.alphabetical_library(section);
+        let more = sorted
+            && load.next.is_some()
+            && load.error.is_none()
+            && self.stage_view == StageView::Library(section);
+        if sorted {
+            let added = (load.sorted.len()..load.items.len())
+                .map(|index| {
+                    let key = self
+                        .library_hit(&load.items[index])
+                        .map(|hit| sort_key(hit, &self.app_settings().library))
+                        .unwrap_or_default();
+                    (key, index)
+                })
+                .collect::<Vec<_>>();
+            self.library_pages
+                .loads
+                .get_mut(&section)
+                .unwrap()
+                .sorted
+                .extend(added);
+        }
+        if more {
+            self.load_more_library(section, cx);
+        }
+    }
+
     pub(super) fn load_library_section(&mut self, section: LibrarySection, cx: &mut Context<Self>) {
-        if !self.is_live() || self.library_pages.loads.contains_key(&section) {
+        if !self.is_live() {
+            return;
+        }
+        if let Some(load) = self.library_pages.loads.get(&section) {
+            if self.alphabetical_library(section) && load.next.is_some() && load.error.is_none() {
+                self.load_more_library(section, cx);
+            }
             return;
         }
         self.library_pages
@@ -55,7 +135,7 @@ impl CortlandApp {
         self.catalog_request(
             cx,
             move |provider| provider.fetch_library_page(section, cursor.as_deref()),
-            move |app, result, _| app.apply_library_page(section, request, result),
+            move |app, result, cx| app.apply_library_page(section, request, result, cx),
         );
         cx.notify();
     }
@@ -80,6 +160,7 @@ impl CortlandApp {
         section: LibrarySection,
         request: u64,
         result: CoreResult<LibraryPage>,
+        cx: &mut Context<Self>,
     ) {
         let Some(load) = self.library_pages.loads.get_mut(&section) else {
             return;
@@ -125,6 +206,7 @@ impl CortlandApp {
             }
         }
         self.cache_browse_results(cache);
+        self.order_library_page(section, cx);
     }
 
     pub(crate) fn library_hit<'a>(&'a self, id: &SearchResultId) -> Option<SearchHit<'a>> {
@@ -191,7 +273,11 @@ pub(super) fn render(
     let load = app.library_pages.loads.get(&section);
     let mut hits = if app.is_live() {
         load.into_iter()
-            .flat_map(|load| &load.items)
+            .flat_map(|load| {
+                let alphabetical = load.sorted.iter().map(|(_, index)| &load.items[*index]);
+                let original = load.items.iter().skip(load.sorted.len());
+                alphabetical.chain(original)
+            })
             .filter_map(|id| app.library_hit(id))
             .collect()
     } else {
@@ -207,7 +293,13 @@ pub(super) fn render(
             .filter_map(|id| app.library.artist(id))
             .collect();
         favorites.sort_by(|left, right| left.name.cmp(&right.name));
+        let has_extras = !favorites.is_empty();
         hits.extend(favorites.into_iter().map(SearchHit::artist));
+        if has_extras && app.alphabetical_library(section) {
+            hits.sort_by_cached_key(|hit| sort_key(*hit, &app.app_settings().library));
+        }
+    } else if !app.is_live() && app.alphabetical_library(section) {
+        hits.sort_by_cached_key(|hit| sort_key(*hit, &app.app_settings().library));
     }
     let loading = app.is_live() && load.is_none_or(|load| load.pending);
     let error = load.and_then(|load| load.error.as_ref());
@@ -299,4 +391,36 @@ pub(super) fn render(
             ))
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        LibrarySettings, LibrarySortOrder, SearchHit, sample_library, sort_key, sort_text,
+    };
+
+    #[test]
+    fn articles_require_whole_words_and_a_remaining_title() {
+        assert_eq!(sort_text("  THE   Beatles", true), "beatles");
+        assert_eq!(sort_text("An Ending", true), "ending");
+        assert_eq!(sort_text("A Song", false), "a song");
+        assert_eq!(sort_text("The", true), "the");
+        assert_eq!(sort_text("Therapy", true), "therapy");
+    }
+
+    #[test]
+    fn artist_sort_uses_title_to_break_ties() {
+        let sample = sample_library();
+        let mut song = sample.collections()[0].tracks[0].clone();
+        song.artist = "The Band".into();
+        song.title = "A Song".into();
+        let settings = LibrarySettings {
+            default_sort: LibrarySortOrder::Artist,
+            ..Default::default()
+        };
+        assert_eq!(
+            sort_key(SearchHit::Song(&song, ""), &settings),
+            ("band".into(), "song".into())
+        );
+    }
 }

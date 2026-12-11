@@ -158,7 +158,7 @@ impl<'a> SearchHit<'a> {
         })
     }
 
-    fn title(self) -> &'a str {
+    pub(crate) fn title(self) -> &'a str {
         match self {
             Self::Artist(artist) => artist.name,
             Self::Collection(collection) => &collection.title,
@@ -176,7 +176,7 @@ impl<'a> SearchHit<'a> {
         }
     }
 
-    fn creator(self) -> Option<&'a str> {
+    pub(crate) fn creator(self) -> Option<&'a str> {
         match self {
             Self::Artist(_) => None,
             Self::Collection(collection) => {

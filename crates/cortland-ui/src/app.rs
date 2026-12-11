@@ -2299,6 +2299,12 @@ impl CortlandApp {
     }
 
     fn apply_app_settings(&mut self, previous: &AppSettings, cx: &mut Context<Self>) {
+        if previous.library.default_sort != self.app_settings().library.default_sort
+            || previous.library.ignore_leading_articles
+                != self.app_settings().library.ignore_leading_articles
+        {
+            self.reorder_library(cx);
+        }
         if previous.library.default_search_scope != self.app_settings().library.default_search_scope
         {
             self.reset_search_scope(cx);
