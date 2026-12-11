@@ -85,7 +85,7 @@ fn metadata_map(state: &PlaybackState, prefix: &str) -> HashMap<String, OwnedVal
 
     insert("xesam:title", Value::from(track.title.clone()));
     insert("xesam:album", Value::from(track.album.clone()));
-    insert("xesam:artist", Value::from(state.artists()));
+    insert("xesam:artist", Value::from(track.artists.clone()));
 
     if !track.artwork_url.is_empty() {
         insert("mpris:artUrl", Value::from(track.artwork_url.clone()));
@@ -566,10 +566,34 @@ impl MprisBackend {
     }
 }
 
+// MPRIS reads Position directly. A regular tick needs neither new metadata
+// allocations nor an object-server lookup. Preserve the Seeked threshold.
+fn update_position(
+    last: &mut PlaybackState,
+    shared: &mut PlaybackState,
+    state: &PlaybackState,
+) -> bool {
+    if (state.position_secs() - last.position_secs()).abs() > 1.5 || shared != last {
+        return false;
+    }
+    let previous = std::mem::replace(&mut last.position, state.position);
+    if last != state {
+        last.position = previous;
+        return false;
+    }
+    shared.position = state.position;
+    true
+}
+
 impl Backend for MprisBackend {
     fn set_state(&mut self, state: &PlaybackState) -> Result<()> {
         {
             let mut shared = self.shared.lock().unwrap();
+            if let Some(last) = &mut self.last {
+                if update_position(last, &mut shared.state, state) {
+                    return Ok(());
+                }
+            }
             shared.state = state.clone();
         }
 
@@ -763,6 +787,33 @@ fn futures_lite_block<T>(future: impl std::future::Future<Output = T>) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_ticks_keep_metadata_but_seeks_and_remote_writes_take_full_path() {
+        let mut last = PlaybackState {
+            track: Some(crate::Track {
+                id: "track".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut shared = last.clone();
+        let mut next = last.clone();
+        next.position = Duration::from_millis(1500);
+        assert!(update_position(&mut last, &mut shared, &next));
+        assert_eq!(last, next);
+        assert_eq!(shared, next);
+        next.position = Duration::from_millis(3001);
+        assert!(!update_position(&mut last, &mut shared, &next));
+        next.position = Duration::from_millis(1600);
+        next.playing = true;
+        assert!(!update_position(&mut last, &mut shared, &next));
+        assert_eq!(last, shared);
+        assert_eq!(last.position, Duration::from_millis(1500));
+        next.playing = false;
+        shared.shuffle = true;
+        assert!(!update_position(&mut last, &mut shared, &next));
+    }
 
     #[test]
     fn track_paths_distinguish_punctuation_and_unicode() {

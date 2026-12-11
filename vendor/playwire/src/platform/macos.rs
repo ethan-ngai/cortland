@@ -180,8 +180,8 @@ impl NowPlayingBackend {
         let center = unsafe { MPNowPlayingInfoCenter::defaultCenter() };
         let info = NSMutableDictionary::<NSString, AnyObject>::new();
 
-        let track = state.track.clone().unwrap_or_default();
-        let artists = state.artists();
+        let empty = Track::default();
+        let track = state.track.as_ref().unwrap_or(&empty);
 
         unsafe {
             info.setObject_forKey(
@@ -189,7 +189,7 @@ impl NowPlayingBackend {
                 objc2::runtime::ProtocolObject::from_ref(MPMediaItemPropertyTitle),
             );
             info.setObject_forKey(
-                &*ns_string(&artists.join(", ")) as &AnyObject,
+                &*ns_string(&track.artists.join(", ")) as &AnyObject,
                 objc2::runtime::ProtocolObject::from_ref(MPMediaItemPropertyArtist),
             );
             info.setObject_forKey(

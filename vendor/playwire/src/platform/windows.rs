@@ -32,7 +32,7 @@ use windows::Win32::UI::Shell::GetCurrentProcessExplicitAppUserModelID;
 use crate::config::PlayerConfig;
 use crate::error::{Error, Result};
 use crate::platform::{Backend, Emitter};
-use crate::state::{Event, PlaybackState, Repeat, Track};
+use crate::state::{Capabilities, Event, PlaybackState, Repeat, Track};
 use crate::NativeArtwork;
 
 fn duration_from_secs(seconds: f64) -> TimeSpan {
@@ -98,12 +98,23 @@ fn process_app_media_id() -> Option<String> {
     value.filter(|value| !value.is_empty())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ControlState {
+    has_track: bool,
+    playing: bool,
+    capabilities: Capabilities,
+    shuffle: bool,
+    repeat: Repeat,
+    duration: Option<Duration>,
+}
+
 pub struct SmtcBackend {
     controls: SystemMediaTransportControls,
     display_updater: SystemMediaTransportControlsDisplayUpdater,
     timeline: SystemMediaTransportControlsTimelineProperties,
     /// windows-rs 0.62 returns event registration tokens as plain `i64`.
     tokens: Vec<(&'static str, i64)>,
+    last_controls: Option<ControlState>,
     last_track: Option<Track>,
     last_artwork: Option<NativeArtwork>,
     last_duration: f64,
@@ -158,6 +169,7 @@ impl SmtcBackend {
             display_updater,
             timeline,
             tokens: Vec::new(),
+            last_controls: None,
             last_track: None,
             last_artwork: None,
             last_duration: -1.0,
@@ -285,7 +297,8 @@ impl SmtcBackend {
         artwork: Option<&NativeArtwork>,
     ) -> windows::core::Result<()> {
         let properties = self.display_updater.MusicProperties()?;
-        let track = state.track.clone().unwrap_or_default();
+        let empty = Track::default();
+        let track = state.track.as_ref().unwrap_or(&empty);
 
         properties.SetTitle(&HSTRING::from(if track.title.is_empty() {
             "Orchard"
@@ -293,10 +306,9 @@ impl SmtcBackend {
             track.title.as_str()
         }))?;
 
-        let artists = state.artists();
-        let primary = artists.first().cloned().unwrap_or_default();
-        properties.SetArtist(&HSTRING::from(primary.as_str()))?;
-        properties.SetAlbumArtist(&HSTRING::from(primary.as_str()))?;
+        let primary = HSTRING::from(track.primary_artist());
+        properties.SetArtist(&primary)?;
+        properties.SetAlbumArtist(&primary)?;
         properties.SetAlbumTitle(&HSTRING::from(track.album.as_str()))?;
 
         if let Some(artwork) = artwork {
@@ -326,38 +338,51 @@ impl Backend for SmtcBackend {
         artwork: Option<&NativeArtwork>,
     ) -> Result<()> {
         let artwork = artwork.filter(|_| state.has_track());
+        let controls = ControlState {
+            has_track: state.has_track(),
+            playing: state.playing,
+            capabilities: state.capabilities,
+            shuffle: state.shuffle,
+            repeat: state.repeat,
+            duration: state.duration,
+        };
+        // A failed setter can leave a partial update. Force a full retry even
+        // if the app reverts to the last successful state.
+        let previous = self.last_controls.take();
         let apply = || -> windows::core::Result<()> {
-            self.controls.SetPlaybackStatus(if !state.has_track() {
-                MediaPlaybackStatus::Stopped
-            } else if state.playing {
-                MediaPlaybackStatus::Playing
-            } else {
-                MediaPlaybackStatus::Paused
-            })?;
+            if previous != Some(controls) {
+                self.controls.SetPlaybackStatus(if !state.has_track() {
+                    MediaPlaybackStatus::Stopped
+                } else if state.playing {
+                    MediaPlaybackStatus::Playing
+                } else {
+                    MediaPlaybackStatus::Paused
+                })?;
 
-            // Souvlaki hardcodes these to true in attach, so the shell offers a
-            // next button on an empty queue and a scrubber on a live stream.
-            self.controls.SetIsPlayEnabled(state.has_track())?;
-            self.controls.SetIsPauseEnabled(state.has_track())?;
-            self.controls.SetIsStopEnabled(state.has_track())?;
-            self.controls
-                .SetIsNextEnabled(state.capabilities.can_go_next)?;
-            self.controls
-                .SetIsPreviousEnabled(state.capabilities.can_go_previous)?;
-            self.controls
-                .SetIsFastForwardEnabled(state.capabilities.can_seek)?;
-            self.controls
-                .SetIsRewindEnabled(state.capabilities.can_seek)?;
+                // Souvlaki hardcodes these to true in attach, so the shell offers a
+                // next button on an empty queue and a scrubber on a live stream.
+                self.controls.SetIsPlayEnabled(state.has_track())?;
+                self.controls.SetIsPauseEnabled(state.has_track())?;
+                self.controls.SetIsStopEnabled(state.has_track())?;
+                self.controls
+                    .SetIsNextEnabled(state.capabilities.can_go_next)?;
+                self.controls
+                    .SetIsPreviousEnabled(state.capabilities.can_go_previous)?;
+                self.controls
+                    .SetIsFastForwardEnabled(state.capabilities.can_seek)?;
+                self.controls
+                    .SetIsRewindEnabled(state.capabilities.can_seek)?;
 
-            self.controls.SetShuffleEnabled(state.shuffle)?;
-            self.controls
-                .SetAutoRepeatMode(repeat_to_winrt(state.repeat))?;
+                self.controls.SetShuffleEnabled(state.shuffle)?;
+                self.controls
+                    .SetAutoRepeatMode(repeat_to_winrt(state.repeat))?;
 
-            let duration = duration_from_secs(state.duration_secs());
-            self.timeline.SetStartTime(TimeSpan::default())?;
-            self.timeline.SetMinSeekTime(TimeSpan::default())?;
-            self.timeline.SetEndTime(duration)?;
-            self.timeline.SetMaxSeekTime(duration)?;
+                let duration = duration_from_secs(state.duration_secs());
+                self.timeline.SetStartTime(TimeSpan::default())?;
+                self.timeline.SetMinSeekTime(TimeSpan::default())?;
+                self.timeline.SetEndTime(duration)?;
+                self.timeline.SetMaxSeekTime(duration)?;
+            }
             self.timeline
                 .SetPosition(duration_from_secs(state.position_secs()))?;
             self.controls.UpdateTimelineProperties(&self.timeline)?;
@@ -366,6 +391,8 @@ impl Backend for SmtcBackend {
         };
 
         apply().map_err(|error| Error::Publish(format!("SMTC state: {error}")))?;
+
+        self.last_controls = Some(controls);
 
         // The display updater rebuilds a thumbnail stream, so only touch it when
         // the track actually changed rather than on every timeupdate.

@@ -164,13 +164,6 @@ impl PlaybackState {
         self.track.is_some()
     }
 
-    pub(crate) fn artists(&self) -> Vec<String> {
-        self.track
-            .as_ref()
-            .map(|track| track.artists.clone())
-            .unwrap_or_default()
-    }
-
     pub(crate) fn duration_secs(&self) -> f64 {
         self.duration
             .map(|value| value.as_secs_f64())
