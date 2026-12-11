@@ -95,7 +95,9 @@ pub struct SignIn(Runtime);
 
 impl SignIn {
     pub fn new(helper: PathBuf, runtime: PathBuf, profile: PathBuf) -> CoreResult<Self> {
-        Ok(Self(Runtime::new(helper, runtime, profile)?))
+        let runtime = Runtime::new(helper, runtime, profile)?;
+        validate_profile_target(runtime.profile())?;
+        Ok(Self(runtime))
     }
 
     pub fn authenticate(
@@ -393,6 +395,32 @@ impl Drop for AuthChild {
     }
 }
 
+// Sign-in replaces a directory. Never treat a general-purpose folder as a profile.
+fn validate_profile_target(target: &Path) -> CoreResult<()> {
+    let invalid = || auth_error("Choose an empty folder or an existing Apple Music profile.");
+    if target.file_name().is_none() {
+        return Err(invalid());
+    }
+    match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_dir() => {}
+        _ => return Err(invalid()),
+    }
+    let empty = fs::read_dir(target)
+        .map_err(|_| invalid())?
+        .next()
+        .is_none();
+    if empty
+        || ["DEVELOPER_TOKEN", "MUSIC_TOKEN"]
+            .iter()
+            .all(|name| fs::symlink_metadata(target.join(name)).is_ok_and(|meta| meta.is_file()))
+    {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
 struct PendingProfile {
     target: PathBuf,
     staging: PathBuf,
@@ -401,6 +429,7 @@ struct PendingProfile {
 
 impl PendingProfile {
     fn create_staging(target: &Path) -> CoreResult<Self> {
+        validate_profile_target(target)?;
         let parent = target
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -429,6 +458,8 @@ impl PendingProfile {
     }
 
     fn commit(mut self) -> CoreResult<()> {
+        // The user can change the destination while verification is pending.
+        validate_profile_target(&self.target)?;
         if !self.target.exists() {
             fs::rename(&self.staging, &self.target)
                 .map_err(|_| auth_error("Could not save the authenticated profile"))?;
@@ -498,6 +529,28 @@ fn auth_error(message: &str) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_preserves_unrelated_files_even_if_added_during_verification() {
+        let root =
+            std::env::temp_dir().join(format!("cortland-profile-guard-{}", std::process::id()));
+        let target = root.join("subscriber");
+        fs::create_dir_all(&target).unwrap();
+        let pending = PendingProfile::create_staging(&target).unwrap();
+        let document = target.join("notes.txt");
+        fs::write(&document, "keep").unwrap();
+        assert!(pending.commit().is_err());
+        assert!(PendingProfile::create_staging(&target).is_err());
+        assert!(PendingProfile::create_staging(&document).is_err());
+        assert_eq!(fs::read_to_string(&document).unwrap(), "keep");
+        #[cfg(unix)]
+        {
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            assert!(PendingProfile::create_staging(&alias).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn atomic_profile_swap_preserves_existing_profile_on_drop_and_replaces_on_commit() {

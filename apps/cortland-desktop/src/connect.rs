@@ -355,16 +355,24 @@ impl ConnectWindow {
             return;
         }
 
-        let existing = self.setup.take();
+        let existing = self.setup.as_ref();
         let next = AppleSetup {
             helper,
             runtime,
             profile,
-            storefront: existing.as_ref().and_then(|s| s.storefront.clone()),
-            account_email: existing.and_then(|s| s.account_email),
+            storefront: existing.and_then(|s| s.storefront.clone()),
+            account_email: existing.and_then(|s| s.account_email.clone()),
         };
-        if let Ok(path) = preferences::connection_path() {
-            let _ = preferences::save(&path, &next);
+        if let Err(error) = next
+            .sign_in()
+            .and_then(|_| preferences::save(&preferences::connection_path()?, &next))
+        {
+            self.error = Some(match error {
+                CoreError::AuthRequired(message) => message,
+                other => other.to_string(),
+            });
+            cx.notify();
+            return;
         }
         self.setup = Some(next);
         self.error = None;
