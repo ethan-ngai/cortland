@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::PathBuf,
     time::{Duration, Instant},
@@ -81,7 +81,7 @@ impl Playhead {
     }
 
     pub(super) fn load(&self, revision: Uuid) -> io::Result<Option<Duration>> {
-        let mut file = match File::open(&self.path) {
+        let mut file = match crate::preferences::open_local_file(&self.path, false) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -97,14 +97,7 @@ impl Playhead {
         now: Instant,
     ) -> io::Result<()> {
         if self.file.is_none() {
-            self.file = Some(
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(&self.path)?,
-            );
+            self.file = Some(crate::preferences::open_local_file(&self.path, true)?);
         }
         let file = self.file.as_mut().unwrap();
         file.lock()?;

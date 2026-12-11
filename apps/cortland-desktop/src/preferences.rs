@@ -2,7 +2,7 @@ use cortland_core::{AppSettings, CoreError, CoreResult};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs,
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -47,14 +47,51 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> CoreResult<Option<T>> {
     load_with(path, |bytes| serde_json::from_slice(bytes))
 }
 
+pub(crate) fn open_local_file(path: &Path, write: bool) -> io::Result<fs::File> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a regular file",
+        ));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(write).create(write);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options.open(path)
+}
+
 pub(crate) fn load_with<T>(
     path: &Path,
     decode: impl FnOnce(&[u8]) -> serde_json::Result<T>,
 ) -> CoreResult<Option<T>> {
-    match fs::read(path) {
-        Ok(content) => decode(&content)
-            .map(Some)
-            .map_err(|error| io_error("read", path, error)),
+    match open_local_file(path, false) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(128 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| io_error("read", path, error))?;
+            if bytes.len() > 128 * 1024 * 1024 {
+                return Err(io_error("read", path, "file exceeds the local data limit"));
+            }
+            // Serde errors can quote user data, including signed artwork URLs.
+            decode(&bytes).map(Some).map_err(|error| {
+                io_error(
+                    "read",
+                    path,
+                    format!(
+                        "invalid data at line {}, column {}",
+                        error.line(),
+                        error.column()
+                    ),
+                )
+            })
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io_error("read", path, error)),
     }
@@ -92,6 +129,30 @@ pub(crate) fn io_error(action: &str, path: &Path, error: impl std::fmt::Display)
 mod tests {
     use super::*;
     use cortland_core::{AtmosMode, PlaybackSettings, StereoQuality, ThemePreference};
+
+    #[test]
+    fn invalid_preferences_never_echo_field_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(&file, r#""signed-private-value""#).unwrap();
+        let error = load::<u64>(&file).unwrap_err().to_string();
+        assert!(!error.contains("signed-private-value"));
+        assert!(error.contains("line 1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_state_rejects_links_and_creates_private_checkpoints() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("position");
+        let link = dir.path().join("alias");
+        open_local_file(&file, true).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
+        symlink(&file, &link).unwrap();
+        assert!(open_local_file(&link, true).is_err());
+        assert!(open_local_file(&link, false).is_err());
+    }
 
     #[test]
     fn app_settings_fall_back_to_defaults_or_legacy_playback() {

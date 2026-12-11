@@ -64,7 +64,10 @@ impl ProfileTokens {
 
     fn read_cached(&self, name: &str, slot: &RwLock<Option<CachedToken>>) -> CoreResult<String> {
         let path = self.directory.join(name);
-        let metadata = fs::metadata(&path).map_err(|_| sign_in())?;
+        let metadata = fs::symlink_metadata(&path).map_err(|_| sign_in())?;
+        if !metadata.is_file() || metadata.len() > TOKEN_LIMIT {
+            return Err(sign_in());
+        }
         let stamp = FileStamp {
             modified: metadata.modified().ok(),
             len: metadata.len(),
@@ -77,7 +80,15 @@ impl ProfileTokens {
         }
 
         let mut value = Zeroizing::new(String::new());
-        File::open(&path)
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        options
+            .open(&path)
             .and_then(|file| file.take(TOKEN_LIMIT + 1).read_to_string(&mut value))
             .map_err(|_| sign_in())?;
         let token = value.trim();
@@ -1231,6 +1242,13 @@ song.mp4?revision=1
 
         fs::write(dir.join("DEVELOPER_TOKEN"), "dev-token-22\n").unwrap();
         assert_eq!(tokens.developer_or_web_token().unwrap(), "dev-token-22");
+        #[cfg(unix)]
+        {
+            let path = dir.join("MUSIC_TOKEN");
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(dir.join("DEVELOPER_TOKEN"), path).unwrap();
+            assert!(tokens.media_user_token().is_err());
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

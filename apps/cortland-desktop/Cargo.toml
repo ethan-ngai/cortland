@@ -31,5 +31,8 @@ cortland-platform = { path = "../../crates/cortland-platform" }
 [target.'cfg(target_os = "linux")'.dependencies]
 image = { workspace = true, features = ["png"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 embed-resource = "3.0.12"
