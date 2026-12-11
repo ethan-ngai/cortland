@@ -240,6 +240,7 @@ impl Init {
 
         let mut next_offset = explicit_base.map_or(data.start as i128, |_| base);
         let mut atoms = track.body();
+        let mut reordered = false;
         let first = samples.len();
         while !atoms.0.is_empty() {
             let atom = atoms.atom()?;
@@ -258,6 +259,12 @@ impl Init {
             let mut cursor =
                 usize::try_from(offset).map_err(|_| invalid("invalid sample data offset"))?;
             run.has(flags & 0x000004, Bytes::u32)?;
+            // Samples advance contiguously within each run. Only a nonempty
+            // run starting before the previous end can break this ordering.
+            if count > 0 && samples.len() > first && cursor < samples[samples.len() - 1].range.end {
+                reordered = true;
+            }
+            samples.reserve(count.min(MAX_REUSABLE_TABLE_ENTRIES));
             for _ in 0..count {
                 let duration = run.has(flags & 0x000100, Bytes::u32)?.unwrap_or(duration);
                 let size = run.has(flags & 0x000200, Bytes::u32)?.unwrap_or(size);
@@ -285,10 +292,7 @@ impl Init {
             return Err(invalid("fragment contains no audio samples"));
         }
         let added = &samples[first..];
-        if added
-            .windows(2)
-            .any(|pair| pair[0].range.end > pair[1].range.start)
-        {
+        if reordered {
             // Explicit offsets can reorder runs, but decryption must never touch bytes twice.
             let mut by_offset: Vec<_> = added.iter().map(|sample| &sample.range).collect();
             by_offset.sort_unstable_by_key(|range| range.start);
@@ -419,8 +423,22 @@ fn protection(
         None => false,
     };
 
+    if !has_subsamples {
+        encryption.finish()?;
+        *range_budget = range_budget
+            .checked_sub(samples.len())
+            .ok_or_else(|| invalid("too many audio encryption ranges"))?;
+        let first = protected.len();
+        protected.extend(samples.iter_mut().enumerate().map(|(index, sample)| {
+            let slot = first + index;
+            sample.protected = slot..slot + 1;
+            0..sample.range.len()
+        }));
+        return Ok(());
+    }
+
     for sample in samples {
-        let parts = if has_subsamples { encryption.u16()? } else { 0 };
+        let parts = encryption.u16()?;
         let range_count = usize::from(parts.max(1));
         *range_budget = range_budget
             .checked_sub(range_count)
@@ -816,6 +834,29 @@ mod tests {
         let overlap = [fragment(start, start + 16), mdat].concat();
         assert!(parse_samples(&init, &reversed, 0).is_ok());
         assert!(parse_samples(&init, &overlap, 0).is_err());
+
+        // A zero-length run can redirect the next implicit run into a
+        // previous sample without adding a range of its own.
+        let redirect = |offset| {
+            let empty = atom(b"trun", &[[0, 0, 0, 1], word(0), word(offset)].concat());
+            let following = atom(b"trun", &[[0, 0, 2, 0], word(1), word(32)].concat());
+            atom(
+                b"moof",
+                &atom(
+                    b"traf",
+                    &[&tfhd[..], &trun(offset), &empty, &following].concat(),
+                ),
+            )
+        };
+        let start = redirect(0).len() as u32 + 8;
+        assert!(
+            parse_samples(
+                &init,
+                &[redirect(start), atom(b"mdat", &[0; 64])].concat(),
+                0
+            )
+            .is_err()
+        );
     }
 
     #[test]
