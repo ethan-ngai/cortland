@@ -434,6 +434,16 @@ pub trait CatalogProvider: Send + Sync {
         active().then(|| self.search_library(query)).transpose()
     }
 
+    /// Publish playable library matches before resolving optional song metadata.
+    fn search_library_progressively(
+        &self,
+        query: &str,
+        active: &dyn Fn() -> bool,
+        _preview: &mut dyn FnMut(CatalogResults),
+    ) -> CoreResult<Option<CatalogResults>> {
+        self.search_library_while(query, active)
+    }
+
     fn recording_album(&self, _isrc: &str) -> CoreResult<Option<Collection>> {
         Ok(None)
     }

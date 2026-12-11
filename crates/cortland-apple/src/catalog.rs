@@ -1699,6 +1699,15 @@ impl CatalogProvider for AppleCatalog {
         query: &str,
         active: &dyn Fn() -> bool,
     ) -> CoreResult<Option<CatalogResults>> {
+        self.search_library_progressively(query, active, &mut |_| {})
+    }
+
+    fn search_library_progressively(
+        &self,
+        query: &str,
+        active: &dyn Fn() -> bool,
+        preview: &mut dyn FnMut(CatalogResults),
+    ) -> CoreResult<Option<CatalogResults>> {
         if !active() {
             return Ok(None);
         }
@@ -1753,7 +1762,13 @@ impl CatalogProvider for AppleCatalog {
         if !active() {
             return Ok(None);
         }
-        self.enrich_library_tracks(&mut found.tracks);
+        if found.tracks.iter().any(needs_catalog_links) {
+            preview(found.clone());
+            if !active() {
+                return Ok(None);
+            }
+            self.enrich_library_tracks(&mut found.tracks);
+        }
         Ok(Some(found))
     }
 

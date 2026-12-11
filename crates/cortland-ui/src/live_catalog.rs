@@ -209,6 +209,44 @@ struct SearchLoad {
     library: Option<CatalogResults>,
 }
 
+impl SearchLoad {
+    fn merge_library(
+        &mut self,
+        library: CatalogResults,
+        query: &str,
+        scope: cortland_core::SearchScope,
+    ) -> bool {
+        if library.is_empty() {
+            return false;
+        }
+        let waiting = self.catalog.is_none() || self.library.is_some();
+        if waiting {
+            // Retain the original rows until the catalog arrives. Library-first
+            // searches can already show them while that request is in flight.
+            if scope != cortland_core::SearchScope::Library {
+                self.library = Some(library);
+                return false;
+            }
+            self.library = Some(library.clone());
+        }
+        let catalog = if waiting || self.catalog_failed {
+            Ok(CatalogResults::default())
+        } else {
+            self.catalog.take().unwrap().map(|ranked| ranked.results)
+        };
+        let merge_scope = if self.catalog_failed {
+            cortland_core::SearchScope::Library
+        } else {
+            scope
+        };
+        self.catalog = Some(
+            combine_search_results(catalog, library, merge_scope)
+                .map(|results| RankedCatalogResults::with_scope(results, query, scope)),
+        );
+        true
+    }
+}
+
 #[derive(Default)]
 struct SearchDispatch(AtomicBool);
 
@@ -2434,9 +2472,24 @@ impl CortlandApp {
         );
         let term = query.clone();
         let library_start = dispatch.clone();
-        self.catalog_request(
+        let preview_query = query.clone();
+        let preview_dispatch = dispatch.clone();
+        self.catalog_request_progressively(
             cx,
-            move |provider| provider.search_library_while(&term, &|| library_start.active()),
+            None,
+            move |provider, preview| {
+                provider.search_library_progressively(&term, &|| library_start.active(), preview)
+            },
+            move |app, library, cx| {
+                if let Some(state) = app
+                    .live
+                    .as_mut()
+                    .and_then(|live| live.current_search(&preview_query, &preview_dispatch))
+                    && state.merge_library(library, &preview_query, scope)
+                {
+                    app.search_updated(&preview_query, cx);
+                }
+            },
             move |app, result, cx| {
                 let Some(state) = app
                     .live
@@ -2446,24 +2499,11 @@ impl CortlandApp {
                     return;
                 };
                 state.pending -= 1;
-                let Ok(Some(library)) = result else { return };
-                if library.is_empty() {
-                    return;
+                if let Ok(Some(library)) = result
+                    && state.merge_library(library, &query, scope)
+                {
+                    app.search_updated(&query, cx);
                 }
-                if let Some(catalog) = state.catalog.take() {
-                    state.catalog = Some(
-                        combine_search_results(
-                            catalog.map(|ranked| ranked.results),
-                            library,
-                            scope,
-                        )
-                        .map(|results| RankedCatalogResults::with_scope(results, &query, scope)),
-                    );
-                } else {
-                    state.library = Some(library);
-                    return;
-                }
-                app.search_updated(&query, cx);
             },
         );
     }
@@ -4381,6 +4421,41 @@ mod search_tests {
     use super::{LiveCatalog, MAX_SEARCH_QUERIES};
     use cortland_core::SampleCatalogProvider;
     use std::sync::Arc;
+
+    #[test]
+    fn library_first_search_can_enrich_before_or_after_the_catalog() {
+        use cortland_core::{CatalogResults, SearchScope, sample_library};
+        let mut track = sample_library().collections()[0].tracks[0].clone();
+        let mut state = super::SearchLoad {
+            dispatch: Default::default(),
+            pending: 2,
+            last_used: 0,
+            catalog_failed: false,
+            catalog: None,
+            library: None,
+        };
+        for (i, name) in ["first", "linked", "final"].into_iter().enumerate() {
+            track.title = name.into();
+            let rows = CatalogResults {
+                tracks: vec![track.clone()],
+                ..Default::default()
+            };
+            if i == 2 {
+                state.library = None;
+            }
+            assert!(state.merge_library(rows, "track", SearchScope::Library));
+            let shown = &state
+                .catalog
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .results
+                .tracks;
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].title, name);
+        }
+    }
 
     #[test]
     fn library_search_keeps_personal_results_and_deduplicates_catalog_matches() {
