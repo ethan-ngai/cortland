@@ -86,18 +86,26 @@ impl AppleCatalog {
         })
     }
 
+    pub(super) fn library_album_url(id: &str) -> Url {
+        let mut options = vec![
+            ("include", "catalog,tracks"),
+            ("include[albums]", "record-labels"),
+        ];
+        options.extend_from_slice(ALBUM_TRACKS_OPTIONS);
+        Self::library_url(&["albums", id], &options)
+    }
+
+    pub(super) fn library_artist_url(id: &str) -> Url {
+        Self::library_url(&["artists", id], &[("include", "albums")])
+    }
+
     pub(super) fn library_album(
         &self,
         id: &str,
         mut preview: Option<&mut dyn FnMut(Collection)>,
     ) -> CoreResult<Collection> {
         let token = self.library_token()?;
-        let mut options = vec![
-            ("include", "catalog,tracks"),
-            ("include[albums]", "record-labels"),
-        ];
-        options.extend_from_slice(ALBUM_TRACKS_OPTIONS);
-        let url = Self::library_url(&["albums", id], &options);
+        let url = Self::library_album_url(id);
         let mut album = first(self.request(&url, Some(&token))?, id)?;
         let page = album.relationships.remove("tracks").unwrap_or_default();
         if page.next.is_some()
@@ -132,7 +140,7 @@ impl AppleCatalog {
 
     pub(super) fn library_artist(&self, id: &str) -> CoreResult<ArtistPage> {
         let token = self.library_token()?;
-        let url = Self::library_url(&["artists", id], &[("include", "albums")]);
+        let url = Self::library_artist_url(id);
         let mut resource = first(self.request(&url, Some(&token))?, id)?;
         let albums = self.pages(
             resource.relationships.remove("albums").unwrap_or_default(),

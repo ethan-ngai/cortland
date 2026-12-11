@@ -384,7 +384,29 @@ impl AppleCatalog {
         )
     }
 
-    fn personal_playlist_resource(&self, id: &str, token: &str) -> CoreResult<Resource> {
+    fn playlist_request(&self, id: &str, personal: bool) -> CoreResult<(Url, Option<String>)> {
+        if personal {
+            let token = self.tokens.media_user_token()?.ok_or_else(|| {
+                CoreError::AuthRequired("Connect Apple Music to view your playlists".into())
+            })?;
+            return Ok((Self::personal_playlist_url(id), Some(token)));
+        }
+        // Personalized mixes live in the catalog but belong to the signed-in listener.
+        let token = if id.starts_with("pl.pm-") {
+            Some(self.tokens.media_user_token()?.ok_or_else(|| {
+                CoreError::AuthRequired("Connect Apple Music to view your mixes".into())
+            })?)
+        } else {
+            None
+        };
+        let mut url = self.catalog_url(&["playlists", id])?;
+        url.query_pairs_mut()
+            .append_pair("include", "tracks")
+            .extend_pairs(PLAYLIST_TRACK_OPTIONS);
+        Ok((url, token))
+    }
+
+    fn personal_playlist_url(id: &str) -> Url {
         let mut url = Url::parse(API).unwrap();
         url.path_segments_mut()
             .unwrap()
@@ -392,14 +414,54 @@ impl AppleCatalog {
         url.query_pairs_mut()
             .append_pair("include", "tracks")
             .extend_pairs(PERSONAL_PLAYLIST_TRACK_OPTIONS);
-        first(self.request(&url, Some(token))?, id)
+        url
+    }
+
+    fn album_url(&self, id: &str) -> CoreResult<Url> {
+        let mut url = self.catalog_url(&["albums", id])?;
+        url.query_pairs_mut()
+            .append_pair("include", "artists,tracks,record-labels")
+            .append_pair("extend", "audioVariants,artistUrl")
+            .extend_pairs(ALBUM_TRACK_OPTIONS);
+        Ok(url)
+    }
+
+    fn artist_url(&self, id: &str, credits: (&str, &str)) -> CoreResult<Url> {
+        let mut url = self.catalog_url(&["artists", id])?;
+        url.query_pairs_mut()
+            .append_pair("views", ARTIST_VIEWS)
+            .append_pair(credits.0, credits.1)
+            .append_pair("include[songs]", "artists");
+        Ok(url)
+    }
+
+    fn warm_first_page(&self, item: &SearchResultId, personal: bool) -> CoreResult<()> {
+        let (url, token) = match item {
+            SearchResultId::Playlist(id) => self.playlist_request(id, personal)?,
+            SearchResultId::Album(id) if id.starts_with("l.") => {
+                (Self::library_album_url(id), Some(self.library_token()?))
+            }
+            SearchResultId::Artist(id) if id.starts_with("r.") => {
+                (Self::library_artist_url(id), Some(self.library_token()?))
+            }
+            SearchResultId::Album(id) => (self.album_url(id)?, None),
+            SearchResultId::Artist(id) => {
+                (self.artist_url(id, ("include[albums]", "artists"))?, None)
+            }
+            _ => return Ok(()),
+        };
+        self.request::<serde::de::IgnoredAny>(&url, token.as_deref())
+            .map(|_| ())
     }
 
     fn editable_playlist(&self, id: &str, include_tracks: bool) -> CoreResult<(Resource, String)> {
         let token = self.library_token()?;
         self.responses.invalidate_user();
         let playlist = if include_tracks {
-            self.personal_playlist_resource(id, &token)?
+            first(
+                self.request(&Self::personal_playlist_url(id), Some(&token))?,
+                id,
+            )?
         } else {
             let mut url = Url::parse(API).unwrap();
             url.path_segments_mut()
@@ -811,6 +873,10 @@ impl CatalogProvider for AppleCatalog {
         self.fetch_album_progressively(id, None)
     }
 
+    fn prefetch_page(&self, item: &SearchResultId, personal_playlist: bool) {
+        let _ = self.warm_first_page(item, personal_playlist);
+    }
+
     fn fetch_album_progressively(
         &self,
         id: &str,
@@ -819,12 +885,7 @@ impl CatalogProvider for AppleCatalog {
         if id.starts_with("l.") {
             return self.library_album(id, preview);
         }
-        let mut query = vec![
-            ("include", "artists,tracks,record-labels"),
-            ("extend", "audioVariants,artistUrl"),
-        ];
-        query.extend_from_slice(ALBUM_TRACK_OPTIONS);
-        let mut collection = self.resource(&["albums", id], &query)?;
+        let mut collection = first(self.get(&self.album_url(id)?)?, id)?;
         let page = collection
             .relationships
             .remove("tracks")
@@ -1237,37 +1298,12 @@ impl CatalogProvider for AppleCatalog {
         personal: bool,
         preview: &mut dyn FnMut(PlaylistPreview),
     ) -> CoreResult<Collection> {
-        let (mut playlist, token, options) = if personal {
-            let token = self.tokens.media_user_token()?.ok_or_else(|| {
-                CoreError::AuthRequired("Connect Apple Music to view your playlists".into())
-            })?;
-            (
-                self.personal_playlist_resource(id, &token)?,
-                Some(token),
-                PERSONAL_PLAYLIST_TRACK_OPTIONS,
-            )
+        let (url, token) = self.playlist_request(id, personal)?;
+        let mut playlist = first(self.request(&url, token.as_deref())?, id)?;
+        let options = if personal {
+            PERSONAL_PLAYLIST_TRACK_OPTIONS
         } else {
-            let mut query = vec![("include", "tracks")];
-            query.extend_from_slice(PLAYLIST_TRACK_OPTIONS);
-            if id.starts_with("pl.pm-") {
-                // Personalized mixes live in the catalog but belong to the signed-in listener.
-                let token = self.tokens.media_user_token()?.ok_or_else(|| {
-                    CoreError::AuthRequired("Connect Apple Music to view your mixes".into())
-                })?;
-                let mut url = self.catalog_url(&["playlists", id])?;
-                url.query_pairs_mut().extend_pairs(query.iter().copied());
-                (
-                    first(self.request(&url, Some(&token))?, id)?,
-                    Some(token),
-                    PLAYLIST_TRACK_OPTIONS,
-                )
-            } else {
-                (
-                    self.resource(&["playlists", id], &query)?,
-                    None,
-                    PLAYLIST_TRACK_OPTIONS,
-                )
-            }
+            PLAYLIST_TRACK_OPTIONS
         };
         let page = playlist.relationships.remove("tracks").unwrap_or_default();
         let playable = |song: &Resource| {
@@ -1409,14 +1445,7 @@ impl CatalogProvider for AppleCatalog {
             return self.library_artist(id);
         }
         let album_credits = [("include[albums]", "artists")];
-        let mut resource = self.resource(
-            &["artists", id],
-            &[
-                ("views", ARTIST_VIEWS),
-                album_credits[0],
-                ("include[songs]", "artists"),
-            ],
-        )?;
+        let mut resource = first(self.get(&self.artist_url(id, album_credits[0])?)?, id)?;
         let songs = resource.views.remove("top-songs").unwrap_or_default();
         let albums = resource.views.remove("full-albums").unwrap_or_default();
         let singles = resource.views.remove("singles").unwrap_or_default();
@@ -2180,6 +2209,50 @@ mod tests {
         .unwrap();
         assert_eq!(page.data[0].id, "456");
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn first_page_requests_keep_user_tokens_off_public_playlists() {
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(
+                "dev".into(),
+                Some("listener".into()),
+            )),
+            Some("us".into()),
+        );
+        for (id, personal, expected, user) in [
+            (
+                "pl.catalog",
+                false,
+                "/v1/catalog/us/playlists/pl.catalog",
+                None,
+            ),
+            (
+                "pl.pm-mix",
+                false,
+                "/v1/catalog/us/playlists/pl.pm-mix",
+                Some("listener"),
+            ),
+            (
+                "p.mine",
+                true,
+                "/v1/me/library/playlists/p.mine",
+                Some("listener"),
+            ),
+        ] {
+            let (url, token) = catalog.playlist_request(id, personal).unwrap();
+            assert_eq!(url.path(), expected);
+            assert_eq!(token.as_deref(), user);
+            assert!(
+                url.query_pairs()
+                    .any(|(key, value)| key == "include" && value == "tracks")
+            );
+            assert_eq!(
+                url.query_pairs()
+                    .any(|(key, _)| key == "include[library-songs]"),
+                personal
+            );
+        }
     }
 
     #[test]

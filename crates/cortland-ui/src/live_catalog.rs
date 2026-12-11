@@ -105,6 +105,7 @@ pub(super) struct LiveCatalog {
     artwork_in_flight: usize,
     artwork_prefetch_in_flight: bool,
     artwork_intent: Option<ArtworkIntent>,
+    page_prefetch: Weak<()>,
     artwork_search_focus: (String, HashSet<String>),
 }
 
@@ -597,6 +598,7 @@ impl LiveCatalog {
             artwork_in_flight: 0,
             artwork_prefetch_in_flight: false,
             artwork_intent: None,
+            page_prefetch: Weak::new(),
             artwork_search_focus: (String::new(), HashSet::new()),
         }
     }
@@ -885,11 +887,11 @@ impl CortlandApp {
         complete: impl FnOnce(&mut Self, CoreResult<T>, &mut Context<Self>) + 'static,
     ) {
         let provider = self.live.as_ref().unwrap().provider.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { request(provider.as_ref()) });
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { request(provider.as_ref()) })
-                .await;
+            let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 complete(app, result, cx);
                 cx.notify();
@@ -909,13 +911,13 @@ impl CortlandApp {
         complete: impl FnOnce(&mut Self, CoreResult<U>, &mut Context<Self>) + 'static,
     ) {
         let provider = self.live.as_ref().unwrap().provider.clone();
+        let (updates, incoming) = async_channel::bounded(1);
+        let task = cx.background_executor().spawn(async move {
+            request(provider.as_ref(), &mut |page| {
+                let _ = updates.send_blocking(page);
+            })
+        });
         cx.spawn(async move |this, cx| {
-            let (updates, incoming) = async_channel::bounded(1);
-            let task = cx.background_executor().spawn(async move {
-                request(provider.as_ref(), &mut |page| {
-                    let _ = updates.send_blocking(page);
-                })
-            });
             while let Ok(page) = incoming.recv().await {
                 if active
                     .as_ref()
@@ -1078,8 +1080,8 @@ impl CortlandApp {
             StageView::Collection if self.live.is_none() => self.load_playlist_footer(cx),
             _ if self.live.is_none() => {}
             StageView::Collection if !self.active_collection_id.is_empty() => {
-                self.resolve_open_playlist(cx);
                 self.load_collection(self.active_collection_id.clone(), cx);
+                self.resolve_open_playlist(cx);
                 self.load_playlist_footer(cx);
             }
             stage if stage.is_artist() && !self.active_artist_id.is_empty() => {
@@ -1263,7 +1265,6 @@ impl CortlandApp {
             let url = collection.artwork_url.clone();
             self.enqueue_collection_artwork(&id, url.as_deref(), CoverUse::Hero, true);
         }
-        self.start_artwork(cx);
         let live = self.live.as_ref().unwrap();
         let needs_collection = !live.collections.contains_key(&id);
         let source = self.collection_source_hint(&id);
@@ -1281,6 +1282,11 @@ impl CortlandApp {
             });
         let personal =
             source.is_some_and(|source| source.personal) || live.is_personal_playlist(&id);
+        // Dispatch the track list before artwork and supplemental requests.
+        if needs_collection {
+            self.request_collection_tracks(id.clone(), personal, kind, cx);
+        }
+        self.start_artwork(cx);
         if !personal
             && kind == CollectionKind::Album
             && self.stage_view == StageView::Collection
@@ -1289,9 +1295,15 @@ impl CortlandApp {
             self.load_album_discovery(&id, cx);
             self.load_album_presentation(&id, cx);
         }
-        if !needs_collection {
-            return;
-        }
+    }
+
+    fn request_collection_tracks(
+        &mut self,
+        id: String,
+        personal: bool,
+        kind: CollectionKind,
+        cx: &mut Context<Self>,
+    ) {
         self.live
             .as_mut()
             .unwrap()
@@ -3006,14 +3018,11 @@ impl CortlandApp {
         let eligible = match destination {
             ArtworkDestination::Collection => {
                 (self.stage_view != StageView::Collection || self.active_collection_id != id)
-                    && self
-                        .library
-                        .collection(id)
-                        .is_some_and(|item| item.artwork_url.is_some())
+                    && self.library.collection(id).is_some()
             }
             ArtworkDestination::Artist => {
                 (self.stage_view != StageView::Artist || self.active_artist_id != id)
-                    && self.artist_web_url(id).is_some()
+                    && (self.artist_web_url(id).is_some() || self.library.artist(id).is_some())
             }
         };
         if same || !eligible {
@@ -3035,6 +3044,7 @@ impl CortlandApp {
                     return;
                 };
                 intent.dwell = None;
+                app.prefetch_page(destination, &expected, cx);
                 app.start_artwork(cx);
             });
         });
@@ -3044,6 +3054,39 @@ impl CortlandApp {
             dwell: Some(dwell),
             spent: false,
         });
+    }
+
+    fn prefetch_page(&mut self, destination: ArtworkDestination, id: &str, cx: &Context<Self>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        // A single speculative GET may overlap a click. The provider shares its result
+        // with the foreground load, which alone handles paging and publishes state.
+        if live.page_prefetch.strong_count() != 0 {
+            return;
+        }
+        let item = match destination {
+            ArtworkDestination::Collection if !live.collections.contains_key(id) => {
+                let Some(collection) = self.library.collection(id) else {
+                    return;
+                };
+                SearchResultId::collection(collection)
+            }
+            ArtworkDestination::Artist if !live.artists.contains_key(id) => {
+                SearchResultId::Artist(id.to_owned())
+            }
+            _ => return,
+        };
+        let personal = matches!(item, SearchResultId::Playlist(_)) && live.is_personal_playlist(id);
+        let provider = live.provider.clone();
+        let active = Arc::new(());
+        live.page_prefetch = Arc::downgrade(&active);
+        cx.background_executor()
+            .spawn(async move {
+                let _active = active;
+                provider.prefetch_page(&item, personal);
+            })
+            .detach();
     }
 
     pub(super) fn begin_stage_artwork_draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3097,7 +3140,7 @@ impl CortlandApp {
             .collection(id)
             .and_then(|collection| collection.artwork_url.as_deref())
         else {
-            live.artwork_intent = None;
+            live.artwork_intent.as_mut().unwrap().spent = true;
             return false;
         };
         let side = CoverUse::Hero.side(live.artwork_scale);
@@ -3148,7 +3191,7 @@ impl CortlandApp {
         let request = match (presentation, still) {
             (None, _) => {
                 let Some(web_url) = web_url else {
-                    live.artwork_intent = None;
+                    live.artwork_intent.as_mut().unwrap().spent = true;
                     return false;
                 };
                 ArtistPrefetchRequest::Presentation(web_url)
