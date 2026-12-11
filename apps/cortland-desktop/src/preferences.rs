@@ -44,8 +44,15 @@ pub(crate) fn save_app_settings(path: &Path, settings: &AppSettings) -> CoreResu
 }
 
 pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> CoreResult<Option<T>> {
+    load_with(path, |bytes| serde_json::from_slice(bytes))
+}
+
+pub(crate) fn load_with<T>(
+    path: &Path,
+    decode: impl FnOnce(&[u8]) -> serde_json::Result<T>,
+) -> CoreResult<Option<T>> {
     match fs::read(path) {
-        Ok(content) => serde_json::from_slice(&content)
+        Ok(content) => decode(&content)
             .map(Some)
             .map_err(|error| io_error("read", path, error)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

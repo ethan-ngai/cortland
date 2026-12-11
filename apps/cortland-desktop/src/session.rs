@@ -15,21 +15,37 @@ const CHECKPOINT_COALESCE_WINDOW: Duration = Duration::from_millis(100);
 const POSITION_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize, Serialize)]
+struct CurrentSession {
+    page: SavedPage,
+    playback: Option<PlaybackSession>,
+    #[serde(default)]
+    revision: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(untagged)]
 enum Session {
-    Current {
-        page: SavedPage,
-        playback: Option<PlaybackSession>,
-        #[serde(default)]
-        revision: Option<Uuid>,
-    },
+    Current(CurrentSession),
     PlaybackOnly(PlaybackSession),
 }
 
 impl Session {
+    // Trying both schemas against the same bytes avoids buffering the full
+    // queue as an intermediate serde tree on every launch.
+    fn decode(bytes: &[u8]) -> serde_json::Result<Self> {
+        serde_json::from_slice(bytes)
+            .map(Self::Current)
+            .or_else(|current_error| {
+                serde_json::from_slice(bytes)
+                    .map(Self::PlaybackOnly)
+                    .map_err(|_| current_error)
+            })
+    }
+
     fn playback(&self) -> Option<&PlaybackSession> {
         match self {
-            Self::Current { playback, .. } => playback.as_ref(),
+            Self::Current(session) => session.playback.as_ref(),
             Self::PlaybackOnly(playback) => Some(playback),
         }
     }
@@ -51,12 +67,12 @@ struct Checkpoints {
 impl Checkpoints {
     fn open(path: Arc<Path>) -> Self {
         let playhead = Playhead::new(path.with_extension("playhead-v1"));
-        let mut last_saved = read(&path);
-        if let Some(Session::Current {
+        let mut last_saved = read(&path, Session::decode);
+        if let Some(Session::Current(CurrentSession {
             revision: Some(revision),
             playback: Some(playback),
             ..
-        }) = &mut last_saved
+        })) = &mut last_saved
         {
             let position = match playhead.load(*revision) {
                 Ok(position) => position,
@@ -67,8 +83,9 @@ impl Checkpoints {
             };
             // Keep the prior JSON checkpoint readable until a new record is available.
             if let Some(position) = position.or_else(|| {
-                let legacy =
-                    read::<LegacyPositionCheckpoint>(&path.with_extension("position.json"))?;
+                let legacy = read(&path.with_extension("position.json"), |bytes| {
+                    serde_json::from_slice::<LegacyPositionCheckpoint>(bytes)
+                })?;
                 (legacy.revision == *revision).then_some(legacy.position)
             }) {
                 playback.position = position;
@@ -88,33 +105,34 @@ impl Checkpoints {
         playback: Option<PlaybackSession>,
     ) -> CoreResult<()> {
         // Pending playback and live radio can lack a resumable track.
-        let playback = playback.or_else(|| self.last_saved.as_ref()?.playback().cloned());
-        if let Some(Session::Current {
+        if let Some(Session::Current(CurrentSession {
             page: previous_page,
             playback: previous_playback,
             revision: Some(_),
-        }) = &self.last_saved
+        })) = &self.last_saved
             && *previous_page == page
-            && *previous_playback == playback
+            && playback
+                .as_ref()
+                .is_none_or(|next| previous_playback.as_ref() == Some(next))
         {
             return Ok(());
         }
-        let session = Session::Current {
+        let session = Session::Current(CurrentSession {
             page,
-            playback,
+            playback: playback.or_else(|| self.last_saved.as_ref()?.playback().cloned()),
             revision: Some(Uuid::new_v4()),
-        };
+        });
         preferences::save(&self.path, &session)?;
         self.last_saved = Some(session);
         Ok(())
     }
 
     fn save_position(&mut self, position: Duration, flush: bool) -> CoreResult<()> {
-        let Some(Session::Current {
+        let Some(Session::Current(CurrentSession {
             revision: Some(revision),
             playback: Some(playback),
             ..
-        }) = &mut self.last_saved
+        })) = &mut self.last_saved
         else {
             return Ok(());
         };
@@ -156,8 +174,8 @@ impl Checkpoints {
     }
 }
 
-fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    match preferences::load(path) {
+fn read<T>(path: &Path, decode: impl FnOnce(&[u8]) -> serde_json::Result<T>) -> Option<T> {
+    match preferences::load_with(path, decode) {
         Ok(saved) => saved,
         Err(error) => {
             eprintln!("Cortland could not read the previous session: {error}");
@@ -225,7 +243,7 @@ pub(super) fn attach(
         {
             app.restore_playback(playback, cx);
         }
-        if let Some(Session::Current { page, .. }) = &checkpoints.last_saved {
+        if let Some(Session::Current(CurrentSession { page, .. })) = &checkpoints.last_saved {
             app.restore_page(page.clone(), cx);
         }
     }
@@ -342,7 +360,9 @@ mod tests {
         let fields = json.as_object_mut().unwrap();
         fields.remove("loading_playlist_queue");
         fields.insert("playing".into(), true.into());
-        let Session::PlaybackOnly(restored) = serde_json::from_value(json).unwrap() else {
+        let Session::PlaybackOnly(restored) =
+            Session::decode(&serde_json::to_vec(&json).unwrap()).unwrap()
+        else {
             panic!("expected playback-only session");
         };
         assert_eq!(restored, playback);
@@ -352,6 +372,44 @@ mod tests {
                 .get("playing")
                 .is_none()
         );
+    }
+
+    #[test]
+    #[ignore = "paired session decoding benchmark"]
+    fn compare_session_decoding() {
+        let mut saved = playback();
+        let sample = cortland_core::sample_library();
+        let song = &sample.default_collection().tracks[0];
+        for i in 0..10_000 {
+            let mut track = song.clone();
+            track.id = i.to_string();
+            saved.queue.push(cortland_core::QueuedTrack {
+                id: track.id.clone(),
+                source_index: i,
+                placement: None,
+            });
+            saved.tracks.push(track);
+        }
+        let bytes = serde_json::to_vec_pretty(&CurrentSession {
+            page: page(),
+            playback: Some(saved.clone()),
+            revision: Some(Uuid::new_v4()),
+        })
+        .unwrap();
+        for i in 0..10 {
+            for direct in [i % 2 == 0, i % 2 != 0] {
+                let start = Instant::now();
+                let decoded: Session = if direct {
+                    Session::decode(&bytes)
+                } else {
+                    serde_json::from_slice(&bytes)
+                }
+                .unwrap();
+                let elapsed = start.elapsed();
+                assert_eq!(decoded.playback(), Some(&saved));
+                eprintln!("direct={direct} {elapsed:?}");
+            }
+        }
     }
 
     #[test]
@@ -390,11 +448,11 @@ mod tests {
         let revision = Uuid::new_v4();
         preferences::save(
             &path,
-            &Session::Current {
+            &Session::Current(CurrentSession {
                 page: page(),
                 playback: Some(playback),
                 revision: Some(revision),
-            },
+            }),
         )
         .unwrap();
         let previous_position = Duration::from_secs(51);
