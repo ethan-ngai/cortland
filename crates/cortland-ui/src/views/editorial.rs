@@ -8,6 +8,7 @@ use crate::{
 use cortland_core::{Artist, ArtistCredit, Collection, CollectionKind};
 use credits::collaborator_names;
 use gpui_kit::*;
+use std::{ops::Range, rc::Rc};
 use title_match::{CatalogTitle, abbreviated_track, resolve_title, unique_title};
 
 pub(super) enum Editorial<'a> {
@@ -20,6 +21,33 @@ enum Destination<T> {
     Album(T),
     Artist(T),
     Track(T),
+}
+
+type ResolvedLink = (Range<usize>, Destination<(String, String)>);
+
+// A sheet redraw can change the playback labels independently of the prose or its targets.
+struct EditorialLinks {
+    prose: Rc<Prose>,
+    candidates: Vec<Option<(String, String)>>,
+    links: Vec<ResolvedLink>,
+}
+
+impl EditorialLinks {
+    fn matches<'a>(
+        &'a self,
+        prose: &Rc<Prose>,
+        candidates: impl Iterator<Item = Option<CatalogTitle<'a>>>,
+    ) -> bool {
+        Rc::ptr_eq(&self.prose, prose)
+            && self
+                .candidates
+                .iter()
+                .map(|item| {
+                    item.as_ref()
+                        .map(|(id, title)| (id.as_str(), title.as_str()))
+                })
+                .eq(candidates)
+    }
 }
 
 pub(super) fn editorial_prose(
@@ -57,6 +85,9 @@ pub(super) fn editorial_prose(
         return div().into_any_element();
     };
     let prose = Prose::cached(id, source, window, cx);
+    if !interactive || prose.mentions().next().is_none() {
+        return prose.text().into_any_element();
+    }
     let credit_albums: Vec<_> = match context {
         Editorial::Collection(_) => album.into_iter().collect(),
         Editorial::Artist(artist) => artist
@@ -75,52 +106,49 @@ pub(super) fn editorial_prose(
         .into_iter()
         .chain(credited.chain(name_matches).map(credit_title));
     let artist_targets: Vec<_> = artist_targets.collect();
-    let mut destinations = Vec::new();
-    let links = if interactive {
-        prose
-            .links(|kind, title| match kind {
-                Mention::Italic => album_mention(title, artist, album).map(Destination::Album),
-                Mention::Bold => bold_mention(title, artist_targets.iter().copied(), album),
-            })
-            .into_iter()
-            .map(|(range, destination)| {
-                let (destination, label, playing) = match destination {
-                    Destination::Album((id, title)) => (
-                        Destination::Album(id.to_owned()),
-                        format!("Open album {title}"),
-                        false,
-                    ),
-                    Destination::Artist((id, name)) => (
-                        Destination::Artist(id.to_owned()),
-                        format!("Open artist {name}"),
-                        false,
-                    ),
-                    Destination::Track((id, title)) => {
-                        let current = app.is_current_track(id);
-                        let playing = current && app.playback_state().is_playing;
-                        let action = match (current, playing) {
-                            (_, true) => "Pause",
-                            (true, false) => "Resume",
-                            (false, false) => "Play",
-                        };
-                        (
-                            Destination::Track(id.to_owned()),
-                            format!("{action} {title}"),
-                            playing,
-                        )
-                    }
-                };
-                destinations.push(destination);
-                ProseLink {
-                    range,
-                    label,
-                    playing,
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
+    let sources = LinkSources {
+        artist,
+        album,
+        artists: &artist_targets,
     };
+    let state = window.use_keyed_state((ElementId::from(id), "links"), cx, |_, _| {
+        None::<Rc<EditorialLinks>>
+    });
+    let resolved = state
+        .read(cx)
+        .as_ref()
+        .filter(|cached| cached.matches(&prose, sources.candidates()))
+        .cloned()
+        .unwrap_or_else(|| {
+            let result = Rc::new(sources.resolve(&prose));
+            state.update(cx, |cached, _| *cached = Some(result.clone()));
+            result
+        });
+    let links = resolved
+        .links
+        .iter()
+        .map(|(range, destination)| {
+            let (label, playing) = match destination {
+                Destination::Album((_, title)) => (format!("Open album {title}"), false),
+                Destination::Artist((_, name)) => (format!("Open artist {name}"), false),
+                Destination::Track((id, title)) => {
+                    let current = app.is_current_track(id);
+                    let playing = current && app.playback_state().is_playing;
+                    let action = match (current, playing) {
+                        (_, true) => "Pause",
+                        (true, false) => "Resume",
+                        (false, false) => "Play",
+                    };
+                    (format!("{action} {title}"), playing)
+                }
+            };
+            ProseLink {
+                range: range.clone(),
+                label,
+                playing,
+            }
+        })
+        .collect();
 
     let app_entity = cx.weak_entity();
     prose.render_links(
@@ -130,10 +158,10 @@ pub(super) fn editorial_prose(
         move |index, _, cx| {
             cx.stop_propagation();
             let _ = app_entity.update(cx, |app, cx| {
-                match &destinations[index] {
-                    Destination::Album(id) => app.select_collection(id, cx),
-                    Destination::Artist(id) => app.select_artist(id, cx),
-                    Destination::Track(id) => {
+                match &resolved.links[index].1 {
+                    Destination::Album((id, _)) => app.select_collection(id, cx),
+                    Destination::Artist((id, _)) => app.select_artist(id, cx),
+                    Destination::Track((id, _)) => {
                         app.jump_to_track(id);
                         app.play_or_toggle_track(id, cx);
                     }
@@ -145,6 +173,64 @@ pub(super) fn editorial_prose(
         window,
         cx,
     )
+}
+
+struct LinkSources<'a> {
+    artist: Option<&'a Artist>,
+    album: Option<&'a Collection>,
+    artists: &'a [CatalogTitle<'a>],
+}
+
+fn release_titles(artist: Option<&Artist>) -> impl Iterator<Item = CatalogTitle<'_>> + Clone {
+    artist
+        .into_iter()
+        .flat_map(|artist| artist.releases().chain(&artist.latest_release))
+        .filter_map(|release| Some((release.collection_id.as_deref()?, release.title.as_str())))
+}
+
+fn track_titles(album: Option<&Collection>) -> impl Iterator<Item = CatalogTitle<'_>> + Clone {
+    album
+        .filter(|album| album.kind == CollectionKind::Album)
+        .into_iter()
+        .flat_map(|album| &album.tracks)
+        .map(|track| (track.id.as_str(), track.title.as_str()))
+}
+
+impl LinkSources<'_> {
+    // Separate categories and the current album even when IDs and names coincide.
+    fn candidates(&self) -> impl Iterator<Item = Option<CatalogTitle<'_>>> {
+        self.album
+            .into_iter()
+            .map(|album| Some((album.id.as_str(), album.title.as_str())))
+            .chain([None])
+            .chain(release_titles(self.artist).map(Some))
+            .chain([None])
+            .chain(track_titles(self.album).map(Some))
+            .chain([None])
+            .chain(self.artists.iter().copied().map(Some))
+    }
+
+    fn resolve(&self, prose: &Rc<Prose>) -> EditorialLinks {
+        let owned = |(id, title): CatalogTitle<'_>| (id.to_owned(), title.to_owned());
+        let links = prose.links(|kind, title| {
+            let target = match kind {
+                Mention::Italic => {
+                    Destination::Album(album_mention(title, self.artist, self.album)?)
+                }
+                Mention::Bold => bold_mention(title, self.artists.iter().copied(), self.album)?,
+            };
+            Some(match target {
+                Destination::Artist(target) => Destination::Artist(owned(target)),
+                Destination::Track(target) => Destination::Track(owned(target)),
+                Destination::Album(target) => Destination::Album(owned(target)),
+            })
+        });
+        EditorialLinks {
+            prose: prose.clone(),
+            candidates: self.candidates().map(|item| item.map(owned)).collect(),
+            links,
+        }
+    }
 }
 
 fn album_mention<'a>(
@@ -160,15 +246,7 @@ fn album_mention<'a>(
     let current = album
         .into_iter()
         .map(|album| (album.id.as_str(), album.title.as_str()));
-    let releases = artist
-        .into_iter()
-        .flat_map(|artist| artist.releases().chain(&artist.latest_release));
-    unique_title(
-        title,
-        current.chain(releases.filter_map(|release| {
-            Some((release.collection_id.as_deref()?, release.title.as_str()))
-        })),
-    )
+    unique_title(title, current.chain(release_titles(artist)))
 }
 
 fn bold_mention<'a>(
@@ -177,11 +255,7 @@ fn bold_mention<'a>(
     album: Option<&'a Collection>,
 ) -> Option<Destination<CatalogTitle<'a>>> {
     let artist = resolve_title(title, artists).ok()?;
-    let tracks = album
-        .filter(|album| album.kind == CollectionKind::Album)
-        .into_iter()
-        .flat_map(|album| &album.tracks)
-        .map(|track| (track.id.as_str(), track.title.as_str()));
+    let tracks = track_titles(album);
     let track = resolve_title(title, tracks.clone()).ok()?;
     match (artist, track) {
         (Some(artist), None) => Some(Destination::Artist(artist)),
@@ -251,6 +325,34 @@ mod tests {
     };
     use crate::components::prose::{Mention, Prose};
     use cortland_core::sample_library;
+
+    #[test]
+    fn editorial_links_follow_changed_prose_tracks_and_artist_credits() {
+        use super::{LinkSources, Rc};
+        let mut album = sample_library().collections()[0].clone();
+        album.tracks[0].title = "Song".into();
+        let prose = Rc::new(Prose::parse("<b>Song</b>"));
+        let mut sources = LinkSources {
+            artist: None,
+            album: Some(&album),
+            artists: &[],
+        };
+        let links = sources.resolve(&prose);
+        assert_eq!(links.links.len(), 1);
+        assert!(links.matches(&prose, sources.candidates()));
+        assert!(!links.matches(&Rc::new(Prose::parse("<i>Song</i>")), sources.candidates()));
+        sources.artists = &[("another", "Song")];
+        assert!(!links.matches(&prose, sources.candidates()));
+        assert!(sources.resolve(&prose).links.is_empty());
+        album.tracks[0].id.push('2');
+        let sources = LinkSources {
+            artist: None,
+            album: Some(&album),
+            artists: &[],
+        };
+        assert!(!links.matches(&prose, sources.candidates()));
+        assert_ne!(links.links, sources.resolve(&prose).links);
+    }
 
     #[test]
     fn apple_editorial_markup_resolves_both_song_titles() {
