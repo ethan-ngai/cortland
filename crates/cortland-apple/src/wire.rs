@@ -208,8 +208,14 @@ impl Resource {
     }
 
     pub(crate) fn catalog_id(&self) -> Option<String> {
-        self.relationship_id("catalog")
-            .or_else(|| self.attributes.play_params.as_ref()?.catalog_id.clone())
+        self.catalog_id_ref().map(str::to_owned)
+    }
+
+    fn catalog_id_ref(&self) -> Option<&str> {
+        self.related("catalog")
+            .next()
+            .map(|resource| resource.id.as_str())
+            .or_else(|| self.attributes.play_params.as_ref()?.catalog_id.as_deref())
     }
 
     pub fn related(&self, key: &str) -> impl Iterator<Item = &Self> {
@@ -513,9 +519,13 @@ impl Resource {
     }
 
     pub fn track(&self) -> Track {
+        self.track_with_id(&self.id)
+    }
+
+    fn track_with_id(&self, id: &str) -> Track {
         let a = &self.attributes;
         Track {
-            id: self.id.clone(),
+            id: id.to_owned(),
             isrc: a
                 .isrc
                 .as_deref()
@@ -547,18 +557,26 @@ impl Resource {
     }
 
     pub fn playable_track(&self) -> Option<Track> {
+        let (song, id) = self.playable_source()?;
+        Some(song.track_with_id(id))
+    }
+
+    pub(crate) fn playable_id(&self) -> Option<&str> {
+        self.playable_source().map(|(_, id)| id)
+    }
+
+    // A library song may supply its own metadata but use a catalog ID for playback.
+    fn playable_source(&self) -> Option<(&Self, &str)> {
         match self.kind.as_str() {
-            "songs" => Some(self.track()),
+            "songs" => Some((self, &self.id)),
             "library-songs" => {
                 if let Some(song) = self
                     .related("catalog")
                     .find(|song| song.kind == "songs" && !song.attributes.name.is_empty())
                 {
-                    return Some(song.track());
+                    return Some((song, &song.id));
                 }
-                let mut track = self.track();
-                track.id = self.catalog_id()?;
-                Some(track)
+                Some((self, self.catalog_id_ref()?))
             }
             _ => None,
         }
@@ -1010,6 +1028,34 @@ mod tests {
         .unwrap();
         let preferred = Resource::preferred_album(page.data.iter()).unwrap();
         assert_eq!(preferred.id, "standard");
+    }
+
+    #[test]
+    fn playlist_edit_ids_match_playback_across_catalog_fallbacks() {
+        let songs: Vec<Resource> = serde_json::from_str(
+            r#"[
+                {"type":"songs","id":"1"},
+                {"type":"library-songs","id":"i.2","attributes":{"playParams":{"catalogId":"2"}}},
+                {"type":"library-songs","id":"i.3","attributes":{"playParams":{"catalogId":"other"}},
+                 "relationships":{"catalog":{"data":[{"id":"3","type":"songs"}]}}},
+                {"type":"library-songs","id":"i.4","relationships":{"catalog":{"data":[
+                    {"id":"stub","type":"songs"},
+                    {"id":"4","type":"songs","attributes":{"name":"Full song"}}
+                ]}}},
+                {"type":"library-songs","id":"upload"},
+                {"type":"music-videos","id":"video"}
+            ]"#,
+        ).unwrap();
+        let expected = [Some("1"), Some("2"), Some("3"), Some("4"), None, None];
+        for (song, id) in songs.iter().zip(expected) {
+            assert_eq!(song.playable_id(), id);
+            assert_eq!(
+                song.playable_track()
+                    .as_ref()
+                    .map(|track| track.id.as_str()),
+                id
+            );
+        }
     }
 
     #[test]

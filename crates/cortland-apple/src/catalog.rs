@@ -1826,13 +1826,17 @@ fn playlist_track_replacement(
     visible_tracks: &[String],
 ) -> CoreResult<PlaylistTracks> {
     // The UI omits unplayable entries. Compare its full snapshot and map its index back.
-    let visible_entries: Vec<_> = raw_tracks
+    let mut visible_entries = Vec::with_capacity(visible_tracks.len());
+    let matches_snapshot = raw_tracks
         .iter()
         .enumerate()
-        .filter_map(|(index, entry)| Some((index, entry.playable_track()?.id)))
-        .collect();
-    let matches_snapshot = visible_entries.iter().map(|(_, id)| id).eq(visible_tracks);
-    let Some(&(raw_index, _)) = visible_entries.get(index).filter(|_| matches_snapshot) else {
+        .filter_map(|(index, entry)| {
+            let id = entry.playable_id()?;
+            visible_entries.push(index);
+            Some(id)
+        })
+        .eq(visible_tracks);
+    let Some(&raw_index) = visible_entries.get(index).filter(|_| matches_snapshot) else {
         return Err(CoreError::Network(
             "The playlist changed. Choose the track again after it refreshes".into(),
         ));
@@ -1846,11 +1850,11 @@ fn playlist_track_replacement(
             })?;
         if index < to {
             for pair in slots.windows(2) {
-                raw_tracks.swap(pair[0].0, pair[1].0);
+                raw_tracks.swap(pair[0], pair[1]);
             }
         } else {
             for pair in slots.windows(2).rev() {
-                raw_tracks.swap(pair[0].0, pair[1].0);
+                raw_tracks.swap(pair[0], pair[1]);
             }
         }
     } else {
