@@ -1,6 +1,7 @@
 [Desktop Entry]
 Name=Cortland
-Exec=cortland-desktop
+Exec=cortland-desktop %u
+MimeType=x-scheme-handler/cortland;
 Icon=cortland
 StartupWMClass=cortland
 Type=Application

@@ -132,6 +132,10 @@ pub fn artwork_video_dimensions_supported(
 }
 
 pub trait CatalogProvider: Send + Sync {
+    fn linked_media(&self, _link: &crate::MusicLink) -> CoreResult<crate::DiscoveryLink> {
+        Err(CoreError::Unavailable("Linked media"))
+    }
+
     fn start_station(&self, _id: &str) -> CoreResult<crate::StationStart> {
         Ok(crate::StationStart::ProtectedStream)
     }

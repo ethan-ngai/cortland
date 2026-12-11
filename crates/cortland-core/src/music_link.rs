@@ -7,12 +7,30 @@ pub enum MusicLink {
     Artist(String),
     Playlist(String),
     Song(String),
+    Station(String),
+    MusicVideo(String),
 }
 
 impl MusicLink {
+    pub fn canonical_url(&self) -> String {
+        let path = match self {
+            Self::Album {
+                id,
+                song: Some(song),
+            } => format!("album/{id}?i={song}"),
+            Self::Album { id, song: None } => format!("album/{id}"),
+            Self::Artist(id) => format!("artist/{id}"),
+            Self::Song(id) => format!("song/{id}"),
+            Self::Station(id) => format!("station/{id}"),
+            Self::MusicVideo(id) => format!("music-video/{id}"),
+            Self::Playlist(id) => format!("playlist/{id}"),
+        };
+        format!("https://music.apple.com/{path}")
+    }
+
     pub fn parse(input: &str) -> Option<Self> {
         let url = Url::parse(input.trim()).ok()?;
-        if url.scheme() != "https"
+        if !matches!(url.scheme(), "https" | "cortland")
             || url.host_str()? != "music.apple.com"
             || url.port().is_some()
             || !url.username().is_empty()
@@ -43,6 +61,18 @@ impl MusicLink {
                     .map(|(_, value)| value.into_owned()),
             }),
             "artist" if numeric(id) => Some(Self::Artist(id.into())),
+            "music-video" if numeric(id) => Some(Self::MusicVideo(id.into())),
+            "station"
+                if numeric(id)
+                    || id.strip_prefix("ra.").is_some_and(|tail| {
+                        !tail.is_empty()
+                            && tail
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    }) =>
+            {
+                Some(Self::Station(id.into()))
+            }
             "song" if numeric(id) => Some(Self::Song(id.into())),
             "playlist"
                 if id.strip_prefix("pl.").is_some_and(|tail| {
@@ -87,9 +117,37 @@ mod tests {
     }
 
     #[test]
+    fn activation_keeps_only_catalog_ids() {
+        for (raw, expected) in [
+            (
+                "cortland://music.apple.com/us/station/rock/ra.123?app=x",
+                "station/ra.123",
+            ),
+            (
+                "https://music.apple.com/us/music-video/song/123?token=x",
+                "music-video/123",
+            ),
+            (
+                "cortland://music.apple.com/gb/album/name/7?i=10&ls=1",
+                "album/7?i=10",
+            ),
+        ] {
+            let link = MusicLink::parse(raw).unwrap();
+            assert_eq!(
+                link.canonical_url(),
+                format!("https://music.apple.com/{expected}")
+            );
+            assert_eq!(MusicLink::parse(&link.canonical_url()), Some(link));
+        }
+    }
+
+    #[test]
     fn rejects_other_origins_and_ambiguous_paths() {
         for input in [
             "ordinary text",
+            "cortland://music.apple.com.evil/song/12",
+            "cortland://music.apple.com/station/ra.",
+            "https://music.apple.com/music-video/12%2f34",
             "https://music.apple.com.example.org/song/12",
             "https://user@music.apple.com/song/123",
             "https://music.apple.com/us/album/12%2F34",

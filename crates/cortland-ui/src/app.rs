@@ -2444,6 +2444,20 @@ impl CortlandApp {
         }
     }
 
+    pub fn open_music_link(
+        &mut self,
+        link: cortland_core::MusicLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_live() {
+            self.submit_search(&link.canonical_url(), window, cx);
+        } else {
+            self.playback_error = Some("Connect Apple Music to open this link.".into());
+            cx.notify();
+        }
+    }
+
     pub(crate) fn submit_search(
         &mut self,
         query: &str,
@@ -2479,6 +2493,9 @@ impl CortlandApp {
                 ),
                 MusicLink::Album { id, .. } | MusicLink::Playlist(id) => {
                     self.select_collection(&id, cx)
+                }
+                MusicLink::Station(_) | MusicLink::MusicVideo(_) => {
+                    self.confirm_linked_media(link, window, cx)
                 }
                 MusicLink::Song(_) => unreachable!(),
             }

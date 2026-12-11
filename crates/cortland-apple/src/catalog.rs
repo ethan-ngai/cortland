@@ -673,6 +673,26 @@ impl AppleCatalog {
 }
 
 impl CatalogProvider for AppleCatalog {
+    fn linked_media(
+        &self,
+        link: &cortland_core::MusicLink,
+    ) -> CoreResult<cortland_core::DiscoveryLink> {
+        use cortland_core::MusicLink;
+        let (kind, id) = match link {
+            MusicLink::Station(id) => ("stations", id),
+            MusicLink::MusicVideo(id) => ("music-videos", id),
+            _ => return Err(CoreError::Unavailable("Linked media")),
+        };
+        let url = self.catalog_url(&[kind, id])?;
+        let resource = first(self.request(&url, None)?, id)?;
+        if resource.kind != kind || resource.id != *id {
+            return Err(CoreError::NotFound(id.clone()));
+        }
+        resource
+            .apple_music_link()
+            .ok_or_else(|| CoreError::NotFound(id.clone()))
+    }
+
     fn start_station(&self, id: &str) -> CoreResult<cortland_core::StationStart> {
         self.resolve_station(id)
     }
@@ -1499,6 +1519,9 @@ impl CatalogProvider for AppleCatalog {
             let (kind, id) = match link {
                 MusicLink::Album { id, song: None } => ("albums", id),
                 MusicLink::Artist(id) => ("artists", id),
+                MusicLink::Station(_) | MusicLink::MusicVideo(_) => {
+                    return Ok(Some(CatalogResults::default()));
+                }
                 MusicLink::Playlist(id) => ("playlists", id),
                 MusicLink::Song(id) | MusicLink::Album { song: Some(id), .. } => ("songs", id),
             };

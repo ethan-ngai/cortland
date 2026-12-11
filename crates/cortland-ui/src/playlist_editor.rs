@@ -29,6 +29,10 @@ struct PlaylistDialog {
 }
 
 enum DialogMode {
+    LinkedMedia {
+        station: bool,
+        media: Option<cortland_core::DiscoveryLink>,
+    },
     ClearSection {
         section: QueueSection,
         generation: u64,
@@ -250,6 +254,43 @@ impl CortlandApp {
         name.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    pub(super) fn confirm_linked_media(
+        &mut self,
+        link: cortland_core::MusicLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playlist_editor.is_open() {
+            return;
+        }
+        let station = matches!(link, cortland_core::MusicLink::Station(_));
+        self.show_playlist_dialog(
+            DialogMode::LinkedMedia {
+                station,
+                media: None,
+            },
+            window,
+            cx,
+        );
+        let serial = self.playlist_editor.serial;
+        self.catalog_request(
+            cx,
+            move |provider| provider.linked_media(&link),
+            move |app, result, cx| {
+                if app.playlist_editor.serial == serial
+                    && let Some(dialog) = &mut app.playlist_editor.dialog
+                    && let DialogMode::LinkedMedia { media, .. } = &mut dialog.mode
+                {
+                    match result {
+                        Ok(item) => *media = Some(item),
+                        Err(error) => dialog.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            },
+        );
+    }
+
     pub(crate) fn request_clear_section(
         &mut self,
         section: QueueSection,
@@ -406,6 +447,17 @@ impl CortlandApp {
                             Err(error) => app.playlist_dialog_error(error, cx),
                         },
                     );
+                }
+            }
+            DialogMode::LinkedMedia { station, media } => {
+                let station = *station;
+                if let Some(item) = media.take() {
+                    self.finish_playlist_dialog(cx);
+                    if station {
+                        self.play_station(item, cx);
+                    } else {
+                        self.play_music_video(item, cx);
+                    }
                 }
             }
             DialogMode::ClearSection {
@@ -590,6 +642,36 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
             let loading = source.is_some() && tracks.is_empty() && dialog.error.is_none();
             (title, submit, false, valid, loading, fields)
         }
+        DialogMode::LinkedMedia { station, media } => (
+            if *station {
+                "Play Station?"
+            } else {
+                "Play Music Video?"
+            },
+            "Play",
+            false,
+            media.is_some(),
+            media.is_none() && dialog.error.is_none(),
+            div()
+                .text_sm()
+                .text_color(theme.text_secondary)
+                .child(media.as_ref().map_or_else(
+                    || {
+                        if dialog.error.is_some() {
+                            "Couldn’t open this link.".to_owned()
+                        } else {
+                            "Looking up Apple Music…".to_owned()
+                        }
+                    },
+                    |item| {
+                        item.subtitle.as_ref().map_or_else(
+                            || item.title.clone(),
+                            |subtitle| format!("{} · {subtitle}", item.title),
+                        )
+                    },
+                ))
+                .into_any_element(),
+        ),
         DialogMode::ClearSection {
             section,
             generation,

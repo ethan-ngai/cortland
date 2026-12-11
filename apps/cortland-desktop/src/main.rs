@@ -24,6 +24,9 @@ use std::{
     sync::Arc,
 };
 
+struct LinkInbox(async_channel::Receiver<cortland_core::MusicLink>);
+impl Global for LinkInbox {}
+
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let first = args.next();
@@ -36,7 +39,16 @@ fn main() -> ExitCode {
     {
         return windows_shortcut::register();
     }
+    let (send, inbox) = async_channel::bounded(8);
+    let initial = first
+        .as_ref()
+        .and_then(|arg| arg.to_str())
+        .and_then(cortland_core::MusicLink::parse);
     let startup = match (first.as_deref(), second) {
+        (Some(_), None) if initial.is_some() => {
+            let _ = send.try_send(initial.unwrap());
+            configure_services()
+        }
         (None, None) => configure_services(),
         (Some(flag), None) if flag == "--demo" => Services::demo().map(Startup::Player),
         (Some(flag), None) if flag == "--connect" => configure_connect_only(),
@@ -49,14 +61,14 @@ fn main() -> ExitCode {
         })),
         (Some(flag), None) if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: cortland-desktop [--demo | --connect | --connect-fixture]\n\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
+                "Usage: cortland-desktop [--demo | --connect | --connect-fixture | MUSIC_URL]\n\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
             );
             #[cfg(target_os = "windows")]
             println!("  --register-shortcut  Register the Start menu and media-controls icon");
             return ExitCode::SUCCESS;
         }
         _ => Err(CoreError::Settings(
-            "Usage: cortland-desktop [--demo | --connect | --connect-fixture]".into(),
+            "Usage: cortland-desktop [--demo | --connect | --connect-fixture | MUSIC_URL]".into(),
         )),
     };
     let startup = match startup {
@@ -66,7 +78,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    application().with_assets(CortlandAssets).run(move |cx| {
+    let application = application().with_assets(CortlandAssets);
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            if let Some(link) = cortland_core::MusicLink::parse(&url) {
+                let _ = send.try_send(link);
+            }
+        }
+    });
+    application.run(move |cx| {
+        cx.set_global(LinkInbox(inbox));
         #[cfg(target_os = "windows")]
         cx.set_app_identity(cortland_platform::windows_shell::APP_ID, "Cortland");
         init(cx);
@@ -104,6 +125,22 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
         let app = cx.new(|cx| create_app(services, cx));
         app.update(cx, |app, cx| {
             session::attach(app, session_path, restore, cx);
+            let inbox = cx.global::<LinkInbox>().0.clone();
+            cx.spawn_in(_window, async move |view, cx| {
+                while let Ok(link) = inbox.recv().await {
+                    if view
+                        .update_in(cx, |app, window, cx| {
+                            cx.activate(true);
+                            window.activate_window();
+                            app.open_music_link(link, window, cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 let mut share_sheet = cortland_platform::share::ShareSheet::default();
