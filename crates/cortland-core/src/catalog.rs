@@ -71,6 +71,7 @@ pub struct CatalogCache {
     collection_indices: HashMap<String, usize>,
     collection_track_revisions: Vec<u64>,
     artist_indices: HashMap<String, usize>,
+    artist_names: OnceLock<HashMap<String, usize>>,
     track_indices: OnceLock<TrackIndices>,
     album_tracks: OnceLock<AlbumTrackIndex>,
     pub lyrics_by_track: HashMap<String, Vec<LyricLine>>,
@@ -88,21 +89,27 @@ impl AlbumTrackIndex {
     fn new(collections: &[Collection]) -> Self {
         let mut index = Self::default();
         for (position, album) in collections.iter().enumerate() {
-            if album.kind != CollectionKind::Album || album.tracks.is_empty() {
-                continue;
-            }
-            index
-                .by_album_title
-                .entry(album.title.clone())
-                .or_default()
-                .push(position);
-            for track in &album.tracks {
-                if !index.by_track_id.contains_key(track.id.as_str()) {
-                    index.by_track_id.insert(track.id.clone(), position);
-                }
-            }
+            index.insert(position, album, &album.tracks);
         }
         index
+    }
+
+    fn insert(&mut self, position: usize, album: &Collection, tracks: &[Track]) {
+        if album.kind != CollectionKind::Album || tracks.is_empty() {
+            return;
+        }
+        // A previously empty earlier edition can receive its first page late.
+        let editions = self.by_album_title.entry(album.title.clone()).or_default();
+        if let Err(slot) = editions.binary_search(&position) {
+            editions.insert(slot, position);
+        }
+        for track in tracks {
+            if let Some(first) = self.by_track_id.get_mut(track.id.as_str()) {
+                *first = (*first).min(position);
+            } else {
+                self.by_track_id.insert(track.id.clone(), position);
+            }
+        }
     }
 }
 
@@ -116,6 +123,7 @@ impl CatalogCache {
             collection_indices: first_indices(&collections, |item| &item.id),
             collection_track_revisions: vec![0; collections.len()],
             artist_indices: first_indices(&artists, |item| &item.id),
+            artist_names: OnceLock::new(),
             track_indices: OnceLock::new(),
             album_tracks: OnceLock::new(),
             collections,
@@ -225,8 +233,8 @@ impl CatalogCache {
                     if let Some(indices) = self.track_indices.get_mut() {
                         index_tracks(indices, self.collections.len(), 0, &collection.tracks);
                     }
-                    if collection.kind == CollectionKind::Album {
-                        self.album_tracks.take();
+                    if let Some(index) = self.album_tracks.get_mut() {
+                        index.insert(self.collections.len(), &collection, &collection.tracks);
                     }
                 }
             }
@@ -273,7 +281,12 @@ impl CatalogCache {
 
     pub fn upsert_artist(&mut self, artist: Artist, replace: bool) {
         match self.artist_indices.get(&artist.id).copied() {
-            Some(index) if replace => self.artists[index] = artist,
+            Some(index) if replace => {
+                if !self.artists[index].name.eq_ignore_ascii_case(&artist.name) {
+                    self.artist_names.take();
+                }
+                self.artists[index] = artist;
+            }
             Some(index) => {
                 let stored = &mut self.artists[index];
                 if stored.artwork_url.is_none() && artist.artwork_url.is_some() {
@@ -287,6 +300,11 @@ impl CatalogCache {
             None => {
                 self.artist_indices
                     .insert(artist.id.clone(), self.artists.len());
+                if let Some(names) = self.artist_names.get_mut() {
+                    names
+                        .entry(artist.name.to_ascii_lowercase())
+                        .or_insert(self.artists.len());
+                }
                 self.artists.push(artist);
             }
         }
@@ -309,8 +327,8 @@ impl CatalogCache {
             if let Some(indices) = self.track_indices.get_mut() {
                 index_tracks(indices, position, collection.tracks.len(), &tracks);
             }
-            if collection.kind == CollectionKind::Album {
-                self.album_tracks.take();
+            if let Some(index) = self.album_tracks.get_mut() {
+                index.insert(position, collection, &tracks);
             }
             collection.tracks.extend(tracks);
         }
@@ -337,9 +355,18 @@ impl CatalogCache {
     }
 
     pub fn artist_by_name(&self, name: &str) -> Option<&Artist> {
-        self.artists
-            .iter()
-            .find(|artist| artist.name.eq_ignore_ascii_case(name))
+        let names = self.artist_names.get_or_init(|| {
+            let mut names = HashMap::with_capacity(self.artists.len());
+            for (position, artist) in self.artists.iter().enumerate() {
+                names
+                    .entry(artist.name.to_ascii_lowercase())
+                    .or_insert(position);
+            }
+            names
+        });
+        names
+            .get(&name.to_ascii_lowercase())
+            .map(|&index| &self.artists[index])
     }
 
     /// Returns the first artist. The library must contain at least one.
@@ -530,6 +557,13 @@ mod tests {
         assert_eq!(cache.collections()[1].title, "Duplicate");
         assert_eq!(cache.collections()[2].id, sample.collections()[1].id);
 
+        assert_eq!(
+            cache
+                .artist_by_name(&artist.name.to_ascii_uppercase())
+                .unwrap()
+                .id,
+            artist.id
+        );
         let mut renamed = artist.clone();
         renamed.name = "Updated artist".into();
         cache.upsert_artist(renamed.clone(), false);
@@ -552,6 +586,50 @@ mod tests {
         assert!(cache.collection(&updated.id).unwrap().tracks.is_empty());
         assert!(cache.collection("missing").is_none());
         assert!(cache.artist("missing").is_none());
+    }
+
+    #[test]
+    fn artist_name_index_follows_appends_and_preserves_ascii_matching() {
+        let mut cache = CatalogCache::default();
+        assert!(cache.artist_by_name("Écho").is_none());
+        let mut artist = crate::sample_library().default_artist().clone();
+        artist.name = "ÉCHO".into();
+        cache.upsert_artist(artist.clone(), false);
+        let mut alias = artist.clone();
+        alias.id.push('!');
+        cache.upsert_artist(alias, false);
+        assert_eq!(cache.artist_by_name("Écho").unwrap().id, artist.id);
+        assert!(cache.artist_by_name("écho").is_none());
+    }
+
+    #[test]
+    fn late_album_pages_keep_first_edition_precedence() {
+        let mut album = crate::sample_library().default_collection().clone();
+        album.kind = CollectionKind::Album;
+        let mut track = album.tracks.remove(0);
+        track.album_id = None;
+        track.album = album.title.clone();
+        album.tracks.clear();
+        let mut cache = CatalogCache::default();
+        cache.upsert_collection(album.clone(), false);
+        assert!(cache.album_for_track(&track).is_none());
+        let mut later = album.clone();
+        later.id.push('!');
+        later.tracks.push(track.clone());
+        cache.upsert_collection(later.clone(), false);
+        assert!(cache.album_tracks.get().is_some());
+        assert_eq!(cache.album_for_track(&track).unwrap().id, later.id);
+        let mut alternate = track.clone();
+        alternate.id.push('!');
+        cache.append_collection_tracks(&album.id, vec![alternate]);
+        assert_eq!(cache.album_for_track(&track).unwrap().id, album.id);
+        cache.append_collection_tracks(&album.id, vec![track.clone()]);
+        track.album.clear();
+        assert_eq!(cache.album_for_track(&track).unwrap().id, album.id);
+        assert_eq!(
+            cache.album_tracks.get().unwrap().by_album_title[&album.title],
+            [0, 1]
+        );
     }
 
     #[test]
