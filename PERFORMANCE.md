@@ -30,6 +30,25 @@ The target is a 90% reduction in each measured cost. These release microbenchmar
 
 Run `cargo run --release -p cortland-core --example catalog_cost` for the catalog workloads and `cargo test --release -p cortland-desktop compare_session_decoding -- --ignored --nocapture` for paired restore timings. The other rows used temporary fixtures.
 
+### Native frames, Metal and requests
+
+- **Scrolling.** A foreground GPUI playlist with 10,000 local tracks, simulated playback and no remote art ran at 1360 × 861 points, 2× scale, 120 Hz. Each eight-second pass delivered all 479 scripted scroll inputs. Metal presentation callbacks counted 945 and 945 frames before the glass and footer changes, then 944 after (118.125 and 118.000 FPS). Frame intervals were 8.333 ms p95, 8.334 ms p99 and 16.667 ms worst in each pass. GPU command-buffer p50/p95 was 1.495/4.043 and 1.654/4.519 ms before, 1.423/4.041 ms after. The results show no clear change in scroll performance. These temporary instrumented builds included concurrent checkout edits.
+- **Glass.** Limit the blur region using the lens geometry and copy separate sharp lens regions when their combined area is small. Paired Metal output matched pixel for pixel in 29 scenes at three sizes on both shader-readable and render-only targets (174 comparisons). At 2720 × 1722 pixels, six diagonal 46 px lenses went from 593–600 to 418–430 µs median GPU time across three pairs of 30 warmed frames. Results depend on placement and size. One pair of 180 × 97 lenses went from 560 to 570 µs.
+- **Playlist requests.** The native Apple catalog client used fake credentials and a loopback HTTP origin. Opening a non-personal 100-track playlist and staying near the top for 0.4 s made one GET instead of two. The playlist body was 12,109 bytes and the deferred featured-artists body just 83 bytes. Jumping to the end still made two GETs overall. The 12-track control made two in both builds. Live playlists over 24 tracks request uncached extras within 48 rem of the viewport, with an eager accessibility fallback. A direct end jump can land above the newly loaded footer by its height (274.5 px in this fixture). Screen-reader behavior, subscriber traffic, CDN bytes and production latency remain unverified.
+
+### Additional isolated measurements
+
+| Workload | Before | After | Scope |
+| --- | ---: | ---: | --- |
+| Project 10,000 playlist edit IDs | 1,185 µs | 95 µs | 11 alternating pairs with 9,000 distinct IDs. Equal output including duplicates. Queue actions also skip per-track library lookups for loaded collections. |
+| Select six artist seeds from 10,000 tied candidates | 170 µs | 43 µs | 31 pairs of 20 selections from prebuilt maps. Six candidates took 156 and 154 ns. Excludes counting tracks. |
+| 10,000 warm search previews, 100 tracks | 21.112 ms | 0.385 ms | Suggestions at the end. Early matches fell from 2.845 to 0.363 ms. 11 pairs, excluding ranking, rendering and HTTP. |
+| 100,000 two-term ASCII search matches | 10.393 ms | 2.163 ms | All matched. With two matches per 100, 9.887 to 1.495 ms. |
+| Parse 100 byte ranges sharing a signed URL | 49.996 µs | 6.580 µs | 13 batches of 500. Distinct URLs took 50.093 and 49.403 µs. |
+| 4 MiB segment cache hit, two readers | 60.74 µs | 31.22 µs | Wall time per hit including the private copy. Lookup under lock fell from 60.25 to 0.026 µs. Uncontended total stayed at 60.28–60.29 µs. A 64 KiB uncontended hit rose from 0.753 to 0.787 µs. Excludes playback. |
+| macOS Now Playing, 42 updates at 10 Hz | 42 publications | 2 publications | Three paired trials. Summed publish wall time fell from 3.571 to 0.283 ms. Native metadata readback checked rate, seeks, pause and artwork changes. |
+| MPRIS position state, 100,000 ticks | 17.122 ms | 2.596 ms | 11 paired Rust trials excluding locks, D-Bus and signals. Windows position updates also skip unchanged metadata. Native Linux and Windows behavior remains unmeasured. |
+
 ### Domain coverage and remaining measurements
 
 | Domain | Next measurement or unresolved cost |
@@ -44,8 +63,8 @@ Run `cargo run --release -p cortland-core --example catalog_cost` for the catalo
 | Artwork, motion, HEVC and music video | Measure redundant decoding of shared cover and backdrop bytes, upload volume, memory pressure, first visible frame and hidden decoder activity. |
 | GPU and glass | Compare Metal, WGPU and D3D blur regions, atlas churn and overdraw with matched pixels on native hardware. |
 | HTTP, cache and cancellation | Trace blocked reads, speculative bytes after skips and concurrent refreshes. In the in-progress response cache, verify FIFO key retention across expiry, publication before flight removal and invalidation during a fetch. |
-| Streaming, licensed playback and audio output | Profile segment copies under lock, packet allocations, resampling, DSP, spatial rendering, callback deadlines and underruns with real devices. |
-| IPC and system integration | Measure end-to-end command latency and Now Playing, SMTC and MPRIS update rates. macOS copies the metadata dictionary when publishing position. Check seek accuracy before coalescing updates. |
+| Streaming, licensed playback and audio output | Profile concurrent cache hits during playback, packet allocations, resampling, DSP, spatial rendering, callback deadlines and underruns with real devices. |
+| IPC and system integration | Measure end-to-end command latency, long-session position drift and native SMTC and MPRIS update rates. |
 | Builds, packaging and CI | Separate clean and incremental builds, cache reuse, linking, tests and platform packaging on each runner. This pass ran local workspace gates only. |
 
 ## Verified changes
