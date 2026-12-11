@@ -1,3 +1,4 @@
+mod account_check;
 mod connect;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod media_session;
@@ -50,6 +51,15 @@ fn main() -> ExitCode {
             configure_services()
         }
         (None, None) => configure_services(),
+        (Some(flag), None) if flag == "--check-account" => {
+            return match account_check::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => {
+                    eprintln!("Account checks failed. Check the saved profile and connection.");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         (Some(flag), None) if flag == "--demo" => Services::demo().map(Startup::Player),
         (Some(flag), None) if flag == "--connect" => configure_connect_only(),
         (Some(flag), None) if flag == "--switch-account" => configure_switch(),
@@ -61,14 +71,14 @@ fn main() -> ExitCode {
         })),
         (Some(flag), None) if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: cortland-desktop [--demo | --connect | --connect-fixture | MUSIC_URL]\n\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
+                "Usage: cortland-desktop [--demo | --connect | --connect-fixture | --check-account | MUSIC_URL]\n\n  --check-account    Run read-only checks against the saved account\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
             );
             #[cfg(target_os = "windows")]
             println!("  --register-shortcut  Register the Start menu and media-controls icon");
             return ExitCode::SUCCESS;
         }
         _ => Err(CoreError::Settings(
-            "Usage: cortland-desktop [--demo | --connect | --connect-fixture | MUSIC_URL]".into(),
+            "Usage: cortland-desktop [--demo | --connect | --connect-fixture | --check-account | MUSIC_URL]".into(),
         )),
     };
     let startup = match startup {
