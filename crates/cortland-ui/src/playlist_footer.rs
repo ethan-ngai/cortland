@@ -7,6 +7,7 @@ use crate::{
         loading_indicator::{delayed_loading_opacity, loading_indicator},
         shelf::{Shelf, ShelfLayout, section_heading},
         staggered_reveal::StaggeredReveal,
+        viewport_intent::viewport_intent,
     },
     views::search::{ArtworkCaption, SearchHit, artwork_tile, compact_song_result},
 };
@@ -40,6 +41,22 @@ struct SongAvailability {
 
 impl CortlandApp {
     pub(super) fn load_playlist_footer(&mut self, cx: &mut Context<Self>) {
+        // Short playlists can expose the footer on the first draw. Longer
+        // playlists wait for viewport demand before scanning or making requests.
+        if self.is_live()
+            && self
+                .active_collection()
+                .is_some_and(|playlist| playlist.tracks.len() > 24)
+            && !self
+                .playlist_footers
+                .contains_key(&self.active_collection_id)
+        {
+            return;
+        }
+        self.prepare_playlist_footer(cx);
+    }
+
+    fn prepare_playlist_footer(&mut self, cx: &mut Context<Self>) {
         if self.stage_view != StageView::Collection {
             return;
         }
@@ -218,7 +235,36 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let footer = self.playlist_footers.get(&playlist.id)?;
+        let Some(footer) = self.playlist_footers.get(&playlist.id) else {
+            if playlist.kind != CollectionKind::Playlist
+                || !self.is_live()
+                || !self.collection_tracks_ready()
+            {
+                return None;
+            }
+            let entity = cx.weak_entity();
+            let id = playlist.id.clone();
+            let load = move |cx: &mut App| {
+                let _ = entity.update(cx, |app, cx| {
+                    if app.active_collection_id == id && !app.playlist_footers.contains_key(&id) {
+                        app.prepare_playlist_footer(cx);
+                        cx.notify();
+                    }
+                });
+            };
+            if window.is_a11y_active() {
+                window.defer(cx, move |_, cx| load(cx));
+                return None;
+            }
+            return Some(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h_1()
+                    .mb(rems(-0.25))
+                    .child(viewport_intent(rems(48.), load)),
+            );
+        };
         let theme = self.theme();
         window.with_id(
             ElementId::from((ElementId::from("playlist-footer"), playlist.id.as_str())),
