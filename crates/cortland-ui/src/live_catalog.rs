@@ -2287,6 +2287,16 @@ impl CortlandApp {
             .and_then(|result| result.as_ref().err())
     }
 
+    pub(super) fn reset_search_scope(&mut self, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.preview_search = None;
+            live.searches.clear();
+            if self.stage_view.is_search() {
+                self.load_search(self.search_query.to_string(), cx);
+            }
+        }
+    }
+
     pub(super) fn debounce_search(&mut self, query: String, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.artwork_intent = None;
@@ -2316,6 +2326,7 @@ impl CortlandApp {
             return;
         };
         cx.notify();
+        let scope = self.app_settings().library.default_search_scope;
         let term = query.clone();
         let catalog_query = query.clone();
         let catalog_dispatch = dispatch.clone();
@@ -2337,10 +2348,11 @@ impl CortlandApp {
                 };
                 state.catalog_failed = result.is_err();
                 if let Some(library) = state.library.take() {
-                    result = combine_search_results(result, library);
+                    result = combine_search_results(result, library, scope);
                 }
-                state.catalog =
-                    Some(result.map(|results| RankedCatalogResults::new(results, &catalog_query)));
+                state.catalog = Some(result.map(|results| {
+                    RankedCatalogResults::with_scope(results, &catalog_query, scope)
+                }));
                 app.search_updated(&catalog_query, cx);
             },
         );
@@ -2364,8 +2376,12 @@ impl CortlandApp {
                 }
                 if let Some(catalog) = state.catalog.take() {
                     state.catalog = Some(
-                        combine_search_results(catalog.map(|ranked| ranked.results), library)
-                            .map(|results| RankedCatalogResults::new(results, &query)),
+                        combine_search_results(
+                            catalog.map(|ranked| ranked.results),
+                            library,
+                            scope,
+                        )
+                        .map(|results| RankedCatalogResults::with_scope(results, &query, scope)),
                     );
                 } else {
                     state.library = Some(library);
@@ -3815,15 +3831,51 @@ fn remember_track(tracks: &mut HashMap<String, Track>, track: &Track) {
 
 fn combine_search_results(
     catalog: CoreResult<CatalogResults>,
-    library: CatalogResults,
+    mut library: CatalogResults,
+    scope: cortland_core::SearchScope,
 ) -> CoreResult<CatalogResults> {
-    match catalog {
-        Ok(mut catalog) => {
-            catalog.apply_library_prior(library);
-            Ok(catalog)
-        }
-        Err(_) => Ok(library),
+    if scope == cortland_core::SearchScope::AppleMusic
+        && let Ok(mut catalog) = catalog
+    {
+        catalog.apply_library_prior(library);
+        return Ok(catalog);
     }
+    let ids = library
+        .artists
+        .iter()
+        .map(|item| SearchResultId::Artist(item.id.clone()))
+        .chain(library.collections.iter().map(SearchResultId::collection))
+        .chain(
+            library
+                .tracks
+                .iter()
+                .map(|item| SearchResultId::Song(item.id.clone())),
+        );
+    library.library_matches.extend(ids);
+    if let Ok(catalog) = catalog {
+        // Keep the library's category order and include catalog-only matches after it.
+        let saved = &library.library_matches;
+        library.artists.extend(
+            catalog
+                .artists
+                .into_iter()
+                .filter(|item| !saved.contains(&SearchResultId::Artist(item.id.clone()))),
+        );
+        library.collections.extend(
+            catalog
+                .collections
+                .into_iter()
+                .filter(|item| !saved.contains(&SearchResultId::collection(item))),
+        );
+        library.tracks.extend(
+            catalog
+                .tracks
+                .into_iter()
+                .filter(|item| !saved.contains(&SearchResultId::Song(item.id.clone()))),
+        );
+        library.top_results = catalog.top_results;
+    }
+    Ok(library)
 }
 
 #[cfg(test)]
@@ -4175,6 +4227,40 @@ mod search_tests {
     use super::{LiveCatalog, MAX_SEARCH_QUERIES};
     use cortland_core::SampleCatalogProvider;
     use std::sync::Arc;
+
+    #[test]
+    fn library_search_keeps_personal_results_and_deduplicates_catalog_matches() {
+        use cortland_core::{CatalogResults, SearchResultId, SearchScope, sample_library};
+        let sample = sample_library();
+        let saved = sample.collections()[0].tracks[0].clone();
+        let mut extra = saved.clone();
+        extra.id = "catalog-only".into();
+        let mut personal = saved.clone();
+        personal.id = "personal-only".into();
+        let catalog = CatalogResults {
+            tracks: vec![extra, saved.clone()],
+            ..Default::default()
+        };
+        let library = CatalogResults {
+            tracks: vec![personal, saved.clone()],
+            ..Default::default()
+        };
+        let results =
+            super::combine_search_results(Ok(catalog), library, SearchScope::Library).unwrap();
+        assert_eq!(
+            results
+                .tracks
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["personal-only", &saved.id, "catalog-only"]
+        );
+        assert!(
+            results
+                .library_matches
+                .contains(&SearchResultId::Song(saved.id))
+        );
+    }
 
     #[test]
     fn search_reuse_preserves_the_submitted_query_and_discards_evicted_completions() {

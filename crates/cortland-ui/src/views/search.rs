@@ -31,7 +31,7 @@ use crate::{
 };
 use cortland_core::{
     Artist, ArtistRelatedArtist, ArtistTopSong, CatalogCache, CatalogResults, Collection,
-    CollectionKind, SearchResultId, Track,
+    CollectionKind, SearchResultId, SearchScope, Track,
 };
 use gpui_kit::{
     base::{Input, Link, Spring, spring},
@@ -318,12 +318,17 @@ fn search_hits<'a>(app: &'a CortlandApp, query: &str) -> Vec<SearchHit<'a>> {
 pub(crate) struct RankedCatalogResults {
     pub(crate) results: CatalogResults,
     order: Vec<usize>,
+    scope: SearchScope,
 }
 
 impl RankedCatalogResults {
-    pub(crate) fn new(results: CatalogResults, query: &str) -> Self {
-        let order = catalog_rank(&results, query);
-        Self { results, order }
+    pub(crate) fn with_scope(results: CatalogResults, query: &str, scope: SearchScope) -> Self {
+        let order = catalog_rank(&results, query, scope);
+        Self {
+            results,
+            order,
+            scope,
+        }
     }
 
     fn hits(&self) -> Vec<SearchHit<'_>> {
@@ -335,7 +340,7 @@ impl RankedCatalogResults {
         if query.trim() == query {
             self.hits()
         } else {
-            self.project(&catalog_rank(&self.results, query))
+            self.project(&catalog_rank(&self.results, query, self.scope))
         }
     }
 
@@ -373,7 +378,7 @@ fn catalog_hits(results: &CatalogResults) -> impl Iterator<Item = SearchHit<'_>>
         )
 }
 
-fn catalog_rank(results: &CatalogResults, query: &str) -> Vec<usize> {
+fn catalog_rank(results: &CatalogResults, query: &str, scope: SearchScope) -> Vec<usize> {
     let mut hits = catalog_hits(results).enumerate().collect::<Vec<_>>();
     let query = query.to_lowercase();
     let terms: Vec<_> = query.split_whitespace().collect();
@@ -392,8 +397,14 @@ fn catalog_rank(results: &CatalogResults, query: &str) -> Vec<usize> {
         };
         let rank = top_order.get(&id).copied().unwrap_or(usize::MAX);
         let exact = hit.title().to_lowercase() == query;
-        let preferred = results.library_matches.contains(&id) && hit.matches(&terms);
-        (rank, !exact, !preferred)
+        let saved = results.library_matches.contains(&id);
+        let preferred = saved && hit.matches(&terms);
+        (
+            scope == SearchScope::Library && !saved,
+            rank,
+            !exact,
+            !preferred,
+        )
     });
     hits.into_iter().map(|(index, _)| index).collect()
 }
@@ -1709,7 +1720,7 @@ fn catalog_item_text(
 
 #[cfg(test)]
 mod tests {
-    use super::RankedCatalogResults;
+    use super::{RankedCatalogResults, SearchScope};
     use cortland_core::{CatalogResults, SearchResultId, sample_library};
 
     #[test]
@@ -1731,14 +1742,18 @@ mod tests {
             artists: vec![artist.clone()],
             ..CatalogResults::default()
         };
-        let ranked = RankedCatalogResults::new(results.clone(), "angel");
+        let ranked =
+            RankedCatalogResults::with_scope(results.clone(), "angel", SearchScope::AppleMusic);
         assert_eq!(ranked.hits()[0].id(), album.id);
         results.apply_library_prior(CatalogResults {
             collections: vec![unrelated],
             artists: vec![artist.clone()],
             ..CatalogResults::default()
         });
-        let ranked = RankedCatalogResults::new(results, "angel");
+        let personal =
+            RankedCatalogResults::with_scope(results.clone(), "angel", SearchScope::Library);
+        assert_eq!(personal.hits()[0].id(), artist.id);
+        let ranked = RankedCatalogResults::with_scope(results, "angel", SearchScope::AppleMusic);
         let hits = ranked.hits();
         assert_eq!(
             hits.iter().map(|hit| hit.id()).collect::<Vec<_>>(),

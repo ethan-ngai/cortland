@@ -2299,6 +2299,10 @@ impl CortlandApp {
     }
 
     fn apply_app_settings(&mut self, previous: &AppSettings, cx: &mut Context<Self>) {
+        if previous.library.default_search_scope != self.app_settings().library.default_search_scope
+        {
+            self.reset_search_scope(cx);
+        }
         if previous.playback_behavior.autoplay_similar
             != self.app_settings().playback_behavior.autoplay_similar
         {
