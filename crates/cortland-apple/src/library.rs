@@ -43,6 +43,7 @@ impl AppleCatalog {
         &self,
         section: LibrarySection,
         cursor: Option<&str>,
+        preview: Option<&mut dyn FnMut(LibraryPage)>,
     ) -> CoreResult<LibraryPage> {
         let token = self.library_token()?;
         let (endpoint, options) = match section {
@@ -72,6 +73,15 @@ impl AppleCatalog {
                 _ => None,
             })
             .collect();
+        if cursor.is_none()
+            && !tracks.is_empty()
+            && let Some(publish) = preview
+        {
+            publish(LibraryPage {
+                items: items.clone(),
+                next: page.next.clone(),
+            });
+        }
         self.enrich_library_tracks(&mut tracks);
         for (item, track) in items
             .iter_mut()
@@ -207,6 +217,41 @@ fn library_album_summary(album: &Resource, tracks: Vec<Track>) -> Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_preview_keeps_order_and_cursor_before_links_arrive() {
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(
+                String::new(),
+                Some("user".into()),
+            )),
+            Some("us".into()),
+        );
+        let url = AppleCatalog::library_url(&["songs"], SONG_OPTIONS);
+        let body = br#"{"next":"next-page","data":[
+            {"id":"i.a","type":"library-songs","attributes":{"playParams":{"catalogId":"123"}}},
+            {"id":"i.b","type":"library-songs","attributes":{"name":"Imported"}}
+        ]}"#;
+        catalog.responses.put(
+            url.as_str(),
+            Some("user"),
+            0,
+            USER_TTL,
+            Arc::new(body.to_vec()),
+        );
+        let mut early = None;
+        let page = catalog
+            .fetch_library_page_progressively(LibrarySection::Songs, None, &mut |page| {
+                assert!(early.replace(page).is_none());
+            })
+            .unwrap();
+        for page in [early.unwrap(), page] {
+            assert_eq!(page.next.as_deref(), Some("next-page"));
+            assert!(
+                matches!(page.items.as_slice(), [LibraryItem::Song(a), LibraryItem::Song(b)] if a.id == "123" && b.id == "i.b")
+            );
+        }
+    }
 
     #[test]
     fn library_items_keep_mixed_addition_order_and_library_album_identity() {

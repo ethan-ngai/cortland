@@ -356,10 +356,14 @@ impl CortlandApp {
         load.pending = true;
         load.error = None;
         let cursor = load.next.clone();
-        self.catalog_request(
+        self.catalog_request_progressively(
             cx,
-            move |provider| provider.fetch_library_page(section, cursor.as_deref()),
-            move |app, result, cx| app.apply_library_page(section, request, result, cx),
+            None,
+            move |provider, preview| {
+                provider.fetch_library_page_progressively(section, cursor.as_deref(), preview)
+            },
+            move |app, page, cx| app.apply_library_page(section, request, Ok(page), false, cx),
+            move |app, result, cx| app.apply_library_page(section, request, result, true, cx),
         );
         cx.notify();
     }
@@ -384,6 +388,7 @@ impl CortlandApp {
         section: LibrarySection,
         request: u64,
         result: CoreResult<LibraryPage>,
+        complete: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(load) = self.library_pages.loads.get_mut(&section) else {
@@ -392,7 +397,7 @@ impl CortlandApp {
         if load.request != request {
             return;
         }
-        load.pending = false;
+        load.pending = !complete;
         let LibraryPage { items, next } = match result {
             Ok(page) => page,
             Err(error) => {
@@ -401,8 +406,11 @@ impl CortlandApp {
                 return;
             }
         };
-        load.visited.extend(load.next.take());
-        load.next = next.filter(|path| !load.visited.contains(path));
+        // Only the completed response can advance pagination or release a queued Play All.
+        if complete {
+            load.visited.extend(load.next.take());
+            load.next = next.filter(|path| !load.visited.contains(path));
+        }
         let mut cache = CatalogResults::default();
         for item in items {
             let id = match item {
@@ -430,7 +438,7 @@ impl CortlandApp {
                 load.items.push(id);
             }
         }
-        let play = load.play_all.take();
+        let play = if complete { load.play_all.take() } else { None };
         self.cache_browse_results(cache);
         self.order_library_page(section, cx);
         if let Some(play) = play

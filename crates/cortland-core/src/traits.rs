@@ -280,6 +280,16 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Apple Music library"))
     }
 
+    /// Preview the same ordered rows while optional song links are resolved.
+    fn fetch_library_page_progressively(
+        &self,
+        section: LibrarySection,
+        cursor: Option<&str>,
+        _preview: &mut dyn FnMut(LibraryPage),
+    ) -> CoreResult<LibraryPage> {
+        self.fetch_library_page(section, cursor)
+    }
+
     fn library_contains(&self, _item: &SearchResultId) -> CoreResult<bool> {
         Err(CoreError::Unavailable("Apple Music library membership"))
     }

@@ -1113,7 +1113,16 @@ impl CatalogProvider for AppleCatalog {
         section: LibrarySection,
         cursor: Option<&str>,
     ) -> CoreResult<LibraryPage> {
-        self.library_page(section, cursor)
+        self.library_page(section, cursor, None)
+    }
+
+    fn fetch_library_page_progressively(
+        &self,
+        section: LibrarySection,
+        cursor: Option<&str>,
+        preview: &mut dyn FnMut(LibraryPage),
+    ) -> CoreResult<LibraryPage> {
+        self.library_page(section, cursor, Some(preview))
     }
 
     fn library_contains(&self, item: &SearchResultId) -> CoreResult<bool> {
