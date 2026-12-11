@@ -19,7 +19,7 @@ const MAX_REQUEST_BYTES: usize = 64 * 1024;
 struct Request {
     id: u64,
     method: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "object_params")]
     params: Params,
 }
 
@@ -34,6 +34,24 @@ struct Params {
     quality: Option<String>,
     #[serde(default, deserialize_with = "present")]
     percent: Option<f64>,
+}
+
+// Derived struct deserialization also accepts positional arrays. The protocol
+// requires an object, including for commands with no parameters.
+fn object_params<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Params, D::Error> {
+    struct Object;
+    impl<'de> serde::de::Visitor<'de> for Object {
+        type Value = Params;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a parameters object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Params, A::Error> {
+            Params::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    deserializer.deserialize_map(Object)
 }
 
 fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
@@ -103,18 +121,18 @@ fn read_request(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Opti
 }
 
 fn parse_request(line: &[u8]) -> Result<Request, Option<u64>> {
-    // Read the envelope first so malformed parameters still produce a correlated reply.
-    let value: Value = serde_json::from_slice(line).map_err(|_| None)?;
-    let id = value.get("id").and_then(Value::as_u64).filter(|id| *id > 0);
-    if id.is_none()
-        || value
-            .get("params")
-            .is_some_and(|params| !params.is_object())
-    {
-        return Err(id);
+    if !line.trim_ascii_start().starts_with(b"{") {
+        return Err(None);
     }
-    // Typed deserialization also rejects duplicate fields.
-    serde_json::from_slice(line).map_err(|_| id)
+    match serde_json::from_slice::<Request>(line) {
+        Ok(request) if request.id > 0 => Ok(request),
+        Ok(_) => Err(None),
+        // Recover the correlation ID only on errors, including duplicate fields.
+        Err(_) => {
+            let value: Value = serde_json::from_slice(line).map_err(|_| None)?;
+            Err(value.get("id").and_then(Value::as_u64).filter(|id| *id > 0))
+        }
+    }
 }
 
 fn preference_name(value: &PlaybackPreference) -> &'static str {
@@ -449,6 +467,19 @@ mod tests {
             Some(4)
         );
         assert!(parse_request(br#"{"id":5,"method":"hello"}"#).is_ok());
+        assert_eq!(parse_request(br#"[6,"state",{}]"#).unwrap_err(), None);
+        assert_eq!(
+            parse_request(br#"{"id":7,"id":8,"method":"state"}"#).unwrap_err(),
+            Some(8)
+        );
+        assert_eq!(
+            parse_request(br#"{"id":9,"params":[ "a",1,"stereo",10 ],"method":"play"}"#)
+                .unwrap_err(),
+            Some(9)
+        );
+        let request =
+            parse_request(br#"  {"id":10,"method":"seek","params":{"position":17}}"#).unwrap();
+        assert_eq!(request.params.position, Some(17));
     }
 
     #[test]
