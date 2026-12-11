@@ -496,7 +496,7 @@ struct PreparedStream {
     init: Init,
     duration: Duration,
     decoder: Mutex<Option<(bool, PacketDecoder)>>,
-    recent_segments: Mutex<VecDeque<(usize, Vec<u8>)>>,
+    recent_segments: RecentSegments,
 }
 
 struct StreamStart {
@@ -534,49 +534,59 @@ impl PreparedStream {
         index: usize,
         cancelled: &AtomicBool,
     ) -> CoreResult<Vec<u8>> {
-        if let Some(bytes) = self.cached_segment(index, |bytes| bytes.to_vec()) {
-            return Ok(bytes);
+        if let Some(bytes) = self.recent_segments.get(index) {
+            return Ok(bytes.to_vec());
         }
         let bytes = config
             .source
             .fetch(&self.playlist.segments[index].resource)?;
-        self.remember_segment(index, &bytes, cancelled)?;
+        self.recent_segments.insert(index, &bytes, cancelled)?;
         Ok(bytes)
     }
+}
 
-    fn cached_segment<T>(&self, index: usize, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        let mut recent = self.recent_segments.lock().ok()?;
-        let pos = recent.iter().position(|(cached, _)| *cached == index)?;
-        let entry = recent.remove(pos)?;
-        let result = f(&entry.1);
-        recent.push_back(entry);
-        Some(result)
+type SegmentBytes = Arc<Vec<u8>>;
+
+#[derive(Default)]
+struct RecentSegments {
+    entries: Mutex<VecDeque<(usize, SegmentBytes)>>,
+}
+
+impl RecentSegments {
+    // Retain the original CDN bytes across eviction. Preparing mutable
+    // decoder input must not hold up a concurrent seek or handoff.
+    fn get(&self, index: usize) -> Option<SegmentBytes> {
+        let mut entries = self.entries.lock().ok()?;
+        let pos = entries.iter().position(|(cached, _)| *cached == index)?;
+        let entry = entries.remove(pos)?;
+        let bytes = entry.1.clone();
+        entries.push_back(entry);
+        Some(bytes)
     }
 
-    fn remember_segment(
-        &self,
-        index: usize,
-        bytes: &[u8],
-        cancelled: &AtomicBool,
-    ) -> CoreResult<()> {
-        // Keep only the original CDN bytes. Sample decryption mutates a separate buffer.
-        if bytes.len() <= MAX_CACHED_SEGMENT_BYTES
-            && let Ok(mut recent) = self.recent_segments.lock()
-        {
+    fn insert(&self, index: usize, bytes: &[u8], cancelled: &AtomicBool) -> CoreResult<()> {
+        if bytes.len() > MAX_CACHED_SEGMENT_BYTES {
+            return Ok(());
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        let bytes = Arc::new(bytes.to_vec());
+        if let Ok(mut entries) = self.entries.lock() {
             if cancelled.load(Ordering::Relaxed) {
                 return Err(stopped());
             }
-            recent.retain(|(cached, _)| *cached != index);
-            let mut total_bytes: usize = recent.iter().map(|(_, data)| data.len()).sum();
-            while !recent.is_empty()
-                && (recent.len() >= MAX_CACHED_SEGMENTS
+            entries.retain(|(cached, _)| *cached != index);
+            let mut total_bytes: usize = entries.iter().map(|(_, data)| data.len()).sum();
+            while !entries.is_empty()
+                && (entries.len() >= MAX_CACHED_SEGMENTS
                     || total_bytes.saturating_add(bytes.len()) > MAX_TRACK_SEGMENT_CACHE_BYTES)
             {
-                if let Some((_, evicted)) = recent.pop_front() {
+                if let Some((_, evicted)) = entries.pop_front() {
                     total_bytes = total_bytes.saturating_sub(evicted.len());
                 }
             }
-            recent.push_back((index, bytes.to_vec()));
+            entries.push_back((index, bytes));
         }
         Ok(())
     }
@@ -753,9 +763,11 @@ impl Producer {
             init,
             duration,
             decoder: Mutex::default(),
-            recent_segments: Mutex::default(),
+            recent_segments: RecentSegments::default(),
         });
-        media.remember_segment(index, &bytes, &self.cancelled)?;
+        media
+            .recent_segments
+            .insert(index, &bytes, &self.cancelled)?;
         let start = StreamStart {
             position,
             decode_from,
@@ -855,7 +867,9 @@ impl Producer {
                     match ready {
                         Some(ready) => {
                             let bytes = ready.bytes;
-                            media.remember_segment(current_index, &bytes, &self.cancelled)?;
+                            media
+                                .recent_segments
+                                .insert(current_index, &bytes, &self.cancelled)?;
                             bytes
                         }
                         None => media.fetch_segment(config, current_index, &self.cancelled)?,
@@ -866,7 +880,7 @@ impl Producer {
             // Waiting for output readiness leaves the first segment boundary exposed.
             if start < duration
                 && let Some(next) = playlist.segments.get(current_index + 1)
-                && media.cached_segment(current_index + 1, |_| ()).is_none()
+                && media.recent_segments.get(current_index + 1).is_none()
             {
                 pending = config
                     .lookahead
@@ -1187,6 +1201,47 @@ fn stopped() -> CoreError {
 #[cfg(test)]
 mod seek_tests {
     use super::*;
+
+    #[test]
+    fn cache_hits_share_immutable_bytes_until_decoder_copy() {
+        let cache = RecentSegments::default();
+        let cancelled = AtomicBool::new(false);
+        let mut packet = vec![1, 2, 3];
+        cache.insert(0, &packet, &cancelled).unwrap();
+        packet.fill(0);
+        let hit = cache.get(0).unwrap();
+        assert!(Arc::ptr_eq(&hit, &cache.get(0).unwrap()));
+        let mut decoder = hit.to_vec();
+        decoder.fill(7);
+        assert_eq!(&*cache.get(0).unwrap(), &[1, 2, 3]);
+        cache.insert(0, &[4], &cancelled).unwrap();
+        assert_eq!(&*hit, &[1, 2, 3]);
+        assert_eq!(&*cache.get(0).unwrap(), &[4]);
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(cache.insert(0, &[5], &cancelled).is_err());
+        assert_eq!(&*cache.get(0).unwrap(), &[4]);
+    }
+
+    #[test]
+    fn cache_evicts_least_recent_segments_even_with_outstanding_readers() {
+        let cache = RecentSegments::default();
+        let cancelled = AtomicBool::new(false);
+        for index in 0..MAX_CACHED_SEGMENTS {
+            cache.insert(index, &[index as u8], &cancelled).unwrap();
+        }
+        let stale = cache.get(1).unwrap();
+        for index in 0..MAX_CACHED_SEGMENTS {
+            if index != 1 {
+                cache.get(index).unwrap();
+            }
+        }
+        cache
+            .insert(MAX_CACHED_SEGMENTS, &[42], &cancelled)
+            .unwrap();
+        assert!(cache.get(1).is_none());
+        assert_eq!(&*stale, &[1]);
+        assert_eq!(&*cache.get(0).unwrap(), &[0]);
+    }
 
     #[test]
     fn native_output_failure_keeps_the_requested_rendition() {
