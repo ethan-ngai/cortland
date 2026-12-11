@@ -88,9 +88,13 @@ fn glass_sample_bounds(
                 return None;
             }
             if !is_scroll_glass(angle) {
-                // Refraction moves a ray by at most 102 px, and the shader
-                // clamps its UVs 0.001 inside the viewport.
-                Some(clipped.dilate(ScaledPixels(102.0 + uv_inset)))
+                // Match lg_glass_fragment. The slab is at most 1.64 bezels
+                // deep and the largest Snell slope is sqrt(1.59² - 1).
+                // This also covers the 0.65-bezel reflection tap.
+                let short = quad.bounds.size.width.0.min(quad.bounds.size.height.0);
+                let bezel = (short * 0.38).clamp(18.0, 50.0);
+                let reach = (bezel * 2.04).ceil();
+                Some(clipped.dilate(ScaledPixels(reach + uv_inset)))
             } else if sharp {
                 // Scroll glass can sample a point two pixels beyond its original edge.
                 Some(quad.bounds.dilate(ScaledPixels(2.0)))
@@ -132,6 +136,33 @@ fn texture_scissor(
         width: right - x,
         height: bottom - y,
     })
+}
+
+// For widely separated lenses, avoid copying the framebuffer between them.
+// Render-only targets also need the blur kernel's source, so retain the union there.
+fn sharp_snapshot_regions(
+    quads: &[Quad],
+    viewport: Size<DevicePixels>,
+    width: usize,
+    height: usize,
+    union: MTLScissorRect,
+) -> Option<([MTLScissorRect; 8], usize)> {
+    if !(2..=8).contains(&quads.len()) {
+        return None;
+    }
+    let mut tiles = [union; 8];
+    let mut count = 0;
+    let mut area = 0;
+    for quad in quads {
+        if let Some(tile) = glass_sample_bounds(std::slice::from_ref(quad), viewport, true)
+            .and_then(|bounds| texture_scissor(bounds, viewport, width, height))
+        {
+            tiles[count] = tile;
+            count += 1;
+            area += tile.width * tile.height;
+        }
+    }
+    (count > 1 && area * 2 <= union.width * union.height).then_some((tiles, count))
 }
 
 fn glass_blur_scissors(
@@ -609,21 +640,32 @@ pub(crate) fn draw_quads_or_glass(
                         width,
                         height,
                     });
-                let origin = MTLOrigin {
-                    x: region.x,
-                    y: region.y,
-                    z: 0,
+                let split = if read_target {
+                    sharp_snapshot_regions(quads, viewport_size, width, height, region)
+                } else {
+                    None
                 };
-                let copy_size = MTLSize {
-                    width: region.width,
-                    height: region.height,
-                    depth: 1,
+                let regions = match &split {
+                    Some((tiles, count)) => &tiles[..*count],
+                    None => std::slice::from_ref(&region),
                 };
-                // SAFETY: Both textures share dimensions and pixel format.
-                unsafe {
-                    blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                        texture, 0, 0, origin, copy_size, snap, 0, 0, origin,
-                    );
+                for region in regions {
+                    let origin = MTLOrigin {
+                        x: region.x,
+                        y: region.y,
+                        z: 0,
+                    };
+                    let copy_size = MTLSize {
+                        width: region.width,
+                        height: region.height,
+                        depth: 1,
+                    };
+                    // SAFETY: Both textures share dimensions and pixel format.
+                    unsafe {
+                        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                            texture, 0, 0, origin, copy_size, snap, 0, 0, origin,
+                        );
+                    }
                 }
                 blit.endEncoding();
             }
