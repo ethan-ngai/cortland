@@ -94,6 +94,7 @@ fn fetch_lyric_variants(
         let syllable = fetch("syllable-lyrics");
         if let Ok(lines) = &syllable
             && !lines.is_empty()
+            && !lines[0].untimed
         {
             // Close publication before the fallback can overwrite word timing.
             let publish = publisher.lock().unwrap().take().unwrap();
@@ -105,13 +106,18 @@ fn fetch_lyric_variants(
         (syllable, line)
     });
 
+    let mut untimed = None;
     let mut failure = None;
     for result in [syllable, line] {
         match result {
+            Ok(lines) if lines.first().is_some_and(|line| line.untimed) => untimed = Some(lines),
             Ok(lines) if !lines.is_empty() => return Ok(lines),
             Ok(_) | Err(CoreError::NotFound(_)) => {}
             Err(error) => failure = Some(error),
         }
+    }
+    if let Some(lines) = untimed {
+        return Ok(lines);
     }
     failure.map_or_else(|| Ok(Vec::new()), Err)
 }
@@ -247,6 +253,10 @@ fn parse_ttml_with_localizations(
         .filter(|node| node.tag_name().name() == "p")
         .filter_map(|node| parse_line(node, &mut primary_agent, &group_agents, &metadata))
         .collect();
+    // A timed document may also contain untimed metadata paragraphs.
+    if lines.iter().any(|line| !line.untimed) {
+        lines.retain(|line| !line.untimed);
+    }
     lines.sort_by_key(|line| line.start);
     Ok(lines)
 }
@@ -396,7 +406,9 @@ fn parse_line(
 
     let start = time(node.attribute("begin"))
         .or_else(|| spans.iter().map(|span| span.start).min())
-        .or_else(|| background.iter().filter_map(|bg| bg.start).min())?;
+        .or_else(|| background.iter().filter_map(|bg| bg.start).min());
+    let untimed = start.is_none();
+    let start = start.unwrap_or_default();
     let end = time(node.attribute("end"))
         .or_else(|| time(node.attribute("dur")).and_then(|duration| start.checked_add(duration)))
         .or_else(|| {
@@ -431,6 +443,7 @@ fn parse_line(
         inline_translation.or_else(|| key.and_then(|k| metadata.translations.get(k).cloned()));
 
     Some(LyricLine {
+        untimed,
         start,
         end,
         text,
@@ -546,6 +559,34 @@ fn time(value: Option<&str>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untimed_lyrics_keep_order_and_never_replace_real_timing() {
+        let plain = parse_ttml("<tt><body><div><p>冬</p><p>春</p></div></body></tt>").unwrap();
+        assert_eq!(
+            plain.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            ["冬", "春"]
+        );
+        assert!(plain.iter().all(|line| line.untimed));
+        let timed =
+            parse_ttml(r#"<tt><body><p>Header</p><p begin="0:00.000">First</p></body></tt>"#)
+                .unwrap();
+        assert_eq!(timed.len(), 1);
+        assert!(!timed[0].untimed);
+        let actual = fetch_lyric_variants(
+            |kind| {
+                Ok(if kind == "lyrics" {
+                    timed.clone()
+                } else {
+                    plain.clone()
+                })
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(actual, timed);
+        assert!(parse_ttml("<tt><body/></tt>").unwrap().is_empty());
+    }
 
     #[test]
     fn retries_transient_lyrics_failures_with_bounded_exponential_backoff() {

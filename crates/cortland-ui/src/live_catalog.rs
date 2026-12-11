@@ -869,14 +869,28 @@ impl CortlandApp {
         })
     }
 
+    pub(crate) fn can_retry_lyrics(&self) -> bool {
+        matches!(
+            self.playing_lyrics_result(),
+            Some(Err(CoreError::Network(_)))
+        )
+    }
+
+    pub(crate) fn retry_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.can_retry_lyrics() {
+            self.load_playing_lyrics(true, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn lyrics_status(&self) -> &'static str {
         match self.playing_lyrics_result() {
             Some(Err(CoreError::AuthRequired(_))) => {
                 "Connect an Apple Music subscription to load lyrics."
             }
-            Some(Err(CoreError::Network(_))) => "Couldn’t load lyrics. Reopen Lyrics to retry.",
+            Some(Err(CoreError::Network(_))) => "Couldn’t load lyrics.",
             _ if self.playback.current_track_id.is_none() => "Play a song to follow its lyrics.",
-            _ => "No synced lyrics for this song.",
+            _ => "No lyrics available for this song.",
         }
     }
 

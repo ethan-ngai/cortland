@@ -139,6 +139,9 @@ pub struct LyricSubLine {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricLine {
+    /// Untimed text has no seek target. A synced line can legitimately start at zero.
+    #[serde(default)]
+    pub untimed: bool,
     pub start: Duration,
     pub end: Option<Duration>,
     pub text: String,

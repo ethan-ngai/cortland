@@ -237,6 +237,7 @@ pub(crate) fn render_companion_content(
                         writers,
                         loading,
                         app.lyrics_status(),
+                        app.can_retry_lyrics(),
                         panel_w,
                         fullscreen,
                         &app.app_settings().lyrics,
@@ -295,6 +296,7 @@ fn render_lyrics_body(
     writers: Vec<String>,
     loading: bool,
     status: &'static str,
+    retry: bool,
     panel_w: f32,
     fullscreen: Option<FullscreenCompanion>,
     settings: &LyricsSettings,
@@ -405,6 +407,16 @@ fn render_lyrics_body(
                 .self_center(),
             )
             .child(status)
+            .when(retry, |el| {
+                el.child(div().self_center().child(
+                    crate::components::settings_controls::SettingsActionButton::new(
+                        "lyrics-retry",
+                        "Try Again",
+                        theme,
+                        cx.listener(|app, _, _, cx| app.retry_lyrics(cx)),
+                    ),
+                ))
+            })
             .into_any_element();
     }
 
@@ -435,6 +447,67 @@ fn render_lyrics_body(
         let sym = pad_l.min(pad_r);
         pad_l = sym;
         pad_r = sym;
+    }
+    if lyrics[0].untimed {
+        let (alpha, offset) = line_enter(0., LYRICS_LINE_ENTER_SECS);
+        return div()
+            .id("untimed-lyrics")
+            .flex_1()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(lyrics_scroll)
+            .pl(px(pad_l))
+            .pr(px(pad_r))
+            .py_6()
+            .opacity(alpha)
+            .font(display_font())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(font_size))
+            .line_height(px(line_h))
+            .text_color(theme.text_primary)
+            .when(centered, |el| el.text_center())
+            .children(lyrics.iter().map(|line| {
+                let supporting = line
+                    .background
+                    .iter()
+                    .map(|sub| sub.text.as_str())
+                    .chain(
+                        line.romanization
+                            .iter()
+                            .filter(|_| settings.show_translations)
+                            .map(|sub| sub.text.as_str()),
+                    )
+                    .chain(
+                        line.translation
+                            .as_deref()
+                            .filter(|_| settings.show_translations),
+                    );
+                div()
+                    .relative()
+                    .top(px(offset))
+                    .pb_4()
+                    .when(
+                        !centered && line.vocalist == LyricVocalist::Secondary,
+                        |el| el.text_right(),
+                    )
+                    .child(line.text.clone())
+                    .children(supporting.map(|text| {
+                        div()
+                            .text_size(px(font_size * 0.72))
+                            .line_height(relative(1.3))
+                            .text_color(theme.text_secondary)
+                            .child(text.to_owned())
+                    }))
+            }))
+            .when(!writers.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child(format!("Written by {}", writers.join(", "))),
+                )
+            })
+            .into_any_element();
     }
     let lyric_text_w = px((panel_w - pad_l - pad_r).max(160.0));
     let lyric_font = Font {
@@ -3223,6 +3296,7 @@ mod tests {
 
     fn sample_line(start_ms: u64, end_ms: u64, text: &str) -> LyricLine {
         LyricLine {
+            untimed: false,
             start: Duration::from_millis(start_ms),
             end: Some(Duration::from_millis(end_ms)),
             text: text.to_owned(),
