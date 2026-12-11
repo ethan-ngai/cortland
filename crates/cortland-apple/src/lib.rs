@@ -4,6 +4,7 @@ mod catalog;
 mod discovery;
 mod lyrics;
 mod music_video;
+mod response_cache;
 mod wire;
 
 pub use catalog::AppleCatalog;

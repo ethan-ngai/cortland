@@ -1,5 +1,6 @@
 use crate::{
     artwork_cache::ArtworkCache,
+    response_cache::{CATALOG_TTL, ResponseCache, USER_TTL},
     wire::{Page, Resource, Response},
 };
 use cortland_core::traits::{
@@ -15,7 +16,7 @@ use serde::de::DeserializeOwned;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    io::{self, BufReader, Read},
+    io::{self, Read},
     ops::ControlFlow,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
@@ -44,7 +45,6 @@ const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
 const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 // Match ureq's buffered JSON cutoff for fixed-length bodies.
 const FIXED_JSON_BUFFER_LIMIT: u64 = RESPONSE_LIMIT / 3;
-const JSON_BUFFER_LIMIT: u64 = 128 * 1024;
 const ARTIST_VIEWS: &str = concat!(
     "top-songs,full-albums,singles,latest-release,",
     "featured-albums,live-albums,compilation-albums,appears-on-albums,",
@@ -92,6 +92,7 @@ pub struct AppleCatalog {
     storefront_override: Option<String>,
     user_storefront: StorefrontLookup,
     artwork: ArtworkCache,
+    pub(crate) responses: ResponseCache,
 }
 
 type StorefrontAttempt = OnceLock<CoreResult<String>>;
@@ -125,6 +126,8 @@ impl AppleCatalog {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .max_redirects(0)
+            .max_idle_connections(64)
+            .max_idle_connections_per_host(32)
             .build()
             .into();
         Self {
@@ -133,6 +136,7 @@ impl AppleCatalog {
             storefront_override: storefront,
             user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
+            responses: ResponseCache::default(),
         }
     }
 
@@ -205,12 +209,30 @@ impl AppleCatalog {
         music_user_token: Option<&str>,
         timeout: Option<Duration>,
     ) -> CoreResult<T> {
-        let body = self.response_body(url, music_user_token, timeout)?;
-        let length = body.content_length();
-        read_response_json(
-            body.into_with_config().limit(RESPONSE_LIMIT).reader(),
-            length,
-        )
+        let ttl = if music_user_token.is_some() {
+            USER_TTL
+        } else {
+            CATALOG_TTL
+        };
+        let bytes = self
+            .responses
+            .get_or_fetch(url.as_str(), music_user_token, ttl, || {
+                let body = self.response_body(url, music_user_token, timeout)?;
+                read_response_bytes(body)
+            })?;
+        self.parse_response(url, music_user_token, &bytes)
+    }
+
+    fn parse_response<T: DeserializeOwned>(
+        &self,
+        url: &Url,
+        token: Option<&str>,
+        bytes: &Arc<Vec<u8>>,
+    ) -> CoreResult<T> {
+        serde_json::from_slice(bytes).map_err(|_| {
+            self.responses.discard(url.as_str(), token, bytes);
+            invalid_response()
+        })
     }
 
     fn request_while<T: DeserializeOwned>(
@@ -223,14 +245,43 @@ impl AppleCatalog {
         if !active() {
             return Ok(None);
         }
+        let (cached, generation) = self.responses.lookup(url.as_str(), music_user_token);
+        if let Some(bytes) = cached {
+            return self.parse_response(url, music_user_token, &bytes).map(Some);
+        }
         let result = self
             .response_body(url, music_user_token, timeout)
             .and_then(|body| {
                 let length = body.content_length();
-                let body = body.into_with_config().limit(RESPONSE_LIMIT).reader();
-                read_response_json(ActiveResponseReader { body, active }, length)
+                let mut reader = ActiveResponseReader {
+                    body: body.into_with_config().limit(RESPONSE_LIMIT).reader(),
+                    active,
+                };
+                let mut bytes =
+                    Vec::with_capacity(length.unwrap_or(0).min(FIXED_JSON_BUFFER_LIMIT) as usize);
+                reader
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| invalid_response())?;
+                Ok(bytes)
             });
-        if active() { result.map(Some) } else { Ok(None) }
+        if !active() {
+            return Ok(None);
+        }
+        let bytes = result?;
+        let parsed = serde_json::from_slice(&bytes).map_err(|_| invalid_response())?;
+        let ttl = if music_user_token.is_some() {
+            USER_TTL
+        } else {
+            CATALOG_TTL
+        };
+        self.responses.put(
+            url.as_str(),
+            music_user_token,
+            generation,
+            ttl,
+            Arc::new(bytes),
+        );
+        Ok(Some(parsed))
     }
 
     fn response_body(
@@ -316,6 +367,7 @@ impl AppleCatalog {
                 response.status()
             )));
         }
+        self.responses.invalidate_user();
         Ok(response.into_body())
     }
 
@@ -345,6 +397,7 @@ impl AppleCatalog {
 
     fn editable_playlist(&self, id: &str, include_tracks: bool) -> CoreResult<(Resource, String)> {
         let token = self.library_token()?;
+        self.responses.invalidate_user();
         let playlist = if include_tracks {
             self.personal_playlist_resource(id, &token)?
         } else {
@@ -502,37 +555,18 @@ impl<R: Read> Read for ActiveResponseReader<'_, R> {
     }
 }
 
-fn read_response_json<T: DeserializeOwned>(
-    mut reader: impl Read,
-    length: Option<u64>,
-) -> CoreResult<T> {
-    match length {
-        Some(length) if length <= FIXED_JSON_BUFFER_LIMIT => {
-            let mut bytes = Vec::new();
-            reader
-                .read_to_end(&mut bytes)
-                .map_err(|_| invalid_response())?;
-            serde_json::from_slice(&bytes).map_err(|_| invalid_response())
-        }
-        Some(_) => serde_json::from_reader(BufReader::new(reader)).map_err(|_| invalid_response()),
-        None => read_unknown_length_json(reader),
-    }
-}
-
-fn read_unknown_length_json<T: DeserializeOwned>(mut reader: impl Read) -> CoreResult<T> {
-    // ureq streams compressed JSON byte by byte. Buffer typical pages and cap the extra memory.
-    let mut prefix = Vec::new();
-    reader
-        .by_ref()
-        .take(JSON_BUFFER_LIMIT)
-        .read_to_end(&mut prefix)
+fn read_response_bytes(body: ureq::Body) -> CoreResult<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(
+        body.content_length()
+            .unwrap_or(0)
+            .min(FIXED_JSON_BUFFER_LIMIT) as usize,
+    );
+    body.into_with_config()
+        .limit(RESPONSE_LIMIT)
+        .reader()
+        .read_to_end(&mut bytes)
         .map_err(|_| invalid_response())?;
-    if prefix.len() < JSON_BUFFER_LIMIT as usize {
-        serde_json::from_slice(&prefix)
-    } else {
-        serde_json::from_reader(prefix.as_slice().chain(BufReader::new(reader)))
-    }
-    .map_err(|_| invalid_response())
+    Ok(bytes)
 }
 
 fn invalid_response() -> CoreError {
@@ -1007,6 +1041,10 @@ impl CatalogProvider for AppleCatalog {
 
     fn playlist_song_candidates(&self, artist_ids: &[String]) -> CoreResult<Vec<Track>> {
         self.playlist_candidates(artist_ids)
+    }
+
+    fn invalidate_library_cache(&self) {
+        self.responses.invalidate_user();
     }
 
     fn fetch_library_page(
@@ -2188,15 +2226,29 @@ mod tests {
     }
 
     #[test]
-    fn unknown_length_json_checks_the_complete_body() {
-        for size in [1, JSON_BUFFER_LIMIT as usize] {
+    fn malformed_cached_json_is_discarded_before_retry() {
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider {
+                developer_token: String::new(),
+                music_user_token: None,
+            }),
+            None,
+        );
+        let url = Url::parse("https://example.org/page").unwrap();
+        for size in [1, 128 * 1024] {
             let id = "x".repeat(size);
             let mut body = format!(r#"{{"data":[{{"id":"{id}","type":"songs"}}]}}"#);
-            let page = read_unknown_length_json::<Page>(body.as_bytes()).unwrap();
+            let page = catalog
+                .parse_response::<Page>(&url, None, &Arc::new(body.as_bytes().to_vec()))
+                .unwrap();
             assert_eq!(page.data[0].id, id);
-
             body.push('!');
-            assert!(read_unknown_length_json::<Page>(body.as_bytes()).is_err());
+            let bytes = Arc::new(body.into_bytes());
+            catalog
+                .responses
+                .put(url.as_str(), None, 0, CATALOG_TTL, bytes.clone());
+            assert!(catalog.parse_response::<Page>(&url, None, &bytes).is_err());
+            assert!(catalog.responses.lookup(url.as_str(), None).0.is_none());
         }
     }
 
