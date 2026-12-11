@@ -1563,12 +1563,10 @@ impl CatalogProvider for AppleCatalog {
                 MusicLink::Playlist(id) => ("playlists", id),
                 MusicLink::Song(id) | MusicLink::Album { song: Some(id), .. } => ("songs", id),
             };
-            let mut url = self.catalog_url(&[kind, &id])?;
-            if kind == "songs" {
-                url.query_pairs_mut()
-                    .extend_pairs([("relate", "albums"), ("include", "artists")]);
-            }
-            let page: Option<Page> = self.request_while(&url, None, None, active)?;
+            let url = self.catalog_url(&[kind, &id])?;
+            let page = linked_page(url, kind, &id, |url| {
+                self.request_while(url, None, None, active)
+            })?;
             return page
                 .map(|page| {
                     let mut results = CatalogResults::default();
@@ -2067,6 +2065,29 @@ fn catalog_search_results(mut results: HashMap<String, Page>) -> CatalogResults 
     found
 }
 
+fn linked_page(
+    mut url: Url,
+    kind: &str,
+    id: &str,
+    mut fetch: impl FnMut(&Url) -> CoreResult<Option<Page>>,
+) -> CoreResult<Option<Page>> {
+    if kind != "songs" {
+        return fetch(&url);
+    }
+    url.query_pairs_mut()
+        .extend_pairs([("relate", "albums"), ("include", "artists")]);
+    match fetch(&url) {
+        Err(CoreError::NotFound(_)) => {}
+        Ok(Some(page)) if page.data.is_empty() => {}
+        other => return other,
+    }
+    // Ask Apple for its best available match in the subscriber's storefront.
+    // Cancellation, authentication and network failures never trigger substitution.
+    url.path_segments_mut().expect("catalog URL").pop();
+    url.query_pairs_mut().append_pair("filter[equivalents]", id);
+    fetch(&url)
+}
+
 fn add_catalog_result(results: &mut CatalogResults, item: Resource) {
     match item.kind.as_str() {
         "albums" | "playlists" => results.collections.push(item.collection(Vec::new())),
@@ -2121,6 +2142,45 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equivalent_song_uses_the_current_storefront_only_for_missing_items() {
+        let url = Url::parse("https://api.music.apple.com/v1/catalog/gb/songs/123").unwrap();
+        for first in [
+            Ok(None),
+            Err(CoreError::AuthRequired("expired".into())),
+            Err(CoreError::Network("offline".into())),
+        ] {
+            let mut calls = 0;
+            let mut first = Some(first);
+            let _ = linked_page(url.clone(), "songs", "123", |_| {
+                calls += 1;
+                first.take().unwrap()
+            });
+            assert_eq!(calls, 1);
+        }
+        let mut calls = 0;
+        let page = linked_page(url, "songs", "123", |request| {
+            calls += 1;
+            if calls == 1 {
+                assert_eq!(request.path(), "/v1/catalog/gb/songs/123");
+                return Err(CoreError::NotFound("123".into()));
+            }
+            assert_eq!(request.path(), "/v1/catalog/gb/songs");
+            assert!(
+                request
+                    .query_pairs()
+                    .any(|(k, v)| k == "filter[equivalents]" && v == "123")
+            );
+            Ok(Some(
+                serde_json::from_str(r#"{"data":[{"type":"songs","id":"456"}]}"#).unwrap(),
+            ))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(page.data[0].id, "456");
+        assert_eq!(calls, 2);
+    }
 
     #[test]
     fn ratings_use_the_namespace_of_the_supplied_id() {

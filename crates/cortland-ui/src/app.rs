@@ -2482,15 +2482,42 @@ impl CortlandApp {
                 MusicLink::Album {
                     id,
                     song: Some(song),
-                } => self.open_collection_at_track(
-                    &id,
-                    TrackJump {
-                        id: song,
-                        isrc: None,
-                        source_index: None,
-                    },
-                    cx,
-                ),
+                } => {
+                    self.open_collection_at_track(
+                        &id,
+                        TrackJump {
+                            id: song.clone(),
+                            isrc: None,
+                            source_index: None,
+                        },
+                        cx,
+                    );
+                    let album = id.clone();
+                    self.with_collection_loaded(&id, cx, move |app, result, cx| {
+                        if app.stage_view != StageView::Collection
+                            || app.active_collection_id != album
+                        {
+                            return;
+                        }
+                        let missing = match result {
+                            Err(cortland_core::CoreError::NotFound(_)) => true,
+                            Ok(()) => app.library.collection(&album).is_some_and(|collection| {
+                                !collection.tracks.iter().any(|track| track.id == song)
+                            }),
+                            _ => false,
+                        };
+                        if missing {
+                            app.navigate_with_query(
+                                Destination {
+                                    stage: StageView::Search,
+                                    ..app.destination()
+                                },
+                                Some(MusicLink::Song(song).canonical_url().into()),
+                                cx,
+                            );
+                        }
+                    });
+                }
                 MusicLink::Album { id, .. } | MusicLink::Playlist(id) => {
                     self.select_collection(&id, cx)
                 }
@@ -2501,6 +2528,8 @@ impl CortlandApp {
             }
             return;
         }
+        let canonical = cortland_core::MusicLink::parse(query).map(|link| link.canonical_url());
+        let query = canonical.as_deref().unwrap_or(query);
         if !self.private_session() {
             remember_search(&mut self.recent_searches, query);
         }
