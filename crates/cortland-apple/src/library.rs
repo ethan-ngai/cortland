@@ -29,7 +29,7 @@ impl AppleCatalog {
         })
     }
 
-    fn library_url(segments: &[&str], options: &[(&str, &str)]) -> Url {
+    pub(super) fn library_url(segments: &[&str], options: &[(&str, &str)]) -> Url {
         let mut url = Url::parse(API).unwrap();
         url.path_segments_mut()
             .unwrap()
@@ -39,6 +39,17 @@ impl AppleCatalog {
         url
     }
 
+    pub(super) fn library_endpoint(
+        section: LibrarySection,
+    ) -> (&'static str, &'static [(&'static str, &'static str)]) {
+        match section {
+            LibrarySection::RecentlyAdded => ("recently-added", RECENT_OPTIONS),
+            LibrarySection::Artists => ("artists", CATALOG_OPTIONS),
+            LibrarySection::Albums => ("albums", CATALOG_OPTIONS),
+            LibrarySection::Songs => ("songs", SONG_OPTIONS),
+        }
+    }
+
     pub(super) fn library_page(
         &self,
         section: LibrarySection,
@@ -46,12 +57,7 @@ impl AppleCatalog {
         preview: Option<&mut dyn FnMut(LibraryPage)>,
     ) -> CoreResult<LibraryPage> {
         let token = self.library_token()?;
-        let (endpoint, options) = match section {
-            LibrarySection::RecentlyAdded => ("recently-added", RECENT_OPTIONS),
-            LibrarySection::Artists => ("artists", CATALOG_OPTIONS),
-            LibrarySection::Albums => ("albums", CATALOG_OPTIONS),
-            LibrarySection::Songs => ("songs", SONG_OPTIONS),
-        };
+        let (endpoint, options) = Self::library_endpoint(section);
         let url = if let Some(path) = cursor {
             if !path.starts_with(&format!("/v1/me/library/{endpoint}?")) {
                 return Err(CoreError::Network(

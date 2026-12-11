@@ -31,7 +31,7 @@ use std::{
 
 const BACKGROUND_ARTWORK_CONCURRENCY: usize = 3;
 const ARTWORK_CONCURRENCY: usize = 5;
-const ARTWORK_INTENT_DWELL: Duration = Duration::from_millis(150);
+const PAGE_INTENT_DWELL: Duration = Duration::from_millis(150);
 const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
@@ -106,6 +106,7 @@ pub(super) struct LiveCatalog {
     artwork_prefetch_in_flight: bool,
     artwork_intent: Option<ArtworkIntent>,
     page_prefetch: Weak<()>,
+    sidebar_dwell: Option<(SidebarNav, Task<()>)>,
     artwork_search_focus: (String, HashSet<String>),
 }
 
@@ -599,6 +600,7 @@ impl LiveCatalog {
             artwork_prefetch_in_flight: false,
             artwork_intent: None,
             page_prefetch: Weak::new(),
+            sidebar_dwell: None,
             artwork_search_focus: (String::new(), HashSet::new()),
         }
     }
@@ -3065,7 +3067,7 @@ impl CortlandApp {
         let id: Arc<str> = id.into();
         let expected = id.clone();
         let dwell = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(ARTWORK_INTENT_DWELL).await;
+            cx.background_executor().timer(PAGE_INTENT_DWELL).await;
             let _ = this.update(cx, |app, cx| {
                 let Some(intent) = app
                     .live
@@ -3094,11 +3096,6 @@ impl CortlandApp {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        // A single speculative GET may overlap a click. The provider shares its result
-        // with the foreground load, which alone handles paging and publishes state.
-        if live.page_prefetch.strong_count() != 0 {
-            return;
-        }
         let item = match destination {
             ArtworkDestination::Collection if !live.collections.contains_key(id) => {
                 let Some(collection) = self.library.collection(id) else {
@@ -3112,17 +3109,69 @@ impl CortlandApp {
             _ => return,
         };
         let personal = matches!(item, SearchResultId::Playlist(_)) && live.is_personal_playlist(id);
-        let provider = live.provider.clone();
+        live.warm_page(cx, move |provider| provider.prefetch_page(&item, personal));
+    }
+
+    pub(crate) fn sidebar_intent(
+        &mut self,
+        nav: SidebarNav,
+        entered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = &mut self.live else { return };
+        if !entered {
+            live.sidebar_dwell.take_if(|(target, _)| *target == nav);
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAGE_INTENT_DWELL).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.active_nav == nav {
+                    return;
+                }
+                let stage = StageView::from_sidebar(nav);
+                match stage {
+                    StageView::Discovery(page) if !app.discovery_requested(page) => {}
+                    StageView::Library(section) if !app.library_requested(section) => {}
+                    _ => return,
+                }
+                if let Some(live) = &mut app.live {
+                    live.warm_page(cx, move |provider| match stage {
+                        StageView::Discovery(page) => provider.prefetch_discovery(page),
+                        StageView::Library(section) => provider.prefetch_library(section),
+                        _ => {}
+                    });
+                }
+            });
+        });
+        live.sidebar_dwell = Some((nav, task));
+    }
+}
+
+impl LiveCatalog {
+    // One speculative page across both cards and sidebar. Navigation joins the
+    // provider's request and remains the only path that publishes UI state.
+    fn warm_page(
+        &mut self,
+        cx: &Context<CortlandApp>,
+        request: impl FnOnce(&dyn CatalogProvider) + Send + 'static,
+    ) {
+        if self.page_prefetch.strong_count() != 0 {
+            return;
+        }
+        let provider = self.provider.clone();
         let active = Arc::new(());
-        live.page_prefetch = Arc::downgrade(&active);
+        self.page_prefetch = Arc::downgrade(&active);
         cx.background_executor()
             .spawn(async move {
                 let _active = active;
-                provider.prefetch_page(&item, personal);
+                request(provider.as_ref());
             })
             .detach();
     }
+}
 
+impl CortlandApp {
     pub(super) fn begin_stage_artwork_draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.artwork_draw = cover_usage_stamp();

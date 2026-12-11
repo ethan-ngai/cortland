@@ -41,6 +41,27 @@ fn publish_prefix(preview: &mut Preview<'_>, sections: &[DiscoverySection]) {
 }
 
 impl AppleCatalog {
+    pub(crate) fn warm_discovery(&self, page: DiscoveryPage) -> CoreResult<()> {
+        match page {
+            DiscoveryPage::Home | DiscoveryPage::MadeForYou => {
+                if let Some(token) = self.tokens.media_user_token()? {
+                    self.recommendation_page(&token)?;
+                }
+            }
+            DiscoveryPage::New => {
+                self.editorial_document("new")?;
+            }
+            DiscoveryPage::Radio => {
+                self.editorial_document("radio")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn recommendation_page(&self, token: &str) -> CoreResult<Page> {
+        self.discovery_account(&["recommendations"], &[], token)
+    }
+
     pub(crate) fn discovery_feed(
         &self,
         page: DiscoveryPage,
@@ -249,7 +270,7 @@ impl AppleCatalog {
         mixes_only: bool,
         preview: &mut Preview<'_>,
     ) -> Sections {
-        let page = self.discovery_account(&["recommendations"], &[], token)?;
+        let page = self.recommendation_page(token)?;
         // Only the first shelf is guaranteed to precede Recently Played. Its
         // items are actionable before the optional title links and mix art arrive.
         if preview.is_some() {

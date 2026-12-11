@@ -873,6 +873,18 @@ impl CatalogProvider for AppleCatalog {
         self.fetch_album_progressively(id, None)
     }
 
+    fn prefetch_library(&self, section: LibrarySection) {
+        if let Ok(token) = self.library_token() {
+            let (endpoint, options) = Self::library_endpoint(section);
+            let url = Self::library_url(&[endpoint], options);
+            let _ = self.request::<serde::de::IgnoredAny>(&url, Some(&token));
+        }
+    }
+
+    fn prefetch_discovery(&self, page: cortland_core::DiscoveryPage) {
+        let _ = self.warm_discovery(page);
+    }
+
     fn prefetch_page(&self, item: &SearchResultId, personal_playlist: bool) {
         let _ = self.warm_first_page(item, personal_playlist);
     }

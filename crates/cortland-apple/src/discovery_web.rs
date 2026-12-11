@@ -123,25 +123,40 @@ impl WebArtwork {
 }
 
 impl AppleCatalog {
-    pub(super) fn discovery_web(&self, page: &str) -> Sections {
+    pub(super) fn editorial_document(
+        &self,
+        page: &str,
+    ) -> Result<std::sync::Arc<Vec<u8>>, CoreError> {
         let storefront = self.storefront()?;
         let mut url = Url::parse(WEB_ORIGIN).unwrap();
         url.path_segments_mut().unwrap().extend([&storefront, page]);
         // Apple's public page carries storefront editorial payloads. Send no credentials.
-        let html = self
-            .agent
-            .get(url.as_str())
-            .config()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build()
-            .call()
-            .map_err(crate::catalog::map_http_error)?
-            .into_body()
-            .into_with_config()
-            .limit(PAGE_BODY_LIMIT)
-            .read_to_string()
+        self.responses.get_or_fetch(
+            url.as_str(),
+            None,
+            crate::response_cache::CATALOG_TTL,
+            || {
+                self.agent
+                    .get(url.as_str())
+                    .config()
+                    .timeout_global(Some(Duration::from_secs(5)))
+                    .build()
+                    .call()
+                    .map_err(crate::catalog::map_http_error)?
+                    .into_body()
+                    .into_with_config()
+                    .limit(PAGE_BODY_LIMIT)
+                    .read_to_vec()
+                    .map_err(|_| CoreError::Network("Couldn't read Apple Music editorial".into()))
+            },
+        )
+    }
+
+    pub(super) fn discovery_web(&self, page: &str) -> Sections {
+        let bytes = self.editorial_document(page)?;
+        let html = std::str::from_utf8(&bytes)
             .map_err(|_| CoreError::Network("Couldn't read Apple Music editorial".into()))?;
-        editorial_sections(&html)
+        editorial_sections(html)
     }
 }
 

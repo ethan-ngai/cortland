@@ -142,40 +142,35 @@ pub fn render_sidebar(
                         .flex_col()
                         .gap(px(2.))
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-home",
                                 "Home",
                                 CortlandIcon::Home,
-                                active_nav == SidebarNav::Home,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::Home, cx)),
+                                SidebarNav::Home,
+                                app,
+                                cx,
                             )
                             .visible(visibility.home, window, cx),
                         )
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-new",
                                 "New",
                                 CortlandIcon::NewGrid,
-                                active_nav == SidebarNav::New,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| this.select_nav(SidebarNav::New, cx)),
+                                SidebarNav::New,
+                                app,
+                                cx,
                             )
                             .visible(visibility.new, window, cx),
                         )
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-radio",
                                 "Radio",
                                 CortlandIcon::Radio,
-                                active_nav == SidebarNav::Radio,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::Radio, cx)
-                                }),
+                                SidebarNav::Radio,
+                                app,
+                                cx,
                             )
                             .visible(visibility.radio, window, cx),
                         ),
@@ -228,16 +223,13 @@ pub fn render_sidebar(
                             )
                         })
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-recent",
                                 "Recently Added",
                                 CortlandIcon::Clock,
-                                active_nav == SidebarNav::RecentlyAdded,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::RecentlyAdded, cx)
-                                }),
+                                SidebarNav::RecentlyAdded,
+                                app,
+                                cx,
                             )
                             .visible(
                                 visibility.recently_added,
@@ -246,58 +238,46 @@ pub fn render_sidebar(
                             ),
                         )
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-artists",
                                 "Artists",
                                 CortlandIcon::Artists,
-                                active_nav == SidebarNav::Artists,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::Artists, cx)
-                                }),
+                                SidebarNav::Artists,
+                                app,
+                                cx,
                             )
                             .visible(visibility.artists, window, cx),
                         )
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-albums",
                                 "Albums",
                                 CortlandIcon::Albums,
-                                active_nav == SidebarNav::Albums,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::Albums, cx)
-                                }),
+                                SidebarNav::Albums,
+                                app,
+                                cx,
                             )
                             .visible(visibility.albums, window, cx),
                         )
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-songs",
                                 "Songs",
                                 CortlandIcon::Songs,
-                                active_nav == SidebarNav::Songs,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::Songs, cx)
-                                }),
+                                SidebarNav::Songs,
+                                app,
+                                cx,
                             )
                             .visible(visibility.songs, window, cx),
                         )
                         .children(
-                            SpringNavRow::new(
+                            SpringNavRow::navigation(
                                 "nav-made-for-you",
                                 "Made for You",
                                 CortlandIcon::MadeForYou,
-                                active_nav == SidebarNav::MadeForYou,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::MadeForYou, cx)
-                                }),
+                                SidebarNav::MadeForYou,
+                                app,
+                                cx,
                             )
                             .visible(
                                 visibility.made_for_you,
@@ -670,6 +650,7 @@ struct SpringNavRow {
     labels: f32,
     on_click: Option<ClickHandler>,
     disclosure: Option<f32>,
+    destination: Option<(WeakEntity<CortlandApp>, SidebarNav)>,
 }
 
 impl SpringNavRow {
@@ -691,7 +672,31 @@ impl SpringNavRow {
             labels,
             on_click: Some(Box::new(on_click)),
             disclosure: None,
+            destination: None,
         }
+    }
+
+    fn navigation(
+        id: &'static str,
+        label: &'static str,
+        glyph: CortlandIcon,
+        nav: SidebarNav,
+        app: &CortlandApp,
+        cx: &Context<CortlandApp>,
+    ) -> Self {
+        let mut row = Self::new(
+            id,
+            label,
+            glyph,
+            app.active_nav() == nav,
+            app.theme(),
+            app.sidebar_expansion(),
+            cx.listener(move |app, _, _, cx| app.select_nav(nav, cx)),
+        );
+        if !row.active {
+            row.destination = Some((cx.weak_entity(), nav));
+        }
+        row
     }
 
     fn with_disclosure(mut self, open: f32) -> Self {
@@ -711,6 +716,7 @@ impl SpringNavRow {
         (progress > 0.001).then(|| {
             if !visible {
                 self.on_click = None;
+                self.destination = None;
             }
             div()
                 .max_h(rems(2.25 * progress))
@@ -794,6 +800,10 @@ impl RenderOnce for SpringNavRow {
                     (self.labels == 0.0).then(|| TooltipHint::new(self.label.clone(), self.theme)),
                     hovered,
                     move |entered, _, cx| {
+                        if let Some((app, nav)) = &self.destination {
+                            let _ =
+                                app.update(cx, |app, cx| app.sidebar_intent(*nav, *entered, cx));
+                        }
                         hovered_state.update(cx, |h, cx| {
                             if *h != *entered {
                                 *h = *entered;

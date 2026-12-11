@@ -164,6 +164,10 @@ pub trait CatalogProvider: Send + Sync {
     /// Warm at most the initial resource for a likely navigation. No pagination or writes.
     fn prefetch_page(&self, _item: &SearchResultId, _personal_playlist: bool) {}
 
+    fn prefetch_library(&self, _section: LibrarySection) {}
+
+    fn prefetch_discovery(&self, _page: crate::DiscoveryPage) {}
+
     fn fetch_collection(&self, id: &str) -> CoreResult<Collection>;
     fn fetch_lyrics(&self, _track_id: &str) -> CoreResult<Vec<LyricLine>> {
         Err(CoreError::Unavailable("Synced lyrics"))

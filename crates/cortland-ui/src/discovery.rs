@@ -54,8 +54,12 @@ enum DiscoveryLoad {
 }
 
 impl CortlandApp {
+    pub(super) fn discovery_requested(&self, page: DiscoveryPage) -> bool {
+        self.discovery.pages.contains_key(&page)
+    }
+
     pub(super) fn load_discovery(&mut self, page: DiscoveryPage, cx: &mut Context<Self>) {
-        if self.live.is_none() || self.discovery.pages.contains_key(&page) {
+        if self.live.is_none() || self.discovery_requested(page) {
             return;
         }
         self.discovery.pages.insert(page, DiscoveryLoad::Loading);

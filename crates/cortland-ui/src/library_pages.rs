@@ -327,6 +327,10 @@ impl CortlandApp {
         }
     }
 
+    pub(super) fn library_requested(&self, section: LibrarySection) -> bool {
+        self.library_pages.loads.contains_key(&section)
+    }
+
     pub(super) fn load_library_section(&mut self, section: LibrarySection, cx: &mut Context<Self>) {
         if !self.is_live() {
             return;
