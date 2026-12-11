@@ -1,6 +1,16 @@
 # cortland
 Cross-platform native Apple Music client.
 
+See the [desktop completion checklist](TODO.md) for feature status and remaining live checks.
+
+## Search and library
+
+- Press **⌘F** on macOS or **Ctrl+F** elsewhere. Paste a public Apple Music artist, album or playlist link and press Enter to open it. Album links with a song ID reveal that track. Standalone song links return the matching song.
+- Focus an empty search field to revisit up to eight submitted searches. Remove individual entries or choose **Clear All**. Settings → Library lets you prioritize library results.
+- Use the filter on a library page to match words across title, artist and album. **Play All** and **Shuffle** on Songs use the filtered list. They wait for remaining pages and skip imports without a playable catalog ID. Cancel the pending request on the page or from the Library menu.
+- Choose **Library → Refresh Library** or press **⌘R** / **Ctrl+R** to fetch library changes. Press **M** outside a text input to mute or restore the previous volume.
+- Private listening pauses local queue history, recent searches and session saves until disabled or the app quits. Turning it off resumes saving the current page and queue. Apple Music may still record plays.
+
 ## Apple Music development
 
 Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `scripts/run-macos.sh` on macOS or `cargo run --release` on Windows and Linux to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
@@ -64,7 +74,7 @@ The quality tooltip shows the source and output rates when PCM is resampled. The
 
 Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. It runs the independently installed [Native Core v0.2.0 native helper and Apple runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
 
-Use the launch variables below with a new profile path to open Cortland’s sign-in window. Choose a directory under a private, existing parent. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can omit the launch variables.
+Run `cargo run -- --connect` to enter the native helper, runtime and profile paths, or use the launch variables below. Choose a dedicated, empty or new profile folder under a private parent. Reauthentication replaces the contents of an existing profile. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can omit the launch variables.
 
 To create a profile from a terminal instead:
 
