@@ -218,6 +218,17 @@ impl ArtworkCache {
                 }
             });
             let prefer_cached = cached_alternatives.is_some();
+            // A larger cached image saves a download only when the requested
+            // size is absent. Avoid decoding a hero for every small row.
+            let file = read_directory.map(|directory| cache_path(directory, url));
+            if let Some(bytes) = file.as_deref().and_then(|path| read_image(path, limit)) {
+                // Older caches wrote JPEG fallbacks under the WebP URL.
+                let aliased = url.ends_with(".webp") && bytes.starts_with(&[0xff, 0xd8, 0xff]);
+                if prefer_cached || !aliased {
+                    download.aliased.store(aliased, Ordering::Relaxed);
+                    return Ok(Arc::new(bytes));
+                }
+            }
             for candidate in cached_alternatives.into_iter().flatten() {
                 let ready = self
                     .recent
@@ -233,15 +244,6 @@ impl ArtworkCache {
                 }) {
                     download.aliased.store(true, Ordering::Relaxed);
                     return Ok(bytes);
-                }
-            }
-            let file = read_directory.map(|directory| cache_path(directory, url));
-            if let Some(bytes) = file.as_deref().and_then(|path| read_image(path, limit)) {
-                // Older caches wrote JPEG fallbacks under the WebP URL.
-                let aliased = url.ends_with(".webp") && bytes.starts_with(&[0xff, 0xd8, 0xff]);
-                if prefer_cached || !aliased {
-                    download.aliased.store(aliased, Ordering::Relaxed);
-                    return Ok(Arc::new(bytes));
                 }
             }
             let bytes = match fetch() {
@@ -590,6 +592,24 @@ mod tests {
     }
 
     #[test]
+    fn exact_disk_hit_skips_larger_rendition_probes() {
+        let directory = tempfile::tempdir().unwrap();
+        let new_cache = || ArtworkCache {
+            directory: Some(directory.path().to_owned()),
+            ..Default::default()
+        };
+        let jpeg = vec![0xff, 0xd8, 0xff, 42];
+        new_cache()
+            .load("small", true, 1024, [], || Ok(jpeg.clone()))
+            .unwrap();
+        let alternatives = std::iter::once_with(|| panic!("should not probe larger sizes"));
+        let result = new_cache()
+            .load("small", true, 1024, alternatives, || panic!("disk hit"))
+            .unwrap();
+        assert_eq!(*result, jpeg);
+    }
+
+    #[test]
     fn reuses_a_larger_disk_rendition_in_a_new_session() {
         let directory = tempfile::tempdir().unwrap();
         let new_cache = || ArtworkCache {
@@ -758,7 +778,7 @@ mod tests {
         assert!(!directory.exists());
 
         let other = new_cache();
-        for (url, payload) in [("largest", 1), ("large", 2), ("small", 3)] {
+        for (url, payload) in [("largest", 1), ("large", 2)] {
             other
                 .load(url, true, 1024, [], || Ok(vec![0xff, 0xd8, 0xff, payload]))
                 .unwrap();

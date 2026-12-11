@@ -1684,9 +1684,8 @@ impl CatalogProvider for AppleCatalog {
         let jpeg = public
             .then(|| jpeg_artwork_alternative(url.as_str()))
             .flatten();
-        let cached_alternatives = cortland_core::traits::ARTWORK_RENDITION_SIDES
+        let larger = cortland_core::traits::ARTWORK_RENDITION_SIDES
             .iter()
-            .rev()
             .filter_map(|&candidate| {
                 let suffix = rendition?;
                 if candidate <= suffix.0 {
@@ -1697,8 +1696,9 @@ impl CatalogProvider for AppleCatalog {
             .flat_map(|candidate| {
                 let jpeg = jpeg_artwork_alternative(&candidate);
                 std::iter::once(candidate).chain(jpeg)
-            })
-            .chain(jpeg.iter().cloned());
+            });
+        // Prefer an equivalent JPEG, then the smallest sufficient rendition.
+        let cached_alternatives = jpeg.iter().cloned().chain(larger);
         let identity = if public {
             Cow::Borrowed(url.as_str())
         } else {
@@ -2198,6 +2198,25 @@ mod tests {
             body.push('!');
             assert!(read_unknown_length_json::<Page>(body.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn thumbnail_reuses_the_smallest_sufficient_cached_rendition() {
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(String::new(), None)),
+            Some("us".into()),
+        );
+        let url = "https://is2-ssl.mzstatic.com/image/example/96x96bb.jpg";
+        for (side, value) in [(80, 1), (128, 2), (720, 3)] {
+            let candidate = sized_artwork_url(url, side).unwrap();
+            catalog
+                .artwork
+                .load(&candidate, true, 1024, [], || {
+                    Ok(vec![0xff, 0xd8, 0xff, value])
+                })
+                .unwrap();
+        }
+        assert_eq!(catalog.artwork_shared(url).unwrap()[3], 2);
     }
 
     #[test]
