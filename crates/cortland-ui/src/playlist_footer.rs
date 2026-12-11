@@ -39,6 +39,20 @@ struct SongAvailability {
     indices: Vec<usize>,
 }
 
+fn artist_seeds(counts: HashMap<&str, (usize, usize)>) -> Vec<String> {
+    let mut artists: Vec<_> = counts.into_iter().collect();
+    let rank = |&(_, (count, index)): &(&str, (usize, usize))| (std::cmp::Reverse(count), index);
+    if artists.len() > MAX_ARTIST_SEEDS {
+        artists.select_nth_unstable_by_key(MAX_ARTIST_SEEDS, rank);
+        artists.truncate(MAX_ARTIST_SEEDS);
+    }
+    artists.sort_unstable_by_key(rank);
+    artists
+        .into_iter()
+        .map(|(artist, _)| artist.to_owned())
+        .collect()
+}
+
 impl CortlandApp {
     pub(super) fn load_playlist_footer(&mut self, cx: &mut Context<Self>) {
         // Short playlists can expose the footer on the first draw. Longer
@@ -77,13 +91,7 @@ impl CortlandApp {
                 counts.entry(artist).or_insert((0, index)).0 += 1;
             }
         }
-        let mut artists: Vec<_> = counts.into_iter().collect();
-        artists.sort_unstable_by_key(|(_, (count, index))| (std::cmp::Reverse(*count), *index));
-        let seeds: Vec<_> = artists
-            .into_iter()
-            .take(MAX_ARTIST_SEEDS)
-            .map(|(artist, _)| artist.to_owned())
-            .collect();
+        let seeds = artist_seeds(counts);
         let footer = self.playlist_footers.entry(id.clone()).or_default();
         let confirmed_count = footer.confirmed_additions.len();
         footer.confirmed_additions.retain(|song| {
@@ -573,7 +581,25 @@ fn suggestion_spinner(label: &'static str, theme: &CortlandTheme, color: Hsla) -
 
 #[cfg(test)]
 mod tests {
-    use super::PlaylistFooter;
+    use super::{PlaylistFooter, artist_seeds};
+
+    #[test]
+    fn seed_selection_preserves_first_appearance_across_the_cutoff() {
+        let artists = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        for len in 0..=artists.len() {
+            let counts = artists[..len]
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, (if i == 7 { 2 } else { 1 }, i)))
+                .collect();
+            let expected = if len == 8 {
+                &["h", "a", "b", "c", "d", "e"][..]
+            } else {
+                &artists[..len.min(6)]
+            };
+            assert_eq!(artist_seeds(counts), expected);
+        }
+    }
 
     #[test]
     fn suggestions_exclude_existing_and_confirmed_recordings() {
