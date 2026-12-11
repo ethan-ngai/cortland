@@ -2,8 +2,8 @@ mod catalog;
 mod discovery;
 pub mod media_session;
 pub mod model;
-pub mod sample;
 mod music_link;
+pub mod sample;
 mod settings;
 pub mod traits;
 
