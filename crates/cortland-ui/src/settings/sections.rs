@@ -3,21 +3,20 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        explicit_badge::explicit_badge,
         glass::icon_wh,
         settings_controls::{
-            SelectOption, SettingsActionButton, SettingsKeycap, SettingsOptionPill,
-            SettingsSegmented, SettingsSelect, SettingsToggle, settings_card, settings_row,
-            settings_row_rich, settings_section_header,
+            SelectOption, SettingsActionButton, SettingsKeycap, SettingsSegmented, SettingsSelect,
+            SettingsToggle, settings_card, settings_row, settings_row_rich,
+            settings_section_header,
         },
     },
     theme::{CortlandTheme, tabular_sans_font, ui_font},
 };
 use cortland_core::{
-    AccentMode, AppSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab, EqPreset,
-    ExplicitContentMode, FavoriteIconStyle, LibrarySortOrder, LyricAlignment, LyricHighlightMode,
-    LyricTextSize, NotificationMode, SearchScope, SettingsSection, SidebarDefaultState,
-    SidebarVisibility, StartupBehavior, StereoQuality, ThemePreference, TrackClickBehavior,
+    AccentMode, AppSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab, FavoriteIconStyle,
+    LibrarySortOrder, LyricAlignment, LyricHighlightMode, LyricTextSize, SearchScope,
+    SettingsSection, SidebarDefaultState, SidebarVisibility, StartupBehavior, StereoQuality,
+    ThemePreference, TrackClickBehavior,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
@@ -57,6 +56,25 @@ impl SettingRowSpec {
             search_text: format!("{title} {description} {keywords}").to_lowercase(),
             element: settings_row(title, description, control, theme).into_any_element(),
         }
+    }
+
+    fn unavailable(
+        title: &'static str,
+        reason: &'static str,
+        keywords: &'static str,
+        theme: CortlandTheme,
+    ) -> Self {
+        Self::new(
+            title,
+            reason,
+            keywords,
+            div()
+                .flex_none()
+                .text_sm()
+                .text_color(theme.text_secondary)
+                .child("Unavailable"),
+            theme,
+        )
     }
 
     fn new_rich(
@@ -268,34 +286,6 @@ fn keycap_group(keys: &[&'static str], theme: CortlandTheme) -> Div {
 fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
     let general = app.app_settings().general.clone();
-    let explicit_entity = cx.entity();
-
-    let explicit_control = SettingsSegmented::new(
-        "gen-explicit",
-        general.explicit_content,
-        vec![
-            (SharedString::from("Allow"), ExplicitContentMode::Allow),
-            (SharedString::from("Hide"), ExplicitContentMode::Hide),
-        ],
-        theme,
-        move |value, _, cx| {
-            explicit_entity.update(cx, |app, cx| {
-                let mut settings = app.app_settings().clone();
-                settings.general.explicit_content = value;
-                app.update_app_settings(settings, cx);
-            });
-        },
-    );
-
-    let explicit_description = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.))
-        .child("Allow tracks marked")
-        .child(explicit_badge(theme))
-        .child("in your library and catalog.");
-
     vec![
         SettingGroupSpec {
             heading: "General".into(),
@@ -316,38 +306,22 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                     cx,
                     |s, v| s.general.startup_behavior = v,
                 ),
-                toggle_row(
-                    "gen-prevent-sleep",
+                SettingRowSpec::unavailable(
                     "Prevent sleep while playing",
-                    "Keep your display and system awake during active playback.",
-                    "power awake idle sleep",
-                    general.prevent_sleep_while_playing,
-                    false,
+                    "Cortland follows your system sleep settings.",
+                    "power idle awake",
                     theme,
-                    cx,
-                    |s, v| s.general.prevent_sleep_while_playing = v,
                 ),
-                segmented_row(
-                    "gen-track-notif",
+                SettingRowSpec::unavailable(
                     "Track change notifications",
-                    "Show system banners when the current song changes.",
-                    "alerts banners system notifications",
-                    general.track_notifications,
-                    vec![
-                        ("Off", NotificationMode::Off),
-                        ("When unfocused", NotificationMode::WhenUnfocused),
-                        ("Always", NotificationMode::Always),
-                    ],
-                    false,
+                    "Cortland does not send system banners.",
+                    "alerts notifications",
                     theme,
-                    cx,
-                    |s, v| s.general.track_notifications = v,
                 ),
-                SettingRowSpec::new_rich(
+                SettingRowSpec::unavailable(
                     "Explicit content",
-                    explicit_description,
-                    "Explicit content Allow or hide tracks marked explicit advisory clean filter parental",
-                    explicit_control,
+                    "Songs marked explicit can appear and play. Cortland cannot enforce a content restriction.",
+                    "allow hide advisory clean parental filter",
                     theme,
                 ),
             ],
@@ -358,8 +332,8 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             rows: vec![
                 toggle_row(
                     "gen-confirm-queue",
-                    "Confirm before clearing Playing Next",
-                    "Ask before discarding upcoming songs in your queue.",
+                    "Confirm before clearing a queue section",
+                    "Ask before clearing upcoming songs or local listening history.",
                     "queue prompt dialog",
                     general.confirm_clear_queue,
                     false,
@@ -367,16 +341,15 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                     cx,
                     |s, v| s.general.confirm_clear_queue = v,
                 ),
-                toggle_row(
-                    "gen-confirm-remove",
-                    "Confirm before removing from library",
-                    "Ask before removing albums, songs, or playlists.",
-                    "delete library prompt dialog",
-                    general.confirm_remove_from_library,
-                    false,
+                SettingRowSpec::new(
+                    "Playlist deletion",
+                    "Cortland always asks before deleting a playlist.",
+                    "confirm remove library",
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_secondary)
+                        .child("Always ask"),
                     theme,
-                    cx,
-                    |s, v| s.general.confirm_remove_from_library = v,
                 ),
             ],
         },
@@ -1014,53 +987,14 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
 fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
     let behavior = app.app_settings().playback_behavior.clone();
-    let entity = cx.entity();
-
-    let crossfade_selected = SharedString::from(behavior.crossfade_secs.to_string());
-    let crossfade_options = vec![
-        SelectOption::new("2", "2s"),
-        SelectOption::new("4", "4s"),
-        SelectOption::new("6", "6s"),
-        SelectOption::new("8", "8s"),
-        SelectOption::new("12", "12s"),
-    ];
-
     vec![SettingGroupSpec {
         heading: "Playback".into(),
         badge: None,
         rows: vec![
-            toggle_row(
-                "pb-crossfade",
+            SettingRowSpec::unavailable(
                 "Crossfade between tracks",
-                "Smoothly blend the end of one song into the start of the next.",
-                "gapless transition blend",
-                behavior.crossfade_enabled,
-                false,
-                theme,
-                cx,
-                |s, v| s.playback_behavior.crossfade_enabled = v,
-            ),
-            SettingRowSpec::new(
-                "Crossfade duration",
-                "Overlap length when crossfading consecutive tracks.",
-                "seconds transition blend",
-                SettingsSelect::new(
-                    "pb-crossfade-secs",
-                    crossfade_selected,
-                    crossfade_options,
-                    theme,
-                    move |value, _, cx| {
-                        if let Ok(secs) = value.as_ref().parse::<u8>() {
-                            entity.update(cx, |app, cx| {
-                                let mut settings = app.app_settings().clone();
-                                settings.playback_behavior.crossfade_secs = secs.clamp(1, 12);
-                                app.update_app_settings(settings, cx);
-                            });
-                        }
-                    },
-                )
-                .min_width(px(96.))
-                .disabled(!behavior.crossfade_enabled),
+                "The player outputs one song at a time.",
+                "gapless duration transition blend overlap",
                 theme,
             ),
             toggle_row(
@@ -1104,295 +1038,52 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
     }]
 }
 
-fn format_balance(balance: i8) -> SharedString {
-    if balance == 0 {
-        "Center".into()
-    } else if balance < 0 {
-        format!("L {}%", balance.unsigned_abs()).into()
-    } else {
-        format!("R {balance}%").into()
-    }
-}
-
-fn format_preamp(db: i8) -> SharedString {
-    if db > 0 {
-        format!("+{db} dB").into()
-    } else {
-        format!("{db} dB").into()
-    }
-}
-
-fn eq_preset_value(preset: EqPreset) -> &'static str {
-    match preset {
-        EqPreset::Flat => "flat",
-        EqPreset::Acoustic => "acoustic",
-        EqPreset::BassBooster => "bass_booster",
-        EqPreset::Classical => "classical",
-        EqPreset::Electronic => "electronic",
-        EqPreset::LateNight => "late_night",
-        EqPreset::Vocal => "vocal",
-        EqPreset::Custom => "custom",
-    }
-}
-
-fn parse_eq_preset(value: &str) -> EqPreset {
-    match value {
-        "acoustic" => EqPreset::Acoustic,
-        "bass_booster" => EqPreset::BassBooster,
-        "classical" => EqPreset::Classical,
-        "electronic" => EqPreset::Electronic,
-        "late_night" => EqPreset::LateNight,
-        "vocal" => EqPreset::Vocal,
-        "custom" => EqPreset::Custom,
-        _ => EqPreset::Flat,
-    }
-}
-
-fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
+fn build_output(app: &CortlandApp, _: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
-    let output = app.app_settings().output.clone();
-
-    let device_selected: SharedString = output
-        .output_device
-        .clone()
-        .unwrap_or_else(|| "system_default".to_owned())
-        .into();
-    let mut device_options = vec![SelectOption::new("system_default", "System Default")];
-    if let Some(custom) = &output.output_device {
-        device_options.push(SelectOption::new(custom.clone(), custom.clone()));
-    }
-    let device_entity = cx.entity();
-
-    let balance = output.balance;
-    let bal_left_entity = cx.entity();
-    let bal_center_entity = cx.entity();
-    let bal_right_entity = cx.entity();
-    let balance_control = div()
-        .p(px(3.))
-        .rounded(rems(0.5625))
-        .bg(theme.settings_control_bg)
-        .border_1()
-        .border_color(theme.settings_card_border)
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .child(
-            SettingsOptionPill::new("out-bal-left", "−", false, theme, move |_, _, cx| {
-                bal_left_entity.update(cx, |app, cx| {
-                    let mut settings = app.app_settings().clone();
-                    settings.output.balance = (settings.output.balance - 10).clamp(-100, 100);
-                    app.update_app_settings(settings, cx);
-                });
-            })
-            .disabled(balance <= -100),
-        )
-        .child(SettingsOptionPill::new(
-            "out-bal-center",
-            format_balance(balance),
-            balance == 0,
-            theme,
-            move |_, _, cx| {
-                bal_center_entity.update(cx, |app, cx| {
-                    let mut settings = app.app_settings().clone();
-                    settings.output.balance = 0;
-                    app.update_app_settings(settings, cx);
-                });
-            },
-        ))
-        .child(
-            SettingsOptionPill::new("out-bal-right", "+", false, theme, move |_, _, cx| {
-                bal_right_entity.update(cx, |app, cx| {
-                    let mut settings = app.app_settings().clone();
-                    settings.output.balance = (settings.output.balance + 10).clamp(-100, 100);
-                    app.update_app_settings(settings, cx);
-                });
-            })
-            .disabled(balance >= 100),
-        );
-
-    let eq_entity = cx.entity();
-    let eq_options = vec![
-        SelectOption::new("flat", "Flat"),
-        SelectOption::new("acoustic", "Acoustic"),
-        SelectOption::new("bass_booster", "Bass Booster"),
-        SelectOption::new("classical", "Classical"),
-        SelectOption::new("electronic", "Electronic"),
-        SelectOption::new("late_night", "Late Night"),
-        SelectOption::new("vocal", "Vocal"),
-        SelectOption::new("custom", "Custom"),
-    ];
-
-    let preamp = output.eq_preamp_db;
-    let preamp_down_entity = cx.entity();
-    let preamp_reset_entity = cx.entity();
-    let preamp_up_entity = cx.entity();
-    let preamp_control = div()
-        .p(px(3.))
-        .rounded(rems(0.5625))
-        .bg(theme.settings_control_bg)
-        .border_1()
-        .border_color(theme.settings_card_border)
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .when(!output.eq_enabled, |el| el.opacity(0.55))
-        .child(
-            SettingsOptionPill::new("out-preamp-down", "−", false, theme, move |_, _, cx| {
-                preamp_down_entity.update(cx, |app, cx| {
-                    let mut settings = app.app_settings().clone();
-                    settings.output.eq_preamp_db =
-                        (settings.output.eq_preamp_db - 3).clamp(-12, 12);
-                    app.update_app_settings(settings, cx);
-                });
-            })
-            .disabled(!output.eq_enabled || preamp <= -12),
-        )
-        .child(
-            SettingsOptionPill::new(
-                "out-preamp-val",
-                format_preamp(preamp),
-                preamp == 0 && output.eq_enabled,
+    vec![SettingGroupSpec {
+        heading: "Audio Output".into(),
+        badge: None,
+        rows: vec![
+            SettingRowSpec::new(
+                "Output device",
+                "Choose the playback device in your system sound settings.",
+                "speaker headphones dac",
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child("System default"),
                 theme,
-                move |_, _, cx| {
-                    preamp_reset_entity.update(cx, |app, cx| {
-                        let mut settings = app.app_settings().clone();
-                        settings.output.eq_preamp_db = 0;
-                        app.update_app_settings(settings, cx);
-                    });
-                },
-            )
-            .disabled(!output.eq_enabled),
-        )
-        .child(
-            SettingsOptionPill::new("out-preamp-up", "+", false, theme, move |_, _, cx| {
-                preamp_up_entity.update(cx, |app, cx| {
-                    let mut settings = app.app_settings().clone();
-                    settings.output.eq_preamp_db =
-                        (settings.output.eq_preamp_db + 3).clamp(-12, 12);
-                    app.update_app_settings(settings, cx);
-                });
-            })
-            .disabled(!output.eq_enabled || preamp >= 12),
-        );
-
-    vec![
-        SettingGroupSpec {
-            heading: "Output Device".into(),
-            badge: None,
-            rows: vec![
-                SettingRowSpec::new(
-                    "Output device",
-                    "Audio hardware endpoint used for playback.",
-                    "dac speaker headphones coreaudio",
-                    SettingsSelect::new(
-                        "out-device",
-                        device_selected,
-                        device_options,
-                        theme,
-                        move |value, _, cx| {
-                            device_entity.update(cx, |app, cx| {
-                                let mut settings = app.app_settings().clone();
-                                settings.output.output_device =
-                                    if value.as_ref() == "system_default" {
-                                        None
-                                    } else {
-                                        Some(value.to_string())
-                                    };
-                                app.update_app_settings(settings, cx);
-                            });
-                        },
-                    )
-                    .min_width(px(164.)),
-                    theme,
-                ),
-                toggle_row(
-                    "out-exclusive",
-                    "Exclusive / Hog mode",
-                    "Take direct hardware control to bypass the OS mixer when supported.",
-                    "bitperfect hog dac mixer",
-                    output.exclusive_mode,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.output.exclusive_mode = v,
-                ),
-                toggle_row(
-                    "out-sample-rate",
-                    "Auto sample-rate switching",
-                    "Match DAC sample rate to each track's native PCM rate.",
-                    "khz bitperfect lossless dac",
-                    output.auto_sample_rate,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.output.auto_sample_rate = v,
-                ),
-                toggle_row(
-                    "out-mono",
-                    "Mono audio downmix",
-                    "Combine left and right stereo channels into a single mono feed.",
-                    "accessibility stereo channel downmix",
-                    output.mono_audio,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.output.mono_audio = v,
-                ),
-                SettingRowSpec::new(
-                    "Channel balance",
-                    "Shift stereo output toward the left or right channel.",
-                    "pan stereo left right",
-                    balance_control,
-                    theme,
-                ),
-            ],
-        },
-        SettingGroupSpec {
-            heading: "Equalizer".into(),
-            badge: None,
-            rows: vec![
-                toggle_row(
-                    "out-eq-enabled",
-                    "Enable Equalizer",
-                    "Apply a 10-band graphic EQ curve to stereo playback.",
-                    "eq dsp tone bass treble",
-                    output.eq_enabled,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.output.eq_enabled = v,
-                ),
-                SettingRowSpec::new(
-                    "Preset",
-                    "Select a tonal curve preset for the equalizer.",
-                    "eq acoustic bass classical electronic vocal",
-                    SettingsSelect::new(
-                        "out-eq-preset",
-                        eq_preset_value(output.eq_preset),
-                        eq_options,
-                        theme,
-                        move |value, _, cx| {
-                            eq_entity.update(cx, |app, cx| {
-                                let mut settings = app.app_settings().clone();
-                                settings.output.eq_preset = parse_eq_preset(value.as_ref());
-                                app.update_app_settings(settings, cx);
-                            });
-                        },
-                    )
-                    .min_width(px(148.))
-                    .disabled(!output.eq_enabled),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    "Preamp",
-                    "Adjust overall EQ gain headroom in 3 dB steps.",
-                    "eq gain db headroom",
-                    preamp_control,
-                    theme,
-                ),
-            ],
-        },
-    ]
+            ),
+            SettingRowSpec::new(
+                "Sample rate",
+                "Cortland negotiates a supported rate when opening the audio stream.",
+                "automatic khz switching",
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child("Automatic"),
+                theme,
+            ),
+            SettingRowSpec::unavailable(
+                "Exclusive mode",
+                "Cortland uses shared audio output.",
+                "hog bitperfect mixer",
+                theme,
+            ),
+            SettingRowSpec::unavailable(
+                "Mono audio and balance",
+                "Use your system’s audio accessibility settings to adjust channels.",
+                "left right stereo",
+                theme,
+            ),
+            SettingRowSpec::unavailable(
+                "Equalizer",
+                "Cortland does not apply EQ or preamp adjustments.",
+                "equalizer eq bands preset gain bass",
+                theme,
+            ),
+        ],
+    }]
 }
 
 fn sort_order_value(order: LibrarySortOrder) -> &'static str {
@@ -1457,16 +1148,11 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 .min_width(px(156.)),
                 theme,
             ),
-            toggle_row(
-                "lib-group-compilations",
-                "Group compilations under Various Artists",
-                "Keep multi-artist soundtracks and anthologies grouped together.",
-                "soundtrack albums artists",
-                library.group_compilations,
-                false,
+            SettingRowSpec::unavailable(
+                "Group compilations",
+                "Albums use the artist credits supplied by Apple Music.",
+                "various artists soundtrack",
                 theme,
-                cx,
-                |s, v| s.library.group_compilations = v,
             ),
             toggle_row(
                 "lib-ignore-articles",
@@ -1506,43 +1192,22 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
         heading: "Integrations & Privacy".into(),
         badge: None,
         rows: vec![
-            toggle_row(
-                "int-discord-rpc",
+            SettingRowSpec::unavailable(
                 "Discord Rich Presence",
-                "Share your currently playing track and album in your Discord status.",
-                "activity status presence",
-                integrations.discord_rpc,
-                false,
+                "Cortland has no Discord connection. Playback stays out of your status.",
+                "presence paused activity",
                 theme,
-                cx,
-                |s, v| s.integrations.discord_rpc = v,
             ),
-            toggle_row(
-                "int-discord-hide-paused",
-                "Hide Discord status when paused",
-                "Clear your Discord activity automatically while playback is paused.",
-                "presence idle paused",
-                integrations.discord_hide_when_paused,
-                !integrations.discord_rpc,
+            SettingRowSpec::unavailable(
+                "Scrobbling",
+                "Cortland does not submit plays to Last.fm or ListenBrainz.",
+                "lastfm tracking",
                 theme,
-                cx,
-                |s, v| s.integrations.discord_hide_when_paused = v,
-            ),
-            toggle_row(
-                "int-scrobbling",
-                "Last.fm / ListenBrainz scrobbling",
-                "Submit completed plays to your connected scrobbling service.",
-                "lastfm listenbrainz history tracking",
-                integrations.scrobbling_enabled,
-                false,
-                theme,
-                cx,
-                |s, v| s.integrations.scrobbling_enabled = v,
             ),
             toggle_row(
                 "int-listening-history",
                 "Save listening history",
-                "Show songs you play in Cortland’s queue history.",
+                "Keep up to 200 recent plays in this profile. Turning this off stops new entries.",
                 "recommendations personal history privacy",
                 integrations.use_listening_history,
                 false,
@@ -1567,19 +1232,8 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
 
 fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
-    let storage = app.app_settings().storage.clone();
-    let cache_entity = cx.entity();
     let clear_entity = cx.entity();
     let reset_entity = cx.entity();
-
-    let cache_selected = SharedString::from(storage.max_audio_cache_mb.to_string());
-    let cache_options = vec![
-        SelectOption::new("512", "512 MB"),
-        SelectOption::new("1024", "1 GB"),
-        SelectOption::new("2048", "2 GB"),
-        SelectOption::new("5120", "5 GB"),
-        SelectOption::new("10240", "10 GB"),
-    ];
 
     let (account_title, account_status) = if app.is_live_connected() {
         ("Apple Music", "Connected")
@@ -1593,26 +1247,10 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
         heading: "Storage & Account".into(),
         badge: None,
         rows: vec![
-            SettingRowSpec::new(
-                "Max audio cache size",
-                "Disk space reserved for recently streamed tracks.",
+            SettingRowSpec::unavailable(
+                "Audio cache size",
+                "Streaming uses a playback buffer. There is no configurable offline audio cache.",
                 "disk storage offline cache mb gb",
-                SettingsSelect::new(
-                    "sto-cache-size",
-                    cache_selected,
-                    cache_options,
-                    theme,
-                    move |value, _, cx| {
-                        if let Ok(mb) = value.as_ref().parse::<u32>() {
-                            cache_entity.update(cx, |app, cx| {
-                                let mut settings = app.app_settings().clone();
-                                settings.storage.max_audio_cache_mb = mb;
-                                app.update_app_settings(settings, cx);
-                            });
-                        }
-                    },
-                )
-                .min_width(px(120.)),
                 theme,
             ),
             SettingRowSpec::new(
