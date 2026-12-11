@@ -47,10 +47,7 @@ pub(super) enum QueuePlayback {
     Broadcast,
 }
 
-pub(super) struct HistoryEntry {
-    pub(super) track: Track,
-    collection: Option<(PlaybackCollection, usize)>,
-}
+pub(super) use cortland_core::model::HistoryEntry;
 
 pub(super) fn merge_manual_picks(
     source: &mut Vec<QueuedTrack>,
@@ -546,7 +543,7 @@ impl CortlandApp {
         }
         match section {
             QueueSection::History => {
-                self.playback_history.clear();
+                self.playback_history = Arc::default();
                 self.history_cursor = None;
             }
             QueueSection::Autoplay => {
@@ -652,7 +649,11 @@ impl CortlandApp {
             && let Some(track) = self.current_track().cloned()
         {
             self.history_pending = false;
-            self.playback_history.push(HistoryEntry {
+            let history = Arc::make_mut(&mut self.playback_history);
+            if history.len() >= cortland_core::model::HISTORY_LIMIT {
+                history.remove(0);
+            }
+            history.push(HistoryEntry {
                 track,
                 collection: self.playing_collection.clone(),
             });

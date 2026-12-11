@@ -198,6 +198,8 @@ impl LivePlayer {
 
 #[derive(PartialEq, Eq)]
 struct PlaybackSessionKey {
+    history: Arc<Vec<HistoryEntry>>,
+    history_cursor: Option<usize>,
     track_id: String,
     volume: u8,
     last_nonzero_volume: u8,
@@ -250,6 +252,8 @@ impl CortlandApp {
         queue_pins.sort_unstable();
         Some(PlaybackCheckpoint {
             session: PlaybackSessionKey {
+                history: self.playback_history.clone(),
+                history_cursor: self.history_cursor,
                 track_id,
                 volume: self.playback.volume,
                 last_nonzero_volume: self.last_nonzero_volume,
@@ -293,6 +297,8 @@ impl CortlandApp {
             .cloned()
             .collect();
         Some(PlaybackSession {
+            history: session.history.as_ref().clone(),
+            history_cursor: session.history_cursor,
             track_id: session.track_id,
             position,
             volume: session.volume,
@@ -313,7 +319,21 @@ impl CortlandApp {
         })
     }
 
-    pub fn restore_playback(&mut self, session: PlaybackSession, cx: &mut Context<Self>) {
+    pub fn restore_playback(&mut self, mut session: PlaybackSession, cx: &mut Context<Self>) {
+        let dropped = session
+            .history
+            .len()
+            .saturating_sub(cortland_core::model::HISTORY_LIMIT);
+        session.history.drain(..dropped);
+        let history_cursor = session
+            .history_cursor
+            .and_then(|i| i.checked_sub(dropped))
+            .filter(|&i| {
+                session
+                    .history
+                    .get(i)
+                    .is_some_and(|entry| entry.track.id == session.track_id)
+            });
         let cursor = session
             .cursor
             .filter(|&index| index < session.queue.len())
@@ -327,14 +347,23 @@ impl CortlandApp {
             .and_then(|index| session.queue.get(index))
             .filter(|entry| entry.id == session.track_id)
             .map(|entry| entry.source_index);
-        let collection = session.collection.clone().zip(source_index);
+        let collection = match history_cursor {
+            Some(i) => session.history[i].collection.clone(),
+            None => session.collection.clone().zip(source_index),
+        };
         let track_id = session.track_id;
         self.replace_queue(
             session.queue,
             session.queue_collection.or(session.collection),
         );
         self.queue_cursor = cursor;
-        self.history_pending = true;
+        self.playback_history = Arc::new(session.history);
+        self.history_cursor = history_cursor;
+        self.history_pending = history_cursor.is_none()
+            && self
+                .playback_history
+                .last()
+                .is_none_or(|entry| entry.track.id != track_id);
         self.queue_pins.extend(session.queue_pins);
         self.queue_stopped = session.queue_stopped;
         self.autoplay.cleared = session.autoplay_cleared;
@@ -342,7 +371,7 @@ impl CortlandApp {
             self.playback_order
                 .iter()
                 .filter(|entry| entry.placement.is_none())
-                .map(|entry| entry.source_index + 1)
+                .map(|entry| entry.source_index.saturating_add(1))
                 .max()
                 .unwrap_or(0)
         });

@@ -350,7 +350,19 @@ pub struct PlaybackCollection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub track: Track,
+    pub collection: Option<(PlaybackCollection, usize)>,
+}
+
+pub const HISTORY_LIMIT: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackSession {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_cursor: Option<usize>,
     pub track_id: String,
     pub position: Duration,
     pub volume: u8,

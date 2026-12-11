@@ -332,6 +332,8 @@ mod tests {
 
     fn playback() -> PlaybackSession {
         PlaybackSession {
+            history: Vec::new(),
+            history_cursor: None,
             track_id: "track-1".into(),
             position: Duration::from_secs(37),
             volume: 80,
@@ -362,6 +364,50 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn restart_preserves_manual_placements_duplicates_repeat_and_history() {
+        use cortland_core::{QueuePlacement, QueuedTrack, model::HistoryEntry};
+        let dir = tempfile::tempdir().unwrap();
+        let path: Arc<Path> = dir.path().join("session.json").into();
+        let track = cortland_core::sample_library().collections()[0].tracks[0].clone();
+        let mut saved = playback();
+        saved.track_id = track.id.clone();
+        saved.queue = [
+            None,
+            Some(QueuePlacement::Next),
+            Some(QueuePlacement::Append),
+            None,
+            Some(QueuePlacement::AfterSource),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(source_index, placement)| QueuedTrack {
+            id: track.id.clone(),
+            source_index,
+            placement,
+        })
+        .collect();
+        saved.cursor = Some(3);
+        saved.queue_pins = vec![1, 2];
+        saved.shuffle = true;
+        saved.history = vec![
+            HistoryEntry {
+                track,
+                collection: None
+            };
+            2
+        ];
+        saved.history_cursor = Some(0);
+        for repeat in [RepeatMode::All, RepeatMode::One, RepeatMode::Off] {
+            saved.repeat = repeat;
+            Checkpoints::open(path.clone())
+                .close(page(), Some(saved.clone()))
+                .unwrap();
+            let restored = Checkpoints::open(path.clone()).last_saved.unwrap();
+            assert_eq!(restored.playback(), Some(&saved));
+        }
     }
 
     #[test]
