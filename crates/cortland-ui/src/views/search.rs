@@ -242,7 +242,7 @@ impl<'a> SearchHit<'a> {
         }
     }
 
-    fn playback_id(self) -> Option<&'a str> {
+    pub(crate) fn playback_id(self) -> Option<&'a str> {
         match self {
             // Imported library tracks can appear in the library without a catalog stream.
             Self::Song(track, _) if track.id.starts_with("i.") => None,

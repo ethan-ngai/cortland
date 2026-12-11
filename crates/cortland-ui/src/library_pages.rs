@@ -21,6 +21,7 @@ pub(super) struct LibraryPages {
 #[derive(Default)]
 struct LibraryLoad {
     request: u64,
+    play_all: Option<PlayAll>,
     pending: bool,
     items: Vec<SearchResultId>,
     sorted: std::collections::BTreeSet<((String, String), usize)>,
@@ -28,6 +29,19 @@ struct LibraryLoad {
     visited: HashSet<String>,
     next: Option<String>,
     error: Option<CoreError>,
+}
+
+#[derive(Clone, Copy)]
+struct PlayAll {
+    shuffle: bool,
+    generation: u64,
+}
+
+fn song_queue(hits: &[SearchHit<'_>]) -> Vec<QueuedTrack> {
+    collect_queue(hits.iter().filter_map(|hit| match hit {
+        SearchHit::Song(track, _) if hit.playback_id().is_some() => Some(*track),
+        _ => None,
+    }))
 }
 
 fn sort_text(text: &str, ignore_articles: bool) -> String {
@@ -54,6 +68,85 @@ fn sort_key(hit: SearchHit<'_>, settings: &LibrarySettings) -> (String, String) 
 }
 
 impl CortlandApp {
+    fn library_hits(&self, section: LibrarySection) -> Vec<SearchHit<'_>> {
+        let load = self.library_pages.loads.get(&section);
+        let mut hits = if self.is_live() {
+            load.into_iter()
+                .flat_map(|load| {
+                    let alphabetical = load.sorted.iter().map(|(_, index)| &load.items[*index]);
+                    let original = load.items.iter().skip(load.sorted.len());
+                    alphabetical.chain(original)
+                })
+                .filter_map(|id| self.library_hit(id))
+                .collect()
+        } else {
+            self.demo_library_hits(section)
+        };
+        if section == LibrarySection::Artists && self.is_live() {
+            let mut favorites: Vec<_> = self
+                .favorite_artists
+                .iter()
+                .filter(|id| {
+                    load.is_none_or(|load| {
+                        !load.seen.contains(&SearchResultId::Artist((*id).clone()))
+                    })
+                })
+                .filter_map(|id| self.library.artist(id))
+                .collect();
+            favorites.sort_by(|left, right| left.name.cmp(&right.name));
+            let has_extras = !favorites.is_empty();
+            hits.extend(favorites.into_iter().map(SearchHit::artist));
+            if has_extras && self.alphabetical_library(section) {
+                hits.sort_by_cached_key(|hit| sort_key(*hit, &self.app_settings().library));
+            }
+        } else if !self.is_live() && self.alphabetical_library(section) {
+            hits.sort_by_cached_key(|hit| sort_key(*hit, &self.app_settings().library));
+        }
+        hits
+    }
+
+    pub(super) fn cancel_library_play(&mut self) {
+        if let Some(load) = self.library_pages.loads.get_mut(&LibrarySection::Songs) {
+            load.play_all = None;
+        }
+    }
+
+    pub(super) fn library_play_pending(&self) -> bool {
+        self.library_pages
+            .loads
+            .get(&LibrarySection::Songs)
+            .is_some_and(|load| load.play_all.is_some())
+    }
+
+    pub(super) fn play_library_songs(&mut self, shuffle: bool, cx: &mut Context<Self>) {
+        if self.stage_view != StageView::Library(LibrarySection::Songs)
+            || !self.can_play_queue()
+            || self.playback_pending()
+        {
+            return;
+        }
+        let generation = self.queue_generation();
+        if let Some(load) = self.library_pages.loads.get_mut(&LibrarySection::Songs)
+            && (load.pending || load.next.is_some() || load.error.is_some())
+        {
+            load.play_all = Some(PlayAll {
+                shuffle,
+                generation,
+            });
+            self.load_more_library(LibrarySection::Songs, cx);
+            cx.notify();
+            return;
+        }
+        let queue = song_queue(&self.library_hits(LibrarySection::Songs));
+        if queue.is_empty() {
+            self.playback_error = Some("No songs in your library are available to play.".into());
+            cx.notify();
+            return;
+        }
+        self.playback.shuffle = shuffle;
+        self.play_queue(queue, None, None, cx);
+    }
+
     fn alphabetical_library(&self, section: LibrarySection) -> bool {
         section != LibrarySection::RecentlyAdded
             && self.app_settings().library.default_sort != LibrarySortOrder::RecentlyAdded
@@ -172,6 +265,7 @@ impl CortlandApp {
         let LibraryPage { items, next } = match result {
             Ok(page) => page,
             Err(error) => {
+                load.play_all = None;
                 load.error = Some(error);
                 return;
             }
@@ -205,8 +299,14 @@ impl CortlandApp {
                 load.items.push(id);
             }
         }
+        let play = load.play_all.take();
         self.cache_browse_results(cache);
         self.order_library_page(section, cx);
+        if let Some(play) = play
+            && play.generation == self.queue_generation()
+        {
+            self.play_library_songs(play.shuffle, cx);
+        }
     }
 
     pub(crate) fn library_hit<'a>(&'a self, id: &SearchResultId) -> Option<SearchHit<'a>> {
@@ -271,40 +371,31 @@ pub(super) fn render(
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let load = app.library_pages.loads.get(&section);
-    let mut hits = if app.is_live() {
-        load.into_iter()
-            .flat_map(|load| {
-                let alphabetical = load.sorted.iter().map(|(_, index)| &load.items[*index]);
-                let original = load.items.iter().skip(load.sorted.len());
-                alphabetical.chain(original)
-            })
-            .filter_map(|id| app.library_hit(id))
-            .collect()
-    } else {
-        app.demo_library_hits(section)
-    };
-    if section == LibrarySection::Artists && app.is_live() {
-        let mut favorites: Vec<_> = app
-            .favorite_artists
-            .iter()
-            .filter(|id| {
-                load.is_none_or(|load| !load.seen.contains(&SearchResultId::Artist((*id).clone())))
-            })
-            .filter_map(|id| app.library.artist(id))
-            .collect();
-        favorites.sort_by(|left, right| left.name.cmp(&right.name));
-        let has_extras = !favorites.is_empty();
-        hits.extend(favorites.into_iter().map(SearchHit::artist));
-        if has_extras && app.alphabetical_library(section) {
-            hits.sort_by_cached_key(|hit| sort_key(*hit, &app.app_settings().library));
-        }
-    } else if !app.is_live() && app.alphabetical_library(section) {
-        hits.sort_by_cached_key(|hit| sort_key(*hit, &app.app_settings().library));
-    }
+    let hits = app.library_hits(section);
     let loading = app.is_live() && load.is_none_or(|load| load.pending);
     let error = load.and_then(|load| load.error.as_ref());
     let empty = hits.is_empty();
     let mut content = div().flex().flex_col().gap_4().flex_none();
+    if section == LibrarySection::Songs && app.library_play_pending() {
+        content = content.child(
+            Link::new("cancel-library-play")
+                .self_start()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(app.theme().accent_text)
+                .child(sized_loading_indicator(
+                    &app.theme(),
+                    app.theme().text_secondary,
+                    0.875,
+                ))
+                .child("Cancel loading songs for playback")
+                .on_activate(cx.listener(|app, _, _, cx| {
+                    app.cancel_library_play();
+                    cx.notify();
+                })),
+        );
+    }
     if !empty {
         content = content.child(if section == LibrarySection::Songs {
             library_song_rows(app, &hits, window, cx)
@@ -398,6 +489,29 @@ mod tests {
     use super::{
         LibrarySettings, LibrarySortOrder, SearchHit, sample_library, sort_key, sort_text,
     };
+
+    #[test]
+    fn play_all_keeps_display_order_and_skips_unavailable_imports() {
+        let sample = sample_library();
+        let mut track = sample.collections()[0].tracks[0].clone();
+        let mut imported = track.clone();
+        imported.id = "i.local".into();
+        track.id = "42".into();
+        let mut second = track.clone();
+        second.id = "12".into();
+        let queue = super::song_queue(&[
+            SearchHit::Song(&track, ""),
+            SearchHit::Song(&imported, ""),
+            SearchHit::Song(&second, ""),
+        ]);
+        assert_eq!(
+            queue
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.source_index))
+                .collect::<Vec<_>>(),
+            [("42", 0), ("12", 1)]
+        );
+    }
 
     #[test]
     fn articles_require_whole_words_and_a_remaining_title() {

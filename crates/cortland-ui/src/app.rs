@@ -1495,6 +1495,7 @@ impl CortlandApp {
     }
 
     fn apply_navigation(&mut self, mut entry: NavigationEntry, cx: &mut Context<Self>) {
+        self.cancel_library_play();
         if entry.destination.stage == StageView::Collection
             && let Some(id) = self.editable_playlist_id(&entry.destination.collection_id)
         {

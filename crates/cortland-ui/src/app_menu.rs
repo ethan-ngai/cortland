@@ -26,6 +26,9 @@ actions!(
         Mute,
         VolumeUp,
         VolumeDown,
+        PlayAllSongs,
+        ShuffleAllSongs,
+        CancelLibraryPlay,
         RefreshLibrary,
         LibrarySongs,
         LibraryAlbums,
@@ -187,6 +190,10 @@ fn menus(native: bool) -> Vec<Menu> {
             MenuItem::action("Playlists", Playlists),
             MenuItem::action("Favorite Songs", FavoriteSongs),
             MenuItem::separator(),
+            MenuItem::action("Play All Songs", PlayAllSongs),
+            MenuItem::action("Shuffle All Songs", ShuffleAllSongs),
+            MenuItem::action("Cancel Loading Songs", CancelLibraryPlay),
+            MenuItem::separator(),
             MenuItem::action("Refresh Library", RefreshLibrary),
         ]),
         Menu::new("Account").items([MenuItem::action("Storage & Account…", AccountSettings)]),
@@ -241,6 +248,29 @@ impl CortlandApp {
             .when(browsing && self.can_create_playlist(), |root| {
                 root.on_action(cx.listener(|app, _: &NewPlaylist, window, cx| {
                     app.open_new_playlist(Vec::new(), window, cx);
+                }))
+            })
+            .when(
+                browsing
+                    && ready
+                    && self.can_play_queue()
+                    && self.stage_view == StageView::Library(LibrarySection::Songs)
+                    && !self.library_play_pending(),
+                |root| {
+                    root.on_action(
+                        cx.listener(|app, _: &PlayAllSongs, _, cx| {
+                            app.play_library_songs(false, cx)
+                        }),
+                    )
+                    .on_action(cx.listener(
+                        |app, _: &ShuffleAllSongs, _, cx| app.play_library_songs(true, cx),
+                    ))
+                },
+            )
+            .when(self.library_play_pending(), |root| {
+                root.on_action(cx.listener(|app, _: &CancelLibraryPlay, _, cx| {
+                    app.cancel_library_play();
+                    cx.notify();
                 }))
             })
             .when(browsing && self.is_live(), |root| {
