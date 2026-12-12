@@ -561,6 +561,31 @@ impl Resource {
         Some(song.track_with_id(id))
     }
 
+    pub(crate) fn playlist_entry(&self) -> cortland_core::PlaylistEntry {
+        let catalog = self.related("catalog").next();
+        let details = catalog
+            .filter(|entry| !entry.attributes.name.is_empty())
+            .unwrap_or(self);
+        cortland_core::PlaylistEntry {
+            kind: self.kind.clone(),
+            id: self.id.clone(),
+            catalog_id: match self.kind.as_str() {
+                "music-videos" | "songs" => Some(self.id.clone()),
+                "library-music-videos" | "library-songs" => self.catalog_id(),
+                _ => None,
+            },
+            title: details.attributes.name.clone(),
+            artist: details.attributes.artist_name.clone(),
+            isrc: details
+                .attributes
+                .isrc
+                .as_deref()
+                .or(self.attributes.isrc.as_deref())
+                .map(|code| code.trim().to_ascii_uppercase())
+                .filter(|code| !code.is_empty()),
+        }
+    }
+
     pub(crate) fn playable_id(&self) -> Option<&str> {
         self.playable_source().map(|(_, id)| id)
     }

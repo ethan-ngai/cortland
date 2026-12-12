@@ -9,8 +9,8 @@ use cortland_core::traits::{
 use cortland_core::{
     AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistPage,
     ArtistPresentation, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
-    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistDetails, PlaylistPage,
-    PlaylistPreview, SearchResultId, TokenProvider, Track,
+    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistDetails, PlaylistEntry,
+    PlaylistPage, PlaylistPreview, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -66,6 +66,7 @@ enum WebPlaylistMethod {
 }
 
 const PERSONAL_PLAYLIST_TRACK_OPTIONS: &[(&str, &str)] = &[
+    ("include[library-music-videos]", "catalog"),
     ("include[library-songs]", "catalog"),
     ("relate[songs]", "albums"),
     ("include[songs]", "artists"),
@@ -480,6 +481,16 @@ impl AppleCatalog {
         Ok((playlist, token))
     }
 
+    fn editable_resources(&self, id: &str) -> CoreResult<(Vec<Resource>, String)> {
+        let (mut playlist, token) = self.editable_playlist(id, true)?;
+        let page = playlist.relationships.remove("tracks").ok_or_else(|| {
+            CoreError::Network("Apple Music did not return the playlist tracks".into())
+        })?;
+        let raw_tracks =
+            self.pages_with_query(page, Some(&token), PERSONAL_PLAYLIST_TRACK_OPTIONS)?;
+        Ok((raw_tracks, token))
+    }
+
     fn replace_playlist_tracks(
         &self,
         id: &str,
@@ -487,12 +498,7 @@ impl AppleCatalog {
         destination: Option<usize>,
         visible_tracks: &[String],
     ) -> CoreResult<()> {
-        let (mut playlist, token) = self.editable_playlist(id, true)?;
-        let page = playlist.relationships.remove("tracks").ok_or_else(|| {
-            CoreError::Network("Apple Music did not return the playlist tracks".into())
-        })?;
-        let raw_tracks =
-            self.pages_with_query(page, Some(&token), PERSONAL_PLAYLIST_TRACK_OPTIONS)?;
+        let (raw_tracks, token) = self.editable_resources(id)?;
         let body = playlist_track_replacement(raw_tracks, index, destination, visible_tracks)?;
         // The web player replaces the playlist relationship. Keep original library IDs and types.
         self.write_library(
@@ -1206,6 +1212,11 @@ impl CatalogProvider for AppleCatalog {
         Ok(resource.collection(Vec::new()))
     }
 
+    fn editable_entries(&self, id: &str) -> CoreResult<Vec<PlaylistEntry>> {
+        let (entries, _) = self.editable_resources(id)?;
+        Ok(entries.iter().map(Resource::playlist_entry).collect())
+    }
+
     fn update_library(&self, update: LibraryUpdate) -> CoreResult<()> {
         match update {
             LibraryUpdate::Add(item) => {
@@ -1265,17 +1276,67 @@ impl CatalogProvider for AppleCatalog {
                     LibraryWrite::Delete
                 },
             ),
-            LibraryUpdate::AppendTracks { playlist, tracks } => self.write_library(
-                &["library", "playlists", &playlist, "tracks"],
-                None,
-                Some(PlaylistTracks {
-                    data: tracks
+            LibraryUpdate::ReviseTracks { playlist, draft } => {
+                let (entries, token) = self.editable_resources(&playlist)?;
+                let current: Vec<_> = entries.iter().map(Resource::playlist_entry).collect();
+                draft.validate(&current)?;
+                if !draft.changed() {
+                    return Ok(());
+                }
+                let expected: Vec<_> = draft.rows().map(|(_, entry)| entry.clone()).collect();
+                let body = PlaylistTracks {
+                    data: expected
                         .iter()
-                        .map(playlist_track)
-                        .collect::<CoreResult<Vec<_>>>()?,
-                }),
-                LibraryWrite::Post,
-            ),
+                        .map(|entry| PlaylistTrack {
+                            id: entry.id.clone(),
+                            r#type: entry.kind.clone(),
+                        })
+                        .collect(),
+                };
+                let write = self.write_library(
+                    &["library", "playlists", &playlist, "tracks"],
+                    None,
+                    Some(body),
+                    LibraryWrite::Web(&token, WebPlaylistMethod::Put),
+                );
+                // A dropped response can follow a successful PUT. Never submit twice.
+                let observed = self.editable_entries(&playlist);
+                return match (write, observed) {
+                    (_, Ok(entries)) if PlaylistEntry::same_order(&entries, &expected) => Ok(()),
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                    _ => Err(CoreError::PlaylistChanged),
+                };
+            }
+            LibraryUpdate::AppendTracks {
+                playlist,
+                tracks,
+                snapshot,
+            } => {
+                let current = self.editable_entries(&playlist)?;
+                let allowed = match snapshot {
+                    Some(snapshot) => PlaylistEntry::same_order(&snapshot, &current),
+                    None => {
+                        PlaylistEntry::duplicate_count(
+                            &current,
+                            tracks.iter().map(|item| (item, None)),
+                        ) == 0
+                    }
+                };
+                if !allowed {
+                    return Err(CoreError::PlaylistChanged);
+                }
+                self.write_library(
+                    &["library", "playlists", &playlist, "tracks"],
+                    None,
+                    Some(PlaylistTracks {
+                        data: tracks
+                            .iter()
+                            .map(playlist_track)
+                            .collect::<CoreResult<Vec<_>>>()?,
+                    }),
+                    LibraryWrite::Post,
+                )
+            }
             LibraryUpdate::EditPlaylist { playlist, edits } => {
                 let (_, token) = self.editable_playlist(&playlist, false)?;
                 self.write_library(
@@ -1963,9 +2024,7 @@ fn playlist_track_replacement(
         })
         .eq(visible_tracks);
     let Some(&raw_index) = visible_entries.get(index).filter(|_| matches_snapshot) else {
-        return Err(CoreError::Network(
-            "The playlist changed. Choose the track again after it refreshes".into(),
-        ));
+        return Err(CoreError::PlaylistChanged);
     };
     if let Some(to) = destination {
         // Rotate only playable slots so unsupported entries stay at their original positions.

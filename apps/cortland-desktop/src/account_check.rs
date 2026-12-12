@@ -84,8 +84,14 @@ pub(super) fn run() -> CoreResult<()> {
         });
         check(section.title(), result);
     }
+    let mut editable = None;
     let mut found = None;
     let playlists = catalog.fetch_personal_playlists_while(&mut |page| {
+        editable = page
+            .playlists
+            .iter()
+            .find(|playlist| playlist.can_edit_playlist())
+            .map(|playlist| playlist.id.clone());
         found = page.playlists.first().map(|playlist| playlist.id.clone());
         if found.is_some() {
             std::ops::ControlFlow::Break(())
@@ -100,6 +106,16 @@ pub(super) fn run() -> CoreResult<()> {
             catalog
                 .fetch_personal_playlist(&id)
                 .map(|playlist| playlist.id == id),
+        );
+    }
+    if let Some(id) = editable {
+        check(
+            "Editable playlist snapshot",
+            catalog.editable_entries(&id).map(|entries| {
+                entries
+                    .iter()
+                    .all(|entry| !entry.id.is_empty() && !entry.kind.is_empty())
+            }),
         );
     }
     if let Some(id) = song {

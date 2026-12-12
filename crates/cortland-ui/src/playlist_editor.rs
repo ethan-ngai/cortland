@@ -1,3 +1,5 @@
+#[path = "playlist_editor/tracks.rs"]
+mod tracks;
 use super::item_actions::PendingAppend;
 use super::*;
 use crate::components::{
@@ -29,6 +31,7 @@ struct PlaylistDialog {
 }
 
 enum DialogMode {
+    Tracks(Box<tracks::TrackEditor>),
     LinkedMedia {
         station: bool,
         media: Option<cortland_core::DiscoveryLink>,
@@ -400,6 +403,7 @@ impl CortlandApp {
             return;
         };
         match &mut dialog.mode {
+            DialogMode::Tracks(_) => self.save_playlist_draft(cx),
             DialogMode::Details {
                 id,
                 initial,
@@ -573,6 +577,18 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
     let dialog = app.playlist_editor.dialog.as_ref()?;
     let theme = app.theme;
     let (title, submit, destructive, valid, loading, fields) = match &dialog.mode {
+        DialogMode::Tracks(editor) => (
+            "Edit Tracks",
+            if dialog.error.is_some() {
+                "Reload"
+            } else {
+                "Save"
+            },
+            false,
+            dialog.error.is_some() || editor.changed(),
+            editor.loading() && dialog.error.is_none(),
+            editor.render(theme, cx),
+        ),
         DialogMode::Details {
             id,
             name,
@@ -720,7 +736,7 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
             )
         }
         DialogMode::Duplicates { name, count, .. } => (
-            "Add Duplicate Songs?",
+            "Add Duplicate Items?",
             "Add Anyway",
             false,
             true,

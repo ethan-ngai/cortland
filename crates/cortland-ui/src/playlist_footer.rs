@@ -209,6 +209,7 @@ impl CortlandApp {
         if self.request_library_update(
             cx,
             LibraryUpdate::AppendTracks {
+                snapshot: None,
                 playlist: id.clone(),
                 tracks: vec![SearchResultId::Song(song_id.clone())],
             },

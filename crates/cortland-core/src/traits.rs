@@ -10,6 +10,8 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Error)]
 pub enum CoreError {
+    #[error("The playlist changed. Reload it before editing again.")]
+    PlaylistChanged,
     #[error("authentication required: {0}")]
     AuthRequired(String),
     #[error("Apple Music declined the request (HTTP {0}).")]
@@ -102,7 +104,12 @@ pub enum LibraryUpdate {
         id: String,
         pinned: bool,
     },
+    ReviseTracks {
+        playlist: String,
+        draft: Box<crate::PlaylistDraft>,
+    },
     AppendTracks {
+        snapshot: Option<Vec<crate::PlaylistEntry>>,
         playlist: String,
         tracks: Vec<SearchResultId>,
     },
@@ -318,6 +325,10 @@ pub trait CatalogProvider: Send + Sync {
         _tracks: Vec<SearchResultId>,
     ) -> CoreResult<Collection> {
         Err(CoreError::Unavailable("Creating playlists"))
+    }
+
+    fn editable_entries(&self, _id: &str) -> CoreResult<Vec<crate::PlaylistEntry>> {
+        Err(CoreError::Unavailable("Playlist editing"))
     }
 
     fn update_library(&self, _update: LibraryUpdate) -> CoreResult<()> {

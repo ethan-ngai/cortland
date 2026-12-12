@@ -2,7 +2,9 @@ use super::*;
 use crate::components::item_menu::{
     ItemMenu, MenuAction, MenuArtwork, MenuRow, MenuSubject, MenuTarget,
 };
-use cortland_core::{DiscoveryLink, LibraryUpdate, SearchResultId, traits::LibraryRating};
+use cortland_core::{
+    DiscoveryLink, LibraryUpdate, PlaylistEntry, SearchResultId, traits::LibraryRating,
+};
 use gpui_kit::ClipboardItem;
 
 pub(super) type ShareHandler = Box<dyn FnMut(&str, &str, Point<Pixels>, &Window)>;
@@ -293,7 +295,11 @@ impl CortlandApp {
             rows.extend(MenuRow::when_available("Shuffle Play", Shuffle, can_play));
             if self.can_manage_playlist(id) {
                 rows.push(MenuRow::new("Edit Playlist…", EditPlaylist));
+
                 rows.push(MenuRow::new("Delete Playlist…", DeletePlaylist));
+            }
+            if self.can_edit_tracks(id) {
+                rows.push(MenuRow::new("Edit Tracks…", EditPlaylistTracks));
             }
             if self.playlist_can_pin(id) {
                 let pinned = self.playlist_pin_ids().iter().any(|pin| pin == id);
@@ -719,6 +725,11 @@ impl CortlandApp {
         self.close_item_menu(window, cx);
         match action {
             NewPlaylist => self.open_playlist_from_item(target, window, cx),
+            EditPlaylistTracks => {
+                if let Some(id) = target.collection_id() {
+                    self.edit_playlist_tracks(id, window, cx);
+                }
+            }
             EditPlaylist | DeletePlaylist => {
                 if let Some(id) = target.collection_id() {
                     self.open_playlist_editor(id, matches!(action, DeletePlaylist), window, cx);
@@ -1081,13 +1092,19 @@ impl CortlandApp {
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        self.with_collection_loaded(&playlist.clone(), cx, move |app, result, cx| {
+        let id = playlist.clone();
+        let complete = move |app: &mut Self,
+                             result: cortland_core::CoreResult<Option<Vec<PlaylistEntry>>>,
+                             cx: &mut Context<Self>| {
             app.playlist_writes.remove(&playlist);
-            if let Err(error) = result {
-                app.playback_error = Some(error.to_string());
-                cx.notify();
-                return;
-            }
+            let snapshot = match result {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    app.playback_error = Some(error.to_string());
+                    app.refresh_edited_playlist(playlist, cx);
+                    return;
+                }
+            };
             let Some(destination) = app
                 .library
                 .collection(&playlist)
@@ -1097,11 +1114,23 @@ impl CortlandApp {
                 cx.notify();
                 return;
             };
-            let duplicates = duplicate_count(
-                destination.tracks.iter().map(|song| song.id.as_str()),
-                &tracks,
+            let snapshot = snapshot
+                .unwrap_or_else(|| destination.tracks.iter().map(PlaylistEntry::from).collect());
+            let duplicates = PlaylistEntry::duplicate_count(
+                &snapshot,
+                tracks.iter().map(|item| {
+                    let code = match item {
+                        SearchResultId::Song(id) => app
+                            .library
+                            .track(id)
+                            .and_then(|track| track.isrc.as_deref()),
+                        _ => None,
+                    };
+                    (item, code)
+                }),
             );
             let pending = PendingAppend {
+                snapshot: Some(snapshot),
                 playlist,
                 tracks,
                 source,
@@ -1119,11 +1148,21 @@ impl CortlandApp {
                     });
                 });
             }
-        });
+        };
+        if self.is_live() {
+            self.catalog_request(
+                cx,
+                move |provider| provider.editable_entries(&id).map(Some),
+                complete,
+            );
+        } else {
+            complete(self, Ok(None), cx);
+        }
     }
 
     pub(super) fn append_checked(&mut self, pending: PendingAppend, cx: &mut Context<Self>) {
         let PendingAppend {
+            snapshot,
             playlist,
             tracks,
             source,
@@ -1136,6 +1175,7 @@ impl CortlandApp {
         if self.is_live() {
             let selected = source.is_none().then(|| tracks.clone());
             let update = LibraryUpdate::AppendTracks {
+                snapshot,
                 playlist: playlist.clone(),
                 tracks,
             };
@@ -1197,7 +1237,8 @@ impl CortlandApp {
         complete: impl FnOnce(&mut Self, cortland_core::CoreResult<()>, &mut Context<Self>) + 'static,
     ) -> bool {
         let playlist = match &update {
-            LibraryUpdate::AppendTracks { playlist, .. }
+            LibraryUpdate::ReviseTracks { playlist, .. }
+            | LibraryUpdate::AppendTracks { playlist, .. }
             | LibraryUpdate::RemovePlaylistTrack { playlist, .. }
             | LibraryUpdate::MovePlaylistTrack { playlist, .. }
             | LibraryUpdate::EditPlaylist { playlist, .. }
@@ -1298,36 +1339,8 @@ fn owned_link((url, title): (&str, &str)) -> (String, String) {
 }
 
 pub(super) struct PendingAppend {
+    snapshot: Option<Vec<PlaylistEntry>>,
     playlist: String,
     tracks: Vec<SearchResultId>,
     source: Option<MenuTarget>,
-}
-
-fn duplicate_count<'a>(
-    existing: impl Iterator<Item = &'a str>,
-    incoming: &'a [SearchResultId],
-) -> usize {
-    let mut seen = existing.collect::<HashSet<_>>();
-    incoming
-        .iter()
-        .filter(|item| matches!(item, SearchResultId::Song(id) if !seen.insert(id.as_str())))
-        .count()
-}
-
-#[cfg(test)]
-mod duplicate_tests {
-    use super::{SearchResultId, duplicate_count};
-    #[test]
-    fn duplicate_warning_counts_occurrences_without_conflating_media_types() {
-        use SearchResultId::{MusicVideo, Song};
-        let incoming = [
-            Song("a".into()),
-            Song("b".into()),
-            Song("b".into()),
-            MusicVideo("a".into()),
-        ];
-        assert_eq!(duplicate_count(["a", "a"].into_iter(), &incoming), 2);
-        assert_eq!(duplicate_count(std::iter::empty(), &incoming), 1);
-        assert_eq!(duplicate_count(["c"].into_iter(), &incoming[..2]), 0);
-    }
 }

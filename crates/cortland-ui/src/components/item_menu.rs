@@ -135,6 +135,7 @@ pub(crate) enum MenuAction {
     AppendTo(String),
     NewPlaylist,
     EditPlaylist,
+    EditPlaylistTracks,
     DeletePlaylist,
     MovePlaylistTrack(i8),
     RemoveFromPlaylist,
