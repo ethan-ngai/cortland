@@ -668,7 +668,7 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
             } else {
                 "Play Music Video?"
             },
-            "Play",
+            crate::labels::PLAY.text(),
             false,
             media.is_some(),
             media.is_none() && dialog.error.is_none(),

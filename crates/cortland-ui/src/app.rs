@@ -1115,9 +1115,9 @@ impl CortlandApp {
         if self.is_live() {
             "Apple Music"
         } else if self.is_demo_mode() {
-            "Offline Demo"
+            crate::labels::DEMO.text()
         } else {
-            "Local Library"
+            crate::labels::LOCAL.text()
         }
     }
 
@@ -2652,7 +2652,7 @@ impl CortlandApp {
         let theme = self.theme;
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
-                .placeholder("Search")
+                .placeholder(crate::labels::SEARCH.text())
                 .default_value(self.search_query.clone());
             input.set_editor_style(theme.search_input_style());
             input.set_accessibility(

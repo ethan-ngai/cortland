@@ -484,7 +484,11 @@ impl RenderOnce for PlayPauseButton {
             .justify_center()
             .cursor_pointer()
             .role(Role::Button)
-            .aria_label(if self.is_playing { "Pause" } else { "Play" })
+            .aria_label(if self.is_playing {
+                crate::labels::PAUSE.text()
+            } else {
+                crate::labels::PLAY.text()
+            })
             .focusable()
             .tab_stop(true)
             .focus_visible(|style| style.opacity(0.72))
@@ -632,7 +636,11 @@ impl RenderOnce for VolumeIconButton {
             .justify_center()
             .cursor_pointer()
             .role(Role::Button)
-            .aria_label(if show_mute { "Unmute" } else { "Mute" })
+            .aria_label(if show_mute {
+                crate::labels::UNMUTE.text()
+            } else {
+                crate::labels::MUTE.text()
+            })
             .focusable()
             .tab_stop(true)
             .focus_visible(|style| style.opacity(0.72))

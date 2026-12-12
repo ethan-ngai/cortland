@@ -119,8 +119,8 @@ impl SongQueueSwipe {
         let id = id.to_owned();
         Some(Self {
             two_stops,
-            front_label: "Play Next",
-            end_label: "Add to Queue",
+            front_label: crate::labels::PLAY_NEXT.text(),
+            end_label: crate::labels::ENQUEUE.text(),
             pin: None,
             commit: Rc::new(move |placement, cx| {
                 let _ = entity.update(cx, |app, cx| {
@@ -142,7 +142,7 @@ impl SongQueueSwipe {
         Self {
             two_stops: true,
             front_label,
-            end_label: "Move to End",
+            end_label: crate::labels::MOVE_END.text(),
             commit: Rc::new(commit),
             pin: None,
         }

@@ -128,95 +128,118 @@ fn menus(native: bool) -> Vec<Menu> {
     let mut menus = Vec::new();
     if native {
         menus.push(Menu::new("Cortland").items([
-            MenuItem::action("Settings…", Settings),
+            MenuItem::action(format!("{}…", crate::labels::SETTINGS.text()), Settings),
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::os_submenu(crate::labels::SERVICES.text(), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide Cortland", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
+            MenuItem::action(crate::labels::HIDE_APP.text(), Hide),
+            MenuItem::action(crate::labels::HIDE_OTHERS.text(), HideOthers),
+            MenuItem::action(crate::labels::SHOW_ALL.text(), ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Cortland", Quit),
+            MenuItem::action(crate::labels::QUIT.text(), Quit),
         ]));
     }
 
     let edit = [
-        MenuItem::os_action("Undo", Undo, OsAction::Undo),
-        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::os_action(crate::labels::UNDO.text(), Undo, OsAction::Undo),
+        MenuItem::os_action(crate::labels::REDO.text(), Redo, OsAction::Redo),
         MenuItem::separator(),
-        MenuItem::os_action("Cut", Cut, OsAction::Cut),
-        MenuItem::os_action("Copy", Copy, OsAction::Copy),
-        MenuItem::os_action("Paste", Paste, OsAction::Paste),
-        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::os_action(crate::labels::CUT.text(), Cut, OsAction::Cut),
+        MenuItem::os_action(crate::labels::COPY.text(), Copy, OsAction::Copy),
+        MenuItem::os_action(crate::labels::PASTE.text(), Paste, OsAction::Paste),
+        MenuItem::os_action(
+            crate::labels::SELECT_ALL.text(),
+            SelectAll,
+            OsAction::SelectAll,
+        ),
         MenuItem::separator(),
-        MenuItem::action("Find…", Find),
+        MenuItem::action(crate::labels::FIND.text(), Find),
     ];
     let mut file = vec![
-        MenuItem::action("New Playlist…", NewPlaylist),
+        MenuItem::action(
+            format!("{}…", crate::labels::NEW_PLAYLIST.text()),
+            NewPlaylist,
+        ),
         MenuItem::separator(),
-        MenuItem::action("Close Window", CloseWindow),
+        MenuItem::action(crate::labels::CLOSE_WINDOW.text(), CloseWindow),
     ];
     if !native {
-        file.insert(0, MenuItem::action("Settings…", Settings));
+        file.insert(
+            0,
+            MenuItem::action(format!("{}…", crate::labels::SETTINGS.text()), Settings),
+        );
         file.extend([
             MenuItem::separator(),
-            MenuItem::action("Quit Cortland", Quit),
+            MenuItem::action(crate::labels::QUIT.text(), Quit),
         ]);
     }
     menus.extend([
-        Menu::new("File").items(file),
-        Menu::new("Edit").items(edit),
-        Menu::new("View").items([
-            MenuItem::action("Back", Back),
-            MenuItem::action("Forward", Forward),
+        Menu::new(crate::labels::FILE.text()).items(file),
+        Menu::new(crate::labels::EDIT.text()).items(edit),
+        Menu::new(crate::labels::VIEW.text()).items([
+            MenuItem::action(crate::labels::BACK.text(), Back),
+            MenuItem::action(crate::labels::FORWARD.text(), Forward),
             MenuItem::separator(),
-            MenuItem::action("Toggle Sidebar", Sidebar),
-            MenuItem::action("Show Current Song", NowPlaying),
-            MenuItem::action("Toggle Fullscreen Player", FullscreenPlayer),
+            MenuItem::action(crate::labels::SIDEBAR.text(), Sidebar),
+            MenuItem::action(crate::labels::CURRENT.text(), NowPlaying),
+            MenuItem::action(crate::labels::FULLSCREEN.text(), FullscreenPlayer),
             MenuItem::separator(),
-            MenuItem::action("Toggle Lyrics", Lyrics),
-            MenuItem::action("Toggle Queue", Queue),
+            MenuItem::action(crate::labels::TOGGLE_LYRICS.text(), Lyrics),
+            MenuItem::action(crate::labels::TOGGLE_QUEUE.text(), Queue),
         ]),
-        Menu::new("Controls").items([
-            MenuItem::action("Play / Pause", PlayPause),
+        Menu::new(crate::labels::CONTROLS.text()).items([
+            MenuItem::action(crate::labels::PLAY_PAUSE.text(), PlayPause),
             MenuItem::action("Stop", Stop),
-            MenuItem::action("Next Track", NextTrack),
-            MenuItem::action("Previous Track", PreviousTrack),
-            MenuItem::action("Seek Back", SeekBack),
-            MenuItem::action("Seek Forward", SeekForward),
+            MenuItem::action(crate::labels::NEXT_TRACK.text(), NextTrack),
+            MenuItem::action(crate::labels::PREVIOUS_TRACK.text(), PreviousTrack),
+            MenuItem::action(crate::labels::SEEK_BACK.text(), SeekBack),
+            MenuItem::action(crate::labels::SEEK_FORWARD.text(), SeekForward),
             MenuItem::separator(),
-            MenuItem::action("Toggle Shuffle", Shuffle),
-            MenuItem::action("Cycle Repeat", Repeat),
+            MenuItem::action(crate::labels::TOGGLE_SHUFFLE.text(), Shuffle),
+            MenuItem::action(crate::labels::CYCLE_REPEAT.text(), Repeat),
             MenuItem::separator(),
-            MenuItem::action("Volume Up", VolumeUp),
-            MenuItem::action("Volume Down", VolumeDown),
-            MenuItem::action("Mute / Unmute", Mute),
+            MenuItem::action(crate::labels::VOLUME_UP.text(), VolumeUp),
+            MenuItem::action(crate::labels::VOLUME_DOWN.text(), VolumeDown),
+            MenuItem::action(crate::labels::TOGGLE_MUTE.text(), Mute),
         ]),
-        Menu::new("Library").items([
-            MenuItem::action("Artists", LibraryArtists),
-            MenuItem::action("Albums", LibraryAlbums),
-            MenuItem::action("Songs", LibrarySongs),
+        Menu::new(crate::labels::LIBRARY.text()).items([
+            MenuItem::action(crate::labels::ARTISTS.text(), LibraryArtists),
+            MenuItem::action(crate::labels::ALBUMS.text(), LibraryAlbums),
+            MenuItem::action(crate::labels::SONGS.text(), LibrarySongs),
             MenuItem::separator(),
-            MenuItem::action("Playlists", Playlists),
-            MenuItem::action("Favorite Songs", FavoriteSongs),
+            MenuItem::action(crate::labels::PLAYLISTS.text(), Playlists),
+            MenuItem::action(crate::labels::FAVORITES.text(), FavoriteSongs),
             MenuItem::separator(),
-            MenuItem::action("Play All Songs", PlayAllSongs),
-            MenuItem::action("Shuffle All Songs", ShuffleAllSongs),
-            MenuItem::action("Cancel Loading Songs", CancelLibraryPlay),
+            MenuItem::action(crate::labels::PLAY_SONGS.text(), PlayAllSongs),
+            MenuItem::action(crate::labels::SHUFFLE_SONGS.text(), ShuffleAllSongs),
+            MenuItem::action(crate::labels::CANCEL_LOADING.text(), CancelLibraryPlay),
             MenuItem::separator(),
-            MenuItem::action("Refresh Library", RefreshLibrary),
+            MenuItem::action(crate::labels::REFRESH_LIBRARY.text(), RefreshLibrary),
         ]),
-        Menu::new("Account").items([
-            MenuItem::action("Storage & Account…", AccountSettings),
+        Menu::new(crate::labels::ACCOUNT.text()).items([
+            MenuItem::action(
+                format!("{}…", crate::labels::STORAGE.text()),
+                AccountSettings,
+            ),
             MenuItem::separator(),
-            MenuItem::action("Switch Account…", SwitchAccount),
-            MenuItem::action("Disconnect and Quit", Disconnect),
+            MenuItem::action(crate::labels::SWITCH_ACCOUNT.text(), SwitchAccount),
+            MenuItem::action(crate::labels::DISCONNECT.text(), Disconnect),
         ]),
-        Menu::new("Window").items([
-            MenuItem::action("Minimize", Minimize),
-            MenuItem::action(if native { "Zoom" } else { "Maximize / Restore" }, Zoom),
+        Menu::new(crate::labels::WINDOW.text()).items([
+            MenuItem::action(crate::labels::MINIMIZE.text(), Minimize),
+            MenuItem::action(
+                if native {
+                    crate::labels::ZOOM.text()
+                } else {
+                    crate::labels::MAXIMIZE.text()
+                },
+                Zoom,
+            ),
         ]),
-        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts)]),
+        Menu::new(crate::labels::HELP.text()).items([MenuItem::action(
+            crate::labels::SHORTCUTS.text(),
+            KeyboardShortcuts,
+        )]),
     ]);
     menus
 }

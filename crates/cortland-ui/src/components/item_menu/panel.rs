@@ -527,11 +527,11 @@ impl MenuPanel<'_> {
                 panel
                     .role(Role::Menu)
                     .aria_label(if playlist {
-                        "Add to Playlist"
+                        crate::labels::ADD_PLAYLIST.text()
                     } else if account_anchor.is_some() {
-                        "Account"
+                        crate::labels::ACCOUNT.text()
                     } else {
-                        "Music actions"
+                        crate::labels::MUSIC_ACTIONS.text()
                     })
                     .occlude()
                     .when(playlist, |panel| {

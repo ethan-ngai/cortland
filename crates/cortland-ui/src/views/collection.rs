@@ -393,7 +393,7 @@ pub fn render_collection_stage(
                                         px(14.5),
                                         theme.primary_button_fg,
                                     ))
-                                    .child("Play"),
+                                    .child(crate::labels::PLAY.text()),
                                 )
                                 .children(management_button),
                         ),

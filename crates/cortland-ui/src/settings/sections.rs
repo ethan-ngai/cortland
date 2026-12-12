@@ -288,7 +288,7 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
     let general = app.app_settings().general.clone();
     vec![
         SettingGroupSpec {
-            heading: "General".into(),
+            heading: crate::labels::GENERAL.text().into(),
             badge: None,
             rows: vec![
                 segmented_row(
@@ -394,7 +394,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
 
     vec![
         SettingGroupSpec {
-            heading: "Appearance".into(),
+            heading: crate::labels::APPEARANCE.text().into(),
             badge: None,
             rows: vec![
                 segmented_row(
@@ -404,7 +404,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                     "appearance dark light system theme color scheme",
                     appearance.theme_mode,
                     vec![
-                        ("System", ThemePreference::System),
+                        (crate::labels::SYSTEM.text(), ThemePreference::System),
                         ("Dark", ThemePreference::Dark),
                         ("Light", ThemePreference::Light),
                     ],
@@ -522,7 +522,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-home",
-                    "Home",
+                    crate::labels::HOME.text(),
                     "Show Home in the sidebar.",
                     "sidebar navigation menu",
                     entries.home,
@@ -533,7 +533,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-new",
-                    "New",
+                    crate::labels::NEW_MUSIC.text(),
                     "Show New releases and charts in the sidebar.",
                     "sidebar navigation browse",
                     entries.new,
@@ -544,7 +544,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-radio",
-                    "Radio",
+                    crate::labels::RADIO.text(),
                     "Show Radio stations in the sidebar.",
                     "sidebar navigation",
                     entries.radio,
@@ -555,7 +555,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-recent",
-                    "Recently Added",
+                    crate::labels::RECENT.text(),
                     "Show Recently Added under Library.",
                     "sidebar navigation library",
                     entries.recently_added,
@@ -566,7 +566,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-artists",
-                    "Artists",
+                    crate::labels::ARTISTS.text(),
                     "Show Artists under Library.",
                     "sidebar navigation library",
                     entries.artists,
@@ -577,7 +577,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-albums",
-                    "Albums",
+                    crate::labels::ALBUMS.text(),
                     "Show Albums under Library.",
                     "sidebar navigation library",
                     entries.albums,
@@ -588,7 +588,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-songs",
-                    "Songs",
+                    crate::labels::SONGS.text(),
                     "Show Songs under Library.",
                     "sidebar navigation library",
                     entries.songs,
@@ -599,7 +599,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-made-for-you",
-                    "Made For You",
+                    crate::labels::MADE_FOR_YOU.text(),
                     "Show personalized mixes under Library.",
                     "sidebar navigation library",
                     entries.made_for_you,
@@ -610,7 +610,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-playlists",
-                    "All Playlists",
+                    crate::labels::ALL_PLAYLISTS.text(),
                     "Show All Playlists in the sidebar.",
                     "sidebar navigation playlists",
                     entries.all_playlists,
@@ -621,7 +621,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-sb-favorites",
-                    "Favorite Songs",
+                    crate::labels::FAVORITES.text(),
                     "Show Favorite Songs in the sidebar.",
                     "sidebar navigation playlists hearts",
                     entries.favorite_songs,
@@ -640,7 +640,7 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
     let lyrics = app.app_settings().lyrics.clone();
 
     vec![SettingGroupSpec {
-        heading: "Lyrics & Queue".into(),
+        heading: crate::labels::LYRICS_QUEUE.text().into(),
         badge: None,
         rows: vec![
             segmented_row(
@@ -708,8 +708,8 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
                 lyrics.default_companion_tab,
                 vec![
                     ("Remember last", CompanionDefaultTab::RememberLast),
-                    ("Lyrics", CompanionDefaultTab::Lyrics),
-                    ("Queue", CompanionDefaultTab::Queue),
+                    (crate::labels::LYRICS.text(), CompanionDefaultTab::Lyrics),
+                    (crate::labels::QUEUE.text(), CompanionDefaultTab::Queue),
                 ],
                 false,
                 theme,
@@ -726,7 +726,7 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
 
     vec![
         SettingGroupSpec {
-            heading: "Controls".into(),
+            heading: crate::labels::CONTROLS.text().into(),
             badge: None,
             rows: vec![
                 segmented_row(
@@ -760,7 +760,7 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
             badge: None,
             rows: vec![
                 SettingRowSpec::new(
-                    "Play / Pause",
+                    crate::labels::PLAY_PAUSE.text(),
                     "Toggle playback for the active track.",
                     "shortcut hotkey space transport playback",
                     keycap_group(&["Space"], theme),
@@ -781,14 +781,14 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Mute / Unmute",
+                    crate::labels::TOGGLE_MUTE.text(),
                     "Silence playback or restore the previous volume.",
                     "shortcut hotkey mute sound volume",
                     keycap_group(&["M"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Shuffle",
+                    crate::labels::SHUFFLE.text(),
                     "Toggle shuffle order for the current queue.",
                     "shortcut hotkey random playback",
                     keycap_group(&["S"], theme),
@@ -830,14 +830,14 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Toggle Lyrics",
+                    crate::labels::TOGGLE_LYRICS.text(),
                     "Show or hide the synced lyrics companion panel.",
                     "shortcut hotkey panel navigation",
                     keycap_group(&["L"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Toggle Queue",
+                    crate::labels::TOGGLE_QUEUE.text(),
                     "Show or hide the Playing Next queue panel.",
                     "shortcut hotkey up next navigation",
                     keycap_group(&["Q"], theme),
@@ -963,7 +963,7 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
     );
 
     vec![SettingGroupSpec {
-        heading: "Audio & Quality".into(),
+        heading: crate::labels::QUALITY.text().into(),
         badge: None,
         rows: vec![
             SettingRowSpec::new(
@@ -1034,7 +1034,7 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
     )
     .disabled(disabled || !behavior.crossfade_enabled);
     vec![SettingGroupSpec {
-        heading: "Playback".into(),
+        heading: crate::labels::PLAYBACK.text().into(),
         badge: None,
         rows: vec![
             toggle_row(
@@ -1347,13 +1347,13 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
     let sort_entity = cx.entity();
 
     let sort_options = vec![
-        SelectOption::new("recently_added", "Recently Added"),
+        SelectOption::new("recently_added", crate::labels::RECENT.text()),
         SelectOption::new("title", "Title"),
-        SelectOption::new("artist", "Artist"),
+        SelectOption::new("artist", crate::labels::ARTIST.text()),
     ];
 
     vec![SettingGroupSpec {
-        heading: "Library".into(),
+        heading: crate::labels::LIBRARY.text().into(),
         badge: None,
         rows: vec![
             toggle_row(
@@ -1521,13 +1521,16 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
     let (account_title, account_status) = if app.is_live_connected() {
         ("Apple Music", "Connected")
     } else if app.is_demo_mode() {
-        ("Offline Demo", "Demo settings reset when you quit")
+        (
+            crate::labels::DEMO.text(),
+            "Demo settings reset when you quit",
+        )
     } else {
-        ("Local Library", "Local catalog")
+        (crate::labels::LOCAL.text(), "Local catalog")
     };
 
     vec![SettingGroupSpec {
-        heading: "Storage & Account".into(),
+        heading: crate::labels::STORAGE.text().into(),
         badge: None,
         rows: vec![
             SettingRowSpec::unavailable(

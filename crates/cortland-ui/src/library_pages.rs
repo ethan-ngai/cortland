@@ -204,7 +204,7 @@ impl CortlandApp {
             .library_pages
             .filter
             .get_or_insert_with(|| {
-                let label = format!("Filter {}", section.title());
+                let label = crate::labels::FILTER.with(crate::labels::library_title(section));
                 let input = cx.new(|cx| {
                     let mut field = InputState::new(window, cx).placeholder(label.clone());
                     field.set_editor_style(theme.search_input_style());
@@ -664,8 +664,8 @@ pub(super) fn render(
             );
             if app.can_play_queue() {
                 for (label, placement) in [
-                    ("Play Next", QueuePlacement::Next),
-                    ("Add to Queue", QueuePlacement::Append),
+                    (crate::labels::PLAY_NEXT.text(), QueuePlacement::Next),
+                    (crate::labels::ENQUEUE.text(), QueuePlacement::Append),
                 ] {
                     actions = actions.child(
                         SettingsActionButton::new(
@@ -681,17 +681,20 @@ pub(super) fn render(
                 }
             }
             if app.can_create_playlist() {
-                let options = std::iter::once(SelectOption::new("new", "New Playlist…"))
-                    .chain(
-                        app.available_playlist_destinations()
-                            .map(|item| SelectOption::new(item.id.clone(), item.title.clone())),
-                    )
-                    .collect();
+                let options = std::iter::once(SelectOption::new(
+                    "new",
+                    format!("{}…", crate::labels::NEW_PLAYLIST.text()),
+                ))
+                .chain(
+                    app.available_playlist_destinations()
+                        .map(|item| SelectOption::new(item.id.clone(), item.title.clone())),
+                )
+                .collect();
                 let entity = cx.weak_entity();
                 actions = actions.child(
                     SettingsSelect::new(
                         "bulk-playlist",
-                        "Add to Playlist",
+                        crate::labels::ADD_PLAYLIST.text(),
                         options,
                         theme,
                         move |value, window, cx| {
@@ -732,7 +735,10 @@ pub(super) fn render(
                     .disabled(app.playback_pending()),
                 );
             }
-            for (label, shuffle) in [("Play All", false), ("Shuffle", true)] {
+            for (label, shuffle) in [
+                (crate::labels::PLAY_ALL.text(), false),
+                (crate::labels::SHUFFLE.text(), true),
+            ] {
                 let (link, _) = crate::views::search::result_link(
                     format!("library-{label}").into(),
                     app.theme(),
@@ -785,7 +791,7 @@ pub(super) fn render(
         } else {
             artwork_grid(
                 app,
-                section.title(),
+                crate::labels::library_title(section),
                 hits,
                 section == LibrarySection::RecentlyAdded,
                 window,
@@ -796,11 +802,11 @@ pub(super) fn render(
         content = content
             .text_color(app.theme().text_secondary)
             .child(match section {
-                _ if !app.library_pages.query.is_empty() => "No matches in this section.",
-                LibrarySection::RecentlyAdded => "No recent additions.",
-                LibrarySection::Artists => "No artists in your library.",
-                LibrarySection::Albums => "No albums in your library.",
-                LibrarySection::Songs => "No songs in your library.",
+                _ if !app.library_pages.query.is_empty() => crate::labels::NO_MATCHES.text(),
+                LibrarySection::RecentlyAdded => crate::labels::NO_ADDITIONS.text(),
+                LibrarySection::Artists => crate::labels::NO_ARTISTS.text(),
+                LibrarySection::Albums => crate::labels::NO_ALBUMS.text(),
+                LibrarySection::Songs => crate::labels::NO_SONGS.text(),
             });
     }
     if let Some(error) = error {
@@ -845,7 +851,11 @@ pub(super) fn render(
         );
     }
     let Some(request) = load.filter(|_| loading && empty).map(|load| load.request) else {
-        return app.browse_page(section.title(), content.into_any_element(), window);
+        return app.browse_page(
+            crate::labels::library_title(section),
+            content.into_any_element(),
+            window,
+        );
     };
     let opacity = delayed_loading_opacity(
         ElementId::from(("library-loading", request)),
@@ -857,7 +867,11 @@ pub(super) fn render(
     div()
         .relative()
         .size_full()
-        .child(app.browse_page(section.title(), content.into_any_element(), window))
+        .child(app.browse_page(
+            crate::labels::library_title(section),
+            content.into_any_element(),
+            window,
+        ))
         .when(opacity > 0., |stage| {
             stage.child(centered_loading_indicator(
                 &app.theme(),

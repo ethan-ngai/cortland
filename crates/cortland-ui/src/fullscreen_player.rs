@@ -764,7 +764,11 @@ impl CortlandApp {
         let theme = self.theme;
         let active = self.fullscreen_player.tab == Some(tab);
         let (id, icon, label) = match tab {
-            CompanionTab::Lyrics => ("fullscreen-lyrics", CortlandIcon::LyricsOutline, "Lyrics"),
+            CompanionTab::Lyrics => (
+                "fullscreen-lyrics",
+                CortlandIcon::LyricsOutline,
+                crate::labels::LYRICS.text(),
+            ),
             CompanionTab::Queue => ("fullscreen-queue", CortlandIcon::QueueList, "Playing Next"),
         };
         let button = SpringIconButton::new(

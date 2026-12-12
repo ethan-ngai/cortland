@@ -82,11 +82,11 @@ impl SearchSection {
 
     fn title(self) -> &'static str {
         match self {
-            Self::TopResults => "Top Results",
-            Self::Artists => "Artists",
-            Self::Albums => "Albums",
-            Self::Playlists => "Playlists",
-            Self::Songs => "Songs",
+            Self::TopResults => crate::labels::TOP.text(),
+            Self::Artists => crate::labels::ARTISTS.text(),
+            Self::Albums => crate::labels::ALBUMS.text(),
+            Self::Playlists => crate::labels::PLAYLISTS.text(),
+            Self::Songs => crate::labels::SONGS.text(),
         }
     }
 
@@ -202,10 +202,12 @@ impl<'a> SearchHit<'a> {
 
     fn kind(self) -> &'static str {
         match self {
-            Self::Artist(_) => "Artist",
-            Self::Collection(collection) if collection.kind == CollectionKind::Album => "Album",
-            Self::Collection(_) => "Playlist",
-            Self::Song(..) | Self::ArtistSong(..) => "Song",
+            Self::Artist(_) => crate::labels::ARTIST.text(),
+            Self::Collection(collection) if collection.kind == CollectionKind::Album => {
+                crate::labels::ALBUM.text()
+            }
+            Self::Collection(_) => crate::labels::PLAYLIST.text(),
+            Self::Song(..) | Self::ArtistSong(..) => crate::labels::SONG.text(),
         }
     }
 
@@ -573,9 +575,9 @@ pub(crate) fn render_search_box(
                 }),
             )
             .accessibility_label(if can_submit {
-                "Show search results"
+                crate::labels::SHOW_RESULTS.text()
             } else {
-                "Search music"
+                crate::labels::SEARCH_MUSIC.text()
             }),
         )
         .child(
@@ -603,7 +605,7 @@ pub(crate) fn render_search_box(
                         this.clear_search(window, cx);
                     }),
                 )
-                .accessibility_label("Clear search"),
+                .accessibility_label(crate::labels::CLEAR_SEARCH.text()),
             )
         })
 }
@@ -722,13 +724,13 @@ pub(crate) fn render_search_preview(
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Recent searches"),
+                            .child(crate::labels::RECENT_SEARCHES.text()),
                     )
                     .child(
                         Link::new("clear-recent-searches")
-                            .accessibility_label("Clear all recent searches")
+                            .accessibility_label(crate::labels::CLEAR_RECENT.text())
                             .text_color(theme.accent_text)
-                            .child("Clear All")
+                            .child(crate::labels::CLEAR_ALL.text())
                             .on_activate(
                                 cx.listener(|app, _, _, cx| app.remove_recent_search(None, cx)),
                             ),
@@ -795,7 +797,7 @@ pub(crate) fn render_search_preview(
                                         .when(fetching, |indicator| {
                                             indicator
                                                 .role(Role::Status)
-                                                .aria_label("Loading search results")
+                                                .aria_label(crate::labels::LOADING_SEARCH.text())
                                         })
                                         .when(loading_opacity > 0.01, |indicator| {
                                             indicator.child(sized_loading_indicator(
@@ -832,7 +834,7 @@ pub(crate) fn render_search_preview(
                                     app.remove_recent_search(Some(&remove), cx);
                                 }),
                             )
-                            .tooltip(format!("Remove {suggestion} from recent searches"), theme),
+                            .tooltip(crate::labels::REMOVE_RECENT.with(suggestion), theme),
                         )
                         .into_any_element()
                 })
@@ -936,7 +938,7 @@ pub fn render_search_results(
         .when(!results_ready, |stage| {
             stage.child(centered_loading_indicator(
                 &theme,
-                "Loading search results",
+                crate::labels::LOADING_SEARCH.text(),
                 1.,
             ))
         })
@@ -961,7 +963,7 @@ pub fn render_search_results(
                 .truncate()
                 .child(match section {
                     Some(section) => section.title().to_owned(),
-                    None => format!("Results for “{query}”"),
+                    None => crate::labels::RESULTS_FOR.with(query),
                 }),
         );
     let category_hits;
@@ -1002,7 +1004,7 @@ pub fn render_search_results(
                 div()
                     .px(px(inset))
                     .text_color(theme.text_secondary)
-                    .child("No matching music."),
+                    .child(crate::labels::NO_MATCH.text()),
             ),
         );
     }
@@ -1030,7 +1032,7 @@ pub fn render_search_results(
                     div()
                         .px(px(inset))
                         .text_color(theme.text_secondary)
-                        .child(format!("Results for “{query}”")),
+                        .child(crate::labels::RESULTS_FOR.with(query)),
                 )
                 .child(
                     div()

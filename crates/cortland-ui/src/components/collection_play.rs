@@ -71,7 +71,11 @@ impl RenderOnce for CollectionPlay {
                 })
                 .flatten();
             let glass = LiquidGlass::new("surface", GlassKind::Pill, self.theme)
-                .embedded_button(focus, format!("Play {}", self.title), self.hovered)
+                .embedded_button(
+                    focus,
+                    crate::labels::PLAY_TITLE.with(&self.title),
+                    self.hovered,
+                )
                 .glass_circle(f32::from(side))
                 .flex()
                 .items_center()

@@ -135,9 +135,9 @@ pub(super) fn editorial_prose(
                     let current = app.is_current_track(id);
                     let playing = current && app.playback_state().is_playing;
                     let action = match (current, playing) {
-                        (_, true) => "Pause",
+                        (_, true) => crate::labels::PAUSE.text(),
                         (true, false) => "Resume",
-                        (false, false) => "Play",
+                        (false, false) => crate::labels::PLAY.text(),
                     };
                     (format!("{action} {title}"), playing)
                 }

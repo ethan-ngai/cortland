@@ -411,7 +411,7 @@ fn render_lyrics_body(
                 el.child(div().self_center().child(
                     crate::components::settings_controls::SettingsActionButton::new(
                         "lyrics-retry",
-                        "Try Again",
+                        crate::labels::RETRY.text(),
                         theme,
                         cx.listener(|app, _, _, cx| app.retry_lyrics(cx)),
                     ),
@@ -506,7 +506,7 @@ fn render_lyrics_body(
                     div()
                         .text_sm()
                         .text_color(theme.text_secondary)
-                        .child(format!("Written by {}", writers.join(", "))),
+                        .child(crate::labels::WRITERS.with(&writers.join(", "))),
                 )
             })
             .into_any_element();
@@ -1198,7 +1198,7 @@ fn render_lyrics_body(
                         ScrollEdgeSurface::Fullscreen(..) => theme.fullscreen_credit_color(),
                         _ => theme.lyrics_credit_color([theme.background; 2]),
                     })
-                    .child(format!("Written by {}", writers.join(", "))),
+                    .child(crate::labels::WRITERS.with(&writers.join(", "))),
             )
         })
         .into_any_element()
@@ -1896,7 +1896,7 @@ fn render_queue_body(
     let mut autoplay = app.autoplay_tracks().peekable();
     let has_autoplay_tracks = autoplay.peek().is_some();
     let autoplay_loading = queue_loading_status(
-        "Finding related songs",
+        crate::labels::FINDING_RELATED.text(),
         !has_autoplay_tracks && app.autoplay_is_loading(),
         theme,
         window,
@@ -2102,11 +2102,11 @@ fn render_queue_body(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .h(px(heading_h))
-                .child("Playing Next")
+                .child(crate::labels::PLAYING_NEXT.text())
                 .child(autoplay_toggle),
         )
         .children(queue_loading_status(
-            "Loading playlist songs",
+            crate::labels::LOADING_PLAYLIST.text(),
             availability == QueueAvailability::LoadingPlaylist,
             theme,
             window,
@@ -2186,7 +2186,7 @@ fn render_queue_body(
                     .text_size(rems(0.875 * text_scale))
                     .text_color(theme.text_secondary)
                     .opacity(empty_alpha)
-                    .child("There's no music in the queue."),
+                    .child(crate::labels::EMPTY_QUEUE.text()),
             )
         });
 
@@ -2245,19 +2245,34 @@ impl QueueSectionLabels {
         app: &WeakEntity<CortlandApp>,
     ) -> Div {
         let (label, clear_label) = match section {
-            QueueSection::Manual => ("Queue", "Clear queue"),
+            QueueSection::Manual => (
+                crate::labels::QUEUE.text(),
+                crate::labels::CLEAR_QUEUE.text(),
+            ),
             QueueSection::Source => (
                 if self.has_queue {
-                    "Continue Playing"
+                    crate::labels::CONTINUE_PLAYING.text()
                 } else {
-                    "Playing"
+                    crate::labels::PLAYING.text()
                 },
-                "Clear playback source",
+                crate::labels::CLEAR_SOURCE.text(),
             ),
-            QueueSection::AfterSource => ("Queued After", "Clear queued after"),
-            QueueSection::Last => ("Queued Last", "Clear queued last"),
-            QueueSection::Autoplay => ("Autoplay", "Clear autoplay"),
-            QueueSection::History => ("History", "Clear history"),
+            QueueSection::AfterSource => (
+                crate::labels::QUEUED_AFTER.text(),
+                crate::labels::CLEAR_AFTER.text(),
+            ),
+            QueueSection::Last => (
+                crate::labels::QUEUED_LAST.text(),
+                crate::labels::CLEAR_LAST.text(),
+            ),
+            QueueSection::Autoplay => (
+                crate::labels::AUTOPLAY.text(),
+                crate::labels::CLEAR_AUTOPLAY.text(),
+            ),
+            QueueSection::History => (
+                crate::labels::HISTORY.text(),
+                crate::labels::CLEAR_HISTORY.text(),
+            ),
         };
         queue_heading_row(height, theme)
             .child(
@@ -2425,9 +2440,9 @@ fn queue_autoplay_toggle(
     )
     .tooltip(
         if enabled {
-            "Turn Autoplay off"
+            crate::labels::AUTOPLAY_OFF.text()
         } else {
-            "Turn Autoplay on"
+            crate::labels::AUTOPLAY_ON.text()
         },
         theme,
     )
@@ -2463,7 +2478,6 @@ fn queue_loading_status(
 }
 
 fn queue_repeat_status(count: usize, one: bool, theme: CortlandTheme) -> impl IntoElement {
-    let noun = if count == 1 { "song" } else { "songs" };
     let glyph = if one {
         CortlandIcon::RepeatOne
     } else {
@@ -2482,9 +2496,10 @@ fn queue_repeat_status(count: usize, one: bool, theme: CortlandTheme) -> impl In
         .text_color(theme.text_secondary)
         .child(icon(glyph, px(14.), theme.text_secondary))
         .child(if one {
-            "Repeating this song".to_owned()
+            crate::labels::REPEATING_ONE.text().to_owned()
         } else {
-            format!("Repeating {count} {noun} from source")
+            crate::labels::REPEATING_SOURCE
+                .with(&crate::metadata::METADATA.count(crate::metadata::Unit::Song, count as u64))
         })
 }
 
@@ -2590,8 +2605,8 @@ impl QueueRowContext<'_> {
             let app = self.entity.clone();
             let pins = self.pins.clone();
             let front_label = match entry.entry {
-                QueueDragEntry::Upcoming(_) => "Play Next",
-                QueueDragEntry::Autoplay { .. } => "Move to Front",
+                QueueDragEntry::Upcoming(_) => crate::labels::PLAY_NEXT.text(),
+                QueueDragEntry::Autoplay { .. } => crate::labels::MOVE_FRONT.text(),
             };
             SongQueueSwipe::reorder(front_label, move |placement, cx| {
                 let _ = app.update(cx, |app, cx| entry.move_to_edge(app, placement, cx));
@@ -3244,7 +3259,7 @@ impl RenderOnce for SpringQueueRow {
                 .child(
                     queue_drag_grip(theme)
                         .id("queue-drag-handle")
-                        .aria_label("Drag to reorder")
+                        .aria_label(crate::labels::DRAG_REORDER.text())
                         .cursor(CursorStyle::OpenHand)
                         .on_click(|_, _, cx| cx.stop_propagation()),
                 )

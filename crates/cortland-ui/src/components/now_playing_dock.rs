@@ -229,9 +229,9 @@ pub(crate) fn favorite_button(
                 cx.listener(move |this, _, _, cx| this.toggle_favorite_track(&id, cx)),
             )
             .accessibility_label(if favorite {
-                "Remove from favorites"
+                crate::labels::REMOVE_FAVORITE.text()
             } else {
-                "Add to favorites"
+                crate::labels::ADD_FAVORITE.text()
             })
             .disabled(!show_favorite || !app.can_favorite_track(&track.id)),
         )
@@ -513,7 +513,7 @@ pub(crate) fn render_now_playing_dock_with_bounds(
         cx.listener(|app, _, window, cx| app.toggle_fullscreen_player(window, cx)),
     )
     .width(44.)
-    .tooltip("Open Fullscreen Player", theme);
+    .tooltip(crate::labels::OPEN_FULLSCREEN.text(), theme);
     let vol_w = if compact { 36.0 } else { 52.0 };
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
@@ -719,7 +719,7 @@ pub(crate) fn transport_controls(
                 cx.listener(|this, _, _, cx| this.prev_track(cx)),
             )
             .slide_on_step(-DOCK_SKIP_TRAVEL, back_steps)
-            .accessibility_label("Previous Track"),
+            .accessibility_label(crate::labels::PREVIOUS_TRACK.text()),
         )
         .child(
             div()
@@ -761,7 +761,7 @@ pub(crate) fn transport_controls(
                 cx.listener(|this, _, _, cx| this.next_track(cx)),
             )
             .slide_on_step(DOCK_SKIP_TRAVEL, forward_steps)
-            .accessibility_label("Next Track"),
+            .accessibility_label(crate::labels::NEXT_TRACK.text()),
         )
         .when(!matches!(size, TransportSize::Portrait(_)), |row| {
             row.child(repeat_button(app, theme, px(util_btn), 14., cx))
@@ -791,7 +791,7 @@ pub(crate) fn shuffle_button(
         theme.row_hover,
         cx.listener(|this, _, _, cx| this.toggle_shuffle(cx)),
     )
-    .accessibility_label("Shuffle")
+    .accessibility_label(crate::labels::SHUFFLE.text())
 }
 
 pub(crate) fn repeat_button(
@@ -803,9 +803,9 @@ pub(crate) fn repeat_button(
 ) -> SpringIconButton {
     let repeat = app.playback_state().repeat;
     let (icon, label) = match repeat {
-        RepeatMode::One => (CortlandIcon::RepeatOne, "Repeat One"),
-        RepeatMode::All => (CortlandIcon::Repeat, "Repeat All"),
-        RepeatMode::Off => (CortlandIcon::Repeat, "Repeat Off"),
+        RepeatMode::One => (CortlandIcon::RepeatOne, crate::labels::REPEAT_ONE.text()),
+        RepeatMode::All => (CortlandIcon::Repeat, crate::labels::REPEAT_ALL.text()),
+        RepeatMode::Off => (CortlandIcon::Repeat, crate::labels::REPEAT_OFF.text()),
     };
     let active = repeat != RepeatMode::Off;
     SpringIconButton::new(
@@ -957,7 +957,7 @@ impl Render for PlaybackScrubber {
                 self.height,
             )
             .linear_progress(linear_progress)
-            .accessibility_label("Playback Position")
+            .accessibility_label(crate::labels::POSITION.text())
             .scroll_epoch(app_state.scrub_epoch())
             .on_scroll_change(window.listener_for(&app, |app, ratio, _, cx| {
                 app.scroll_seek(*ratio, cx);
@@ -1008,7 +1008,7 @@ pub(crate) fn volume_controls_with_target(
                     4.,
                     slider_height,
                 )
-                .accessibility_label("Volume"),
+                .accessibility_label(crate::labels::VOLUME.text()),
             ),
         )
 }

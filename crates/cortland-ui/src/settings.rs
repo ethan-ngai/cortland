@@ -78,22 +78,22 @@ impl SettingsState {
 
 pub(super) fn section_title(section: SettingsSection) -> &'static str {
     match section {
-        SettingsSection::General => "General",
-        SettingsSection::Appearance => "Appearance",
-        SettingsSection::Lyrics => "Lyrics & Queue",
-        SettingsSection::Keybindings => "Keybindings",
-        SettingsSection::Audio => "Audio & Quality",
-        SettingsSection::Playback => "Playback",
-        SettingsSection::Output => "Output & DSP",
-        SettingsSection::Library => "Library",
-        SettingsSection::Integrations => "Integrations",
-        SettingsSection::Storage => "Storage & Account",
+        SettingsSection::General => crate::labels::GENERAL.text(),
+        SettingsSection::Appearance => crate::labels::APPEARANCE.text(),
+        SettingsSection::Lyrics => crate::labels::LYRICS_QUEUE.text(),
+        SettingsSection::Keybindings => crate::labels::BINDINGS.text(),
+        SettingsSection::Audio => crate::labels::QUALITY.text(),
+        SettingsSection::Playback => crate::labels::PLAYBACK.text(),
+        SettingsSection::Output => crate::labels::OUTPUT.text(),
+        SettingsSection::Library => crate::labels::LIBRARY.text(),
+        SettingsSection::Integrations => crate::labels::INTEGRATIONS.text(),
+        SettingsSection::Storage => crate::labels::STORAGE.text(),
     }
 }
 
 type SettingsNavEntry = (SettingsSection, CortlandIcon);
 
-const NAV_GROUPS: &[(Option<&str>, &[SettingsNavEntry])] = &[
+const NAV_GROUPS: &[(Option<crate::labels::Label>, &[SettingsNavEntry])] = &[
     (
         None,
         &[
@@ -104,7 +104,7 @@ const NAV_GROUPS: &[(Option<&str>, &[SettingsNavEntry])] = &[
         ],
     ),
     (
-        Some("Audio"),
+        Some(crate::labels::AUDIO),
         &[
             (SettingsSection::Audio, CortlandIcon::AudioLines),
             (SettingsSection::Playback, CortlandIcon::Play),
@@ -112,14 +112,14 @@ const NAV_GROUPS: &[(Option<&str>, &[SettingsNavEntry])] = &[
         ],
     ),
     (
-        Some("Library & Connections"),
+        Some(crate::labels::CONNECTIONS),
         &[
             (SettingsSection::Library, CortlandIcon::Library),
             (SettingsSection::Integrations, CortlandIcon::Plug),
         ],
     ),
     (
-        Some("System"),
+        Some(crate::labels::SYSTEM),
         &[(SettingsSection::Storage, CortlandIcon::HardDrive)],
     ),
 ];
@@ -207,11 +207,11 @@ impl CortlandApp {
         }
         let theme = self.theme;
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Search");
+            let mut input = InputState::new(window, cx).placeholder(crate::labels::SEARCH.text());
             input.set_editor_style(theme.search_input_style());
             input.set_accessibility(
                 InputAccessibility::new(Some(Role::SearchInput))
-                    .with_label(Some("Search settings".into())),
+                    .with_label(Some(crate::labels::SEARCH_SETTINGS.text().into())),
             );
             input
         });
@@ -566,7 +566,7 @@ impl CortlandApp {
                         this.clear_settings_search(window, cx);
                     }),
                 )
-                .accessibility_label("Clear settings search")
+                .accessibility_label(crate::labels::CLEAR_SETTINGS.text())
                 .into_any_element()
             } else {
                 SettingsKeycap::new("/", theme).into_any_element()
@@ -599,13 +599,13 @@ impl CortlandApp {
                         .text_size(rems(0.6875))
                         .line_height(rems(0.9375))
                         .text_color(theme.text_muted)
-                        .child(*label),
+                        .child(label.text()),
                 );
             }
             for &(section, glyph) in *items {
                 let is_active = !is_searching && active_section == section;
                 nav_list = nav_list.child(SettingsNavItem::new(
-                    SharedString::from(format!("settings-nav-{}", section_title(section))),
+                    SharedString::from(format!("settings-nav-{section:?}")),
                     glyph,
                     section_title(section),
                     is_active,
@@ -620,9 +620,9 @@ impl CortlandApp {
         let (account_name, account_status) = if self.is_live_connected() {
             ("Apple Music", "Connected")
         } else if self.is_demo_mode() {
-            ("Offline Demo", "Demo mode")
+            (crate::labels::DEMO.text(), "Demo mode")
         } else {
-            ("Local Library", "Local catalog")
+            (crate::labels::LOCAL.text(), "Local catalog")
         };
 
         let account_footer = div()
@@ -678,7 +678,7 @@ impl CortlandApp {
         let theme = self.theme;
         let is_searching = !trimmed_query.is_empty();
         let active_label = if is_searching {
-            "Search results"
+            crate::labels::SEARCH_RESULTS.text()
         } else {
             section_title(active_section)
         };
@@ -704,7 +704,7 @@ impl CortlandApp {
                             .font(display_font())
                             .text_size(rems(0.9375))
                             .text_color(theme.text_muted)
-                            .child("Settings"),
+                            .child(crate::labels::SETTINGS.text()),
                     )
                     .child(
                         div()
@@ -744,7 +744,7 @@ impl CortlandApp {
                                     this.reset_settings_section(active_section, cx);
                                 }),
                             )
-                            .tooltip("Restore defaults", theme),
+                            .tooltip(crate::labels::RESTORE_DEFAULTS.text(), theme),
                         )
                     })
                     .child(
@@ -759,7 +759,7 @@ impl CortlandApp {
                             theme.settings_control_hover,
                             cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
                         )
-                        .tooltip("Close", theme),
+                        .tooltip(crate::labels::CLOSE.text(), theme),
                     ),
             );
 
@@ -793,11 +793,11 @@ impl CortlandApp {
                             .font(ui_font())
                             .text_size(rems(0.875))
                             .text_color(theme.text_secondary)
-                            .child(format!("No settings match \"{trimmed_query}\"")),
+                            .child(crate::labels::SETTINGS_EMPTY.with(trimmed_query)),
                     )
                     .child(SettingsActionButton::new(
                         "settings-empty-clear",
-                        "Clear search",
+                        crate::labels::CLEAR_SEARCH.text(),
                         theme,
                         cx.listener(|this, _, window, cx| this.clear_settings_search(window, cx)),
                     )),

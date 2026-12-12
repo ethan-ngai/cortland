@@ -142,12 +142,18 @@ impl CortlandApp {
             return;
         }
         if self.share_handler.is_some() {
-            rows.push(MenuRow::new("Share…", MenuAction::Share));
+            rows.push(MenuRow::new(
+                crate::labels::SHARE_DIALOG.text(),
+                MenuAction::Share,
+            ));
         }
-        rows.push(MenuRow::new("Copy Link", MenuAction::CopyLink));
+        rows.push(MenuRow::new(
+            crate::labels::COPY_LINK.text(),
+            MenuAction::CopyLink,
+        ));
         if open_external {
             rows.push(MenuRow::new(
-                "Open in Apple Music",
+                crate::labels::OPEN_APPLE.text(),
                 MenuAction::OpenInAppleMusic,
             ));
         }
@@ -247,15 +253,17 @@ impl CortlandApp {
     pub(crate) fn item_menu_rows(&self, subject: &MenuSubject, cx: &App) -> Vec<MenuRow> {
         use MenuAction::*;
         let target = match subject {
-            MenuSubject::Account(_) => return vec![MenuRow::new("Settings", Settings)],
+            MenuSubject::Account(_) => {
+                return vec![MenuRow::new(crate::labels::SETTINGS.text(), Settings)];
+            }
             MenuSubject::Station(station) => {
                 let playing = self.station_playback(&station.id, cx) == MusicVideoPlayback::Playing;
                 let mut rows = Vec::new();
                 rows.extend(MenuRow::when_available(
                     if playing {
-                        "Pause Station"
+                        crate::labels::PAUSE_STATION.text()
                     } else {
-                        "Play Station"
+                        crate::labels::PLAY_STATION.text()
                     },
                     ToggleMedia { playing },
                     self.can_play_station(&station.id),
@@ -276,7 +284,11 @@ impl CortlandApp {
         if let Some(video) = &target.music_video {
             let playing = self.music_video_playback(&video.id, cx) == MusicVideoPlayback::Playing;
             rows.extend(MenuRow::when_available(
-                if playing { "Pause Video" } else { "Play Video" },
+                if playing {
+                    crate::labels::PAUSE_VIDEO.text()
+                } else {
+                    crate::labels::PLAY_VIDEO.text()
+                },
                 ToggleMedia { playing },
                 self.can_play_music_video(),
             ));
@@ -285,29 +297,42 @@ impl CortlandApp {
             let can_play = self.can_start_item_playback() && can_use_collection;
             rows.extend(MenuRow::when_available(
                 if matches!(item, SearchResultId::Album(_)) {
-                    "Play Album"
+                    crate::labels::PLAY_ALBUM.text()
                 } else {
-                    "Play Playlist"
+                    crate::labels::PLAY_PLAYLIST.text()
                 },
                 Play,
                 can_play,
             ));
-            rows.extend(MenuRow::when_available("Shuffle Play", Shuffle, can_play));
+            rows.extend(MenuRow::when_available(
+                crate::labels::SHUFFLE_PLAY.text(),
+                Shuffle,
+                can_play,
+            ));
             if self.can_manage_playlist(id) {
-                rows.push(MenuRow::new("Edit Playlist…", EditPlaylist));
+                rows.push(MenuRow::new(
+                    crate::labels::EDIT_PLAYLIST.text(),
+                    EditPlaylist,
+                ));
 
-                rows.push(MenuRow::new("Delete Playlist…", DeletePlaylist));
+                rows.push(MenuRow::new(
+                    crate::labels::DELETE_PLAYLIST.text(),
+                    DeletePlaylist,
+                ));
             }
             if self.can_edit_tracks(id) {
-                rows.push(MenuRow::new("Edit Tracks…", EditPlaylistTracks));
+                rows.push(MenuRow::new(
+                    crate::labels::EDIT_TRACKS.text(),
+                    EditPlaylistTracks,
+                ));
             }
             if self.playlist_can_pin(id) {
                 let pinned = self.playlist_pin_ids().iter().any(|pin| pin == id);
                 rows.push(MenuRow::new(
                     if pinned {
-                        "Unpin Playlist"
+                        crate::labels::UNPIN.text()
                     } else {
-                        "Pin Playlist"
+                        crate::labels::PIN.text()
                     },
                     PinPlaylist(!pinned),
                 ));
@@ -331,7 +356,11 @@ impl CortlandApp {
             };
             let playing = target.now_playing && self.playback.is_playing;
             rows.extend(MenuRow::when_available(
-                if playing { "Pause" } else { "Play Now" },
+                if playing {
+                    crate::labels::PAUSE.text()
+                } else {
+                    crate::labels::PLAY_NOW.text()
+                },
                 if target.now_playing {
                     ToggleMedia { playing }
                 } else {
@@ -343,7 +372,7 @@ impl CortlandApp {
         let after_source = self.play_after_source_title();
         if target.queue_row.is_some() {
             rows.extend(MenuRow::when_available(
-                "Move to Play Next",
+                crate::labels::MOVE_NEXT.text(),
                 MoveQueue(QueuePlacement::Next),
                 queue_position.is_some_and(|(index, _)| index > 0),
             ));
@@ -353,31 +382,34 @@ impl CortlandApp {
                     .is_some()
             {
                 rows.push(
-                    MenuRow::new("Move After", MoveQueue(QueuePlacement::AfterSource))
-                        .subtitle(title),
+                    MenuRow::new(
+                        crate::labels::MOVE_AFTER.text(),
+                        MoveQueue(QueuePlacement::AfterSource),
+                    )
+                    .subtitle(title),
                 );
             }
             rows.extend(MenuRow::when_available(
-                "Move to End",
+                crate::labels::MOVE_END.text(),
                 MoveQueue(QueuePlacement::Last),
                 queue_position.is_some_and(|(index, count)| index + 1 < count),
             ));
             rows.extend(MenuRow::when_available(
-                "Remove from Queue",
+                crate::labels::REMOVE_QUEUE.text(),
                 RemoveFromQueue,
                 queue_position.is_some(),
             ));
         } else if matches!(item, SearchResultId::Song(_)) || target.collection_id().is_some() {
             let can_queue = (can_use_song || can_use_collection) && self.can_queue_from_menu();
             rows.extend(MenuRow::when_available(
-                "Play Next",
+                crate::labels::PLAY_NEXT.text(),
                 Queue(QueuePlacement::Next),
                 can_queue,
             ));
             if let Some(title) = after_source {
                 rows.extend(
                     MenuRow::when_available(
-                        "Play After",
+                        crate::labels::PLAY_AFTER.text(),
                         Queue(QueuePlacement::AfterSource),
                         can_queue,
                     )
@@ -386,7 +418,7 @@ impl CortlandApp {
             }
             if self.has_manual_queue_before_source() {
                 rows.extend(MenuRow::when_available(
-                    "Add to Queue",
+                    crate::labels::ENQUEUE.text(),
                     Queue(QueuePlacement::Append),
                     can_queue,
                 ));
@@ -395,7 +427,7 @@ impl CortlandApp {
 
         if self.can_add_item(item) && !self.menu_item_in_library(item) {
             rows.extend(MenuRow::when_available(
-                "Add to Library",
+                crate::labels::ADD_LIBRARY.text(),
                 AddToLibrary,
                 !self.item_add_pending(item),
             ));
@@ -407,7 +439,7 @@ impl CortlandApp {
                 && (self.can_create_playlist()
                     || self.available_playlist_destinations().next().is_some());
             rows.extend(MenuRow::when_available(
-                "Add to Playlist",
+                crate::labels::ADD_PLAYLIST.text(),
                 Playlists,
                 can_append,
             ));
@@ -418,7 +450,10 @@ impl CortlandApp {
                 .collection(playlist)
                 .is_some_and(|list| self.playlist_can_edit(list))
         {
-            for (direction, label) in [(-1, "Move Up in Playlist"), (1, "Move Down in Playlist")] {
+            for (direction, label) in [
+                (-1, crate::labels::MOVE_UP.text()),
+                (1, crate::labels::MOVE_DOWN.text()),
+            ] {
                 if self
                     .playlist_move_destination(playlist, *index, direction)
                     .is_some()
@@ -427,7 +462,7 @@ impl CortlandApp {
                 }
             }
             rows.extend(MenuRow::when_available(
-                "Remove from Playlist",
+                crate::labels::REMOVE_PLAYLIST.text(),
                 RemoveFromPlaylist,
                 !self.playlist_writes.contains(playlist),
             ));
@@ -443,14 +478,20 @@ impl CortlandApp {
                     .map(|album| album.title.as_str())
                     .filter(|title| !title.trim().is_empty())
                     .unwrap_or(&track.album);
-                rows.push(MenuRow::new("Go to Album", GoToAlbum(id.to_owned())).subtitle(title));
+                rows.push(
+                    MenuRow::new(crate::labels::GO_ALBUM.text(), GoToAlbum(id.to_owned()))
+                        .subtitle(title),
+                );
             }
             rows.extend(self.go_to_artist_row(
                 self.track_artist_id(track).map(str::to_owned),
                 &track.artist,
             ));
             if target.now_playing && self.can_open_playing_context(track) {
-                rows.push(MenuRow::new("Show Playing Context", ShowPlayingContext));
+                rows.push(MenuRow::new(
+                    crate::labels::CONTEXT.text(),
+                    ShowPlayingContext,
+                ));
             }
         } else if let SearchResultId::Album(id) = item
             && let Some(album) = self.library.collection(id)
@@ -510,7 +551,7 @@ impl CortlandApp {
             .unwrap_or(name);
         Some(
             MenuRow::new(
-                "Go to Artist",
+                crate::labels::GO_ARTIST.text(),
                 MenuAction::GoToArtist {
                     id,
                     name: name.to_owned(),
@@ -527,7 +568,7 @@ impl CortlandApp {
 
     pub(crate) fn playlist_menu_rows(&self) -> Vec<MenuRow> {
         self.can_create_playlist()
-            .then(|| MenuRow::new("New Playlist", MenuAction::NewPlaylist))
+            .then(|| MenuRow::new(crate::labels::NEW_PLAYLIST.text(), MenuAction::NewPlaylist))
             .into_iter()
             .chain(self.available_playlist_destinations().map(|playlist| {
                 MenuRow::new(
@@ -621,9 +662,9 @@ impl CortlandApp {
             let favorite = self.is_artist_favorited(id);
             rows.extend(MenuRow::when_available(
                 if favorite {
-                    "Remove from Favorites"
+                    crate::labels::REMOVE_FAVORITE.text()
                 } else {
-                    "Favorite"
+                    crate::labels::FAVORITE.text()
                 },
                 Favorite(!favorite),
                 self.can_favorite_artist(id),
@@ -633,9 +674,9 @@ impl CortlandApp {
         let suggested_less = self.suggested_less.contains(item);
         rows.extend(MenuRow::when_available(
             if suggested_less {
-                "Undo Suggest Less"
+                crate::labels::UNDO_LESS.text()
             } else {
-                "Suggest Less"
+                crate::labels::LESS.text()
             },
             SuggestLess(!suggested_less),
             !pending,
@@ -647,9 +688,9 @@ impl CortlandApp {
             };
             rows.extend(MenuRow::when_available(
                 if favorite {
-                    "Remove from Favorites"
+                    crate::labels::REMOVE_FAVORITE.text()
                 } else {
-                    "Favorite"
+                    crate::labels::FAVORITE.text()
                 },
                 Favorite(!favorite),
                 !pending,

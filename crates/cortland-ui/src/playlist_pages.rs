@@ -289,7 +289,7 @@ impl CortlandApp {
                 }
                 None => fallback("Connect Apple Music to see your Favorite Songs."),
             };
-            return self.browse_page("Favorite Songs", content, window);
+            return self.browse_page(crate::labels::FAVORITES.text(), content, window);
         }
 
         let key = self.playlist_folder_key();
@@ -300,7 +300,7 @@ impl CortlandApp {
         };
         let folder = folder_result.and_then(|result| result.as_ref().ok());
         let title = if root {
-            "All Playlists"
+            crate::labels::ALL_PLAYLISTS.text()
         } else {
             folder
                 .and_then(|folder| folder.title.as_deref())

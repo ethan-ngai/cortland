@@ -184,10 +184,10 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = match page {
-            DiscoveryPage::Home => "Home",
-            DiscoveryPage::New => "New",
-            DiscoveryPage::Radio => "Radio",
-            DiscoveryPage::MadeForYou => "Made for You",
+            DiscoveryPage::Home => crate::labels::HOME.text(),
+            DiscoveryPage::New => crate::labels::NEW_MUSIC.text(),
+            DiscoveryPage::Radio => crate::labels::RADIO.text(),
+            DiscoveryPage::MadeForYou => crate::labels::MADE_FOR_YOU.text(),
         };
         let theme = self.theme;
         let load = self.discovery.pages.get(&page);
@@ -832,7 +832,11 @@ impl CortlandApp {
             _ => None,
         };
         let accessible_label = if let Some((current, playing)) = playback {
-            let action = if current && playing { "Pause" } else { "Play" };
+            let action = if current && playing {
+                crate::labels::PAUSE.text()
+            } else {
+                crate::labels::PLAY.text()
+            };
             format!("{action} {title}")
         } else if matches!(item, DiscoveryItem::External { .. }) {
             format!("Open {title} in Apple Music")

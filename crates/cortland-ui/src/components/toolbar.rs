@@ -59,7 +59,7 @@ pub fn render_toolbar(
     let history_buttons = [
         (
             "toolbar-back",
-            "Back",
+            crate::labels::BACK.text(),
             CortlandIcon::ChevronLeft,
             app.can_go_back(),
             CortlandApp::navigate_back
@@ -67,7 +67,7 @@ pub fn render_toolbar(
         ),
         (
             "toolbar-forward",
-            "Forward",
+            crate::labels::FORWARD.text(),
             CortlandIcon::ChevronRight,
             app.can_go_forward(),
             CortlandApp::navigate_forward,
@@ -131,9 +131,9 @@ pub fn render_toolbar(
                         )
                         .tooltip(
                             if app.sidebar_expanded() {
-                                "Hide sidebar"
+                                crate::labels::HIDE_SIDEBAR.text()
                             } else {
-                                "Show sidebar"
+                                crate::labels::SHOW_SIDEBAR.text()
                             },
                             theme,
                         ),
@@ -152,9 +152,9 @@ pub fn render_toolbar(
                     .justify_end()
                     .children(link_action.map(|action| {
                         let (icon, label) = if action == MenuAction::CopyLink {
-                            (CortlandIcon::Link, "Copy Link")
+                            (CortlandIcon::Link, crate::labels::COPY_LINK.text())
                         } else {
-                            (CortlandIcon::Share, "Share")
+                            (CortlandIcon::Share, crate::labels::SHARE.text())
                         };
                         div()
                             .w(px(share_width))
@@ -199,7 +199,7 @@ pub fn render_toolbar(
                                     );
                                 }),
                             )
-                            .tooltip("More actions", theme),
+                            .tooltip(crate::labels::MORE_ACTIONS.text(), theme),
                         )
                     })),
             )

@@ -144,7 +144,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-home",
-                                "Home",
+                                crate::labels::HOME.text(),
                                 CortlandIcon::Home,
                                 SidebarNav::Home,
                                 app,
@@ -155,7 +155,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-new",
-                                "New",
+                                crate::labels::NEW_MUSIC.text(),
                                 CortlandIcon::NewGrid,
                                 SidebarNav::New,
                                 app,
@@ -166,7 +166,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-radio",
-                                "Radio",
+                                crate::labels::RADIO.text(),
                                 CortlandIcon::Radio,
                                 SidebarNav::Radio,
                                 app,
@@ -180,11 +180,11 @@ pub fn render_sidebar(
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(section_label("Library", &theme, expansion))
+                        .child(section_label(crate::labels::LIBRARY.text(), &theme, expansion))
                         .child(
                             SpringNavRow::new(
                                 "pins-toggle",
-                                "Pins",
+                                crate::labels::PINS.text(),
                                 CortlandIcon::Pin,
                                 false,
                                 theme,
@@ -209,11 +209,11 @@ pub fn render_sidebar(
                                                     loading_indicator(&theme, theme.text_secondary)
                                                 } else if app.pins_failed() {
                                                     gpui_kit::base::Link::new("retry-pins")
-                                                        .child("Retry loading pins")
+                                                        .child(crate::labels::RETRY_PINS.text())
                                                         .on_activate(cx.listener(|this, _, _, cx| this.load_playlist_pins(cx)))
                                                         .into_any_element()
                                                 } else {
-                                                    div().child("No pinned playlists").into_any_element()
+                                                    div().child(crate::labels::EMPTY_PINS.text()).into_any_element()
                                                 }),
                                         )
                                     })
@@ -225,7 +225,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-recent",
-                                "Recently Added",
+                                crate::labels::RECENT.text(),
                                 CortlandIcon::Clock,
                                 SidebarNav::RecentlyAdded,
                                 app,
@@ -240,7 +240,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-artists",
-                                "Artists",
+                                crate::labels::ARTISTS.text(),
                                 CortlandIcon::Artists,
                                 SidebarNav::Artists,
                                 app,
@@ -251,7 +251,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-albums",
-                                "Albums",
+                                crate::labels::ALBUMS.text(),
                                 CortlandIcon::Albums,
                                 SidebarNav::Albums,
                                 app,
@@ -262,7 +262,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-songs",
-                                "Songs",
+                                crate::labels::SONGS.text(),
                                 CortlandIcon::Songs,
                                 SidebarNav::Songs,
                                 app,
@@ -273,7 +273,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::navigation(
                                 "nav-made-for-you",
-                                "Made for You",
+                                crate::labels::MADE_FOR_YOU.text(),
                                 CortlandIcon::MadeForYou,
                                 SidebarNav::MadeForYou,
                                 app,
@@ -300,7 +300,7 @@ pub fn render_sidebar(
                                         .flex_1()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .child(section_label("Playlists", &theme, expansion)),
+                                        .child(section_label(crate::labels::PLAYLISTS.text(), &theme, expansion)),
                                 )
                                 .when(app.can_create_playlist(), |header| {
                                     header
@@ -318,7 +318,7 @@ pub fn render_sidebar(
                                                     app.open_new_playlist(Vec::new(), window, cx);
                                                 }),
                                             )
-                                            .tooltip("New Playlist", theme),
+                                            .tooltip(crate::labels::NEW_PLAYLIST.text(), theme),
                                         )
                                         .child(div().flex_basis(px(0.)).flex_grow(1. - expansion))
                                 }),
@@ -326,7 +326,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::new(
                                 "nav-all-playlists",
-                                "All Playlists",
+                                crate::labels::ALL_PLAYLISTS.text(),
                                 CortlandIcon::AllPlaylists,
                                 active_nav == SidebarNav::AllPlaylists,
                                 theme,
@@ -344,7 +344,7 @@ pub fn render_sidebar(
                         .children(
                             SpringNavRow::new(
                                 "nav-favorites",
-                                "Favorite Songs",
+                                crate::labels::FAVORITES.text(),
                                 NavGlyph::Favorite,
                                 active_nav == SidebarNav::FavoriteSongs,
                                 theme,
@@ -367,7 +367,7 @@ pub fn render_sidebar(
                         .when(expansion > 0.5 && app.personal_playlists_error().is_some(), |list| {
                             list.child(gpui_kit::base::Link::new("retry-sidebar-playlists")
                                 .px_2().py_1().text_xs().text_color(theme.text_secondary)
-                                .child("Retry loading playlists")
+                                .child(crate::labels::RETRY_PLAYLISTS.text())
                                 .on_activate(cx.listener(|app, _, _, cx| app.load_personal_playlists(cx))))
                         })
                 )
@@ -474,7 +474,8 @@ fn render_account_footer(
                 .map(|row| {
                     hover_with_tooltip(
                         row,
-                        (expansion == 0. && !open).then(|| TooltipHint::new("Account", theme)),
+                        (expansion == 0. && !open)
+                            .then(|| TooltipHint::new(crate::labels::ACCOUNT.text(), theme)),
                         hovered,
                         move |entered, _, cx| {
                             state.update(cx, |value, cx| {
@@ -847,8 +848,7 @@ impl RenderOnce for SpringNavRow {
                     .flex_1()
                     .min_w_0()
                     .opacity(self.labels)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .text_size(px(13.))
                     .font_weight(if self.active {
                         FontWeight::MEDIUM
@@ -1011,8 +1011,7 @@ impl RenderOnce for SidebarCoverRow {
                     .flex_1()
                     .min_w_0()
                     .opacity(self.labels)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .text_size(px(13.))
                     .font_weight(if self.active {
                         FontWeight::MEDIUM
