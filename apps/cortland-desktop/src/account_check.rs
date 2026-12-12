@@ -26,6 +26,20 @@ pub(super) fn run() -> CoreResult<()> {
         failed |= result.is_err();
         println!("{name}  {status}");
     };
+    // Compare stable IDs because storefronts can localize or romanize display names.
+    for (label, native, latin) in [
+        ("Chinese artist search", "周杰倫", "Jay Chou"),
+        ("Japanese artist search", "宇多田ヒカル", "Hikaru Utada"),
+        ("Korean artist search", "아이유", "IU"),
+    ] {
+        let result = catalog.search(native).and_then(|page| {
+            let artists = catalog.search_artists(latin)?;
+            Ok(page.artists.iter().any(|artist| {
+                !artist.id.is_empty() && artists.iter().take(3).any(|other| other.id == artist.id)
+            }))
+        });
+        check(label, result);
+    }
     let query = "Adele";
     let results = catalog.search(query);
     if let Ok(page) = &results {
