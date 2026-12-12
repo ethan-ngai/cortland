@@ -232,6 +232,7 @@ fn worker_in_handoff(drain: bool) -> Worker {
         play_when_ready: true,
         preference: PlaybackPreference::Automatic,
         settings: None,
+        output_settings: Default::default(),
         active_selection: None,
         fault: None,
     }
@@ -250,7 +251,7 @@ fn resume_during_paused_handoff_keeps_the_old_output_paused() {
     worker.state.is_playing = false;
     let old = &mut worker.session.as_mut().unwrap().output;
     old.set_gain(1.0);
-    old.push(&[0.5; 512]).unwrap();
+    old.push(&mut [0.5; 512]).unwrap();
 
     worker.handle(Command::Resume).unwrap();
     assert!(worker.state.is_playing);

@@ -247,7 +247,9 @@ impl CortlandApp {
 
         // Keep whole-file writes ordered across the audio and background workers.
         state.pending = true;
-        if next.playback != previous.playback && self.supports_playback_settings() {
+        if (next.playback != previous.playback || next.output != previous.output)
+            && self.supports_playback_settings()
+        {
             self.preferences.pending_playback = Some(next.clone());
             if !self.send_settings(previous, next) {
                 self.settings_player_disconnected(cx);
@@ -290,6 +292,9 @@ impl CortlandApp {
                 state.error = Some(error.to_string());
                 if was_playback && state.value.playback == next.playback {
                     state.value.playback = state.committed.playback;
+                }
+                if was_playback && state.value.output == next.output {
+                    state.value.output = state.committed.output.clone();
                 }
             }
         }

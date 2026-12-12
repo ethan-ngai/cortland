@@ -288,7 +288,8 @@ impl AppleSetup {
         let tokens = config.tokens();
         let legacy_playback_path = Some(self.profile.join("cortland-playback.json"));
         let (settings, settings_path) = load_settings(legacy_playback_path)?;
-        let engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
+        let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
+        engine.set_output_settings(&settings.output)?;
         let connection = preferences::connection_path()?;
         if preferences::load::<Self>(&connection)
             .ok()

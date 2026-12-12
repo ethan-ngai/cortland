@@ -1,5 +1,6 @@
 pub(crate) mod atmos;
 pub(crate) mod decode;
+mod dsp;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) mod macos;
@@ -120,6 +121,7 @@ impl NativePlaybackEngine {
                     play_when_ready: false,
                     preference: PlaybackPreference::Automatic,
                     settings,
+                    output_settings: Default::default(),
                     active_selection: None,
                     fault: None,
                 }
@@ -237,6 +239,13 @@ impl PlaybackEngine for NativePlaybackEngine {
         Ok(self.state())
     }
 
+    fn set_output_settings(
+        &mut self,
+        settings: &cortland_core::OutputDspSettings,
+    ) -> CoreResult<()> {
+        self.request(Command::OutputSettings(settings.clone()))
+    }
+
     fn set_playback_settings(&mut self, settings: PlaybackSettings) -> CoreResult<()> {
         self.request(Command::Settings(settings))
     }
@@ -267,6 +276,7 @@ enum Command {
     Seek(Duration),
     Volume(u8),
     Preference(PlaybackPreference),
+    OutputSettings(cortland_core::OutputDspSettings),
     Settings(PlaybackSettings),
     Refresh,
 }
@@ -320,6 +330,7 @@ struct Worker {
     state: PlaybackState,
     preference: PlaybackPreference,
     settings: Option<PlaybackSettings>,
+    output_settings: cortland_core::OutputDspSettings,
     active_selection: Option<streaming::Selection>,
     fault: Option<CoreError>,
 }
@@ -588,6 +599,12 @@ impl Worker {
                 self.state.volume = volume;
                 self.update_output_gain();
             }
+            Command::OutputSettings(settings) => {
+                self.output_settings = settings;
+                if let Some(session) = self.session.as_mut() {
+                    session.output.configure_dsp(&self.output_settings);
+                }
+            }
             Command::Settings(settings) => self.apply_settings(settings)?,
             Command::Preference(preference) => {
                 self.preference = preference;
@@ -840,6 +857,7 @@ impl Worker {
     }
 
     fn install(&mut self, id: String, mut session: Session, playing: bool) -> CoreResult<()> {
+        session.output.configure_dsp(&self.output_settings);
         session
             .output
             .set_gain(session.gain(self.state.volume, self.settings));
@@ -976,6 +994,7 @@ impl Worker {
                     else {
                         return Ok(None);
                     };
+                    replacement.output.configure_dsp(&self.output_settings);
                     replacement.fill()?;
                     switching.replacement = Replacement::Primed(Box::new(replacement));
                 }
@@ -1457,7 +1476,7 @@ impl Session {
             let queue_room = target.saturating_sub(self.output.queued_frames()) * channels;
             let end = self.pending.len().min(self.offset + queue_room);
             if end > self.offset {
-                self.output.push(&self.pending[self.offset..end])?;
+                self.output.push(&mut self.pending[self.offset..end])?;
                 self.submitted_frames += ((end - self.offset) / channels) as u64;
                 self.offset = end;
             }

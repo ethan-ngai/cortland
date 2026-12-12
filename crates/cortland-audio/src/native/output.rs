@@ -54,9 +54,21 @@ impl Output {
         }
     }
 
-    pub(super) fn push(&mut self, samples: &[f32]) -> CoreResult<()> {
+    pub(super) fn configure_dsp(&mut self, settings: &cortland_core::OutputDspSettings) {
         match self {
-            Self::Pcm(output) => output.push(samples),
+            Self::Pcm(output) if output.queue.channels == 2 => {
+                output.dsp.configure(output.rate, settings)
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn push(&mut self, samples: &mut [f32]) -> CoreResult<()> {
+        match self {
+            Self::Pcm(output) => {
+                output.dsp.process(samples);
+                output.push(samples)
+            }
             #[cfg(target_os = "macos")]
             Self::System(_) => Err(CoreError::Playback("PCM sent to the EC-3 renderer".into())),
         }
@@ -211,6 +223,7 @@ pub(super) struct PcmOutput {
     queue: Arc<PcmQueue>,
     rate: u32,
     source_rate: u32,
+    dsp: super::dsp::StereoDsp,
 }
 
 enum PcmStream {
@@ -315,6 +328,7 @@ impl PcmOutput {
             queue,
             rate,
             source_rate: format.sample_rate,
+            dsp: Default::default(),
         })
     }
 
@@ -332,6 +346,7 @@ impl PcmOutput {
             queue,
             rate: format.sample_rate,
             source_rate: format.sample_rate,
+            dsp: Default::default(),
         })
     }
 
@@ -346,6 +361,7 @@ impl PcmOutput {
     }
 
     pub(super) fn reset(&mut self, volume: u8) {
+        self.dsp.reset();
         self.queue.reset(volume);
     }
 
@@ -663,6 +679,7 @@ pub(super) fn output_with_played_frames(format: StreamFormat, played_frames: u64
         queue: Arc::new(queue),
         rate: format.sample_rate,
         source_rate: format.sample_rate,
+        dsp: Default::default(),
     })
 }
 

@@ -526,6 +526,10 @@ pub trait PlaybackEngine: Send + Sync {
         true
     }
 
+    fn set_output_settings(&mut self, _settings: &crate::OutputDspSettings) -> CoreResult<()> {
+        Err(CoreError::Unavailable("Stereo output processing"))
+    }
+
     fn set_playback_settings(&mut self, _settings: PlaybackSettings) -> CoreResult<()> {
         Err(CoreError::Unavailable("Playback settings"))
     }

@@ -1038,9 +1038,12 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
     }]
 }
 
-fn build_output(app: &CortlandApp, _: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
+fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
+    use cortland_core::EqPreset;
     let theme = app.theme();
-    vec![SettingGroupSpec {
+    let output = &app.app_settings().output;
+    let disabled = !app.supports_playback_settings();
+    let mut groups = vec![SettingGroupSpec {
         heading: "Audio Output".into(),
         badge: None,
         rows: vec![
@@ -1070,20 +1073,162 @@ fn build_output(app: &CortlandApp, _: &mut Context<CortlandApp>) -> Vec<SettingG
                 "hog bitperfect mixer",
                 theme,
             ),
-            SettingRowSpec::unavailable(
-                "Mono audio and balance",
-                "Use your system’s audio accessibility settings to adjust channels.",
-                "left right stereo",
-                theme,
-            ),
-            SettingRowSpec::unavailable(
-                "Equalizer",
-                "Cortland does not apply EQ or preamp adjustments.",
-                "equalizer eq bands preset gain bass",
-                theme,
-            ),
         ],
-    }]
+    }];
+    if disabled {
+        groups.push(SettingGroupSpec {
+            heading: "Stereo Processing".into(),
+            badge: None,
+            rows: vec![SettingRowSpec::unavailable(
+                "Mono, balance and equalizer",
+                "Connect the Apple Music player to adjust stereo output.",
+                "eq preamp channels",
+                theme,
+            )],
+        });
+        return groups;
+    }
+    let presets = [
+        ("Flat", EqPreset::Flat),
+        ("Acoustic", EqPreset::Acoustic),
+        ("Bass Booster", EqPreset::BassBooster),
+        ("Classical", EqPreset::Classical),
+        ("Electronic", EqPreset::Electronic),
+        ("Late Night", EqPreset::LateNight),
+        ("Vocal", EqPreset::Vocal),
+        ("Custom", EqPreset::Custom),
+    ];
+    let selected = presets
+        .iter()
+        .find(|(_, preset)| *preset == output.eq_preset)
+        .unwrap()
+        .0;
+    let entity = cx.entity();
+    let preset = SettingsSelect::new(
+        "stereo-preset",
+        selected,
+        presets
+            .iter()
+            .map(|(name, _)| SelectOption::new(*name, *name))
+            .collect(),
+        theme,
+        move |name, _, cx| {
+            if let Some((_, preset)) = presets.iter().find(|(label, _)| *label == name.as_ref()) {
+                entity.update(cx, |app, cx| {
+                    let mut settings = app.app_settings().clone();
+                    settings.output.eq_preset = *preset;
+                    app.update_app_settings(settings, cx);
+                });
+            }
+        },
+    )
+    .disabled(!output.eq_enabled);
+    let level =
+        |id: &'static str, value: i8, band: Option<usize>, cx: &mut Context<CortlandApp>| {
+            let entity = cx.entity();
+            SettingsSelect::new(
+                id,
+                value.to_string(),
+                (-12i8..=12)
+                    .rev()
+                    .map(|db| SelectOption::new(db.to_string(), format!("{db:+} dB")))
+                    .collect(),
+                theme,
+                move |value, _, cx| {
+                    if let Ok(db) = value.parse::<i8>() {
+                        entity.update(cx, |app, cx| {
+                            let mut settings = app.app_settings().clone();
+                            if let Some(i) = band {
+                                settings.output.eq_bands_db[i] = db;
+                            } else {
+                                settings.output.eq_preamp_db = db;
+                            }
+                            app.update_app_settings(settings, cx);
+                        });
+                    }
+                },
+            )
+            .disabled(!output.eq_enabled)
+        };
+    let mut rows = vec![
+        toggle_row(
+            "stereo-mono",
+            "Mono audio",
+            "Mix the left and right channels before applying balance.",
+            "downmix stereo",
+            output.mono_audio,
+            false,
+            theme,
+            cx,
+            |s, v| s.output.mono_audio = v,
+        ),
+        segmented_row(
+            "stereo-balance",
+            "Balance",
+            "Attenuate one channel without boosting the other.",
+            "left right stereo",
+            output.balance,
+            vec![
+                ("L", -100),
+                ("L 50", -50),
+                ("Center", 0),
+                ("R 50", 50),
+                ("R", 100),
+            ],
+            false,
+            theme,
+            cx,
+            |s, v| s.output.balance = v,
+        ),
+        toggle_row(
+            "stereo-eq",
+            "Equalizer",
+            "Stereo PCM only. Native spatial streams bypass these controls.",
+            "eq stereo bands",
+            output.eq_enabled,
+            false,
+            theme,
+            cx,
+            |s, v| s.output.eq_enabled = v,
+        ),
+        SettingRowSpec::new(
+            "Preset",
+            "Choose a tone curve or edit ten frequency bands.",
+            "flat acoustic bass vocal custom",
+            preset,
+            theme,
+        ),
+        SettingRowSpec::new(
+            "Preamp",
+            "Applied after reserving headroom for boosted bands. High levels can clip.",
+            "eq gain level",
+            level("eq-preamp", output.eq_preamp_db, None, cx),
+            theme,
+        ),
+    ];
+    if output.eq_enabled && output.eq_preset == EqPreset::Custom {
+        for (i, label) in [
+            "31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz",
+            "16 kHz",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rows.push(SettingRowSpec::new(
+                label,
+                "Adjust this frequency band.",
+                "custom equalizer",
+                level(label, output.eq_bands_db[i], Some(i), cx),
+                theme,
+            ));
+        }
+    }
+    groups.push(SettingGroupSpec {
+        heading: "Stereo Processing".into(),
+        badge: None,
+        rows,
+    });
+    groups
 }
 
 fn sort_order_value(order: LibrarySortOrder) -> &'static str {

@@ -121,7 +121,19 @@ impl LivePlayer {
                             .and_then(|save| {
                                 let save = save.lock().expect("settings writer");
                                 save((**next).clone())?;
-                                if let Err(error) = engine.set_playback_settings(next.playback) {
+                                let output_changed = previous.output != next.output;
+                                if output_changed
+                                    && let Err(error) = engine.set_output_settings(&next.output)
+                                {
+                                    save((**previous).clone())?;
+                                    return Err(error);
+                                }
+                                if previous.playback != next.playback
+                                    && let Err(error) = engine.set_playback_settings(next.playback)
+                                {
+                                    if output_changed {
+                                        let _ = engine.set_output_settings(&previous.output);
+                                    }
                                     save((**previous).clone())?;
                                     return Err(error);
                                 }
