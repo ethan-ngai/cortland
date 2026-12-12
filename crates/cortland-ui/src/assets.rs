@@ -41,7 +41,7 @@ pub fn register_fonts(cx: &App) {
 /// Serves Cortland's bundled artwork and glyphs before the standard UI assets.
 pub struct CortlandAssets;
 
-pub(crate) const CORTLAND_GLASS_RIBBON: &str = "cortland/brand/ribbon-glass.png";
+pub const CORTLAND_GLASS_RIBBON: &str = "cortland/brand/ribbon-glass.png";
 
 const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     (
@@ -201,6 +201,7 @@ pub enum CortlandIcon {
     AllPlaylists,
     Folder,
     User,
+    ArrowLeft,
     ChevronLeft,
     ChevronDown,
     ChevronRight,
@@ -235,6 +236,7 @@ pub enum CortlandIcon {
     RotateCcw,
     HardDrive,
     Plug,
+    Eye,
     Shield,
     Sparkles,
     Headphones,
@@ -309,6 +311,7 @@ impl CortlandIcon {
             Self::AllPlaylists => IconName::ListMusic.path(),
             Self::Folder => IconName::Folder.path(),
             Self::User => IconName::User.path(),
+            Self::ArrowLeft => IconName::ArrowLeft.path(),
             Self::ChevronLeft => IconName::ChevronLeft.path(),
             Self::ChevronDown => IconName::ChevronDown.path(),
             Self::ChevronRight => IconName::ChevronRight.path(),
@@ -340,6 +343,7 @@ impl CortlandIcon {
             Self::RotateCcw => IconName::RotateCcw.path(),
             Self::HardDrive => IconName::HardDrive.path(),
             Self::Plug => IconName::Plug.path(),
+            Self::Eye => IconName::Eye.path(),
             Self::Shield => IconName::Shield.path(),
             Self::Sparkles => IconName::Sparkles.path(),
             Self::Headphones => IconName::Headphones.path(),
@@ -401,6 +405,7 @@ mod tests {
             CortlandIcon::AllPlaylists,
             CortlandIcon::Folder,
             CortlandIcon::User,
+            CortlandIcon::ArrowLeft,
             CortlandIcon::ChevronLeft,
             CortlandIcon::ChevronDown,
             CortlandIcon::ChevronRight,
@@ -435,6 +440,7 @@ mod tests {
             CortlandIcon::RotateCcw,
             CortlandIcon::HardDrive,
             CortlandIcon::Plug,
+            CortlandIcon::Eye,
             CortlandIcon::Shield,
             CortlandIcon::Sparkles,
             CortlandIcon::Headphones,

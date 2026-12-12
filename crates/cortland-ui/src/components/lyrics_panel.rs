@@ -2408,37 +2408,12 @@ fn queue_autoplay_toggle(
                 cx,
             )
             .clamp(0., 1.);
-            div()
-                .relative()
-                .size(size)
-                .child(icon(CortlandIcon::Infinity, size, theme.text_secondary))
-                .when(slash > 0.001, |glyph| {
-                    glyph.child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                let side = bounds.size.width;
-                                let start = bounds.origin + point(side * 0.22, side * 0.18);
-                                let end = start + point(side * 0.56, side * 0.64) * slash;
-                                let width = side * 0.083;
-                                let mut mark = PathBuilder::stroke(width).with_style(
-                                    PathStyle::Stroke(StrokeOptions {
-                                        line_width: f32::from(width),
-                                        line_cap: LineCap::Round,
-                                        ..StrokeOptions::default()
-                                    }),
-                                );
-                                mark.move_to(start);
-                                mark.line_to(end);
-                                if let Ok(mark) = mark.build() {
-                                    window.paint_path(mark, theme.text_secondary);
-                                }
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                })
+            crate::components::glass::slashed_icon(
+                CortlandIcon::Infinity,
+                size,
+                theme.text_secondary,
+                slash,
+            )
         })),
         height,
         19.,

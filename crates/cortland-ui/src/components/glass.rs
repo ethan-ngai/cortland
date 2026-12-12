@@ -40,6 +40,41 @@ pub fn icon(glyph: CortlandIcon, size: Pixels, color: Hsla) -> Svg {
     svg().path(glyph.path()).size(size).text_color(color)
 }
 
+/// Draw a rounded strike progressively across a glyph, reversing in place.
+pub fn slashed_icon(glyph: CortlandIcon, size: Pixels, color: Hsla, slash: f32) -> Div {
+    div()
+        .relative()
+        .size(size)
+        .child(icon(glyph, size, color))
+        .when(slash > 0.001, |glyph| {
+            glyph.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let side = bounds.size.width;
+                        let start = bounds.origin + point(side * 0.22, side * 0.18);
+                        let end = start + point(side * 0.56, side * 0.64) * slash;
+                        let width = side * 0.083;
+                        let mut mark = PathBuilder::stroke(width).with_style(PathStyle::Stroke(
+                            StrokeOptions {
+                                line_width: f32::from(width),
+                                line_cap: LineCap::Round,
+                                ..StrokeOptions::default()
+                            },
+                        ));
+                        mark.move_to(start);
+                        mark.line_to(end);
+                        if let Ok(mark) = mark.build() {
+                            window.paint_path(mark, color);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
+}
+
 pub fn icon_wh(glyph: CortlandIcon, width: Pixels, height: Pixels, color: Hsla) -> Svg {
     svg()
         .path(glyph.path())

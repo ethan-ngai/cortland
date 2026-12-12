@@ -9,7 +9,7 @@ use gpui_kit::{
 use std::sync::{Arc, LazyLock, OnceLock};
 
 pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 64.0;
-pub(crate) const AMBIENT_GRADIENT_ANGLE: f32 = 155.;
+pub const AMBIENT_GRADIENT_ANGLE: f32 = 155.;
 pub(crate) const STAGE_SCROLL_EDGE_LENGTHS: [Pixels; 2] = [px(58.), px(42.)];
 pub(crate) const ARTIST_HERO_EDGE_LENGTH: Rems = rems(4.5);
 pub(crate) const ARTIST_WORDMARK_MAX_WIDTH: Rems = rems(42.);
@@ -92,7 +92,9 @@ pub(crate) const EXPLICIT_BADGE_SIZE: Rems = rems(0.625);
 pub(crate) const EXPLICIT_BADGE_GAP: Rems = rems(0.375);
 // The bundled glyph's visible outline occupies 0.68em.
 pub(crate) const EXPLICIT_BADGE_FONT_SIZE: Rems = rems(EXPLICIT_BADGE_SIZE.0 / 0.68);
-pub(crate) const RADIUS_FULL: Pixels = px(9999.);
+pub const SIGN_IN_WIDTH: Pixels = px(328.);
+pub const SIGN_IN_FIELD_HEIGHT: Pixels = px(44.);
+pub const RADIUS_FULL: Pixels = px(9999.);
 pub(crate) const TOOLTIP_RADIUS: Rems = rems(0.5);
 pub(crate) const TOOLTIP_TEXT_SIZE: Pixels = px(12.0);
 pub(crate) const LOADING_INDICATOR_COMPACT: f32 = 0.875;
@@ -196,7 +198,7 @@ pub enum AppearanceMode {
 }
 
 impl AppearanceMode {
-    pub(crate) fn from_window(appearance: WindowAppearance) -> Self {
+    pub fn from_window(appearance: WindowAppearance) -> Self {
         match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,
             WindowAppearance::Light | WindowAppearance::VibrantLight => Self::Light,
@@ -350,7 +352,7 @@ impl CortlandTheme {
         )
     }
 
-    pub(crate) fn from_settings(
+    pub fn from_settings(
         settings: &AppearanceSettings,
         system_mode: AppearanceMode,
         palette: ArtworkPalette,
