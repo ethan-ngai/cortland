@@ -34,7 +34,8 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Stream subscriber tracks, select stereo, Lossless or Atmos, apply Sound Check, seek, shuffle, repeat, queue and autoplay.
 - [x] Restore sessions paused with position and queue. Expose system media controls.
 - [x] Expose configured seek steps and mute through Controls and keyboard shortcuts. Keep shortcuts out of text inputs.
-- [ ] Test interrupted streams, sleep/wake, route changes, headphone disconnect and unavailable next tracks.
+- [x] Test truncated HTTP responses, byte-range replacement, retry limits, cancellation and rendered playhead retention. Keep the current stream playing when the next producer disconnects during gapless or crossfade preparation.
+- [ ] Verify subscriber stream interruptions, unavailable next tracks, sleep/wake, route changes and headphone disconnect on physical devices.
 - [x] Join compatible stereo PCM tracks at the decoded boundary. Offer optional 1–12 second crossfade. Test sample continuity, overlap, manual skips, playhead accounting and incompatible formats with generated audio.
 - [ ] Measure gapless album boundaries and fades on subscriber streams and physical devices. Check late incoming data and device switches during overlap.
 - [x] Confirm queue clears when enabled and discard stale confirmations.
@@ -119,7 +120,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 372 tests. An isolated archive of the committed code passed the same checks with 367 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 367 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 379 tests. An isolated archive of the committed code passed the same checks with 374 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 374 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
 
 Search verification used the offline macOS demo. After submitting “a”, scrolling to Albums and submitting “lizzy”, Command-[ restored “a” at Albums and Command-] returned to the top of “lizzy”. Automated tests cover delayed completions, retries, overlapping pages and invalid offsets. Read-only requests returned new artists, albums, playlists, songs and personal songs on page two. The live scrolling footer still needs interactive acceptance.
 
@@ -131,7 +132,7 @@ In the native demo, switching Skip explicit songs off and back on revealed and h
 
 The macOS ownership tests simulated contention, failed readback and repeated release. The only connected device was active. On an idle output, set `CORTLAND_EXCLUSIVE_DEVICE` to its exact name and `CORTLAND_EXCLUSIVE_RATE` to its current rate in Hz. Run `cargo test -p cortland-audio exclusive_silent_device_cycle -- --ignored` to check silent playback, pause, resume and teardown. The WASAPI code type-checked with the backend selected in a temporary macOS build. Native Windows and Linux checks remain pending.
 
-The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 30 passes and one valid empty personal search. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
+The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 30 passes and one valid empty personal search. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback. A loopback HTTP fixture dropped the connection after two of four bytes and returned different data on the next connection. The reader delivered only the complete second response. The test output preserved the active song and PCM samples when the next stream disconnected with both zero and five seconds of crossfade configured.
 
 A temporary macOS bundle with a unique identifier received a song URL through NSWorkspace. It was explicitly targeted without registering a new scheme handler. Only the selected window showed the connection notice when two instances were running. A link sent during fixture sign-in appeared on entering the demo. The accessibility tree exposed the status and Dismiss action. Pressing Dismiss twice across separate deliveries preserved the paused track and playhead.
 

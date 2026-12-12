@@ -84,6 +84,8 @@ install -Dm644 crates/cortland-ui/assets/brand/cortland-mark.svg "$data_dir/icon
 
 ## Native Rust playback
 
+If a song download breaks mid-request, Cortland discards partial audio and retries the affected read once when the failure is transient and occurs within three seconds. If playback stops, press Play to resume from the last rendered position. A failed preload leaves the current song playing.
+
 Cortland resolves an ID to a playable media file, selects a rendition, and decodes incrementally with bounded PCM buffering. Symphonia handles ALAC, AAC, FLAC, and WAV. OpenJOC validates E-AC-3 JOC and renders binaural stereo for headphones. The Atmos badge describes the decoded source. The device receives PCM.
 
 Create a JSON manifest keyed by track ID. Paths can be absolute or relative to the manifest.
