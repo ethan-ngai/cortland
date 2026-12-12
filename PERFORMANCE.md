@@ -30,6 +30,36 @@ The target is a 90% reduction in each measured cost. These release microbenchmar
 
 Run `cargo run --release -p cortland-core --example catalog_cost` for the catalog workloads and `cargo test --release -p cortland-desktop compare_session_decoding -- --ignored --nocapture` for paired restore timings. The other rows used temporary fixtures.
 
+### Loading latency
+
+**Native playlist navigation.** An instrumented release GPUI window at 1360 × 860 points opened 12 distinct public playlists of 100 songs each in alternating pairs. The local HTTP fixture delayed each playlist response by 180 ms. From programmatic selection to the first render with 100 tracks, the median was 190.0 ms cold and 4.2 ms after a 440 ms pointer-intent lead. The following frame callback occurred at 198.5 and 12.5 ms respectively. These callbacks do not measure display presentation or animation completion. Each playlist made one track-list GET and a separate library membership check. The fixture used fake credentials, no remote artwork and no playback.
+
+**Cold requests.** Home now starts before sidebar hydration and first paint. Discovery publishes the first actionable shelf while other requests run. Library songs and search publish matches before optional links arrive. Complete library albums can play before link resolution. Partial album headers cannot start playback.
+
+| First available provider result | Previous | Current | Reduction |
+| --- | ---: | ---: | ---: |
+| Home, uniform 35 ms request delay | 82.3 ms | 38.9 ms | 53% |
+| Home, title metadata delayed 450 ms | 495.8 ms | 41.6 ms | 92% |
+| Library album, two 80 ms requests | 171.0 ms | 85.8 ms | 50% |
+| Library search, 35 ms search and 420 ms links | 461.8 ms | 40.4 ms | 91% |
+
+Home and search used seven release pairs or runs per version. The library album used nine. These temporary loopback probes measured the Apple client. Slow Home still took about 495 ms to finish. Library search finished at 463 ms and library Songs first returned at 41 ms, finishing at 467 ms in the slow-link fixture.
+
+**Prefetch and reuse.** Cards and sidebar entries share a single speculative page slot after 150 ms of pointer dwell. A click can join an outstanding request. A user who clicks immediately or navigates with the keyboard may still wait the full network round trip. Hovering and then leaving can spend bandwidth on a page never opened. Reuse is per client, in memory, capped at 512 entries and 32 MiB with a 4 MiB per-entry limit. Public catalog TTL is five minutes and subscriber TTL is one minute. User refresh and writes detach older subscriber requests. The UI keeps separate loaded-page state.
+
+| Apple client, median after selection | Cold | First request already complete |
+| --- | ---: | ---: |
+| Public / personal playlist | 88.9 / 85.4 ms | 0.093 / 0.072 ms |
+| Catalog / library album | 87.0 / 85.8 ms | 0.095 / 0.251 ms |
+| Catalog / library artist | 85.3 / 85.0 ms | 0.018 / 0.040 ms |
+| Home / New / Radio | 42.2 / 40.8 / 40.7 ms | 0.078 / 0.058 / 0.091 ms |
+| Library Songs / Artists / Albums / Recently Added | 40.7 / 40.8 / 37.8 / 39.7 ms | 0.026 / 0.021 / 0.021 / 0.023 ms |
+| Catalog / library search, identical repeat query | 39.3 / 40.4 ms | 0.014 / 0.022 ms |
+
+First three rows used nine alternating pairs with 80 ms GET delays, 100 songs or minimal artists. With only 40 ms of overlap, public and personal playlist waits were 42.3 and 40.5 ms. Remaining rows used seven pairs with 35 ms delays except for the slow links above. Only search reused a completed query. Full discovery feeds still took around 41 ms. Warm figures exclude time before selection. Neither fixture measures live Apple latency, subscriber authorization or CDN transfer.
+
+**Artwork.** The decoded rendition now favors exact or nearest sufficient cached sizes. For 96 px output in two release runs, decoding and resizing a 720 px JPEG took 6.51–9.07 ms versus 0.28–0.36 ms from 128 px or 0.054–0.064 ms from 96 px. Each run used 15 rotating batches of 40. Excludes disk, masking, GPU and network.
+
 ### Native frames, Metal and requests
 
 - **Scrolling.** A foreground GPUI playlist with 10,000 local tracks, simulated playback and no remote art ran at 1360 × 861 points, 2× scale, 120 Hz. Each eight-second pass delivered all 479 scripted scroll inputs. Metal presentation callbacks counted 945 and 945 frames before the glass and footer changes, then 944 after (118.125 and 118.000 FPS). Frame intervals were 8.333 ms p95, 8.334 ms p99 and 16.667 ms worst in each pass. GPU command-buffer p50/p95 was 1.495/4.043 and 1.654/4.519 ms before, 1.423/4.041 ms after. The results show no clear change in scroll performance. These temporary instrumented builds included concurrent checkout edits.
@@ -62,7 +92,7 @@ Run `cargo run --release -p cortland-core --example catalog_cost` for the catalo
 | Lyrics, transport, fullscreen and animations | Measure per-glyph work, root redraws, covered-window wakeups and power at native refresh rates, including reduced motion. |
 | Artwork, motion, HEVC and music video | Measure redundant decoding of shared cover and backdrop bytes, upload volume, memory pressure, first visible frame and hidden decoder activity. |
 | GPU and glass | Compare Metal, WGPU and D3D blur regions, atlas churn and overdraw with matched pixels on native hardware. |
-| HTTP, cache and cancellation | Trace blocked reads, speculative bytes after skips and concurrent refreshes. In the in-progress response cache, verify FIFO key retention across expiry, publication before flight removal and invalidation during a fetch. |
+| HTTP, cache and cancellation | Trace blocked reads, speculative bytes after skips and concurrent refreshes. Measure unused prefetch volume and subscriber hit rates under frequent edits and account changes. |
 | Streaming, licensed playback and audio output | Profile concurrent cache hits during playback, packet allocations, resampling, DSP, spatial rendering, callback deadlines and underruns with real devices. |
 | IPC and system integration | Measure end-to-end command latency, long-session position drift and native SMTC and MPRIS update rates. |
 | Builds, packaging and CI | Separate clean and incremental builds, cache reuse, linking, tests and platform packaging on each runner. This pass ran local workspace gates only. |
