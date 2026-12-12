@@ -54,6 +54,31 @@ struct LibraryLoad {
     error: Option<CoreError>,
 }
 
+impl LibraryLoad {
+    // Preserve the current cursor for an explicit retry. A repeated page must
+    // never release a pending Play All with a truncated list.
+    fn finish_page(&mut self, next: Option<String>) -> bool {
+        if let Some(cursor) = next.as_ref()
+            && (cursor.is_empty()
+                || Some(cursor) == self.next.as_ref()
+                || self.visited.contains(cursor))
+        {
+            self.play_all = None;
+            self.error = Some(CoreError::Network("Apple Music returned an invalid library page. Refresh your library to start again.".into()));
+            return false;
+        }
+        self.visited.extend(self.next.take());
+        self.next = next;
+        true
+    }
+
+    fn insert(&mut self, id: SearchResultId) {
+        if self.seen.insert(id.clone()) {
+            self.items.push(id);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PlayAll {
     shuffle: bool,
@@ -500,9 +525,8 @@ impl CortlandApp {
             }
         };
         // Only the completed response can advance pagination or release a queued Play All.
-        if complete {
-            load.visited.extend(load.next.take());
-            load.next = next.filter(|path| !load.visited.contains(path));
+        if complete && !load.finish_page(next) {
+            return;
         }
         let mut cache = CatalogResults::default();
         for item in items {
@@ -527,9 +551,7 @@ impl CortlandApp {
                 }
             };
             cache.library_matches.insert(id.clone());
-            if load.seen.insert(id.clone()) {
-                load.items.push(id);
-            }
+            load.insert(id);
         }
         let play = if complete { load.play_all.take() } else { None };
         self.cache_browse_results(cache);
@@ -897,6 +919,40 @@ mod tests {
         assert_eq!(sort_text("A Song", false), "a song");
         assert_eq!(sort_text("The", true), "the");
         assert_eq!(sort_text("Therapy", true), "therapy");
+    }
+
+    #[test]
+    fn paged_library_keeps_first_occurrences_and_recovers_from_cursor_cycles() {
+        use super::{LibraryLoad, PlayAll, SearchResultId};
+        let mut load = LibraryLoad {
+            play_all: Some(PlayAll {
+                shuffle: true,
+                generation: 1,
+            }),
+            ..Default::default()
+        };
+        for page in 0..1000 {
+            assert!(load.finish_page(Some(format!("page-{}", page + 1))));
+            // One repeated song at each page boundary simulates a concurrent insertion.
+            for id in (page * 100_u32).saturating_sub(1)..(page + 1) * 100 {
+                load.insert(SearchResultId::Song(id.to_string()));
+            }
+        }
+        assert_eq!(load.items.len(), 100_000);
+        assert!(
+            load.items
+                .iter()
+                .enumerate()
+                .all(|(i, id)| matches!(id,SearchResultId::Song(song) if *song == i.to_string()))
+        );
+        assert!(load.play_all.is_some());
+        assert!(!load.finish_page(Some("page-14".into())));
+        assert!(load.play_all.is_none());
+        assert!(load.error.is_some());
+        assert_eq!(load.next.as_deref(), Some("page-1000"));
+        load.error = None;
+        assert!(load.finish_page(None));
+        assert!(load.next.is_none());
     }
 
     #[test]
