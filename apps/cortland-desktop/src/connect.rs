@@ -147,8 +147,8 @@ impl ConnectWindow {
         );
         let code = make_input(
             "Verification code",
-            "",
-            false,
+            "Verification code",
+            true,
             6,
             "",
             initial_theme,
@@ -1079,6 +1079,9 @@ impl Render for ConnectWindow {
                                     .when_some(feedback, |col, msg| {
                                         col.child(
                                             div()
+                                                .id("sign-in-feedback")
+                                                .role(if is_error { Role::Alert } else { Role::Status })
+                                                .aria_label(msg.clone())
                                                 .max_w(px(316.))
                                                 .text_center()
                                                 .text_size(px(12.5))
@@ -1222,6 +1225,13 @@ fn circle_submit_button(
 
     div()
         .id(id)
+        .when(enabled && !busy, |el| {
+            el.role(Role::Button).aria_label(if id == "email-continue" {
+                "Continue"
+            } else {
+                "Sign In"
+            })
+        })
         .size(px(28.))
         .rounded(px(9999.))
         .bg(bg)
@@ -1317,6 +1327,7 @@ fn primary_pill_button(
 
     h_flex()
         .id(id)
+        .when(!disabled, |el| el.role(Role::Button).aria_label(label))
         .h(px(36.))
         .px(rems(1.5))
         .rounded(px(9999.))
@@ -1390,6 +1401,12 @@ fn subtle_link(
 
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(if id == "password-visibility-toggle" {
+            format!("{label} password")
+        } else {
+            label.to_owned()
+        })
         .px(px(6.))
         .py(px(4.))
         .cursor_pointer()
