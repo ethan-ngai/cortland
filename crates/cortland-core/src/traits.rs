@@ -442,6 +442,15 @@ pub trait CatalogProvider: Send + Sync {
         active().then(|| self.search(query)).transpose()
     }
 
+    fn search_page_while(
+        &self,
+        _query: &str,
+        _cursor: crate::model::SearchCursor,
+        _active: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<CatalogResults>> {
+        Err(CoreError::Unavailable("Search pagination"))
+    }
+
     fn search_artists(&self, query: &str) -> CoreResult<Vec<crate::Artist>> {
         self.search(query).map(|results| results.artists)
     }

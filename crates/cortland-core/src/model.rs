@@ -481,8 +481,32 @@ mod tests {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SearchCategory {
+    Artists,
+    Albums,
+    Playlists,
+    Songs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchSource {
+    Ranked,
+    Catalog,
+    Library,
+}
+
+/// A provider resumes one category without storing URLs, tokens or the search term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchCursor {
+    pub category: SearchCategory,
+    pub source: SearchSource,
+    pub offset: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CatalogResults {
+    pub next: Vec<SearchCursor>,
     pub collections: Vec<Collection>,
     pub artists: Vec<Artist>,
     pub tracks: Vec<Track>,

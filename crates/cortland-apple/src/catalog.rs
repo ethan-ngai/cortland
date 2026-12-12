@@ -30,6 +30,8 @@ mod artist_presentation;
 mod library;
 #[path = "playlist_discovery.rs"]
 mod playlist_discovery;
+#[path = "search.rs"]
+mod search;
 
 pub(crate) const API: &str = "https://api.music.apple.com";
 pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
@@ -1700,35 +1702,7 @@ impl CatalogProvider for AppleCatalog {
                 })
                 .transpose();
         }
-        let mut url = self.catalog_url(&["search"])?;
-        url.query_pairs_mut().extend_pairs([
-            ("term", query),
-            ("types", "artists,albums,playlists,songs"),
-            ("limit", "25"),
-            ("relate[songs]", "albums"),
-            ("include[songs]", "artists"),
-            ("include[albums]", "artists"),
-        ]);
-        let mut web_url = url.clone();
-        web_url.set_host(Some(WEB_API_HOST)).unwrap();
-        web_url.query_pairs_mut().extend_pairs([
-            ("with", "serverBubbles"),
-            ("platform", "web"),
-            ("omit[resource]", "autos"),
-            (
-                "fields[artists]",
-                "artistBio,artwork,editorialNotes,genreNames,name,url",
-            ),
-            (
-                "fields[albums]",
-                "artistName,artwork,audioVariants,contentRating,editorialNotes,genreNames,name,releaseDate",
-            ),
-            (
-                "fields[playlists]",
-                "artwork,curatorName,description,editorialNotes,name,releaseDate",
-            ),
-            ("fields[songs]", TRACK_FIELDS),
-        ]);
+        let (mut url, web_url) = self.search_urls(query, search::ALL_TYPES)?;
         let token = self.tokens.media_user_token().ok().flatten();
         // The web client asks AMP for ranked groups. Keep catalog search available
         // if this first-party variant is unavailable in a storefront.
@@ -1783,68 +1757,16 @@ impl CatalogProvider for AppleCatalog {
         active: &dyn Fn() -> bool,
         preview: &mut dyn FnMut(CatalogResults),
     ) -> CoreResult<Option<CatalogResults>> {
-        if !active() {
-            return Ok(None);
-        }
-        if cortland_core::MusicLink::parse(query).is_some() {
-            return Ok(Some(CatalogResults::default()));
-        }
-        let Some(token) = self.tokens.media_user_token()? else {
-            return Ok(Some(CatalogResults::default()));
-        };
-        let mut url = Url::parse(&format!("{API}/v1/me/library/search")).unwrap();
-        url.query_pairs_mut().extend_pairs([
-            ("term", query),
-            (
-                "types",
-                "library-artists,library-albums,library-playlists,library-songs",
-            ),
-            ("limit", "10"),
-            ("include[library-artists]", "catalog"),
-            ("include[library-albums]", "catalog"),
-            ("include[library-playlists]", "catalog"),
-            ("include[library-songs]", "catalog"),
-            ("relate[songs]", "albums"),
-            ("include[songs]", "artists"),
-        ]);
-        if !active() {
-            return Ok(None);
-        }
-        let Some(Response { mut results }): Option<Response<HashMap<String, Page>>> =
-            self.request_while(&url, Some(&token), None, active)?
-        else {
-            return Ok(None);
-        };
-        let mut found = CatalogResults::default();
-        for mut item in [
-            "library-artists",
-            "library-albums",
-            "library-playlists",
-            "library-songs",
-        ]
-        .into_iter()
-        .flat_map(|kind| results.remove(kind).unwrap_or_default().data)
-        {
-            if item.kind == "library-songs" {
-                found.tracks.push(item.library_song());
-            } else if let Some(catalog) = item.take_catalog() {
-                add_catalog_result(&mut found, catalog);
-            } else if item.kind == "library-playlists" {
-                found.library_playlist_ids.insert(item.id.clone());
-                found.collections.push(item.collection(Vec::new()));
-            }
-        }
-        if !active() {
-            return Ok(None);
-        }
-        if found.tracks.iter().any(needs_catalog_links) {
-            preview(found.clone());
-            if !active() {
-                return Ok(None);
-            }
-            self.enrich_library_tracks(&mut found.tracks);
-        }
-        Ok(Some(found))
+        self.search_library_page(query, None, active, preview)
+    }
+
+    fn search_page_while(
+        &self,
+        query: &str,
+        cursor: cortland_core::model::SearchCursor,
+        active: &dyn Fn() -> bool,
+    ) -> CoreResult<Option<CatalogResults>> {
+        self.next_search_page(query, cursor, active)
     }
 
     fn artwork(&self, url: &str) -> CoreResult<Vec<u8>> {
@@ -2200,7 +2122,10 @@ fn catalog_search_results(mut results: HashMap<String, Page>) -> CatalogResults 
         .unwrap_or_default()
         .data;
     let mut seen = HashSet::new();
-    let mut found = CatalogResults::default();
+    let mut found = CatalogResults {
+        next: search::cursors(&results, 0),
+        ..Default::default()
+    };
     // Prefer category objects, which can carry relationships absent from top hits.
     for item in [
         "artist",
