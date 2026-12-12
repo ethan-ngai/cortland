@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::WorkerWake;
 use platform::Transport;
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(40);
@@ -68,7 +69,7 @@ impl Runtime {
         command
     }
 
-    fn launch(&self) -> CoreResult<PendingSession> {
+    fn launch(&self, wake: WorkerWake) -> CoreResult<PendingSession> {
         let mut command = Command::new(&self.helper);
         command.stdout(Stdio::piped()).stderr(Stdio::null());
         let (child, mut transport) = Transport::launch(command, self)?;
@@ -85,6 +86,9 @@ impl Runtime {
             .name("cortland-native-helper".into())
             .spawn(move || {
                 let start = transport.wait_ready();
+                if let Err(error @ CoreError::AuthRequired(_)) = &start {
+                    wake.startup_auth_required(error.clone());
+                }
                 let started = start.is_ok();
                 if ready.send(start).is_ok() && started {
                     for operation in operations {
@@ -112,8 +116,8 @@ impl PlaybackRuntime {
         }
     }
 
-    pub(super) fn prewarm(&mut self) {
-        self.pending = self.config.launch().ok();
+    pub(super) fn prewarm(&mut self, wake: WorkerWake) {
+        self.pending = self.config.launch(wake).ok();
     }
 
     fn start(&mut self, canceled: Arc<AtomicBool>) -> CoreResult<Session> {
@@ -129,7 +133,7 @@ impl PlaybackRuntime {
         }
         // Speculative startup can fail before playback asks for the helper.
         check_canceled(&canceled)?;
-        self.config.launch()?.wait(canceled)
+        self.config.launch(WorkerWake::default())?.wait(canceled)
     }
 }
 
@@ -362,7 +366,7 @@ exec /bin/sleep 60
             profile: dir.clone(),
         });
 
-        runtime.prewarm();
+        runtime.prewarm(WorkerWake::default());
         assert!(runtime.pending.is_some());
         let result = runtime.start(Arc::default());
         std::fs::remove_dir_all(dir).unwrap();

@@ -303,6 +303,10 @@ impl WorkerWake {
         }
     }
 
+    pub(crate) fn startup_auth_required(&self, error: CoreError) {
+        self.send(Wake::StartupAuthRequired(error));
+    }
+
     pub(crate) fn stream_opened(&self) {
         self.send(Wake::StreamOpened);
     }
@@ -312,6 +316,7 @@ enum Wake {
     Command(Command),
     PrepareNext(Option<String>, u8),
     Subscribe(Box<dyn Fn() + Send>),
+    StartupAuthRequired(CoreError),
     OutputFailed,
     StreamOpened,
 }
@@ -385,7 +390,7 @@ impl StreamSwitch {
 impl Worker {
     fn run(mut self, work: Receiver<Wake>, reply: SyncSender<Reply>) {
         if let Source::Streaming(config) = &self.source {
-            config.prewarm_runtime();
+            config.prewarm_runtime(self.wake.clone());
         }
         let mut notify = None::<Box<dyn Fn() + Send>>;
         loop {
@@ -409,7 +414,21 @@ impl Worker {
                     self.prepare_next_track(id, seconds);
                     continue;
                 }
+                Ok(Wake::StartupAuthRequired(error)) => {
+                    // Once playback starts, the reader owns the same handshake result.
+                    if self.state.current_track_id.is_none() && self.fault.is_none() {
+                        self.fault = Some(error);
+                        if let Some(notify) = &notify {
+                            notify();
+                        }
+                    }
+                    continue;
+                }
                 Ok(Wake::Subscribe(callback)) => {
+                    // The helper may finish before the player has subscribed.
+                    if self.fault.is_some() {
+                        callback();
+                    }
                     notify = Some(callback);
                     continue;
                 }

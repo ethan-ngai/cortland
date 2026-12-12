@@ -138,9 +138,9 @@ impl StreamConfig {
         self.tokens.clone()
     }
 
-    pub(crate) fn prewarm_runtime(&self) {
+    pub(crate) fn prewarm_runtime(&self, wake: WorkerWake) {
         if let Ok(mut runtime) = self.runtime.lock() {
-            runtime.prewarm();
+            runtime.prewarm(wake);
         }
     }
 
@@ -462,7 +462,7 @@ pub(crate) fn open(
             // The next reader has an isolated helper. Start its handshake
             // alongside catalog and media I/O, without blocking the output worker.
             if preparing_next && !producer_cancelled.load(Ordering::Relaxed) {
-                config.prewarm_runtime();
+                config.prewarm_runtime(WorkerWake::default());
             }
             let mut producer = Producer {
                 send,

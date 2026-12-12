@@ -1,5 +1,36 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn missing_runtime_account_notifies_an_idle_player_without_playback() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("cortland-idle-auth-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let helper = root.join("helper");
+    std::fs::write(
+        &helper,
+        r#"#!/bin/sh
+echo '{"event":"authResult","reason":"no_cached_account"}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(root.join("DEVELOPER_TOKEN"), "fixture").unwrap();
+    std::fs::write(root.join("MUSIC_TOKEN"), "fixture").unwrap();
+    let config =
+        StreamConfig::for_desktop(helper, root.clone(), root.clone(), Some("us".into())).unwrap();
+    let mut engine = NativePlaybackEngine::stream(config).unwrap();
+    let (send, recv) = mpsc::channel();
+    assert!(engine.notify_on_state_change(Box::new(move || {
+        let _ = send.send(());
+    })));
+    let notified = recv.recv_timeout(Duration::from_secs(5));
+    std::fs::remove_dir_all(root).unwrap();
+    notified.expect("startup auth failure must wake the player");
+    assert!(matches!(engine.refresh(), Err(CoreError::AuthRequired(_))));
+    assert!(engine.refresh().unwrap().current_track_id.is_none());
+}
+
 const FIRST_PACKET_FRAME: [f32; 2] = [0.125, -0.25];
 const SECOND_PACKET_FRAME: [f32; 2] = [-0.5, 0.625];
 const PACKET_FRAMES: usize = 4096;
