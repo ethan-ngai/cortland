@@ -274,8 +274,42 @@ struct Storefront {
     id: String,
 }
 
+fn single_record<T>(mut records: Vec<T>) -> CoreResult<Option<T>> {
+    if records.len() > 1 {
+        return Err(playback("Ambiguous Apple Music catalog response"));
+    }
+    Ok(records.pop())
+}
+
+fn playback_song(
+    storefront: &str,
+    id: &str,
+    mut get: impl FnMut(&str) -> CoreResult<Option<Song>>,
+) -> CoreResult<Song> {
+    let songs = format!("/v1/catalog/{storefront}/songs");
+    if let Some(song) = get(&format!("{songs}/{id}?extend=extendedAssetUrls"))? {
+        if song.id != id {
+            return Err(playback("Unexpected Apple Music song ID"));
+        }
+        return Ok(song);
+    }
+    // A saved catalog ID can disappear when a release is replaced. Only Apple
+    // can identify a playable equivalent in the subscriber's storefront.
+    let song = get(&format!(
+        "{songs}?filter%5Bequivalents%5D={id}&extend=extendedAssetUrls"
+    ))?
+    .ok_or(CoreError::Unavailable(
+        "This song in your Apple Music storefront",
+    ))?;
+    if song.id.is_empty() || song.id.len() > 20 || !song.id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(playback("Invalid Apple Music equivalent song ID"));
+    }
+    Ok(song)
+}
+
 #[derive(Deserialize)]
 struct Song {
+    id: String,
     attributes: SongAttributes,
 }
 
@@ -314,16 +348,14 @@ impl StreamSource {
             return Err(CoreError::Unavailable("Playback for non-catalog songs"));
         }
         let storefront = self.storefront()?;
-        let song: Song = self.api(&format!(
-            "/v1/catalog/{storefront}/songs/{song_id}?extend=extendedAssetUrls"
-        ))?;
+        let song = playback_song(&storefront, song_id, |path| self.api(path))?;
         let master_uri = song
             .attributes
             .extended_asset_urls
             .and_then(|assets| assets.enhanced_hls)
             .ok_or(CoreError::Unavailable("A stream for this song"))?;
         let (url, body) = self.get_playlist(Url::parse(&master_uri).map_err(|_| bad_url())?)?;
-        MasterPlaylist::parse(&url, &body)
+        MasterPlaylist::parse(song.id, &url, &body)
     }
 
     pub(super) fn playlist(&self, rendition: &Rendition) -> CoreResult<StreamPlaylist> {
@@ -343,13 +375,15 @@ impl StreamSource {
         if let Some(storefront) = self.user_storefront.lock().unwrap().clone() {
             return Ok(storefront);
         }
-        let storefront: Storefront = self.api("/v1/me/storefront")?;
+        let storefront: Storefront = self
+            .api("/v1/me/storefront")?
+            .ok_or_else(|| CoreError::NotFound("Apple Music account storefront".into()))?;
         let storefront = validate_storefront(&storefront.id)?;
         *self.user_storefront.lock().unwrap() = Some(storefront.clone());
         Ok(storefront)
     }
 
-    fn api<T: DeserializeOwned>(&self, path: &str) -> CoreResult<T> {
+    fn api<T: DeserializeOwned>(&self, path: &str) -> CoreResult<Option<T>> {
         let developer = self.tokens.developer_or_web_token()?;
         let user = self.tokens.media_user_token()?.ok_or_else(sign_in)?;
         let mut response = self
@@ -363,17 +397,13 @@ impl StreamSource {
         match response.status().as_u16() {
             200 => {}
             401 | 403 => return Err(sign_in()),
-            404 => return Err(CoreError::NotFound("Apple Music catalog resource".into())),
+            404 => return Ok(None),
             _ => return Err(response_error(&response)),
         }
         let bytes = limited_body(&mut response, PLAYLIST_LIMIT)?;
         let page: AppleResponse<T> = serde_json::from_slice(&bytes)
             .map_err(|_| playback("Invalid Apple Music catalog response"))?;
-        let [record]: [T; 1] = page
-            .data
-            .try_into()
-            .map_err(|_| CoreError::NotFound("Apple Music catalog resource".into()))?;
-        Ok(record)
+        single_record(page.data)
     }
 
     fn get_playlist(&self, url: Url) -> CoreResult<(Url, String)> {
@@ -622,12 +652,14 @@ impl RenditionChoice {
 }
 
 pub(super) struct MasterPlaylist {
+    pub(super) song_id: String,
     renditions: Vec<Rendition>,
 }
 
 impl MasterPlaylist {
-    fn parse(base: &Url, body: &str) -> CoreResult<Self> {
+    fn parse(song_id: String, base: &Url, body: &str) -> CoreResult<Self> {
         Ok(Self {
+            song_id,
             renditions: parse_renditions(base, body)?,
         })
     }
@@ -969,10 +1001,54 @@ mod tests {
         master: &str,
         choice: RenditionChoice,
     ) -> CoreResult<Rendition> {
-        MasterPlaylist::parse(base, master)?.select(choice).cloned()
+        MasterPlaylist::parse("1".into(), base, master)?
+            .select(choice)
+            .cloned()
     }
 
     use super::*;
+
+    #[test]
+    fn playback_resolves_only_missing_songs_and_preserves_the_equivalent_id() {
+        let song = |id: &str| Song {
+            id: id.into(),
+            attributes: SongAttributes {
+                extended_asset_urls: None,
+            },
+        };
+        let mut paths = Vec::new();
+        let resolved = playback_song("us", "42", |path| {
+            paths.push(path.to_owned());
+            Ok((paths.len() == 2).then(|| song("73")))
+        })
+        .unwrap();
+        assert_eq!(resolved.id, "73");
+        assert_eq!(
+            paths,
+            [
+                "/v1/catalog/us/songs/42?extend=extendedAssetUrls",
+                "/v1/catalog/us/songs?filter%5Bequivalents%5D=42&extend=extendedAssetUrls"
+            ]
+        );
+        for result in [
+            Ok(Some(song("42"))),
+            Ok(Some(song("73"))),
+            Err(sign_in()),
+            Err(CoreError::Network("offline".into())),
+        ] {
+            let success = matches!(&result, Ok(Some(s)) if s.id == "42");
+            let mut once = Some(result);
+            assert_eq!(
+                playback_song("us", "42", |_| once.take().unwrap()).is_ok(),
+                success
+            );
+        }
+        assert!(matches!(
+            playback_song("us", "42", |_| single_record(vec![])),
+            Err(CoreError::Unavailable(_))
+        ));
+        assert!(single_record(vec![song("42"), song("73")]).is_err());
+    }
 
     fn base() -> Url {
         Url::parse("https://audio-ssl.itunes.apple.com/playlists/master.m3u8").unwrap()
@@ -1100,7 +1176,7 @@ alac.m3u8
         let master = format!(
             "{stereo}#EXT-X-STREAM-INF:BANDWIDTH=790000,CODECS=\"ec-3\",AUDIO=\"audio-atmos-2768\"\natmos.m3u8"
         );
-        let cached = MasterPlaylist::parse(&base(), &master).unwrap();
+        let cached = MasterPlaylist::parse("1".into(), &base(), &master).unwrap();
         let choose = |master: &MasterPlaylist, atmos, quality| {
             master
                 .select(RenditionChoice::Preferred { atmos, quality })
@@ -1115,7 +1191,7 @@ alac.m3u8
             choose(&cached, false, StereoQuality::HighQuality),
             base().join("aac.m3u8").unwrap()
         );
-        let stereo_only = MasterPlaylist::parse(&base(), stereo).unwrap();
+        let stereo_only = MasterPlaylist::parse("1".into(), &base(), stereo).unwrap();
         assert_eq!(
             choose(&stereo_only, true, StereoQuality::HiResLossless),
             base().join("alac.m3u8").unwrap()

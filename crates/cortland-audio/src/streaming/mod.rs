@@ -483,7 +483,14 @@ pub(crate) fn open(
                             .map_err(|_| stopped())?;
                         start
                     };
-                    producer.run(&config, &id, selection, &media, &producer_track, start)
+                    producer.run(
+                        &config,
+                        &media.song_id,
+                        selection,
+                        &media,
+                        &producer_track,
+                        start,
+                    )
                 });
             match result {
                 Ok(()) => {
@@ -518,6 +525,7 @@ struct TrackMedia {
 }
 
 struct PreparedStream {
+    song_id: String,
     rendition: Rendition,
     playlist: StreamPlaylist,
     init: Init,
@@ -685,6 +693,12 @@ struct Producer {
     staged_decoder: Option<PacketDecoder>,
 }
 
+// Media reads already retry transient failures. Only redo catalog resolution
+// when the CDN indicates that a signed resource may have expired.
+fn refresh_signed_urls(error: &CoreError) -> bool {
+    matches!(error, CoreError::RequestRejected(401 | 403 | 404 | 410))
+}
+
 impl Producer {
     fn prepare(
         &self,
@@ -701,12 +715,12 @@ impl Producer {
             .lock()
             .map_err(|_| failure("Apple Music rendition cache failed"))?
             .clone();
-        // A URL from the cached master may have expired during a long playback session.
-        if let Some(master) = master
-            && let Ok(prepared) =
-                self.prepare_rendition(config, selection, position, &master, cached.as_ref())
-        {
-            return Ok(prepared);
+        if let Some(master) = master {
+            match self.prepare_rendition(config, selection, position, &master, cached.as_ref()) {
+                Ok(prepared) => return Ok(prepared),
+                Err(error) if refresh_signed_urls(&error) => {}
+                Err(error) => return Err(error),
+            }
         }
         self.check_cancelled()?;
         let master = Arc::new(read_for_playback(&self.cancelled, || {
@@ -790,6 +804,7 @@ impl Producer {
             return Err(failure("Rendition metadata disagrees with the audio codec"));
         }
         let media = Arc::new(PreparedStream {
+            song_id: master.song_id.clone(),
             rendition: rendition.clone(),
             playlist,
             init,
@@ -1233,6 +1248,15 @@ fn stopped() -> CoreError {
 #[cfg(test)]
 mod seek_tests {
     use super::*;
+
+    #[test]
+    fn exhausted_reads_and_rate_limits_do_not_restart_loading() {
+        assert!(refresh_signed_urls(&CoreError::RequestRejected(403)));
+        assert!(refresh_signed_urls(&CoreError::RequestRejected(410)));
+        assert!(!refresh_signed_urls(&CoreError::RequestRejected(429)));
+        assert!(!refresh_signed_urls(&CoreError::Network("timeout".into())));
+        assert!(!refresh_signed_urls(&stopped()));
+    }
 
     #[test]
     fn cache_hits_share_immutable_bytes_until_decoder_copy() {
