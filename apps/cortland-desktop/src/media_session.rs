@@ -1,3 +1,6 @@
+#[path = "notifications.rs"]
+mod notifications;
+
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use cortland_core::{
@@ -70,6 +73,7 @@ impl MediaBridge {
 }
 
 pub(super) fn attach(app: &Entity<CortlandApp>, window: &mut Window, cx: &mut App) {
+    notifications::attach(app, window, cx);
     // Power management remains available if the system media session fails.
     app.update(cx, |app, cx| {
         let mut power = cortland_platform::activity::PlaybackActivity::default();

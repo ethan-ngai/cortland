@@ -14,9 +14,9 @@ use crate::{
 };
 use cortland_core::{
     AccentMode, AppSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab, FavoriteIconStyle,
-    LibrarySortOrder, LyricAlignment, LyricHighlightMode, LyricTextSize, SearchScope,
-    SettingsSection, SidebarDefaultState, SidebarVisibility, StartupBehavior, StereoQuality,
-    ThemePreference, TrackClickBehavior,
+    LibrarySortOrder, LyricAlignment, LyricHighlightMode, LyricTextSize, NotificationMode,
+    SearchScope, SettingsSection, SidebarDefaultState, SidebarVisibility, StartupBehavior,
+    StereoQuality, ThemePreference, TrackClickBehavior,
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
@@ -317,11 +317,21 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                     cx,
                     |s, v| s.general.prevent_sleep_while_playing = v,
                 ),
-                SettingRowSpec::unavailable(
+                segmented_row(
+                    "gen-track-banners",
                     "Track change notifications",
-                    "Cortland does not send system banners.",
+                    "Show the song and artist in a system banner. Private listening silences banners.",
                     "alerts notifications",
+                    general.track_notifications,
+                    vec![
+                        ("Off", NotificationMode::Off),
+                        ("In background", NotificationMode::WhenUnfocused),
+                        ("Always", NotificationMode::Always),
+                    ],
+                    false,
                     theme,
+                    cx,
+                    |s, v| s.general.track_notifications = v,
                 ),
                 SettingRowSpec::unavailable(
                     "Explicit content",
