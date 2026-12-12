@@ -1102,11 +1102,12 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
     let output = &app.app_settings().output;
     let disabled = !app.supports_playback_settings();
     let route = output.output_device.as_deref().unwrap_or_default();
+    let available = !route.is_empty() && app.preferences.devices.iter().any(|name| name == route);
     let mut options = vec![SelectOption::new("", "System default")];
     for name in &app.preferences.devices {
         options.push(SelectOption::new(name.clone(), name.clone()));
     }
-    if !route.is_empty() && !app.preferences.devices.iter().any(|name| name == route) {
+    if !route.is_empty() && !available {
         options.push(SelectOption::new(
             route.to_owned(),
             format!("{route} (unavailable)"),
@@ -1121,6 +1122,9 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         move |value, _, cx| {
             owner.update(cx, |app, cx| {
                 let mut settings = app.app_settings().clone();
+                if value.is_empty() {
+                    settings.output.exclusive_mode = false;
+                }
                 settings.output.output_device = (!value.is_empty()).then(|| value.to_string());
                 app.update_app_settings(settings, cx);
             });
@@ -1148,11 +1152,20 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
                     .child("Automatic"),
                 theme,
             ),
-            SettingRowSpec::unavailable(
+            toggle_row(
+                "pcm-exclusive",
                 "Exclusive mode",
-                "Cortland uses shared audio output.",
-                "hog bitperfect mixer",
+                if available {
+                    "Reserve this device for stereo playback starting with the next stream. Pausing releases it. Other apps may go silent."
+                } else {
+                    "Choose a connected output device to reserve it for stereo playback."
+                },
+                "hog mixer wasapi alsa",
+                output.exclusive_mode,
+                disabled || (!available && !output.exclusive_mode),
                 theme,
+                cx,
+                |settings, enabled| settings.output.exclusive_mode = enabled,
             ),
         ],
     }];
