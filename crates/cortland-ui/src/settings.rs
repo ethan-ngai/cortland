@@ -121,6 +121,10 @@ const NAV_GROUPS: &[(Option<&str>, &[SettingsNavEntry])] = &[
 ];
 
 impl CortlandApp {
+    pub fn general_settings(&self) -> &cortland_core::GeneralSettings {
+        &self.app_settings().general
+    }
+
     pub fn private_session(&self) -> bool {
         self.app_settings().integrations.private_session
     }

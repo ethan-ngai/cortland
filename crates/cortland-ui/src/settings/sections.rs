@@ -306,11 +306,16 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                     cx,
                     |s, v| s.general.startup_behavior = v,
                 ),
-                SettingRowSpec::unavailable(
+                toggle_row(
+                    "gen-idle-sleep",
                     "Prevent sleep while playing",
-                    "Cortland follows your system sleep settings.",
+                    "Ask the system to stay awake during playback. The display can still turn off.",
                     "power idle awake",
+                    general.prevent_sleep_while_playing,
+                    false,
                     theme,
+                    cx,
+                    |s, v| s.general.prevent_sleep_while_playing = v,
                 ),
                 SettingRowSpec::unavailable(
                     "Track change notifications",

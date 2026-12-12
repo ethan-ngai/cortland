@@ -70,6 +70,20 @@ impl MediaBridge {
 }
 
 pub(super) fn attach(app: &Entity<CortlandApp>, window: &mut Window, cx: &mut App) {
+    // Power management remains available if the system media session fails.
+    app.update(cx, |app, cx| {
+        let mut power = cortland_platform::activity::PlaybackActivity::default();
+        let mut update = move |app: &CortlandApp| {
+            let state = app.playback_state();
+            power.update(
+                app.general_settings().prevent_sleep_while_playing
+                    && state.is_playing
+                    && !state.is_buffering,
+            );
+        };
+        update(app);
+        cx.observe_self(move |app, _| update(app)).detach();
+    });
     let (commands, receiver) = async_channel::unbounded();
     let session = MediaSession::new(
         #[cfg(target_os = "windows")]
