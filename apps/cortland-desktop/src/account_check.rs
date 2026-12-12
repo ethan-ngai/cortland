@@ -17,6 +17,7 @@ pub(super) fn run() -> CoreResult<()> {
             Ok(true) => "pass",
             Ok(false) => "empty",
             Err(CoreError::AuthRequired(_)) => "authorization failed",
+            Err(CoreError::LibraryChanged) => "library changed",
             Err(CoreError::NotFound(_)) => "unavailable",
             Err(CoreError::Network(_)) => "request failed",
             Err(CoreError::RequestRejected(_)) => "request rejected",
@@ -141,16 +142,39 @@ pub(super) fn run() -> CoreResult<()> {
         LibrarySection::Albums,
         LibrarySection::Songs,
     ] {
-        let result = catalog.fetch_library_page(section, None).and_then(|first| {
-            if let Some(cursor) = first.next {
-                let second = catalog.fetch_library_page(section, Some(&cursor))?;
-                if second.next.as_ref() == Some(&cursor) {
+        let first = match catalog.fetch_library_page(section, None) {
+            Ok(page) => page,
+            Err(error) => {
+                check(section.title(), Err(error));
+                continue;
+            }
+        };
+        check(section.title(), Ok(!first.items.is_empty()));
+        let continuation = (|| {
+            let sample = if first.next.is_none() && first.items.len() > 1 {
+                catalog.sample_library_page(section)?
+            } else {
+                first
+            };
+            let Some(cursor) = sample.next else {
+                return Ok(false);
+            };
+            let second = catalog.fetch_library_page(section, Some(&cursor))?;
+            if let Some(next) = second.next {
+                if next == cursor {
+                    return Err(CoreError::Network("Repeated page cursor".into()));
+                }
+                let third = catalog.fetch_library_page(section, Some(&next))?;
+                if third
+                    .next
+                    .is_some_and(|value| value == cursor || value == next)
+                {
                     return Err(CoreError::Network("Repeated page cursor".into()));
                 }
             }
-            Ok(!first.items.is_empty())
-        });
-        check(section.title(), result);
+            Ok(!second.items.is_empty())
+        })();
+        check(&format!("{} pagination", section.title()), continuation);
     }
     let mut editable = None;
     let mut found = None;
