@@ -40,6 +40,22 @@ fn main() -> ExitCode {
     {
         return windows_shortcut::register();
     }
+    #[cfg(target_os = "windows")]
+    if first
+        .as_deref()
+        .is_some_and(|arg| arg == "--register-links")
+        && second.is_none()
+    {
+        return match env::current_exe()
+            .and_then(|path| cortland_platform::windows_shell::register_music_links(&path))
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Could not register Cortland links: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (send, inbox) = async_channel::bounded(8);
     let initial = first
         .as_ref()
@@ -74,7 +90,7 @@ fn main() -> ExitCode {
                 "Usage: cortland-desktop [--demo | --connect | --connect-fixture | --check-account | MUSIC_URL]\n\n  --check-account    Run read-only checks against the saved account\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
             );
             #[cfg(target_os = "windows")]
-            println!("  --register-shortcut  Register the Start menu and media-controls icon");
+            println!("  --register-shortcut  Register the Start menu and media-controls icon\n  --register-links     Open cortland:// links with this installation");
             return ExitCode::SUCCESS;
         }
         _ => Err(CoreError::Settings(

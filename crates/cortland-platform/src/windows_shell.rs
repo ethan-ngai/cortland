@@ -53,3 +53,67 @@ pub fn write_start_menu_shortcut(executable: &Path, destination: &Path) -> Resul
         result
     }
 }
+
+/// Opt-in, per-user installation. Leave other applications' handlers alone.
+pub fn register_music_links(executable: &Path) -> std::io::Result<()> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let (classes, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Software\Classes")?;
+    install_protocol(&classes, executable)
+}
+
+fn install_protocol(classes: &winreg::RegKey, executable: &Path) -> std::io::Result<()> {
+    use winreg::enums::REG_OPENED_EXISTING_KEY;
+    let (scheme, disposition) = classes.create_subkey("cortland")?;
+    if matches!(disposition, REG_OPENED_EXISTING_KEY)
+        && scheme
+            .get_value::<String, _>("CortlandOwner")
+            .as_deref()
+            .ok()
+            != Some(APP_ID)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Another application owns this protocol",
+        ));
+    }
+    scheme.set_value("CortlandOwner", &APP_ID)?;
+    scheme.set_value("", &"URL:Cortland Music")?;
+    let mut command = OsString::from("\"");
+    command.push(executable);
+    command.push("\" \"%1\"");
+    scheme
+        .create_subkey(r"shell\open\command")?
+        .0
+        .set_value("", &command)?;
+    scheme.set_value("URL Protocol", &"")
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    #[test]
+    fn protocol_preserves_other_handlers_and_quotes_both_arguments() -> std::io::Result<()> {
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let temp = tempfile::tempdir()?;
+        let key = Path::new(r"Software\CortlandTests").join(temp.path().file_name().unwrap());
+        let (classes, _) = root.create_subkey(&key)?;
+        let executable = Path::new(r"C:\Program Files\Cortland\music.exe");
+        install_protocol(&classes, executable)?;
+        install_protocol(&classes, executable)?;
+        let command: String = classes
+            .open_subkey(r"cortland\shell\open\command")?
+            .get_value("")?;
+        assert_eq!(command, r#""C:\Program Files\Cortland\music.exe" "%1""#);
+        classes
+            .create_subkey("cortland")?
+            .0
+            .delete_value("CortlandOwner")?;
+        assert_eq!(
+            install_protocol(&classes, executable).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        root.delete_subkey_all(key)
+    }
+}
