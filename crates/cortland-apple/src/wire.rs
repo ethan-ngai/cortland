@@ -594,6 +594,33 @@ impl Resource {
         }
     }
 
+    // Apple can omit a library song's catalog relationship or leave only an
+    // obsolete playParams ID. Never change the library identity used for edits.
+    pub(crate) fn attach_playlist_song(&mut self, song: Self) {
+        let a = &self.attributes;
+        let b = &song.attributes;
+        if self.kind != "library-songs"
+            || self.related("catalog").any(|item| item.kind == "songs")
+            || song.kind != "songs"
+            || song.id.is_empty()
+            || a.name.is_empty()
+            || a.artist_name.is_empty()
+            || a.album_name.is_empty()
+            || a.name != b.name
+            || a.artist_name != b.artist_name
+            || a.album_name != b.album_name
+            || a.disc_number != b.disc_number
+            || a.track_number != b.track_number
+            || a.isrc
+                .as_ref()
+                .zip(b.isrc.as_ref())
+                .is_some_and(|(left, right)| left != right)
+        {
+            return;
+        }
+        self.relationships.entry("catalog".into()).or_default().data = vec![song];
+    }
+
     pub(crate) fn playable_id(&self) -> Option<&str> {
         self.playable_source().map(|(_, id)| id)
     }

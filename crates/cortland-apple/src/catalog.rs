@@ -424,7 +424,8 @@ impl AppleCatalog {
             .unwrap()
             .extend(["v1", "me", "library", "playlists", id]);
         url.query_pairs_mut()
-            .append_pair("include", "tracks")
+            .append_pair("include", "tracks,catalog")
+            .append_pair("include[playlists]", "tracks")
             .extend_pairs(PERSONAL_PLAYLIST_TRACK_OPTIONS);
         url
     }
@@ -490,13 +491,46 @@ impl AppleCatalog {
         Ok((playlist, token))
     }
 
+    // Consume one catalog slot per raw library entry, including videos and
+    // duplicates. The two relationships can have different page boundaries.
+    fn playlist_catalog_slots<'a>(
+        &'a self,
+        playlist: &mut Resource,
+    ) -> impl Iterator<Item = Resource> + use<'a> {
+        let page = playlist
+            .relationships
+            .get_mut("catalog")
+            .and_then(|page| page.data.iter_mut().find(|item| item.kind == "playlists"))
+            .and_then(|catalog| catalog.relationships.remove("tracks"))
+            .unwrap_or_default();
+        let mut entries = page.data.into_iter();
+        let mut next = page.next;
+        let mut seen = HashSet::new();
+        std::iter::from_fn(move || {
+            loop {
+                if let Some(entry) = entries.next() {
+                    return Some(entry);
+                }
+                let path = next.take()?;
+                if !path.starts_with("/v1/catalog/") || !seen.insert(path.clone()) {
+                    return None;
+                }
+                let url = continuation_url(&path, PLAYLIST_TRACK_OPTIONS).ok()?;
+                let page = self.get::<Page>(&url).ok()?.resolve_resources();
+                next = page.next;
+                entries = page.data.into_iter();
+            }
+        })
+    }
+
     fn editable_resources(&self, id: &str) -> CoreResult<(Vec<Resource>, String)> {
         let (mut playlist, token) = self.editable_playlist(id, true)?;
         let page = playlist.relationships.remove("tracks").ok_or_else(|| {
             CoreError::Network("Apple Music did not return the playlist tracks".into())
         })?;
-        let raw_tracks =
+        let mut raw_tracks =
             self.pages_with_query(page, Some(&token), PERSONAL_PLAYLIST_TRACK_OPTIONS)?;
+        attach_playlist_songs(&mut raw_tracks, self.playlist_catalog_slots(&mut playlist));
         Ok((raw_tracks, token))
     }
 
@@ -1410,7 +1444,11 @@ impl CatalogProvider for AppleCatalog {
         } else {
             PLAYLIST_TRACK_OPTIONS
         };
-        let page = playlist.relationships.remove("tracks").unwrap_or_default();
+        let mut page = playlist.relationships.remove("tracks").unwrap_or_default();
+        let mut slots = self.playlist_catalog_slots(&mut playlist);
+        if personal {
+            attach_playlist_songs(&mut page.data, &mut slots);
+        }
         let playable = |song: &Resource| {
             if personal || song.kind == "songs" {
                 song.playable_track()
@@ -1430,7 +1468,10 @@ impl CatalogProvider for AppleCatalog {
             token.as_deref(),
             options,
             None,
-            |page, has_more| {
+            |mut page, has_more| {
+                if personal {
+                    attach_playlist_songs(&mut page, &mut slots);
+                }
                 let previous_len = tracks.len();
                 tracks.extend(page.iter().filter_map(playable));
                 let added = &tracks[previous_len..];
@@ -1979,6 +2020,12 @@ fn playlist_track(track: &SearchResultId) -> CoreResult<PlaylistTrack> {
     })
 }
 
+fn attach_playlist_songs(entries: &mut [Resource], slots: impl Iterator<Item = Resource>) {
+    for (entry, song) in entries.iter_mut().zip(slots) {
+        entry.attach_playlist_song(song);
+    }
+}
+
 fn playlist_track_replacement(
     mut raw_tracks: Vec<Resource>,
     index: usize,
@@ -2430,9 +2477,12 @@ mod tests {
             let (url, token) = catalog.playlist_request(id, personal).unwrap();
             assert_eq!(url.path(), expected);
             assert_eq!(token.as_deref(), user);
-            assert!(
+            assert!(url.query_pairs().any(|(key, value)| key == "include"
+                && value == if personal { "tracks,catalog" } else { "tracks" }));
+            assert_eq!(
                 url.query_pairs()
-                    .any(|(key, value)| key == "include" && value == "tracks")
+                    .any(|(key, value)| key == "include[playlists]" && value == "tracks"),
+                personal
             );
             assert_eq!(
                 url.query_pairs()
@@ -2798,6 +2848,57 @@ mod tests {
             ),
             Err(CoreError::AuthRequired(_))
         ));
+    }
+
+    #[test]
+    fn personal_playlist_recovers_missing_and_retired_ids_across_pages() {
+        let row = |kind: &str, id: &str, title: &str| -> Resource {
+            serde_json::from_value(serde_json::json!({
+                "type": kind, "id": id,
+                "attributes": {"name": title, "artistName": "Artist", "albumName": "Album"}
+            }))
+            .unwrap()
+        };
+        let mut library = vec![
+            row("library-songs", "i.a", "A"),
+            row("library-music-videos", "i.video", "Video"),
+            row("library-songs", "i.b", "B"),
+            row("library-songs", "i.a", "A"),
+            row("library-songs", "i.other", "Unrelated"),
+        ];
+        library[2] = serde_json::from_value(serde_json::json!({
+            "type": "library-songs", "id": "i.b",
+            "attributes": {"name":"B", "albumName":"Album", "artistName":"Artist", "playParams":{"catalogId":"99"}}
+        })).unwrap();
+        let mut slots = vec![
+            row("songs", "1", "A"),
+            row("music-videos", "2", "Video"),
+            row("songs", "3", "B"),
+            row("songs", "1", "A"),
+            row("songs", "4", "Different"),
+        ]
+        .into_iter();
+        for page in library.chunks_mut(2) {
+            attach_playlist_songs(page, &mut slots);
+        }
+        assert_eq!(
+            library
+                .iter()
+                .filter_map(Resource::playable_id)
+                .collect::<Vec<_>>(),
+            ["1", "3", "1"]
+        );
+        assert_eq!(library[2].playlist_entry().catalog_id.as_deref(), Some("3"));
+        let edited =
+            playlist_track_replacement(library, 1, None, &["1".into(), "3".into(), "1".into()])
+                .unwrap();
+        assert!(
+            edited
+                .data
+                .iter()
+                .map(|item| item.id.as_str())
+                .eq(["i.a", "i.video", "i.a", "i.other"])
+        );
     }
 
     #[test]
