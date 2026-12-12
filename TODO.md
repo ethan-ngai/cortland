@@ -13,7 +13,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Test simulated credential rejection, a locked account, network failure, cancellation and verification retries. Suppress canceled code prompts.
 - [ ] Exercise live expired credentials, offline launch, subscription loss and reauthorization without losing the queue.
 - [x] Separate authentication, missing resources, rejected requests and temporary HTTP failures. Restrict catalog Retry to failed reads. Test terminal and transient status codes.
-- [ ] Surface region and content restrictions when the service supplies a precise reason. Never infer either from a generic 403.
+- [x] Recognize specific English region and explicit-content denials. Keep generic 403s separate and redact server text. Test both restriction types.
 - [x] Check the saved account with `--check-account`. Keep tokens, media URLs, personal metadata and listening results out of diagnostics.
 
 ## P0 • Discover and navigate
@@ -34,7 +34,8 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Restore sessions paused with position and queue. Expose system media controls.
 - [x] Expose configured seek steps and mute through Controls and keyboard shortcuts. Keep shortcuts out of text inputs.
 - [ ] Test interrupted streams, sleep/wake, route changes, headphone disconnect and unavailable next tracks.
-- [ ] Measure sample continuity across gapless albums. Offer optional crossfade with explicit exclusions for live streams and incompatible formats.
+- [x] Join compatible stereo PCM tracks at the decoded boundary. Offer optional 1–12 second crossfade. Test sample continuity, overlap, manual skips, playhead accounting and incompatible formats with generated audio.
+- [ ] Measure gapless album boundaries and fades on subscriber streams and physical devices. Check late incoming data and device switches during overlap.
 - [x] Confirm queue clears when enabled and discard stale confirmations.
 - [x] Verify queue ordering, duplicate occurrences, manual overrides, history and repeat across restart in serialization tests. Retain the latest 200 history entries.
 - [x] Provide local listening-history deletion without changing upcoming tracks or the remote library.
@@ -49,12 +50,13 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Filter library pages by title, artist and album. Fetch remaining pages and support canceling queued Play All or Shuffle All requests.
 - [ ] Verify sort order and pagination under concurrent remote edits on a large subscriber library.
 - [ ] Verify add, remove, favorite, suggest less, pin and playlist mutations against server readback after restart.
-- [ ] Test concurrent playlist edits, duplicate songs, hidden entries, permission loss and rollback. Add conflict recovery.
-- [ ] Represent purchased, uploaded and unmatched library items honestly. Preserve unavailable entries when reordering.
+- [x] Check edit permission and the playlist snapshot before saving. Reconcile track replacements and appends with fresh reads. Exercise stale order, repeated songs, permission rejection and lost responses in tests.
+- [ ] Race a second client during live saves. Check permission loss and readback delays. A remote change between the final read and write can still win or be overwritten.
+- [x] Retain library songs with no catalog match in personal search and Songs. Disable playback without inferring purchase or upload status. Preserve unavailable entries during playlist edits.
 - [x] Warn before appending duplicate song IDs, including repeats within the selection. Refresh after an uncertain append without retrying it.
 - [x] Select multiple Library songs, queue in display order, undo an unchanged queue addition and send selections to new or editable playlists.
 - [x] Preserve hidden slots when replacing playlist tracks. Test removal of one duplicate occurrence.
-- [ ] Verify duplicate detection across aliases and music videos. Add bulk playlist removal and reordering with conflict-safe undo.
+- [x] Detect duplicate aliases by catalog ID and recording code, separating songs from videos. Move or remove multiple occurrences, undo up to 32 unsaved edits and reload a changed playlist.
 
 ## P1 • Media and service coverage
 
@@ -71,17 +73,20 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 ## P1 • Preferences and integrations
 
 - [x] Audit every visible setting against its runtime consumer. Disable unavailable options with an explanation.
-- [ ] Verify explicit-content preferences across discovery, search, queue, autoplay and radio.
+- [x] Hide marked songs and albums in search and discovery. Skip marked songs in playback, queue transitions, autoplay and generated stations. Test filtered order, source repeat and pending pages.
+- [ ] Verify live ratings and filtering across storefronts, especially missing labels and alternate recordings.
 - [x] Process mono, balance, preamp and ten-band EQ on the stereo PCM worker. Test bypass, isolation, block continuity and rate changes.
 - [x] Discover PCM outputs in the background and apply a selected device on stream open. Refuse missing and ambiguous routes.
 - [ ] Implement exclusive mode. Test output routing, stereo processing, spatial bypass and sample rate negotiation on physical devices.
-- [ ] Verify sleep prevention, change notifications, confirmation dialogs, Rich Presence and optional scrobbling. Respect private mode.
+- [x] Hold an idle sleep assertion during playback. Offer off, background and always modes for song banners. Suppress private listening and avoid duplicate banners on resume.
+- [ ] Verify OS delivery, focus changes, sleep assertions and confirmation dialogs on each platform. Implement opt-in Rich Presence and scrobbling with private listening exclusions.
 
 ## P1 • Ship and maintain
 
 - [ ] Verify keyboard-only completion, screen readers, focus restoration, high contrast, reduced motion and transparency at multiple scales.
 - [ ] Localize strings, dates, durations and plural forms. Exercise RTL, long titles, CJK search and IME input.
-- [ ] Bound disk and memory caches. Test low disk space, large libraries, corrupt state, migration and crash recovery.
+- [x] Bound artwork memory and disk caches and API response memory. Test cache eviction, corrupt settings, legacy migration and a simulated full disk after a partial checkpoint write.
+- [ ] Stress large libraries and crash recovery on each OS. Validate storage pressure during artwork downloads and a forced quit during a checkpoint.
 - [x] Reject symlinked local token and checkpoint files. Redact malformed preference contents, protect new Unix checkpoints and preserve the last valid session when a replacement exceeds 128 MiB.
 - [ ] Audit credential storage, permissions, logs and profile deletion. Confirm no signed media URLs or tokens leak into diagnostics.
 - [ ] Run format, Clippy and workspace tests on each OS. Smoke-test signed installs, upgrades, uninstall and clean-profile onboarding.
@@ -96,22 +101,26 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 | [Social profiles and following](https://support.apple.com/en-kg/guide/iphone/iphdf490a9e9/ios) | Read account identity where available. Profile editing, friend discovery and follow requests are unavailable. |
 | [SharePlay](https://support.apple.com/en-sg/108767) | No shared session, synchronized queue or participant controls. |
 | [Remote output](https://developer.apple.com/documentation/avkit/avroutepickerview) | Follow the system output. No in-app remote device picker or remote playback session. |
-| [Explicit content](https://developer.apple.com/documentation/applemusicapi/managing-content-ratings-alternate-versions-and-equivalencies) | No enforced filter. An equivalent recording alone cannot guarantee a clean version. |
+| [Explicit content](https://developer.apple.com/documentation/applemusicapi/managing-content-ratings-alternate-versions-and-equivalencies) | Skip explicit songs uses ratings supplied by Apple. Unrated audio, live broadcasts and videos remain outside the filter. |
 | Private listening | Pauses local persistence. It cannot promise suppression of server-side play reporting. |
-| Optional integrations | Sleep prevention, track notifications, Discord, scrobbling, compilation grouping, crossfade, exclusive mode and offline audio cache controls are unavailable. |
+| Optional integrations | Discord, scrobbling, compilation grouping, exclusive mode and offline audio cache controls remain unavailable. |
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 340 tests. An isolated archive of the committed code passed the same checks with 335 tests. Each skipped one benchmark. The working checkout included five additional tests from concurrent work.
+The macOS checkout passed format, strict workspace Clippy and 351 tests. An isolated archive of the committed code passed the same checks with 346 tests. Each skipped one benchmark. The working checkout included five additional tests from concurrent work.
 
 On macOS, the offline demo passed menu and keyboard seek, mute and restore, text-input isolation, Play All, Shuffle, paused restart, recent search removal and clearing, and filtered playback. The combined filter “Peach Lizzy” returned Peach. Selecting two songs in reverse order and choosing Play Next saved them in display order. Undo removed both. Clicking a timed lyric changed the saved playhead.
+
+In the native demo, moving two selected songs up, removing them, undoing the removal and saving preserved their new order after reopening the playlist. A separate macOS power probe observed the idle sleep assertion appear, disappear on pause, return and disappear on worker shutdown. Banner policy was unit tested. Notification delivery remains unverified.
+
+The saved account returned 22 passes and one valid empty personal search. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
 
 The isolated account-switch launch preserved the saved connection. The live account-switch form remains unverified. With `--connect-fixture`, the native form showed a rejection and accepted a second code, then opened the demo. macOS accessibility exposed the secure verification field, error text, sign-in buttons and bulk song actions. No live sign-in changes, subscription changes, playback or library writes were authorized in this pass.
 
 | Acceptance area | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Saved account, catalog, album and artist detail | Passed | Pending | Pending |
-| Personal search, all four library sections, playlist list and detail, rating and membership reads | Passed, including an empty search result | Pending | Pending |
+| Personal search, all four library sections, playlist list, detail and editable snapshot, rating and membership reads | Passed, including an empty search result | Pending | Pending |
 | Song link, lyrics retrieval, Home, New, Radio, station link, Made for You and each Replay section | Passed | Pending | Pending |
 | New sign-in, account rotation and expiry | Pending | Pending | Pending |
 | Playlist mutation and readback after restart | Needs disposable library and write authorization | Pending | Pending |

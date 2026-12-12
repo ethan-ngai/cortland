@@ -10,8 +10,18 @@ See the [desktop completion checklist](TODO.md) for feature status and remaining
 - Focus an empty search field to revisit up to eight submitted searches. Remove individual entries or choose **Clear All**. Settings → Library lets you prioritize library results.
 - Use the filter on a library page to match words across title, artist and album. **Play All** and **Shuffle** on Songs use the filtered list. They wait for remaining pages and skip imports without a playable catalog ID. Cancel the pending request on the page or from the Library menu.
 - In **Library → Songs**, choose **Select**, pick songs, then play them next, add them to the queue or add them to a playlist. They follow the displayed order. Undo is available while the queue and current position still match the addition.
+- Open an editable playlist’s menu and choose **Edit Tracks…**. Select songs, then choose **Up**, **Down** or **Remove**. **Undo** restores the previous draft, including its selection. **Save** checks for changes and reads back the result. If the playlist changed elsewhere, **Reload** discards the draft and fetches the latest order.
+- Songs labeled **No catalog match** remain visible in Library and personal search. Cortland cannot stream those entries.
 - Choose **Library → Refresh Library** or press **⌘R** / **Ctrl+R** to fetch library changes. Press **M** outside a text input to mute or restore the previous volume.
 - Private listening pauses local queue history, recent searches and session saves until disabled or the app quits. Turning it off resumes saving the current page and queue. Apple Music may still record plays.
+
+## Playback preferences
+
+In **Settings → General**, enable **Skip explicit songs** to filter marked songs and albums in search and discovery and skip marked songs during playback. Library and playlist entries stay visible. Unrated tracks, live broadcasts and videos can still contain explicit content.
+
+General also controls idle sleep prevention and track notifications. Private listening silences track banners. Sleep prevention lets the display turn off.
+
+In **Settings → Playback**, enable **Crossfade between tracks** and choose 1–12 seconds. With crossfade off, Cortland can join compatible stereo tracks without a gap. Both modes require the next track to be ready, matching sample rates and compatible output and normalization settings. Live streams and Atmos use ordinary track changes.
 
 In **Settings → Output & DSP**, choose a device for the next native PCM stream. Reopen Settings to refresh connected devices. Devices with duplicate names are omitted. If the selected device disconnects, choose another output or **System default**. System spatial audio follows the OS route.
 
