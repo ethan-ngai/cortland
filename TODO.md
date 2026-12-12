@@ -27,7 +27,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [ ] Verify the default scheme handler on each platform, including multiple running instances and activation during real sign-in.
 - [x] Keep eight submitted searches per saved session with individual removal and Clear All. Exclude links and private searches.
 - [x] Separate environment-token playback sessions and search history by token digest and backend.
-- [ ] Verify pagination, keyboard navigation, back/forward scroll restoration and cancellation on slow searches.
+- [x] Page each search category independently. Preserve scroll position through keyboard Back and Forward. Cancel stale requests and retry failed pages without discarding results.
 
 ## P0 • Listen
 
@@ -118,7 +118,9 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 366 tests. An isolated archive of the committed code passed the same checks with 361 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 361 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 371 tests. An isolated archive of the committed code passed the same checks with 366 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 366 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
+
+Search verification used the offline macOS demo. After submitting “a”, scrolling to Albums and submitting “lizzy”, Command-[ restored “a” at Albums and Command-] returned to the top of “lizzy”. Automated tests cover delayed completions, retries, overlapping pages and invalid offsets. Read-only requests returned new artists, albums, playlists, songs and personal songs on page two. The live scrolling footer still needs interactive acceptance.
 
 The native album screen was inspected in French, German, Spanish, Japanese, Simplified Chinese and Traditional Chinese. The Spanish light theme and Traditional Chinese dark theme used Increase Contrast, Reduce Motion and Reduce Transparency together. These checks used isolated demo profiles.
 
@@ -128,7 +130,7 @@ In the native demo, switching Skip explicit songs off and back on revealed and h
 
 The macOS ownership tests simulated contention, failed readback and repeated release. The only connected device was active. On an idle output, set `CORTLAND_EXCLUSIVE_DEVICE` to its exact name and `CORTLAND_EXCLUSIVE_RATE` to its current rate in Hz. Run `cargo test -p cortland-audio exclusive_silent_device_cycle -- --ignored` to check silent playback, pause, resume and teardown. The WASAPI code type-checked with the backend selected in a temporary macOS build. Native Windows and Linux checks remain pending.
 
-The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 25 passes and one valid empty personal search. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
+The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 30 passes and one valid empty personal search. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
 
 A temporary macOS bundle with a unique identifier received a song URL through NSWorkspace. It was explicitly targeted without registering a new scheme handler. Only the selected window showed the connection notice when two instances were running. A link sent during fixture sign-in appeared on entering the demo. The accessibility tree exposed the status and Dismiss action. Pressing Dismiss twice across separate deliveries preserved the paused track and playhead.
 
