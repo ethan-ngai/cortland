@@ -36,6 +36,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check shared Slang source against all native shader variants
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/slang"
+          cd "$RUNNER_TEMP/slang"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/shader-slang/slang/releases/download/v2026.24/slang-2026.24-linux-x86_64-glibc-2.28.tar.gz \
+            --output slang.tar.gz
+          echo '8b3c87074254079f532c71e27fe3d1af5d085e790560f1e64b7cc609cdc2dc30  slang.tar.gz' | sha256sum --check
+          tar -xzf slang.tar.gz
+          PATH="$PWD/bin:$PATH" python3 "$GITHUB_WORKSPACE/scripts/generate-glass.py" --check
+
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
