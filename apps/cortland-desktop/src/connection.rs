@@ -16,7 +16,15 @@ pub(super) fn verify(path: &Path, expected: Option<&AppleSetup>) -> CoreResult<(
 pub(super) struct Edit<'a> {
     path: &'a Path,
     expected: Option<&'a AppleSetup>,
-    _lock: fs::File,
+    lock: fs::File,
+}
+
+impl Drop for Edit<'_> {
+    fn drop(&mut self) {
+        // A concurrent process launch can briefly retain a duplicate descriptor.
+        // End ownership with the edit even if that descriptor is still open.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl<'a> Edit<'a> {
@@ -33,12 +41,13 @@ impl<'a> Edit<'a> {
             ),
             fs::TryLockError::Error(error) => failed(error),
         })?;
-        verify(path, expected)?;
-        Ok(Self {
+        let edit = Self {
             path,
             expected,
-            _lock: lock,
-        })
+            lock,
+        };
+        verify(path, expected)?;
+        Ok(edit)
     }
 
     pub(super) fn login_target(
@@ -98,6 +107,17 @@ mod tests {
             storefront: Some("us".into()),
             account_email: Some("alice@example.test".into()),
         }
+    }
+
+    #[test]
+    fn dropping_an_edit_releases_the_lock_even_with_a_duplicate_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("account.json");
+        let edit = Edit::begin(&path, None).unwrap();
+        let _duplicate = edit.lock.try_clone().unwrap();
+        assert!(Edit::begin(&path, None).is_err());
+        drop(edit);
+        Edit::begin(&path, None).unwrap();
     }
 
     #[test]
