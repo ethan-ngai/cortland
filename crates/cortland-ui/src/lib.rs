@@ -3,6 +3,7 @@ pub mod artwork;
 pub mod assets;
 pub mod components;
 mod labels;
+pub use labels::sign_in;
 pub mod liquid_glass_optics;
 mod metadata;
 mod shape;

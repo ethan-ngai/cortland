@@ -3,10 +3,10 @@ use crate::metadata::METADATA;
 use cortland_core::LibrarySection;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Label([&'static str; 7]);
+pub struct Label([&'static str; 7]);
 
 impl Label {
-    pub(crate) fn text(self) -> &'static str {
+    pub fn text(self) -> &'static str {
         self.0[METADATA.language_index()]
     }
 
@@ -34,7 +34,7 @@ pub(crate) fn library_title(section: LibrarySection) -> &'static str {
 // Each row requires English, French, German, Spanish, Japanese, Simplified and Traditional Chinese.
 macro_rules! translations {
     ($($name:ident: [$($text:literal),+];)+) => {
-        $(pub(crate) const $name: Label = Label([$($text),+]);)+
+        $(pub const $name: Label = Label([$($text),+]);)+
 
         #[test]
         fn every_translation_preserves_its_placeholders() {
@@ -48,6 +48,7 @@ macro_rules! translations {
 
 pub(crate) mod dialogs;
 pub(crate) mod preferences;
+pub mod sign_in;
 
 translations! {
     ART_CLEARED: ["Cached images cleared · {}", "Images en cache effacées · {}", "Bilder aus Cache entfernt · {}", "Imágenes eliminadas de la caché · {}", "消去したキャッシュ画像 · {}", "已清除缓存图片 · {}", "已清除快取圖片 · {}"];

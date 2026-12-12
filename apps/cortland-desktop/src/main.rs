@@ -16,6 +16,7 @@ use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preferenc
 use cortland_audio::streaming::{ProfileStatus, SignIn, StreamConfig, check_profile};
 use cortland_core::{AppSettings, CoreError, CoreResult, PlaybackEngine, TokenProvider};
 use cortland_ui::app::AccountAction;
+use cortland_ui::sign_in;
 use cortland_ui::{CortlandApp, CortlandAssets, register_fonts, theme::TRAFFIC_LIGHT_INSET};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -340,7 +341,7 @@ fn configure_switch() -> CoreResult<Startup> {
     Ok(Startup::Connect(ConnectLaunch {
         saved: expected,
         setup: saved.map(|setup| setup.fresh_account()),
-        notice: Some("Sign in to a different Apple Music account.".into()),
+        notice: Some(sign_in::SWITCH.text().into()),
         reauth: false,
         fixture: false,
     }))
@@ -503,10 +504,7 @@ fn configure_services() -> CoreResult<Startup> {
             return Ok(Startup::Connect(ConnectLaunch {
                 saved: expected,
                 setup: Some(setup),
-                notice: Some(
-                    "The configured Apple Music helper or runtime folder wasn't found. Update the paths below."
-                        .into(),
-                ),
+                notice: Some(sign_in::FIX_PATHS.text().into()),
                 reauth: false,
                 fixture: false,
             }));
@@ -518,7 +516,11 @@ fn configure_services() -> CoreResult<Startup> {
                     return Ok(Startup::Connect(ConnectLaunch {
                         saved: expected,
                         setup: Some(setup),
-                        notice: Some(message),
+                        notice: Some(
+                            sign_in::native_message(&message)
+                                .unwrap_or(sign_in::REAUTH.text())
+                                .into(),
+                        ),
                         reauth: true,
                         fixture: false,
                     }));
@@ -529,9 +531,7 @@ fn configure_services() -> CoreResult<Startup> {
                 return Ok(Startup::Connect(ConnectLaunch {
                     saved: expected,
                     setup: Some(setup),
-                    notice: Some(
-                        "Your Apple Music session expired. Sign in again to refresh it.".into(),
-                    ),
+                    notice: Some(sign_in::REAUTH.text().into()),
                     reauth: true,
                     fixture: false,
                 }));
@@ -540,10 +540,7 @@ fn configure_services() -> CoreResult<Startup> {
                 return Ok(Startup::Connect(ConnectLaunch {
                     saved: expected,
                     setup: Some(setup),
-                    notice: Some(
-                        "Your saved Apple Music profile needs to be refreshed. Sign in again."
-                            .into(),
-                    ),
+                    notice: Some(sign_in::REFRESH_PROFILE.text().into()),
                     reauth: true,
                     fixture: false,
                 }));

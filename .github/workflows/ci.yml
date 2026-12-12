@@ -98,6 +98,9 @@ jobs:
           fi
           "$interpreter" scripts/check-playback-diagnostics.py "$desktop" "$audio"
 
+      - name: Check keyboard sign-in against a simulated GPUI window
+        run: "cargo test --locked -p cortland-desktop --features sign-in-tests connect::"
+
       - name: Test live glass with headless Vulkan
         if: runner.os == 'Linux'
         run: cargo test -p cortland-ui --features renderer-tests --test live_glass

@@ -16,7 +16,7 @@ use cortland_ui::{
     AppearanceMode, CortlandTheme,
     assets::CortlandIcon,
     components::glass::icon,
-    loading_indicator,
+    loading_indicator, sign_in as text,
     theme::{TRAFFIC_LIGHT_INSET, display_font, tabular_sans_font, ui_font},
 };
 use gpui_kit::{
@@ -38,6 +38,13 @@ const BUTTON_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_dampi
 const REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.86);
 
 pub(crate) fn open(launch: ConnectLaunch, cx: &mut App) -> gpui_kit::Result<()> {
+    open_form(launch, cx).map(|_| ())
+}
+
+fn open_form(
+    launch: ConnectLaunch,
+    cx: &mut App,
+) -> gpui_kit::Result<(AnyWindowHandle, Entity<ConnectWindow>)> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(420.), px(468.)), cx)),
         titlebar: Some(TitlebarOptions {
@@ -52,8 +59,7 @@ pub(crate) fn open(launch: ConnectLaunch, cx: &mut App) -> gpui_kit::Result<()> 
     open_window(options, cx, |window, cx| {
         sync_appearance(window, cx);
         cx.new(|cx| ConnectWindow::new(launch, window, cx))
-    })?;
-    Ok(())
+    })
 }
 
 type Code = Zeroizing<String>;
@@ -127,8 +133,8 @@ impl ConnectWindow {
             .unwrap_or_else(default_profile_path_string);
 
         let email = make_input(
-            "Apple ID",
-            "Apple ID",
+            text::ACCOUNT.text(),
+            text::ACCOUNT.text(),
             false,
             319,
             &initial_email,
@@ -137,8 +143,8 @@ impl ConnectWindow {
             cx,
         );
         let password = make_input(
-            "Password",
-            "Password",
+            text::PASSWORD.text(),
+            text::PASSWORD.text(),
             true,
             700,
             "",
@@ -147,8 +153,8 @@ impl ConnectWindow {
             cx,
         );
         let code = make_input(
-            "Verification code",
-            "Verification code",
+            text::CODE.text(),
+            text::CODE.text(),
             true,
             6,
             "",
@@ -164,7 +170,7 @@ impl ConnectWindow {
         });
 
         let helper_path = make_input(
-            "Native helper",
+            text::HELPER_PATH.text(),
             "/path/to/native-helper",
             false,
             1024,
@@ -174,7 +180,7 @@ impl ConnectWindow {
             cx,
         );
         let runtime_path = make_input(
-            "Runtime folder",
+            text::RUNTIME_PATH.text(),
             "/path/to/runtime",
             false,
             1024,
@@ -184,7 +190,7 @@ impl ConnectWindow {
             cx,
         );
         let profile_path = make_input(
-            "Profile folder",
+            text::PROFILE_PATH.text(),
             "/path/to/profile",
             false,
             1024,
@@ -314,7 +320,7 @@ impl ConnectWindow {
     fn advance_from_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = self.email.read(cx).value();
         if email.trim().is_empty() {
-            self.error = Some("Enter your Apple Account email.".into());
+            self.error = Some(text::EMAIL_REQUIRED.text().into());
             cx.notify();
             return;
         }
@@ -331,6 +337,10 @@ impl ConnectWindow {
             return;
         }
         self.error = None;
+        // A revealed password must not reappear after visiting another screen.
+        if self.show_password {
+            self.toggle_password_visibility(window, cx);
+        }
         self.set_phase(Phase::RuntimeSetup, cx);
         self.helper_path
             .update(cx, |field, cx| field.focus(window, cx));
@@ -342,17 +352,23 @@ impl ConnectWindow {
         let profile = resolve_path(self.profile_path.read(cx).value().trim());
 
         if !helper.is_file() {
-            self.error = Some("Native helper binary wasn't found.".into());
+            self.error = Some(text::HELPER_MISSING.text().into());
+            self.helper_path
+                .update(cx, |field, cx| field.focus(window, cx));
             cx.notify();
             return;
         }
         if !runtime.is_dir() {
-            self.error = Some("Runtime folder wasn't found.".into());
+            self.error = Some(text::RUNTIME_MISSING.text().into());
+            self.runtime_path
+                .update(cx, |field, cx| field.focus(window, cx));
             cx.notify();
             return;
         }
         if profile.as_os_str().is_empty() {
-            self.error = Some("Enter a folder path for your subscriber profile.".into());
+            self.error = Some(text::PROFILE_REQUIRED.text().into());
+            self.profile_path
+                .update(cx, |field, cx| field.focus(window, cx));
             cx.notify();
             return;
         }
@@ -367,10 +383,7 @@ impl ConnectWindow {
         };
         // Validate the paths now. Commit only after authentication and player setup.
         if let Err(error) = next.sign_in() {
-            self.error = Some(match error {
-                CoreError::AuthRequired(message) => message,
-                other => other.to_string(),
-            });
+            self.error = Some(sign_in_error(error));
             cx.notify();
             return;
         }
@@ -378,6 +391,10 @@ impl ConnectWindow {
         self.error = None;
         self.notice = None;
 
+        self.focus_credentials(window, cx);
+    }
+
+    fn focus_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.email.read(cx).value().trim().is_empty() {
             self.set_phase(Phase::Email, cx);
             self.email.update(cx, |field, cx| field.focus(window, cx));
@@ -392,15 +409,11 @@ impl ConnectWindow {
         if let Some(cancel) = &self.canceled {
             cancel.store(true, Ordering::Relaxed);
         }
-        match Services::demo().and_then(|services| {
-            open_player(services, cx)
-                .map_err(|err| CoreError::Settings(format!("Could not open demo player: {err}")))
-        }) {
-            Ok(()) => window.remove_window(),
-            Err(err) => {
-                self.error = Some(err.to_string());
-                cx.notify();
-            }
+        if Services::demo().is_ok_and(|services| open_player(services, cx).is_ok()) {
+            window.remove_window();
+        } else {
+            self.error = Some(text::DEMO_FAILED.text().into());
+            cx.notify();
         }
     }
 
@@ -414,13 +427,13 @@ impl ConnectWindow {
                 let email = Zeroizing::new(email_raw);
                 let password = Zeroizing::new(self.password.read(cx).value().to_string());
                 if email.is_empty() {
-                    self.error = Some("Enter your Apple Account email.".into());
+                    self.error = Some(text::EMAIL_REQUIRED.text().into());
                     self.email.update(cx, |field, cx| field.focus(window, cx));
                     cx.notify();
                     return;
                 }
                 if password.is_empty() {
-                    self.error = Some("Enter your password.".into());
+                    self.error = Some(text::PASSWORD_REQUIRED.text().into());
                     self.password
                         .update(cx, |field, cx| field.focus(window, cx));
                     cx.notify();
@@ -440,8 +453,8 @@ impl ConnectWindow {
                     return;
                 };
                 if !setup.runtime_available() {
-                    self.error = Some("Configure valid helper and runtime paths first.".into());
-                    self.set_phase(Phase::RuntimeSetup, cx);
+                    self.open_runtime_setup(window, cx);
+                    self.error = Some(text::PATHS_REQUIRED.text().into());
                     return;
                 }
                 self.show_password = false;
@@ -455,7 +468,7 @@ impl ConnectWindow {
                 let code = Zeroizing::new(self.code.read(cx).value().trim().to_string());
                 if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
                     self.auto_submitted_code = false;
-                    self.error = Some("Enter the 6-digit verification code.".into());
+                    self.error = Some(text::CODE_REQUIRED.text().into());
                     cx.notify();
                     return;
                 }
@@ -465,7 +478,7 @@ impl ConnectWindow {
                     if let Some(cancel) = &self.canceled {
                         cancel.store(true, Ordering::Relaxed);
                     }
-                    self.error = Some("This verification request expired.".into());
+                    self.error = Some(text::EXPIRED.text().into());
                 }
                 self.set_phase(Phase::Waiting(AuthStage::VerifyingCode), cx);
             }
@@ -522,7 +535,7 @@ impl ConnectWindow {
                 let _ = send.send_blocking(Update::Finished(result));
             });
         if started.is_err() {
-            self.error = Some("Could not start sign-in.".into());
+            self.error = Some(text::START_FAILED.text().into());
             cx.notify();
             return;
         }
@@ -546,7 +559,7 @@ impl ConnectWindow {
                 let _ = send.send_blocking(Update::Finished(result));
             });
         if started.is_err() {
-            self.error = Some("Could not start fixture sign-in.".into());
+            self.error = Some(text::START_FAILED.text().into());
             cx.notify();
             return;
         }
@@ -588,8 +601,7 @@ impl ConnectWindow {
             Update::Verification { to, attempt } => {
                 if !matches!(self.phase, Phase::Canceling) {
                     self.auto_submitted_code = false;
-                    self.error = (attempt > 1)
-                        .then(|| "Incorrect verification code. Try the new code.".into());
+                    self.error = (attempt > 1).then(|| text::RETRY.text().into());
                     self.set_phase(Phase::Verification(to), cx);
                     self.code.update(cx, |field, cx| {
                         field.set_value("", window, cx);
@@ -607,16 +619,11 @@ impl ConnectWindow {
                             window.remove_window();
                             return;
                         }
-                        self.error = Some("Connected. Reopen Cortland to start playback.".into());
+                        self.error = Some(text::REOPEN.text().into());
                         self.set_phase(Phase::Password, cx);
                     }
                     Err(error) => {
-                        self.error = (!was_canceled).then(|| match error {
-                            CoreError::AuthRequired(message) | CoreError::Network(message) => {
-                                message
-                            }
-                            other => other.to_string(),
-                        });
+                        self.error = (!was_canceled).then(|| sign_in_error(error));
                         self.set_phase(Phase::Password, cx);
                         self.password
                             .update(cx, |field, cx| field.focus(window, cx));
@@ -637,6 +644,7 @@ impl ConnectWindow {
             cancel.store(true, Ordering::Relaxed);
             self.code
                 .update(cx, |field, cx| field.set_value("", window, cx));
+            self.error = None;
             self.set_phase(Phase::Canceling, cx);
         } else if matches!(self.phase, Phase::RuntimeSetup)
             && self
@@ -645,12 +653,7 @@ impl ConnectWindow {
                 .is_some_and(AppleSetup::runtime_available)
         {
             self.error = None;
-            let next = if self.email.read(cx).value().trim().is_empty() {
-                Phase::Email
-            } else {
-                Phase::Password
-            };
-            self.set_phase(next, cx);
+            self.focus_credentials(window, cx);
         } else {
             window.remove_window();
         }
@@ -680,30 +683,22 @@ impl Render for ConnectWindow {
         );
 
         let (title, subtitle) = match &self.phase {
-            Phase::RuntimeSetup => (
-                "Apple Music Runtime",
-                "Select your local helper and runtime folders.",
-            ),
-            Phase::Verification(_) => (
-                "Two-Factor Authentication",
-                "Enter the 6-digit code sent to your trusted devices.",
-            ),
+            Phase::RuntimeSetup => (text::SETUP.text(), text::SETUP_HELP.text()),
+            Phase::Verification(_) => (text::TWO_FACTOR.text(), text::CODE_HELP.text()),
             Phase::Waiting(stage) => (
                 if self.reauth {
-                    "Refreshing Session"
+                    text::REFRESH.text()
                 } else {
-                    "Sign in to Apple Music"
+                    text::TITLE.text()
                 },
-                stage.label(),
+                text::native_message(stage.label()).unwrap_or_else(|| stage.label()),
             ),
-            Phase::Canceling => ("Sign in to Apple Music", "Canceling..."),
+            Phase::Canceling => (text::TITLE.text(), text::CANCELING.text()),
             Phase::Email | Phase::Password if self.reauth => (
-                "Sign in to Apple Music",
-                "Your session expired. Sign in again to continue.",
+                text::TITLE.text(),
+                self.notice.as_deref().unwrap_or(text::REAUTH.text()),
             ),
-            Phase::Email | Phase::Password => {
-                ("Sign in to Apple Music", "Sign in with your Apple Account.")
-            }
+            Phase::Email | Phase::Password => (text::TITLE.text(), text::WELCOME.text()),
         };
 
         let email_val = self.email.read(cx).value();
@@ -776,12 +771,21 @@ impl Render for ConnectWindow {
         let password_toggle = (show_password_row && !busy && !password_val.is_empty()).then(|| {
             subtle_link(
                 "password-visibility-toggle",
-                if self.show_password { "Hide" } else { "Show" },
+                if self.show_password {
+                    text::HIDE.text()
+                } else {
+                    text::SHOW.text()
+                },
                 theme,
                 window,
                 cx,
                 on_toggle_password,
             )
+            .aria_label(if self.show_password {
+                text::HIDE_PASSWORD.text()
+            } else {
+                text::SHOW_PASSWORD.text()
+            })
         });
 
         let email_arrow = (!show_password_row).then(|| {
@@ -816,7 +820,7 @@ impl Render for ConnectWindow {
         let setup_continue_btn = setup_mode.then(|| {
             primary_pill_button(
                 "save-runtime-paths",
-                "Continue",
+                text::CONTINUE.text(),
                 !(helper_ok && runtime_ok && profile_ok),
                 theme,
                 window,
@@ -825,7 +829,7 @@ impl Render for ConnectWindow {
             )
         });
 
-        let cancel_link = (busy
+        let cancel_link = (matches!(self.phase, Phase::Waiting(_))
             || verifying
             || (setup_mode
                 && self
@@ -834,19 +838,27 @@ impl Render for ConnectWindow {
                     .is_some_and(AppleSetup::runtime_available)))
         .then(|| {
             let label = if verifying || setup_mode {
-                "Back"
+                text::BACK.text()
             } else {
-                "Cancel"
+                text::CANCEL.text()
             };
             subtle_link("auth-cancel-link", label, theme, window, cx, on_cancel)
         });
 
-        let demo_link = (!busy)
-            .then(|| subtle_link("auth-demo-link", "Offline Demo", theme, window, cx, on_demo));
+        let demo_link = (!busy).then(|| {
+            subtle_link(
+                "auth-demo-link",
+                text::DEMO.text(),
+                theme,
+                window,
+                cx,
+                on_demo,
+            )
+        });
         let runtime_link = (!self.fixture && !setup_mode && !busy && !verifying).then(|| {
             subtle_link(
                 "auth-runtime-link",
-                "Runtime Paths",
+                text::PATHS.text(),
                 theme,
                 window,
                 cx,
@@ -854,10 +866,12 @@ impl Render for ConnectWindow {
             )
         });
 
-        let feedback = self
-            .error
-            .clone()
-            .or_else(|| (!self.reauth).then_some(()).and(self.notice.clone()));
+        let feedback = self.error.clone().or_else(|| {
+            self.notice
+                .as_ref()
+                .filter(|_| !self.reauth && !busy && !verifying)
+                .cloned()
+        });
         let is_error = self.error.is_some();
 
         // Calm, restrained canvas matching macOS Dark/Light sheet with a whisper of Cortland warmth.
@@ -880,17 +894,22 @@ impl Render for ConnectWindow {
                             .border_1()
                             .border_color(field_border)
                             .overflow_hidden()
-                            .child(runtime_row("Helper", &self.helper_path, helper_ok, theme))
+                            .child(runtime_row(
+                                text::HELPER.text(),
+                                &self.helper_path,
+                                helper_ok,
+                                theme,
+                            ))
                             .child(div().w_full().h(px(1.)).bg(theme.row_divider))
                             .child(runtime_row(
-                                "Runtime",
+                                text::RUNTIME.text(),
                                 &self.runtime_path,
                                 runtime_ok,
                                 theme,
                             ))
                             .child(div().w_full().h(px(1.)).bg(theme.row_divider))
                             .child(runtime_row(
-                                "Profile",
+                                text::PROFILE.text(),
                                 &self.profile_path,
                                 profile_ok,
                                 theme,
@@ -987,7 +1006,7 @@ impl Render for ConnectWindow {
                             )
                             .when_some(email_arrow, |row, arrow| row.child(arrow)),
                     )
-                    .when(password_reveal > 0.01, |group| {
+                    .when(show_password_row, |group| {
                         group
                             .child(
                                 div().w_full().h(px(1.)).bg(theme
@@ -1015,6 +1034,13 @@ impl Render for ConnectWindow {
             };
 
         div()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
+                    && !event.is_held && !matches!(this.phase, Phase::Canceling) {
+                    cx.stop_propagation();
+                    this.cancel(window, cx);
+                }
+            }))
             .size_full()
             .bg(linear_gradient(
                 180.,
@@ -1055,6 +1081,7 @@ impl Render for ConnectWindow {
                                         div()
                                             .pt(rems(0.25))
                                             .font(display_font())
+                                            .text_center()
                                             .text_size(px(23.))
                                             .line_height(px(28.))
                                             .text_color(theme.text_primary)
@@ -1067,7 +1094,7 @@ impl Render for ConnectWindow {
                                             .text_size(px(13.))
                                             .line_height(px(18.))
                                             .text_color(theme.text_secondary)
-                                            .child(subtitle),
+                                            .child(subtitle.to_owned()),
                                     ),
                             )
                             // Input stage with smooth phase transition
@@ -1112,6 +1139,7 @@ impl Render for ConnectWindow {
                             .items_center()
                             .justify_center()
                             .gap(rems(0.875))
+                            .flex_wrap()
                             .when_some(cancel_link, |row, link| row.child(link))
                             .when_some(runtime_link, |row, link| row.child(link))
                             .when_some(demo_link, |row, link| row.child(link)),
@@ -1134,7 +1162,7 @@ fn runtime_row(
         .gap(px(10.))
         .child(
             div()
-                .w(px(58.))
+                .w(rems(4.25))
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_secondary)
@@ -1160,6 +1188,20 @@ fn runtime_row(
                 theme.text_muted.alpha(0.55)
             },
         ))
+}
+
+fn keyboard_button(
+    button: Stateful<Div>,
+    label: &'static str,
+    theme: CortlandTheme,
+) -> Stateful<Div> {
+    // GPUI dispatches Enter and Space through the same click listener as a pointer.
+    button
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(move |style| style.border_1().border_color(theme.accent_text))
 }
 
 fn circle_submit_button(
@@ -1227,11 +1269,15 @@ fn circle_submit_button(
     div()
         .id(id)
         .when(enabled && !busy, |el| {
-            el.role(Role::Button).aria_label(if id == "email-continue" {
-                "Continue"
-            } else {
-                "Sign In"
-            })
+            keyboard_button(
+                el,
+                if id == "email-continue" {
+                    text::CONTINUE.text()
+                } else {
+                    text::SIGN_IN.text()
+                },
+                theme,
+            )
         })
         .size(px(28.))
         .rounded(px(9999.))
@@ -1328,7 +1374,7 @@ fn primary_pill_button(
 
     h_flex()
         .id(id)
-        .when(!disabled, |el| el.role(Role::Button).aria_label(label))
+        .when(!disabled, |el| keyboard_button(el, label, theme))
         .h(px(36.))
         .px(rems(1.5))
         .rounded(px(9999.))
@@ -1400,14 +1446,7 @@ fn subtle_link(
     let fg = lerp_hsla(theme.text_muted, theme.text_primary, hover_t);
     let h_state = state;
 
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(if id == "password-visibility-toggle" {
-            format!("{label} password")
-        } else {
-            label.to_owned()
-        })
+    keyboard_button(div().id(id), label, theme)
         .px(px(6.))
         .py(px(4.))
         .cursor_pointer()
@@ -1474,6 +1513,18 @@ fn make_input(
         }
         field
     })
+}
+
+fn sign_in_error(error: CoreError) -> String {
+    match error {
+        CoreError::AuthRequired(message)
+        | CoreError::Network(message)
+        | CoreError::Settings(message) => text::native_message(&message)
+            .map(str::to_owned)
+            .unwrap_or(message),
+        CoreError::Unavailable("Apple Music binary runtime") => text::PATHS_REQUIRED.text().into(),
+        other => other.to_string(),
+    }
 }
 
 fn resolve_path(raw: &str) -> PathBuf {
@@ -1609,8 +1660,8 @@ fn request_code(
 #[cfg(test)]
 mod tests {
     use super::{
-        AtomicBool, CoreError, CoreResult, Update, Zeroizing, request_code, run_fixture_auth,
-        thread,
+        AtomicBool, AuthStage, CoreError, CoreResult, Update, Zeroizing, request_code,
+        run_fixture_auth, sign_in_error, text, thread,
     };
 
     fn fixture(codes: &[&str]) -> CoreResult<()> {
@@ -1631,6 +1682,37 @@ mod tests {
             assert_eq!(attempts, codes.len());
             worker.join().unwrap()
         })
+    }
+
+    #[test]
+    fn helper_stages_and_common_failures_have_translations() {
+        for stage in [
+            AuthStage::Starting,
+            AuthStage::SigningIn,
+            AuthStage::WaitingForCode { attempt: 1 },
+            AuthStage::WaitingForCode { attempt: 2 },
+            AuthStage::VerifyingCode,
+            AuthStage::SecuringSession,
+            AuthStage::FetchingTokens,
+            AuthStage::Finalizing,
+        ] {
+            assert!(text::native_message(stage.label()).is_some());
+        }
+        for password in ["bad", "locked", "network"] {
+            let (send, _updates) = async_channel::unbounded();
+            let error = run_fixture_auth(password, &send, &AtomicBool::new(false)).unwrap_err();
+            let expected = match password {
+                "bad" => text::BAD_CREDENTIALS,
+                "locked" => text::LOCKED,
+                _ => text::OFFLINE,
+            };
+            assert_eq!(sign_in_error(error), expected.text());
+        }
+        assert_eq!(
+            sign_in_error(fixture(&["000000"; 3]).unwrap_err()),
+            text::REJECTED.text()
+        );
+        assert!(text::native_message("A playlist named Apple Music sign-in canceled").is_none());
     }
 
     #[test]
@@ -1667,3 +1749,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "sign-in-tests"))]
+mod keyboard_tests;
