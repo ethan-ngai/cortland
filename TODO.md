@@ -52,6 +52,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Filter library pages by title, artist and album. Fetch remaining pages and support canceling queued Play All or Shuffle All requests.
 - [x] Group albums flagged as compilations under Various Artists for artist sorting. Keep the original display credits.
 - [x] Exercise 100,000 synthetic songs with repeated page boundaries. Preserve first occurrences, detect cursor cycles and cancel incomplete Play All requests.
+- [x] Check the previous raw resource ID, type and available item count before appending library pages. Restart once on a mismatch, preserve pending playback intent across that restart and cancel it on a second change. Test 10,000 ordered IDs, insertion, deletion and boundary replacement with a shared catalog ID.
 - [ ] Verify sort order and pagination under concurrent remote edits on a large subscriber library.
 - [ ] Verify add, remove, favorite, suggest less, pin and playlist mutations against server readback after restart.
 - [x] Check edit permission and the playlist snapshot before saving. Reconcile track replacements and appends with fresh reads. Exercise stale order, repeated songs, permission rejection and lost responses in tests.
@@ -120,7 +121,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 379 tests. An isolated archive of the committed code passed the same checks with 374 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 374 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 384 tests. An isolated archive of the committed code passed the same checks with 379 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 379 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
 
 Search verification used the offline macOS demo. After submitting “a”, scrolling to Albums and submitting “lizzy”, Command-[ restored “a” at Albums and Command-] returned to the top of “lizzy”. Automated tests cover delayed completions, retries, overlapping pages and invalid offsets. Read-only requests returned new artists, albums, playlists, songs and personal songs on page two. The live scrolling footer still needs interactive acceptance.
 
@@ -132,7 +133,7 @@ In the native demo, switching Skip explicit songs off and back on revealed and h
 
 The macOS ownership tests simulated contention, failed readback and repeated release. The only connected device was active. On an idle output, set `CORTLAND_EXCLUSIVE_DEVICE` to its exact name and `CORTLAND_EXCLUSIVE_RATE` to its current rate in Hz. Run `cargo test -p cortland-audio exclusive_silent_device_cycle -- --ignored` to check silent playback, pause, resume and teardown. The WASAPI code type-checked with the backend selected in a temporary macOS build. Native Windows and Linux checks remain pending.
 
-The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 30 passes and one valid empty personal search. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback. A loopback HTTP fixture dropped the connection after two of four bytes and returned different data on the next connection. The reader delivered only the complete second response. The test output preserved the active song and PCM samples when the next stream disconnected with both zero and five seconds of crossfade configured.
+The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 32 passes and three empty results. The personal search was empty. Recently Added and Artists passed continuation checks. Albums and Songs returned no further rows, leaving their live pagination unverified. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback. A loopback HTTP fixture dropped the connection after two of four bytes and returned different data on the next connection. The reader delivered only the complete second response. The test output preserved the active song and PCM samples when the next stream disconnected with both zero and five seconds of crossfade configured.
 
 A temporary macOS bundle with a unique identifier received a song URL through NSWorkspace. It was explicitly targeted without registering a new scheme handler. Only the selected window showed the connection notice when two instances were running. A link sent during fixture sign-in appeared on entering the demo. The accessibility tree exposed the status and Dismiss action. Pressing Dismiss twice across separate deliveries preserved the paused track and playhead.
 
@@ -141,7 +142,7 @@ The isolated account-switch launch preserved the saved connection. The live acco
 | Acceptance area | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Saved account, catalog, album and artist detail | Passed | Pending | Pending |
-| Personal search, all four library sections, playlist list, detail and editable snapshot, rating and membership reads | Passed, including an empty search result | Pending | Pending |
+| Personal search, all four library sections, playlist list, detail and editable snapshot, rating and membership reads | Passed initial reads. Continuations verified for Recently Added and Artists | Pending | Pending |
 | Song link, lyrics retrieval, Home, New, Radio, station link, Made for You and each Replay section | Passed | Pending | Pending |
 | New sign-in, account rotation and expiry | Pending | Pending | Pending |
 | Playlist mutation and readback after restart | Needs disposable library and write authorization | Pending | Pending |

@@ -12,6 +12,7 @@ See the [desktop completion checklist](TODO.md) for feature status and remaining
 - In **Library → Songs**, choose **Select**, pick songs, then play them next, add them to the queue or add them to a playlist. They follow the displayed order. Undo is available while the queue and current position still match the addition.
 - Open an editable playlist’s menu and choose **Edit Tracks…**. Select songs, then choose **Up**, **Down** or **Remove**. **Undo** restores the previous draft, including its selection. **Save** checks for changes and reads back the result. If the playlist changed elsewhere, **Reload** discards the draft and fetches the latest order.
 - Songs labeled **No catalog match** remain visible in Library and personal search. Cortland cannot stream those entries.
+- If Cortland detects a library change between pages, it reloads the section once. A second change cancels pending Play All or Shuffle and offers Retry. Edits that leave the page boundary and item count unchanged may require a manual refresh.
 - Choose **Library → Refresh Library** or press **⌘R** / **Ctrl+R** to fetch library changes. Press **M** outside a text input to mute or restore the previous volume.
 - Private listening pauses local queue history, recent searches and session saves until disabled or the app quits. Turning it off resumes saving the current page and queue. Apple Music may still record plays.
 
@@ -49,7 +50,7 @@ Both integrations start off each launch. Configure the environment before openin
 
 Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `scripts/run-macos.sh` on macOS or `cargo run --release` on Windows and Linux to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming).
 
-Run `cargo run -- --check-account` to check the saved subscriber profile with read-only catalog, library and discovery requests. It compares artist IDs across Chinese, Japanese and Korean searches and their Latin-script equivalents. It checks second pages for artists, albums, playlists, songs and library songs when available. It starts no player and prints status labels without account details. An empty result can be valid. Request failures produce a nonzero exit status. This command uses the subscriber storefront even when playback has an override.
+Run `cargo run -- --check-account` to check the saved subscriber profile with read-only catalog, library and discovery requests. It compares artist IDs across Chinese, Japanese and Korean searches and their Latin-script equivalents. It checks second pages for artists, albums, playlists, songs and library songs when available. It also checks library continuations separately for Recently Added, Artists, Albums and Songs, using smaller pages where needed. An empty pagination result means no additional items were verified. It starts no player and prints status labels without account details. An empty result can be valid. Request failures produce a nonzero exit status. This command uses the subscriber storefront even when playback has an override.
 
 For catalog development without the native subscriber runtime, use these environment variables.
 
