@@ -349,3 +349,61 @@ fn streaming_output_waits_for_reserve_and_plays_a_short_final_packet() {
     assert!(!session.waiting_for_audio);
     assert_eq!(samples[..250], [0.5; 250]);
 }
+
+#[test]
+fn unavailable_next_stream_does_not_interrupt_the_current_song() {
+    for seconds in [0, 5] {
+        let mut worker = worker_in_handoff(true);
+        worker.state.current_track_id = Some("current".into());
+        let session = worker.session.as_mut().unwrap();
+        let (reader, packets) = StreamReader::test_packets();
+        session.decoder = SessionDecoder::Streaming(reader);
+        session.output.set_gain(1.);
+        packets
+            .send(Ok(streaming::Packet::Audio(vec![0.25; 24_000])))
+            .unwrap();
+        // The next producer has exited without sending readiness.
+        worker.next_track = Some(PreparedNextTrack {
+            transition: transition::Transition::new(seconds),
+            id: "unavailable".into(),
+            selection: streaming::Selection::test_stereo(),
+            reader: StreamReader::test_packets().0,
+        });
+        worker.pump().unwrap();
+        assert!(worker.next_track.is_none());
+        assert!(worker.fault.is_none());
+        assert!(worker.state.is_playing);
+        assert_eq!(worker.state.current_track_id.as_deref(), Some("current"));
+        let mut samples = [0.; 128];
+        worker
+            .session
+            .as_mut()
+            .unwrap()
+            .output
+            .render_pcm(&mut samples);
+        assert_eq!(samples, [0.25; 128]);
+    }
+}
+
+#[test]
+fn interrupted_stream_keeps_the_rendered_position_and_reports_one_fault() {
+    let mut worker = worker_in_handoff(true);
+    worker.state.current_track_id = Some("current".into());
+    let (reader, packets) = StreamReader::test_packets();
+    worker.session.as_mut().unwrap().decoder = SessionDecoder::Streaming(reader);
+    packets
+        .send(Err(CoreError::Network("fixture reset".into())))
+        .unwrap();
+    let error = worker.pump().unwrap_err();
+    worker.fail_playback(error);
+    assert_eq!(worker.state.current_track_id.as_deref(), Some("current"));
+    assert_eq!(worker.state.position, Duration::from_millis(1032));
+    assert!(!worker.state.finished);
+    assert!(!worker.state.is_playing);
+    assert!(!worker.state.is_buffering);
+    assert!(matches!(
+        worker.handle(Command::Refresh),
+        Err(CoreError::Network(_))
+    ));
+    worker.handle(Command::Refresh).unwrap();
+}

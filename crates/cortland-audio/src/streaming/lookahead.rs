@@ -80,7 +80,7 @@ impl SegmentLookahead {
             .worker
             .get_or_init(|| {
                 let source = source.clone();
-                Self::spawn(move |resource| source.fetch(resource))
+                Self::spawn(move |resource| source.fetch_once(resource))
             })
             .as_ref()?;
         let (reply, receiver) = mpsc::sync_channel(1);

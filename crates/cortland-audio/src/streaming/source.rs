@@ -312,45 +312,9 @@ impl StreamSource {
         parse_media_playlist(&media_url, &media, rendition.quality)
     }
 
-    pub fn fetch(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
-        let (_, mut response) = self.cdn_request((*resource.url).clone(), resource.byte_range)?;
-        if !response.status().is_success() {
-            return Err(network_status(response.status().as_u16()));
-        }
-        let limit = match resource.byte_range {
-            Some(range) => {
-                let has_matching_range = response
-                    .headers()
-                    .get(header::CONTENT_RANGE)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| matches_content_range(value, range));
-                if response.status() != 206 || !has_matching_range {
-                    return Err(playback("Media byte range did not match the request"));
-                }
-                range.length
-            }
-            None => {
-                if response.status() != 200 {
-                    return Err(network_status(response.status().as_u16()));
-                }
-                RESOURCE_LIMIT
-            }
-        };
-        if response
-            .headers()
-            .get(header::CONTENT_ENCODING)
-            .is_some_and(|value| value != "identity")
-        {
-            return Err(playback("Unexpected media content encoding"));
-        }
-        let bytes = limited_body(&mut response, limit)?;
-        if resource
-            .byte_range
-            .is_some_and(|range| bytes.len() as u64 != range.length)
-        {
-            return Err(playback("Incomplete media byte range"));
-        }
-        Ok(bytes)
+    pub(super) fn fetch_once(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
+        let (_, response) = self.cdn_request((*resource.url).clone(), resource.byte_range)?;
+        media_bytes(response, resource.byte_range)
     }
 
     fn storefront(&self) -> CoreResult<String> {
@@ -381,11 +345,11 @@ impl StreamSource {
             200 => {}
             401 | 403 => return Err(sign_in()),
             404 => return Err(CoreError::NotFound("Apple Music catalog resource".into())),
-            status => return Err(network_status(status)),
+            _ => return Err(response_error(&response)),
         }
         let bytes = limited_body(&mut response, PLAYLIST_LIMIT)?;
         let page: AppleResponse<T> = serde_json::from_slice(&bytes)
-            .map_err(|_| CoreError::Network("Invalid Apple Music catalog response".into()))?;
+            .map_err(|_| playback("Invalid Apple Music catalog response"))?;
         let [record]: [T; 1] = page
             .data
             .try_into()
@@ -396,7 +360,7 @@ impl StreamSource {
     fn get_playlist(&self, url: Url) -> CoreResult<(Url, String)> {
         let (url, mut response) = self.cdn_request(url, None)?;
         if response.status() != 200 {
-            return Err(network_status(response.status().as_u16()));
+            return Err(response_error(&response));
         }
         let bytes = limited_body(&mut response, PLAYLIST_LIMIT)?;
         let body =
@@ -435,9 +399,7 @@ impl StreamSource {
                 .ok_or_else(bad_url)?;
             url = media_url(&url, redirect)?;
         }
-        Err(CoreError::Network(
-            "Too many Apple Music media redirects".into(),
-        ))
+        Err(playback("Too many Apple Music media redirects"))
     }
 }
 
@@ -453,8 +415,81 @@ fn bad_url() -> CoreError {
     playback("Invalid Apple Music media URL")
 }
 
-fn network_status(status: u16) -> CoreError {
-    CoreError::Network(format!("Unexpected Apple Music response ({status})"))
+// Retry only idempotent foreground reads. Lookahead already falls back to demand
+// fetching. A long-running request must not start another full timeout on failure.
+pub(super) fn read_for_playback<T>(
+    cancelled: &std::sync::atomic::AtomicBool,
+    mut read: impl FnMut() -> CoreResult<T>,
+) -> CoreResult<T> {
+    let check = || {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            Err(super::stopped())
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    let started = std::time::Instant::now();
+    let mut result = read();
+    check()?;
+    if result.as_ref().is_err_and(CoreError::can_retry_read)
+        && started.elapsed() < Duration::from_secs(3)
+    {
+        result = read();
+        check()?;
+    }
+    result
+}
+
+fn response_error(response: &Response<ureq::Body>) -> CoreError {
+    let status = response.status().as_u16();
+    if matches!(status, 408 | 500 | 502 | 503 | 504)
+        && !response.headers().contains_key(header::RETRY_AFTER)
+    {
+        CoreError::Network(format!("Apple Music returned HTTP {status}"))
+    } else {
+        CoreError::RequestRejected(status)
+    }
+}
+
+fn media_bytes(
+    mut response: Response<ureq::Body>,
+    range: Option<ByteRange>,
+) -> CoreResult<Vec<u8>> {
+    if !response.status().is_success() {
+        return Err(response_error(&response));
+    }
+    let limit = match range {
+        Some(range) => {
+            let has_matching_range = response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| matches_content_range(value, range));
+            if response.status() != 206 || !has_matching_range {
+                return Err(playback("Media byte range did not match the request"));
+            }
+            range.length
+        }
+        None => {
+            if response.status() != 200 {
+                return Err(response_error(&response));
+            }
+            RESOURCE_LIMIT
+        }
+    };
+    if response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|value| value != "identity")
+    {
+        return Err(playback("Unexpected media content encoding"));
+    }
+    let bytes = limited_body(&mut response, limit)?;
+    if range.is_some_and(|range| bytes.len() as u64 != range.length) {
+        return Err(CoreError::Network("Incomplete media byte range".into()));
+    }
+    Ok(bytes)
 }
 
 fn validate_storefront(value: &str) -> CoreResult<String> {
@@ -490,23 +525,26 @@ fn media_url(base: &Url, reference: &str) -> CoreResult<Url> {
 
 fn limited_body(response: &mut Response<ureq::Body>, limit: u64) -> CoreResult<Vec<u8>> {
     // Bound the allocation before reading, even if a fixed-length response stalls.
-    let capacity = response
-        .body()
-        .content_length()
-        .filter(|&length| length <= limit && length <= MAX_BODY_RESERVATION)
+    let declared = response.body().content_length();
+    if declared.is_some_and(|length| length > limit) {
+        return Err(playback("Apple Music response exceeds its size limit"));
+    }
+    let capacity = declared
+        .filter(|&length| length <= MAX_BODY_RESERVATION)
         .unwrap_or_default();
     let mut bytes = Vec::with_capacity(capacity as usize);
     response
         .body_mut()
-        .with_config()
-        .limit(limit)
-        .reader()
+        .as_reader()
+        .take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| {
-            CoreError::Network(
-                "Apple Music response could not be read within its size limit".into(),
-            )
-        })?;
+        .map_err(|_| CoreError::Network("Apple Music response interrupted".into()))?;
+    if bytes.len() as u64 > limit {
+        return Err(playback("Apple Music response exceeds its size limit"));
+    }
+    if bytes.is_empty() || declared.is_some_and(|length| length != bytes.len() as u64) {
+        return Err(CoreError::Network("Incomplete Apple Music response".into()));
+    }
     Ok(bytes)
 }
 
@@ -1291,5 +1329,153 @@ song.mp4?revision=1
             assert!(tokens.media_user_token().is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn partial(data: &'static [u8], range: &str) -> Response<ureq::Body> {
+        Response::builder()
+            .status(206)
+            .header(header::CONTENT_RANGE, range)
+            .body(ureq::Body::builder().reader(data))
+            .unwrap()
+    }
+
+    const RANGE: ByteRange = ByteRange {
+        offset: 10,
+        length: 4,
+    };
+
+    #[test]
+    fn truncated_range_is_replaced_in_full_without_splicing() {
+        let mut responses = [
+            partial(b"xx", "bytes 10-13/25"),
+            partial(b"abcd", "bytes 10-13/25"),
+        ]
+        .into_iter();
+        let bytes = read_for_playback(&AtomicBool::default(), || {
+            media_bytes(responses.next().unwrap(), Some(RANGE))
+        })
+        .unwrap();
+        assert_eq!(bytes, b"abcd");
+    }
+
+    #[test]
+    fn reset_mid_body_retries_once_and_suppresses_transport_details() {
+        struct Reset;
+        impl Read for Reset {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "fixture-private-url",
+                ))
+            }
+        }
+        let mut attempts = 0;
+        let error = read_for_playback(&AtomicBool::default(), || {
+            attempts += 1;
+            let reader = b"partial".as_slice().chain(Reset);
+            media_bytes(Response::new(ureq::Body::builder().reader(reader)), None)
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 2);
+        assert!(error.can_retry_read());
+        assert!(!error.to_string().contains("fixture-private-url"));
+    }
+
+    #[test]
+    fn media_retries_respect_status_backoff_and_integrity() {
+        for (status, backoff, expected) in [
+            (408, false, 2),
+            (500, false, 2),
+            (503, false, 2),
+            (503, true, 1),
+            (401, false, 1),
+            (403, false, 1),
+            (404, false, 1),
+            (416, false, 1),
+            (429, false, 1),
+        ] {
+            let mut attempts = 0;
+            let result = read_for_playback(&AtomicBool::default(), || {
+                attempts += 1;
+                let mut response = Response::builder().status(status);
+                if backoff {
+                    response = response.header(header::RETRY_AFTER, "60");
+                }
+                media_bytes(
+                    response
+                        .body(ureq::Body::builder().data(Vec::new()))
+                        .unwrap(),
+                    None,
+                )
+            });
+            assert!(result.is_err());
+            assert_eq!(attempts, expected, "HTTP {status}");
+        }
+        for response in [
+            partial(b"abcd", "bytes 9-12/25"),
+            partial(b"abcde", "bytes 10-13/25"),
+        ] {
+            assert!(
+                !media_bytes(response, Some(RANGE))
+                    .unwrap_err()
+                    .can_retry_read()
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_blocks_new_reads_retries_and_late_success() {
+        let cancelled = AtomicBool::new(true);
+        let result: CoreResult<()> = read_for_playback(&cancelled, || panic!("cancelled"));
+        assert!(result.is_err());
+        for outcome in [Ok(()), Err(CoreError::Network("interrupted".into()))] {
+            cancelled.store(false, Ordering::Relaxed);
+            let result = read_for_playback(&cancelled, || {
+                assert!(!cancelled.swap(true, Ordering::Relaxed));
+                outcome.clone()
+            });
+            assert!(matches!(result, Err(CoreError::Playback(_))));
+        }
+    }
+    #[test]
+    fn truncated_http_body_reconnects_and_discards_partial_audio() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        let fixture = std::thread::spawn(move || {
+            for body in ["xx", "abcd"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+            }
+        });
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .into();
+        let mut attempts = 0;
+        let bytes = read_for_playback(&AtomicBool::default(), || {
+            attempts += 1;
+            media_bytes(client.get(&url).call().unwrap(), None)
+        })
+        .unwrap();
+        assert_eq!(bytes, b"abcd");
+        assert_eq!(attempts, 2);
+        fixture.join().unwrap();
     }
 }

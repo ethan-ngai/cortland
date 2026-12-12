@@ -33,6 +33,7 @@ use lookahead::SegmentLookahead;
 use runtime::{PlaybackRuntime, Runtime, StreamLicense};
 use source::{
     MasterPlaylist, ProfileTokens, Rendition, RenditionChoice, StreamPlaylist, StreamSource,
+    read_for_playback,
 };
 
 // Warm the software renderer's overlap and headphone filters before exposing PCM.
@@ -563,9 +564,11 @@ impl PreparedStream {
         if let Some(bytes) = self.recent_segments.get(index) {
             return Ok(bytes.to_vec());
         }
-        let bytes = config
-            .source
-            .fetch(&self.playlist.segments[index].resource)?;
+        let bytes = read_for_playback(cancelled, || {
+            config
+                .source
+                .fetch_once(&self.playlist.segments[index].resource)
+        })?;
         self.recent_segments.insert(index, &bytes, cancelled)?;
         Ok(bytes)
     }
@@ -706,7 +709,9 @@ impl Producer {
             return Ok(prepared);
         }
         self.check_cancelled()?;
-        let master = Arc::new(config.source.master(id)?);
+        let master = Arc::new(read_for_playback(&self.cancelled, || {
+            config.source.master(id)
+        })?);
         // The refreshed master can advertise the same rendition URL with new segment URLs.
         let prepared = self.prepare_rendition(config, selection, position, &master, None)?;
         let mut cached_master = track
@@ -741,7 +746,7 @@ impl Producer {
                 media.fetch_start(config, position, None, &self.cancelled)?,
             ));
         }
-        let playlist = config.source.playlist(rendition)?;
+        let playlist = read_for_playback(&self.cancelled, || config.source.playlist(rendition))?;
         self.check_cancelled()?;
         if !playlist.protected {
             return Err(CoreError::Unavailable(
@@ -760,13 +765,14 @@ impl Producer {
             let initial_audio = thread::Builder::new()
                 .name("cortland-first-segment".into())
                 .spawn_scoped(scope, || {
-                    config.source.fetch(&playlist.segments[index].resource)
+                    read_for_playback(&self.cancelled, || {
+                        config.source.fetch_once(&playlist.segments[index].resource)
+                    })
                 })
                 .map_err(|_| failure("Couldn't start fetching the first segment"))?;
-            let init = config
-                .source
-                .fetch(&playlist.init)
-                .and_then(|bytes| Init::parse(&bytes));
+            let init =
+                read_for_playback(&self.cancelled, || config.source.fetch_once(&playlist.init))
+                    .and_then(|bytes| Init::parse(&bytes));
             let bytes = initial_audio
                 .join()
                 .map_err(|_| failure("First segment fetch failed"))??;
