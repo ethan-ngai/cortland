@@ -530,8 +530,13 @@ impl Worker {
                 if !decoder.format().matches(preference) {
                     return Err(CoreError::Unavailable("Requested audio quality"));
                 }
-                let session =
-                    Session::open_local(decoder, position, self.state.volume, &self.wake)?;
+                let session = Session::open_local(
+                    decoder,
+                    position,
+                    self.state.volume,
+                    &self.wake,
+                    &self.output_settings,
+                )?;
                 self.install(id, session, playing)?;
                 self.local_path = Some(path);
             }
@@ -609,8 +614,13 @@ impl Worker {
                 }
                 if let (Some(id), Some(path)) = (&self.state.current_track_id, &self.local_path) {
                     let decoder = Decoder::open(path)?;
-                    let replacement =
-                        Session::open_local(decoder, position, self.state.volume, &self.wake)?;
+                    let replacement = Session::open_local(
+                        decoder,
+                        position,
+                        self.state.volume,
+                        &self.wake,
+                        &self.output_settings,
+                    )?;
                     self.install(id.clone(), replacement, self.play_when_ready)?;
                 }
             }
@@ -1063,9 +1073,11 @@ impl Worker {
         let windows_spatial = ready.output.is_windows_spatial();
         let output = match ready.output {
             streaming::StreamOutput::Pcm => {
-                if let Some(mut pcm) = self.reusable_pcm.take_if(|pcm| {
-                    pcm.matches_format(ready.format, self.output_settings.output_device.as_deref())
-                }) {
+                if let Some(mut pcm) = self
+                    .reusable_pcm
+                    .take()
+                    .filter(|pcm| pcm.matches_format(ready.format, &self.output_settings))
+                {
                     pcm.reset(self.state.volume);
                     Ok(output::Output::Pcm(pcm))
                 } else {
@@ -1074,7 +1086,7 @@ impl Worker {
                         streaming::StreamOutput::Pcm,
                         self.state.volume,
                         &self.wake,
-                        self.output_settings.output_device.as_deref(),
+                        &self.output_settings,
                     )
                 }
             }
@@ -1092,7 +1104,7 @@ impl Worker {
                         streaming::StreamOutput::Apple(description),
                         self.state.volume,
                         &self.wake,
-                        None,
+                        &self.output_settings,
                     )
                 }
             }
@@ -1102,7 +1114,7 @@ impl Worker {
                 other,
                 self.state.volume,
                 &self.wake,
-                None,
+                &self.output_settings,
             ),
         };
         let output = match output {
@@ -1184,7 +1196,7 @@ impl Worker {
         let joining = if self.switching.is_none()
             && session
                 .output
-                .matches_route(self.output_settings.output_device.as_deref())
+                .matches_route(session.format, &self.output_settings)
             && let Some(next) = &mut self.next_track
         {
             match next.stage(session, self.settings.is_some_and(|s| s.sound_check)) {
@@ -1416,6 +1428,7 @@ impl Session {
         position: Duration,
         volume: u8,
         wake: &WorkerWake,
+        settings: &cortland_core::OutputDspSettings,
     ) -> CoreResult<Self> {
         let format = decoder.format();
         let start = if format.duration.is_zero() {
@@ -1431,8 +1444,13 @@ impl Session {
             format,
             start,
             !start.is_zero() && start == format.duration,
-            volume,
-            wake,
+            output::Output::open_stream(
+                format,
+                streaming::StreamOutput::Pcm,
+                volume,
+                wake,
+                settings,
+            )?,
         )
     }
 
@@ -1468,10 +1486,8 @@ impl Session {
         format: StreamFormat,
         start: Duration,
         eof: bool,
-        volume: u8,
-        wake: &WorkerWake,
+        output: output::Output,
     ) -> CoreResult<Self> {
-        let output = output::Output::open(format, volume, wake)?;
         let converter = resample::RateConverter::new(
             format.sample_rate,
             output.sample_rate(),

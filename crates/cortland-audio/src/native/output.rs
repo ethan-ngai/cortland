@@ -1,5 +1,7 @@
+mod exclusive;
 use super::{REFILL_INTERVAL, StreamFormat, Wake, WorkerWake};
 use crate::streaming::StreamOutput;
+use cortland_core::OutputDspSettings;
 use cortland_core::{AudioQuality, CoreError, CoreResult};
 use cpal::{
     Device, FromSample, I24, SampleFormat, SampleRate, SizedSample, Stream, StreamConfig,
@@ -32,19 +34,15 @@ pub(super) enum Output {
 }
 
 impl Output {
-    pub(super) fn open(format: StreamFormat, volume: u8, wake: &WorkerWake) -> CoreResult<Self> {
-        PcmOutput::open(format, volume, wake, None).map(Self::Pcm)
-    }
-
     pub(super) fn open_stream(
         format: StreamFormat,
         output: StreamOutput,
         volume: u8,
         wake: &WorkerWake,
-        device: Option<&str>,
+        settings: &OutputDspSettings,
     ) -> CoreResult<Self> {
         match output {
-            StreamOutput::Pcm => PcmOutput::open(format, volume, wake, device).map(Self::Pcm),
+            StreamOutput::Pcm => PcmOutput::open(format, volume, wake, settings).map(Self::Pcm),
             #[cfg(target_os = "macos")]
             StreamOutput::Apple(description) => {
                 super::macos::SpatialOutput::open(&description, format.sample_rate, volume)
@@ -91,9 +89,9 @@ impl Output {
         }
     }
 
-    pub(super) fn matches_route(&self, requested: Option<&str>) -> bool {
+    pub(super) fn matches_route(&self, format: StreamFormat, settings: &OutputDspSettings) -> bool {
         match self {
-            Self::Pcm(pcm) => pcm.matches_route(requested),
+            Self::Pcm(pcm) => pcm.matches_route(format, settings),
             #[cfg(target_os = "macos")]
             Self::System(_) => false,
         }
@@ -102,7 +100,7 @@ impl Output {
     pub(super) fn supports_adaptive_refill(&self) -> bool {
         match self {
             Self::Pcm(output) => match output._stream {
-                PcmStream::Cpal { .. } => true,
+                PcmStream::Cpal { .. } | PcmStream::Exclusive { .. } => true,
                 #[cfg(test)]
                 PcmStream::Test => true,
                 #[cfg(target_os = "windows")]
@@ -143,7 +141,7 @@ impl Output {
 
     pub(super) fn into_reusable_pcm(self) -> Option<PcmOutput> {
         match self {
-            Self::Pcm(output) if output.is_reusable() => {
+            Self::Pcm(mut output) if output.is_reusable() => {
                 let _ = output.pause();
                 Some(output)
             }
@@ -248,6 +246,10 @@ pub(super) struct PcmOutput {
 }
 
 enum PcmStream {
+    Exclusive {
+        route: String,
+        device: Option<Box<exclusive::Device>>,
+    },
     #[cfg(test)]
     Test,
     Cpal {
@@ -299,8 +301,26 @@ impl PcmOutput {
         format: StreamFormat,
         volume: u8,
         wake: &WorkerWake,
-        route: Option<&str>,
+        settings: &OutputDspSettings,
     ) -> CoreResult<Self> {
+        let route = settings.output_device.as_deref();
+        if exclusive::requested(settings, format.channels.into(), format.quality) {
+            let route = route
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| {
+                    CoreError::Playback("Choose an output device for exclusive playback.".into())
+                })?;
+            return Ok(Self {
+                _stream: PcmStream::Exclusive {
+                    route: route.to_owned(),
+                    device: None,
+                },
+                queue: Arc::new(PcmQueue::new(format, volume, wake.clone())?),
+                rate: format.sample_rate,
+                source_rate: format.sample_rate,
+                dsp: Default::default(),
+            });
+        }
         let device = match route {
             None => cpal::default_host()
                 .default_output_device()
@@ -368,28 +388,7 @@ impl PcmOutput {
             volume,
             wake.clone(),
         )?);
-        let config = selected.config();
-        let stream = match selected.sample_format() {
-            SampleFormat::F32 => build_stream::<f32>(device, &config, &queue),
-            SampleFormat::F64 => build_stream::<f64>(device, &config, &queue),
-            SampleFormat::I8 => build_stream::<i8>(device, &config, &queue),
-            SampleFormat::I16 => build_stream::<i16>(device, &config, &queue),
-            SampleFormat::I24 => build_stream::<I24>(device, &config, &queue),
-            SampleFormat::I32 => build_stream::<i32>(device, &config, &queue),
-            SampleFormat::I64 => build_stream::<i64>(device, &config, &queue),
-            SampleFormat::U8 => build_stream::<u8>(device, &config, &queue),
-            SampleFormat::U16 => build_stream::<u16>(device, &config, &queue),
-            SampleFormat::U32 => build_stream::<u32>(device, &config, &queue),
-            SampleFormat::U64 => build_stream::<u64>(device, &config, &queue),
-            other => {
-                return Err(CoreError::Playback(format!(
-                    "Unsupported audio output format: {other}"
-                )));
-            }
-        }?;
-        stream.play().map_err(|error| {
-            CoreError::Playback(format!("Couldn't start audio output: {error}"))
-        })?;
+        let stream = start_stream(device, selected, &queue)?;
         Ok(Self {
             _stream: PcmStream::Cpal {
                 _handle: stream,
@@ -424,9 +423,12 @@ impl PcmOutput {
         matches!(self._stream, PcmStream::Cpal { .. }) && self.check_error().is_ok()
     }
 
-    fn matches_route(&self, requested: Option<&str>) -> bool {
+    fn matches_route(&self, format: StreamFormat, settings: &OutputDspSettings) -> bool {
+        let requested = settings.output_device.as_deref();
+        let exclusive = exclusive::requested(settings, format.channels.into(), format.quality);
         match &self._stream {
-            PcmStream::Cpal { route, .. } => route.as_deref() == requested,
+            PcmStream::Exclusive { route, .. } => exclusive && Some(route.as_str()) == requested,
+            PcmStream::Cpal { route, .. } => !exclusive && route.as_deref() == requested,
             #[cfg(test)]
             PcmStream::Test => requested.is_none(),
             #[cfg(target_os = "windows")]
@@ -434,8 +436,12 @@ impl PcmOutput {
         }
     }
 
-    pub(super) fn matches_format(&self, format: StreamFormat, requested: Option<&str>) -> bool {
-        self.matches_route(requested)
+    pub(super) fn matches_format(
+        &self,
+        format: StreamFormat,
+        settings: &OutputDspSettings,
+    ) -> bool {
+        self.matches_route(format, settings)
             && self.is_reusable()
             && self.source_rate == format.sample_rate
             && self.queue.channels == usize::from(format.channels)
@@ -460,13 +466,25 @@ impl PcmOutput {
         self.queue.push(interleaved)
     }
 
-    pub(super) fn pause(&self) -> CoreResult<()> {
+    pub(super) fn pause(&mut self) -> CoreResult<()> {
         self.queue.paused.store(true, Ordering::Release);
+        if let PcmStream::Exclusive { device, .. } = &mut self._stream {
+            *device = None;
+        }
         self.check_error()
     }
 
-    pub(super) fn resume(&self) -> CoreResult<()> {
+    pub(super) fn resume(&mut self) -> CoreResult<()> {
         self.check_error()?;
+        if let PcmStream::Exclusive { route, device } = &mut self._stream
+            && device.is_none()
+        {
+            *device = Some(Box::new(exclusive::Device::open(
+                route,
+                self.rate,
+                &self.queue,
+            )?));
+        }
         self.queue.paused.store(false, Ordering::Release);
         Ok(())
     }
@@ -731,6 +749,36 @@ fn device_sample<T: SizedSample + FromSample<f32>>(sample: f32) -> T {
     } else {
         sample.clamp(-1.0, max)
     })
+}
+
+fn start_stream(
+    device: &Device,
+    selected: SupportedStreamConfig,
+    queue: &Arc<PcmQueue>,
+) -> CoreResult<Stream> {
+    let config = selected.config();
+    let stream = match selected.sample_format() {
+        SampleFormat::F32 => build_stream::<f32>(device, &config, queue),
+        SampleFormat::F64 => build_stream::<f64>(device, &config, queue),
+        SampleFormat::I8 => build_stream::<i8>(device, &config, queue),
+        SampleFormat::I16 => build_stream::<i16>(device, &config, queue),
+        SampleFormat::I24 => build_stream::<I24>(device, &config, queue),
+        SampleFormat::I32 => build_stream::<i32>(device, &config, queue),
+        SampleFormat::I64 => build_stream::<i64>(device, &config, queue),
+        SampleFormat::U8 => build_stream::<u8>(device, &config, queue),
+        SampleFormat::U16 => build_stream::<u16>(device, &config, queue),
+        SampleFormat::U32 => build_stream::<u32>(device, &config, queue),
+        SampleFormat::U64 => build_stream::<u64>(device, &config, queue),
+        other => {
+            return Err(CoreError::Playback(format!(
+                "Unsupported audio output format: {other}"
+            )));
+        }
+    }?;
+    stream
+        .play()
+        .map_err(|error| CoreError::Playback(format!("Couldn't start audio output: {error}")))?;
+    Ok(stream)
 }
 
 fn build_stream<T: SizedSample + FromSample<f32>>(
