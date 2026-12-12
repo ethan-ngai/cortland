@@ -9,7 +9,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3b7f7f85a7e5f68090000ed7622545829afd484d210358702ae4cb97dd0c320"
 dependencies = [
  "enumn",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -1356,6 +1356,7 @@ dependencies = [
  "cortland-ui",
  "crc32fast",
  "dirs 6.0.0",
+ "discord-rich-presence",
  "embed-resource",
  "gpui-kit",
  "image",
@@ -1364,7 +1365,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "uuid",
+ "ureq",
+ "uuid 1.29.3",
  "zeroize",
 ]
 
@@ -1767,6 +1769,21 @@ dependencies = [
  "option-ext",
  "redox_users 0.5.3",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "discord-rich-presence"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90c55d69cab17c19677ce3a5f8face993a9e6eaf847fecac3547f3a3ff4a2494"
+dependencies = [
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "serde_repr",
+ "thiserror 2.0.21",
+ "uuid 0.8.2",
 ]
 
 [[package]]
@@ -2612,7 +2629,7 @@ dependencies = [
  "tracing",
  "unicode-segmentation",
  "unicode-width",
- "uuid",
+ "uuid 1.29.3",
  "windows 0.58.0",
 ]
 
@@ -2693,7 +2710,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "usvg 0.46.0",
- "uuid",
+ "uuid 1.29.3",
  "waker-fn",
  "web-time",
  "windows 0.62.2",
@@ -2770,7 +2787,7 @@ dependencies = [
  "smol",
  "strum",
  "url",
- "uuid",
+ "uuid 1.29.3",
  "wayland-backend",
  "wayland-client",
  "wayland-cursor",
@@ -2822,7 +2839,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "strum",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -2891,7 +2908,7 @@ dependencies = [
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",
- "uuid",
+ "uuid 1.29.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm_thread",
@@ -2947,7 +2964,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "smallvec",
- "uuid",
+ "uuid 1.29.3",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",
@@ -3049,7 +3066,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "usvg 0.46.0",
- "uuid",
+ "uuid 1.29.3",
  "waker-fn",
  "windows 0.62.2",
  "zed-scap",
@@ -3167,7 +3184,7 @@ dependencies = [
  "objc2-ui-kit",
  "parking_lot",
  "raw-window-handle",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -3202,7 +3219,7 @@ dependencies = [
  "smol",
  "strum",
  "url",
- "uuid",
+ "uuid 1.29.3",
  "wayland-backend",
  "wayland-client",
  "wayland-cursor",
@@ -3254,7 +3271,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "strum",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -3418,7 +3435,7 @@ dependencies = [
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",
- "uuid",
+ "uuid 1.29.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm_thread",
@@ -3477,7 +3494,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "smallvec",
- "uuid",
+ "uuid 1.29.3",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",
@@ -4550,7 +4567,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "time",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -8563,6 +8580,15 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc5cf98d8186244414c848017f0e2676b3fcb46807f6668a97dfe67359a3c4b7"
+dependencies = [
+ "getrandom 0.2.17",
+]
+
+[[package]]
+name = "uuid"
 version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
@@ -10028,7 +10054,7 @@ dependencies = [
  "serde_repr",
  "tracing",
  "uds_windows",
- "uuid",
+ "uuid 1.29.3",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
  "zbus_macros 5.19.0",
@@ -10054,7 +10080,7 @@ dependencies = [
  "serde_repr",
  "socket2",
  "uds_windows",
- "uuid",
+ "uuid 1.29.3",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
  "zbus_macros 6.6.0",

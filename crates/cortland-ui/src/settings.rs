@@ -41,6 +41,8 @@ pub(super) struct SettingsState {
     notice_timer: Option<Task<()>>,
     devices: Vec<String>,
     device_scan: Option<Task<()>>,
+    discord_available: bool,
+    listenbrainz_available: bool,
 }
 
 impl SettingsState {
@@ -68,6 +70,8 @@ impl SettingsState {
             notice_timer: None,
             devices: Vec::new(),
             device_scan: None,
+            discord_available: false,
+            listenbrainz_available: false,
         }
     }
 }
@@ -121,6 +125,15 @@ const NAV_GROUPS: &[(Option<&str>, &[SettingsNavEntry])] = &[
 ];
 
 impl CortlandApp {
+    pub fn configure_integrations(&mut self, discord: bool, listenbrainz: bool) {
+        self.preferences.discord_available = discord;
+        self.preferences.listenbrainz_available = listenbrainz;
+    }
+
+    pub fn integration_settings(&self) -> &cortland_core::IntegrationsSettings {
+        &self.app_settings().integrations
+    }
+
     pub fn general_settings(&self) -> &cortland_core::GeneralSettings {
         &self.app_settings().general
     }

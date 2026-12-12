@@ -618,6 +618,11 @@ impl CortlandApp {
         }
     }
 
+    /// A new play of the same recording counts separately. A seek does not.
+    pub fn playback_occurrence(&self) -> u64 {
+        self.playback_occurrence
+    }
+
     pub(super) fn confirm_queue_play(
         &mut self,
         id: &str,
@@ -634,6 +639,7 @@ impl CortlandApp {
                 .iter()
                 .position(|entry| entry.id == id && entry.source_index == source_index);
         }
+        self.playback_occurrence = self.playback_occurrence.wrapping_add(1);
         self.playing_collection = collection.map(|source| (source, source_index));
         if self.playlist_queue_progress == Some(PlaylistQueueProgress::Waiting) {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);

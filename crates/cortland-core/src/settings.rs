@@ -343,8 +343,11 @@ impl Default for LibrarySettings {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct IntegrationsSettings {
+    // Sharing consent is scoped to this launch, including account switches.
+    #[serde(skip)]
     pub discord_rpc: bool,
     pub discord_hide_when_paused: bool,
+    #[serde(skip)]
     pub scrobbling_enabled: bool,
     pub use_listening_history: bool,
     #[serde(skip)]

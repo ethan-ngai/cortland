@@ -280,6 +280,7 @@ pub struct CortlandApp {
     playback: PlaybackState,
     playback_sampled_at: std::time::Instant,
     playback_position_epoch: u64,
+    playback_occurrence: u64,
     window_visible: bool,
     transport_slide_steps: [u32; 2],
     scrub_epoch: Rc<Cell<u64>>,
@@ -695,6 +696,7 @@ impl CortlandApp {
             ad_hoc_playing_track: None,
             playback_sampled_at: std::time::Instant::now(),
             playback_position_epoch: 0,
+            playback_occurrence: 0,
             playback: PlaybackState {
                 current_track_id: track_id,
                 is_playing: false,

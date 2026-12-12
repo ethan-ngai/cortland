@@ -26,6 +26,8 @@ uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+discord-rich-presence = "1.1"
+ureq = { version = "3", features = ["json"] }
 cortland-platform = { path = "../../crates/cortland-platform" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

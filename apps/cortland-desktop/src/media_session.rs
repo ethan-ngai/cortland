@@ -1,3 +1,5 @@
+#[path = "integrations.rs"]
+mod integrations;
 #[path = "notifications.rs"]
 mod notifications;
 
@@ -74,6 +76,7 @@ impl MediaBridge {
 
 pub(super) fn attach(app: &Entity<CortlandApp>, window: &mut Window, cx: &mut App) {
     notifications::attach(app, window, cx);
+    integrations::attach(app, cx);
     // Power management remains available if the system media session fails.
     app.update(cx, |app, cx| {
         let mut power = cortland_platform::activity::PlaybackActivity::default();

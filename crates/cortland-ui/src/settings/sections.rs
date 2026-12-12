@@ -1423,18 +1423,57 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
         heading: "Integrations & Privacy".into(),
         badge: None,
         rows: vec![
-            SettingRowSpec::unavailable(
-                "Discord Rich Presence",
-                "Cortland has no Discord connection. Playback stays out of your status.",
+            if app.preferences.discord_available {
+                toggle_row(
+                    "int-discord",
+                    "Discord Rich Presence",
+                    "Share your song and artist through the Discord desktop app for this session.",
+                    "presence status",
+                    integrations.discord_rpc,
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.integrations.discord_rpc = v,
+                )
+            } else {
+                SettingRowSpec::unavailable(
+                    "Discord Rich Presence",
+                    "Set CORTLAND_DISCORD_APP_ID and launch with a connected player.",
+                    "presence status",
+                    theme,
+                )
+            },
+            toggle_row(
+                "int-discord-paused",
+                "Hide paused songs",
+                "Clear Discord status when playback pauses.",
                 "presence paused activity",
+                integrations.discord_hide_when_paused,
+                !integrations.discord_rpc,
                 theme,
+                cx,
+                |s, v| s.integrations.discord_hide_when_paused = v,
             ),
-            SettingRowSpec::unavailable(
-                "Scrobbling",
-                "Cortland does not submit plays to Last.fm or ListenBrainz.",
-                "lastfm tracking",
-                theme,
-            ),
+            if app.preferences.listenbrainz_available {
+                toggle_row(
+                    "int-listens",
+                    "ListenBrainz scrobbling",
+                    "Send qualifying listens to ListenBrainz for this session. Your listens may be public.",
+                    "history tracking",
+                    integrations.scrobbling_enabled,
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.integrations.scrobbling_enabled = v,
+                )
+            } else {
+                SettingRowSpec::unavailable(
+                    "ListenBrainz scrobbling",
+                    "Set CORTLAND_LISTENBRAINZ_TOKEN_FILE to a private token file and launch with a connected player.",
+                    "tracking",
+                    theme,
+                )
+            },
             toggle_row(
                 "int-listening-history",
                 "Save listening history",
@@ -1449,7 +1488,7 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
             toggle_row(
                 "int-private-session",
                 "Private listening session",
-                "Pause local history and session saves until you turn this off or quit. Apple Music may still record plays.",
+                "Pause local history, session saves, banners and sharing. Apple Music may still record plays.",
                 "incognito privacy anonymous",
                 integrations.private_session,
                 false,
