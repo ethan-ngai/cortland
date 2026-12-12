@@ -5,15 +5,25 @@ See the [desktop completion checklist](TODO.md) for feature status and remaining
 
 ## Search and library
 
-- Press **⌘F** on macOS or **Ctrl+F** elsewhere. Paste a public Apple Music artist, album or playlist link and press Enter to open it. Album links with a song ID reveal that track. Standalone song links return the matching song.
+- Press **⌘F** on macOS or **Ctrl+F** elsewhere. Paste a public Apple Music artist, album or playlist link and press Enter to open it. Album links with a song ID reveal that track. Standalone song links return the matching song, with a storefront equivalent when Apple supplies one. Station and music video links open a confirmation. The command line also accepts a public music URL. Registered links use `cortland://music.apple.com/…`.
+- Open **Made for You** for [Replay](https://developer.apple.com/documentation/applemusicapi/get-the-user%27s-replay-data) rankings from the latest eligible year. Songs, albums and artists appear when Apple supplies them.
 - Focus an empty search field to revisit up to eight submitted searches. Remove individual entries or choose **Clear All**. Settings → Library lets you prioritize library results.
 - Use the filter on a library page to match words across title, artist and album. **Play All** and **Shuffle** on Songs use the filtered list. They wait for remaining pages and skip imports without a playable catalog ID. Cancel the pending request on the page or from the Library menu.
+- In **Library → Songs**, choose **Select**, pick songs, then play them next, add them to the queue or add them to a playlist. They follow the displayed order. Undo is available while the queue and current position still match the addition.
 - Choose **Library → Refresh Library** or press **⌘R** / **Ctrl+R** to fetch library changes. Press **M** outside a text input to mute or restore the previous volume.
 - Private listening pauses local queue history, recent searches and session saves until disabled or the app quits. Turning it off resumes saving the current page and queue. Apple Music may still record plays.
 
+In **Settings → Output & DSP**, choose a device for the next native PCM stream. Reopen Settings to refresh connected devices. Devices with duplicate names are omitted. If the selected device disconnects, choose another output or **System default**. System spatial audio follows the OS route.
+
+Adjust mono, balance, preamp and ten EQ bands for stereo playback. Changes apply as new samples enter the output buffer. Native spatial streams bypass these effects.
+
 ## Apple Music development
 
-Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `scripts/run-macos.sh` on macOS or `cargo run --release` on Windows and Linux to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming). For catalog development without the native subscriber runtime, use these environment variables.
+Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `scripts/run-macos.sh` on macOS or `cargo run --release` on Windows and Linux to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming).
+
+Run `cargo run -- --check-account` to check the saved subscriber profile with read-only catalog, library and discovery requests. It starts no player and prints status labels without account details. An empty result can be valid. Request failures produce a nonzero exit status. This command uses the subscriber storefront even when playback has an override.
+
+For catalog development without the native subscriber runtime, use these environment variables.
 
 | Variable | Purpose |
 | --- | --- |
@@ -27,7 +37,7 @@ The [Cortland SVG](crates/cortland-ui/assets/brand/cortland-mark.svg) is the sou
 
 On macOS, `scripts/run-macos.sh` installs and launches the signed release bundle at `~/Applications/Cortland.app`. The installed location lets Control Center resolve the app icon by bundle ID.
 
-On Windows, the executable carries the icon. Run `cortland-desktop.exe --register-shortcut` from its permanent location to register the Start menu shortcut used by the taskbar and system media controls.
+On Windows, the executable carries the icon. Run `cortland-desktop.exe --register-shortcut` from its permanent location to register the Start menu shortcut used by the taskbar and system media controls. Run `cortland-desktop.exe --register-links` separately to register Cortland links for the current Windows user.
 
 On Linux, X11 reads the icon from the window. For launcher, Wayland taskbar, and MPRIS media-control icons, install the desktop entry and SVG into the user data directory. The launcher expects `cortland-desktop` on `PATH`.
 
@@ -41,7 +51,7 @@ install -Dm644 crates/cortland-ui/assets/brand/cortland-mark.svg "$data_dir/icon
 
 - **Catalog.** `CatalogProvider` supplies storefront data, artwork, and personal playlists. GPUI loads them in the background. API response shapes stay in `cortland-apple`. `TokenProvider` supplies credentials for Apple Music REST requests.
 - **Playback.** `PlaybackEngine` owns transport and reports the active stream format. Album and song badges describe catalog availability. The dock reports the active variant separately. Backend preferences express formats a player can select per app.
-- **Lyrics.** Signed-in Apple Music subscribers can follow synced lyrics. The highlight sweeps through Apple’s timed syllables or words and falls back to line highlighting when only line timing is available.
+- **Lyrics.** Signed-in Apple Music subscribers can follow synced lyrics. The highlight sweeps through Apple’s timed syllables or words and falls back to line highlighting when only line timing is available. Untimed lyrics remain readable without seek targets.
 - **Song favorites.** The dock, song rows, and song menus sync with Apple Music's Favorite Songs playlist. Personal playlists show tracks that resolve to the Apple Music catalog.
 
 ## Native Rust playback
