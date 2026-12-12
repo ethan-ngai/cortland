@@ -104,18 +104,23 @@ pub(crate) fn save(path: &Path, value: &impl Serialize) -> CoreResult<()> {
 }
 
 fn save_with_limit(path: &Path, value: &impl Serialize, limit: u64) -> CoreResult<()> {
+    replace_checkpoint(path, limit, |file| {
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, value).map_err(io::Error::from)?;
+        writer.flush()
+    })
+}
+
+fn replace_checkpoint(
+    path: &Path,
+    limit: u64,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> CoreResult<()> {
     let directory = path.parent().expect("settings file has a parent directory");
     fs::create_dir_all(directory).map_err(|error| io_error("save", path, error))?;
     let mut file = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| io_error("save", path, error))?;
-    {
-        let mut writer = BufWriter::new(file.as_file_mut());
-        serde_json::to_writer_pretty(&mut writer, value)
-            .map_err(|error| io_error("save", path, error))?;
-        writer
-            .flush()
-            .map_err(|error| io_error("save", path, error))?;
-    }
+    write(file.as_file_mut()).map_err(|error| io_error("save", path, error))?;
     if file
         .as_file()
         .metadata()
@@ -144,6 +149,22 @@ pub(crate) fn io_error(action: &str, path: &Path, error: impl std::fmt::Display)
 mod tests {
     use super::*;
     use cortland_core::{AtmosMode, PlaybackSettings, StereoQuality, ThemePreference};
+
+    #[test]
+    fn disk_full_after_partial_write_preserves_checkpoint_and_removes_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        save(&path, &123).unwrap();
+        let result = replace_checkpoint(&path, LOCAL_FILE_LIMIT, |file| {
+            file.write_all(b"456")?;
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert!(result.is_err());
+        assert_eq!(load::<u32>(&path).unwrap(), Some(123));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        save(&path, &789).unwrap();
+        assert_eq!(load::<u32>(&path).unwrap(), Some(789));
+    }
 
     #[test]
     fn oversized_save_keeps_the_previous_readable_file() {
