@@ -1043,18 +1043,41 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
     let theme = app.theme();
     let output = &app.app_settings().output;
     let disabled = !app.supports_playback_settings();
+    let route = output.output_device.as_deref().unwrap_or_default();
+    let mut options = vec![SelectOption::new("", "System default")];
+    for name in &app.preferences.devices {
+        options.push(SelectOption::new(name.clone(), name.clone()));
+    }
+    if !route.is_empty() && !app.preferences.devices.iter().any(|name| name == route) {
+        options.push(SelectOption::new(
+            route.to_owned(),
+            format!("{route} (unavailable)"),
+        ));
+    }
+    let owner = cx.entity();
+    let device = SettingsSelect::new(
+        "pcm-device",
+        route.to_owned(),
+        options,
+        theme,
+        move |value, _, cx| {
+            owner.update(cx, |app, cx| {
+                let mut settings = app.app_settings().clone();
+                settings.output.output_device = (!value.is_empty()).then(|| value.to_string());
+                app.update_app_settings(settings, cx);
+            });
+        },
+    )
+    .disabled(disabled || (app.preferences.devices.is_empty() && route.is_empty()));
     let mut groups = vec![SettingGroupSpec {
         heading: "Audio Output".into(),
         badge: None,
         rows: vec![
             SettingRowSpec::new(
                 "Output device",
-                "Choose the playback device in your system sound settings.",
+                "Applies when the next PCM stream opens. System spatial audio follows the system output.",
                 "speaker headphones dac",
-                div()
-                    .text_sm()
-                    .text_color(theme.text_secondary)
-                    .child("System default"),
+                device,
                 theme,
             ),
             SettingRowSpec::new(

@@ -39,6 +39,8 @@ pub(super) struct SettingsState {
     save: Option<SettingsWriter>,
     pending_playback: Option<AppSettings>,
     notice_timer: Option<Task<()>>,
+    devices: Vec<String>,
+    device_scan: Option<Task<()>>,
 }
 
 impl SettingsState {
@@ -64,6 +66,8 @@ impl SettingsState {
             save,
             pending_playback: None,
             notice_timer: None,
+            devices: Vec::new(),
+            device_scan: None,
         }
     }
 }
@@ -142,6 +146,20 @@ impl CortlandApp {
         let state = &mut self.preferences;
         if state.open {
             return;
+        }
+        if let Some(query) = self
+            .live_player
+            .as_ref()
+            .and_then(|player| player.device_query)
+        {
+            let scan = cx.background_spawn(async move { query() });
+            state.device_scan = Some(cx.spawn(async move |this, cx| {
+                let names = scan.await;
+                let _ = this.update(cx, |app, cx| {
+                    app.preferences.devices = names;
+                    cx.notify();
+                });
+            }));
         }
         state.previous_focus = window.focused(cx);
         state.open = true;

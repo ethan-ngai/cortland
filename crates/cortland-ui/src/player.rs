@@ -57,6 +57,7 @@ pub(super) struct LivePlayer {
     volume_pending: bool,
     supports_volume: bool,
     supports_settings: bool,
+    pub(super) device_query: Option<fn() -> Vec<String>>,
     pub(super) notifies_state_changes: bool,
 }
 
@@ -81,6 +82,7 @@ impl LivePlayer {
         let (updates, results) = async_channel::unbounded();
         let supports_volume = engine.supports_volume();
         let supports_settings = save.is_some();
+        let device_query = engine.output_device_query();
         std::thread::spawn(move || {
             while let Ok(command) = work.recv() {
                 if let PlayerCommand::PrepareNext(id) = &command {
@@ -203,6 +205,7 @@ impl LivePlayer {
             volume_pending: false,
             supports_volume,
             supports_settings,
+            device_query,
             notifies_state_changes,
         }
     }

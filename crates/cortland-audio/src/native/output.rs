@@ -33,7 +33,7 @@ pub(super) enum Output {
 
 impl Output {
     pub(super) fn open(format: StreamFormat, volume: u8, wake: &WorkerWake) -> CoreResult<Self> {
-        PcmOutput::open(format, volume, wake).map(Self::Pcm)
+        PcmOutput::open(format, volume, wake, None).map(Self::Pcm)
     }
 
     pub(super) fn open_stream(
@@ -41,9 +41,10 @@ impl Output {
         output: StreamOutput,
         volume: u8,
         wake: &WorkerWake,
+        device: Option<&str>,
     ) -> CoreResult<Self> {
         match output {
-            StreamOutput::Pcm => Self::open(format, volume, wake),
+            StreamOutput::Pcm => PcmOutput::open(format, volume, wake, device).map(Self::Pcm),
             #[cfg(target_os = "macos")]
             StreamOutput::Apple(description) => {
                 super::macos::SpatialOutput::open(&description, format.sample_rate, volume)
@@ -231,6 +232,7 @@ enum PcmStream {
     Test,
     Cpal {
         _handle: Stream,
+        route: Option<String>,
     },
     #[cfg(target_os = "windows")]
     Windows {
@@ -238,11 +240,55 @@ enum PcmStream {
     },
 }
 
+// CPAL on this toolchain exposes display names. Never pick an arbitrary
+// endpoint when two connected devices have the same name.
+fn distinct_routes<T>(
+    entries: impl Iterator<Item = (String, T)>,
+) -> std::collections::BTreeMap<String, T> {
+    let mut routes = std::collections::BTreeMap::new();
+    for (name, device) in entries {
+        if !name.trim().is_empty() {
+            routes
+                .entry(name)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(device));
+        }
+    }
+    routes
+        .into_iter()
+        .filter_map(|(name, device)| Some((name, device?)))
+        .collect()
+}
+
+fn named_outputs() -> std::collections::BTreeMap<String, Device> {
+    distinct_routes(
+        cpal::default_host()
+            .output_devices()
+            .into_iter()
+            .flatten()
+            .filter_map(|device| Some((device.name().ok()?, device))),
+    )
+}
+
+pub(super) fn output_device_names() -> Vec<String> {
+    named_outputs().into_keys().collect()
+}
+
 impl PcmOutput {
-    pub(super) fn open(format: StreamFormat, volume: u8, wake: &WorkerWake) -> CoreResult<Self> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or(CoreError::Unavailable("An audio output device"))?;
+    fn open(
+        format: StreamFormat,
+        volume: u8,
+        wake: &WorkerWake,
+        route: Option<&str>,
+    ) -> CoreResult<Self> {
+        let device = match route {
+            None => cpal::default_host()
+                .default_output_device()
+                .ok_or(CoreError::Unavailable("An audio output device"))?,
+            Some(name) => named_outputs().remove(name).ok_or(CoreError::Playback(
+                "Selected device unavailable. Choose another output in Settings.".into(),
+            ))?,
+        };
         let rate = SampleRate(format.sample_rate);
         let default = device.default_output_config().ok();
         let default_rate = default
@@ -273,11 +319,11 @@ impl PcmOutput {
         candidates.sort_by_key(|config| output_rank(format, default_rate, config));
         candidates.dedup();
         let mut error = CoreError::Playback(format!(
-            "The default audio device has no compatible output for {} source channels",
+            "The selected audio device has no compatible output for {} source channels",
             format.channels,
         ));
         for selected in candidates {
-            match Self::open_config(&device, selected, format, volume, wake) {
+            match Self::open_config(&device, selected, route, format, volume, wake) {
                 Ok(output) => return Ok(output),
                 Err(failure) => error = failure,
             }
@@ -288,6 +334,7 @@ impl PcmOutput {
     fn open_config(
         device: &Device,
         selected: SupportedStreamConfig,
+        route: Option<&str>,
         format: StreamFormat,
         volume: u8,
         wake: &WorkerWake,
@@ -324,7 +371,10 @@ impl PcmOutput {
             CoreError::Playback(format!("Couldn't start audio output: {error}"))
         })?;
         Ok(Self {
-            _stream: PcmStream::Cpal { _handle: stream },
+            _stream: PcmStream::Cpal {
+                _handle: stream,
+                route: route.map(str::to_owned),
+            },
             queue,
             rate,
             source_rate: format.sample_rate,
@@ -354,8 +404,9 @@ impl PcmOutput {
         matches!(self._stream, PcmStream::Cpal { .. }) && self.check_error().is_ok()
     }
 
-    pub(super) fn matches_format(&self, format: StreamFormat) -> bool {
-        self.is_reusable()
+    pub(super) fn matches_format(&self, format: StreamFormat, requested: Option<&str>) -> bool {
+        matches!(&self._stream, PcmStream::Cpal { route, .. } if route.as_deref() == requested)
+            && self.is_reusable()
             && self.source_rate == format.sample_rate
             && self.queue.channels == usize::from(format.channels)
     }
@@ -686,6 +737,20 @@ pub(super) fn output_with_played_frames(format: StreamFormat, played_frames: u64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_audio_routes_exclude_ambiguous_and_blank_endpoints() {
+        let routes = distinct_routes(
+            ["DAC", "", "DAC", "DAC", "Headphones", " "]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| (name.to_owned(), index)),
+        );
+        assert_eq!(
+            routes.into_iter().collect::<Vec<_>>(),
+            [("Headphones".to_owned(), 4)]
+        );
+    }
 
     #[test]
     fn floating_output_preserves_positive_full_scale() {

@@ -239,6 +239,10 @@ impl PlaybackEngine for NativePlaybackEngine {
         Ok(self.state())
     }
 
+    fn output_device_query(&self) -> Option<fn() -> Vec<String>> {
+        Some(output::output_device_names)
+    }
+
     fn set_output_settings(
         &mut self,
         settings: &cortland_core::OutputDspSettings,
@@ -1030,10 +1034,9 @@ impl Worker {
         let windows_spatial = ready.output.is_windows_spatial();
         let output = match ready.output {
             streaming::StreamOutput::Pcm => {
-                if let Some(mut pcm) = self
-                    .reusable_pcm
-                    .take_if(|pcm| pcm.matches_format(ready.format))
-                {
+                if let Some(mut pcm) = self.reusable_pcm.take_if(|pcm| {
+                    pcm.matches_format(ready.format, self.output_settings.output_device.as_deref())
+                }) {
                     pcm.reset(self.state.volume);
                     Ok(output::Output::Pcm(pcm))
                 } else {
@@ -1042,6 +1045,7 @@ impl Worker {
                         streaming::StreamOutput::Pcm,
                         self.state.volume,
                         &self.wake,
+                        self.output_settings.output_device.as_deref(),
                     )
                 }
             }
@@ -1059,13 +1063,18 @@ impl Worker {
                         streaming::StreamOutput::Apple(description),
                         self.state.volume,
                         &self.wake,
+                        None,
                     )
                 }
             }
             #[cfg(target_os = "windows")]
-            other => {
-                output::Output::open_stream(ready.format, other, self.state.volume, &self.wake)
-            }
+            other => output::Output::open_stream(
+                ready.format,
+                other,
+                self.state.volume,
+                &self.wake,
+                None,
+            ),
         };
         let output = match output {
             Ok(output) => output,

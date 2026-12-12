@@ -535,6 +535,11 @@ pub trait PlaybackEngine: Send + Sync {
         true
     }
 
+    /// Enumerate routes off the UI thread when the output preferences open.
+    fn output_device_query(&self) -> Option<fn() -> Vec<String>> {
+        None
+    }
+
     fn set_output_settings(&mut self, _settings: &crate::OutputDspSettings) -> CoreResult<()> {
         Err(CoreError::Unavailable("Stereo output processing"))
     }
