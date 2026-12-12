@@ -2519,7 +2519,7 @@ impl CortlandApp {
         if self.is_live() {
             self.submit_search(&link.canonical_url(), window, cx);
         } else {
-            self.playback_error = Some("Connect Apple Music to open this link.".into());
+            self.playback_error = Some(crate::labels::CONNECT_LINK.text().into());
             cx.notify();
         }
     }

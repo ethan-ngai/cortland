@@ -969,6 +969,7 @@ impl CortlandApp {
         Some(
             div()
                 .absolute()
+                .block_mouse_except_scroll()
                 .left_4()
                 .right_4()
                 .bottom_24()
@@ -982,12 +983,21 @@ impl CortlandApp {
                 .justify_between()
                 .items_center()
                 .gap_3()
-                .child(message.clone())
+                .child(
+                    div()
+                        .id("player-error-message")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .min_w_0()
+                        .child(message.clone()),
+                )
                 .child(
                     gpui_kit::base::Link::new("dismiss-player-error")
-                        .child("Dismiss")
+                        .accessibility_label(crate::labels::DISMISS.text())
+                        .child(crate::labels::DISMISS.text())
                         .text_color(theme.accent_text)
-                        .on_click(cx.listener(|app, _, _, cx| {
+                        .on_activate(cx.listener(|app, _, _, cx| {
+                            cx.stop_propagation();
                             app.playback_error = None;
                             cx.notify();
                         })),

@@ -41,6 +41,8 @@ macro_rules! translations {
 }
 
 translations! {
+    DISMISS: ["Dismiss", "Fermer", "Schließen", "Cerrar", "閉じる", "关闭", "關閉"];
+    CONNECT_LINK: ["Connect Apple Music to open this link.", "Connectez-vous à Apple Music pour ouvrir ce lien.", "Melde dich bei Apple Music an, um diesen Link zu öffnen.", "Conéctate a Apple Music para abrir este enlace.", "このリンクを開くにはApple Musicに接続してください。", "连接 Apple Music 以打开此链接。", "連接 Apple Music 以打開此連結。"];
     INCREASE_CONTRAST: ["Increase Contrast", "Augmenter le contraste", "Kontrast erhöhen", "Aumentar contraste", "コントラストを上げる", "增强对比度", "增加對比"];
     CONTRAST_DESCRIPTION: ["Make text, lyrics and control edges easier to distinguish.", "Renforcer la lisibilité du texte, des paroles et des contours.", "Text, Liedtexte und Bedienelemente deutlicher darstellen.", "Mejora la visibilidad del texto, las letras y los bordes de los controles.", "文字、歌詞、コントロールの境界を見やすくします。", "让文字、歌词和控件边缘更清晰。", "讓文字、歌詞和控制項邊緣更清晰。"];
     REDUCE_TRANSPARENCY: ["Reduce Transparency", "Réduire la transparence", "Transparenz reduzieren", "Reducir transparencia", "透明度を下げる", "降低透明度", "減少透明度"];
