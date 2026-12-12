@@ -205,9 +205,26 @@ impl AppleCatalog {
                     return Vec::new();
                 };
                 let personal = scope.spawn(|| self.personal_station(token));
+                let replay = scope.spawn(|| {
+                    let result = self.discovery_account(
+                        &["music-summaries"],
+                        &[
+                            ("filter[year]", "latest"),
+                            ("views", "top-songs,top-albums,top-artists"),
+                        ],
+                        token,
+                    );
+                    match result {
+                        Ok(page) => Ok(replay_sections(&page)),
+                        // Replay eligibility and access are independent of recommendations.
+                        Err(error) if !error.can_retry_read() => Ok(Vec::new()),
+                        Err(error) => Err(error),
+                    }
+                });
                 vec![
                     self.recommendations(token, true, &mut preview),
                     personal.join().unwrap(),
+                    replay.join().unwrap(),
                 ]
             }
         });
@@ -626,6 +643,42 @@ fn recommendation_sections(
     sections
 }
 
+fn replay_sections(page: &Page) -> Vec<DiscoverySection> {
+    let Some(summary) = page.data.first() else {
+        return Vec::new();
+    };
+    [
+        (
+            "top-songs",
+            "song",
+            "Replay • Top Songs",
+            DiscoveryLayout::Covers,
+        ),
+        (
+            "top-albums",
+            "album",
+            "Replay • Top Albums",
+            DiscoveryLayout::Covers,
+        ),
+        (
+            "top-artists",
+            "artist",
+            "Replay • Top Artists",
+            DiscoveryLayout::Portrait,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, relation, title, layout)| {
+        let view = summary.views.get(key)?;
+        let ranked = view
+            .data
+            .iter()
+            .filter_map(|period| period.relationships.get(relation)?.data.first());
+        section(format!("replay-{key}"), title, None, layout, ranked)
+    })
+    .collect()
+}
+
 fn section<'a>(
     id: impl Into<String>,
     title: impl Into<String>,
@@ -684,6 +737,28 @@ fn discovery_item(resource: &Resource) -> Option<DiscoveryItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_keeps_rank_order_and_omits_missing_or_empty_views() {
+        assert!(replay_sections(&Page::default()).is_empty());
+        let page: Page = serde_json::from_value(serde_json::json!({
+            "data": [{"id": "latest", "type": "music-summaries", "views": {
+                "top-songs": {"data": [
+                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "99", "type": "songs", "attributes": {"name": "First"}}]}}},
+                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "2", "type": "songs", "attributes": {"name": "Second"}}]}}},
+                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "99", "type": "songs", "attributes": {"name": "First"}}]}}}
+                ]},
+                "top-artists": {"data": []}
+            }}]
+        }))
+        .unwrap();
+        let sections = replay_sections(&page);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].id, "replay-top-songs");
+        assert!(
+            matches!(&sections[0].items[..], [DiscoveryItem::Song(a), DiscoveryItem::Song(b)] if a.id == "99" && b.id == "2")
+        );
+    }
 
     #[test]
     fn history_keeps_songs_and_landscape_music_videos_in_order() {

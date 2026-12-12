@@ -1,6 +1,8 @@
 //! Opt-in diagnostics. Never start the player or print user data and URLs.
 use super::{AppleCatalog, AppleSetup, CoreError, CoreResult, StreamConfig, preferences};
-use cortland_core::{CatalogProvider, DiscoveryPage, LibrarySection, MusicLink};
+use cortland_core::{
+    CatalogProvider, CollectionKind, DiscoveryPage, LibrarySection, MusicLink, SearchResultId,
+};
 
 pub(super) fn run() -> CoreResult<()> {
     let setup = preferences::load::<AppleSetup>(&preferences::connection_path()?)?
@@ -18,6 +20,7 @@ pub(super) fn run() -> CoreResult<()> {
             Err(CoreError::NotFound(_)) => "unavailable",
             Err(CoreError::Network(_)) => "request failed",
             Err(CoreError::RequestRejected(_)) => "request rejected",
+            Err(CoreError::Unavailable(_)) => "unavailable",
             Err(_) => "error",
         };
         failed |= result.is_err();
@@ -25,6 +28,28 @@ pub(super) fn run() -> CoreResult<()> {
     };
     let query = "Adele";
     let results = catalog.search(query);
+    if let Ok(page) = &results {
+        if let Some(album) = page
+            .collections
+            .iter()
+            .find(|c| c.kind == CollectionKind::Album)
+        {
+            check(
+                "Album",
+                catalog
+                    .fetch_collection_of_kind(&album.id, album.kind)
+                    .map(|item| !item.tracks.is_empty()),
+            );
+        }
+        if let Some(artist) = page.artists.first() {
+            check(
+                "Artist",
+                catalog
+                    .fetch_artist(&artist.id)
+                    .map(|page| page.artist.id == artist.id),
+            );
+        }
+    }
     let song = results
         .as_ref()
         .ok()
@@ -59,17 +84,31 @@ pub(super) fn run() -> CoreResult<()> {
         });
         check(section.title(), result);
     }
-    let mut found = false;
+    let mut found = None;
     let playlists = catalog.fetch_personal_playlists_while(&mut |page| {
-        found = !page.playlists.is_empty();
-        if found {
+        found = page.playlists.first().map(|playlist| playlist.id.clone());
+        if found.is_some() {
             std::ops::ControlFlow::Break(())
         } else {
             std::ops::ControlFlow::Continue(())
         }
     });
-    check("Personal playlists", playlists.map(|()| found));
+    check("Personal playlists", playlists.map(|()| found.is_some()));
+    if let Some(id) = found {
+        check(
+            "Playlist detail",
+            catalog
+                .fetch_personal_playlist(&id)
+                .map(|playlist| playlist.id == id),
+        );
+    }
     if let Some(id) = song {
+        let item = SearchResultId::Song(id.clone());
+        check(
+            "Membership lookup",
+            catalog.library_contains(&item).map(|_| true),
+        );
+        check("Rating lookup", catalog.library_rating(&item).map(|_| true));
         check(
             "Song link",
             catalog
@@ -88,6 +127,20 @@ pub(super) fn run() -> CoreResult<()> {
         DiscoveryPage::MadeForYou,
     ] {
         let result = catalog.discovery(page);
+        if page == DiscoveryPage::MadeForYou
+            && let Ok(feed) = &result
+        {
+            for (key, label) in [
+                ("replay-top-songs", "Replay songs"),
+                ("replay-top-albums", "Replay albums"),
+                ("replay-top-artists", "Replay artists"),
+            ] {
+                check(
+                    label,
+                    Ok(feed.sections.iter().any(|section| section.id == key)),
+                );
+            }
+        }
         if page == DiscoveryPage::Radio
             && let Ok(feed) = &result
             && let Some(id) =
@@ -112,7 +165,13 @@ pub(super) fn run() -> CoreResult<()> {
         }
         check(
             &format!("{page:?}"),
-            result.map(|feed| !feed.sections.is_empty()),
+            result.and_then(|feed| {
+                if feed.incomplete {
+                    Err(CoreError::Unavailable("Partial discovery response"))
+                } else {
+                    Ok(!feed.sections.is_empty())
+                }
+            }),
         );
     }
     if failed {
