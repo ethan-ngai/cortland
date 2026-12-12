@@ -316,17 +316,19 @@ impl AppleSetup {
             storefront.clone(),
         )?;
         let tokens = config.tokens();
+        let session_path: Arc<Path> = self.profile.join("cortland-session.json").into();
+        let identity = catalog_identity(tokens.as_ref())?;
+        let catalog = session_catalog(tokens, storefront, &session_path, &identity);
         let legacy_playback_path = Some(self.profile.join("cortland-playback.json"));
         let (settings, settings_path) = load_settings(legacy_playback_path)?;
         let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
         engine.set_output_settings(&settings.output)?;
         Ok(Services {
-            tokens: Some(tokens),
+            catalog: Some(catalog),
             engine: Some(Box::new(engine)),
-            storefront,
             settings,
             settings_path,
-            session_path: self.profile.join("cortland-session.json").into(),
+            session_path,
             subscriber: Some(Box::new(self.clone())),
         })
     }
@@ -345,9 +347,8 @@ fn configure_switch() -> CoreResult<Startup> {
 }
 
 pub(crate) struct Services {
-    tokens: Option<Arc<dyn TokenProvider>>,
+    catalog: Option<Arc<AppleCatalog>>,
     engine: Option<Box<dyn PlaybackEngine>>,
-    storefront: Option<String>,
     settings: AppSettings,
     settings_path: PathBuf,
     session_path: Arc<Path>,
@@ -359,9 +360,8 @@ impl Services {
         let (settings, settings_path) = load_settings(None)?;
         let session_path = settings_path.with_file_name("demo-session.json").into();
         Ok(Self {
-            tokens: None,
+            catalog: None,
             engine: None,
-            storefront: None,
             settings,
             settings_path,
             session_path,
@@ -391,12 +391,9 @@ fn load_settings(legacy_playback_path: Option<PathBuf>) -> CoreResult<(AppSettin
 fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp {
     let path = services.settings_path;
     let save = move |settings| preferences::save_app_settings(&path, &settings);
-    let Some(tokens) = services.tokens else {
+    let Some(catalog) = services.catalog else {
         return CortlandApp::with_demo_settings(services.settings, save, cx);
     };
-    let cache = dirs::cache_dir().map(|directory| directory.join("Cortland").join("artwork-v1"));
-    let catalog =
-        Arc::new(AppleCatalog::new(tokens, services.storefront).with_artwork_cache(cache));
     match (services.subscriber, services.engine) {
         (Some(setup), Some(engine)) => {
             #[cfg(target_os = "macos")]
@@ -610,16 +607,18 @@ fn configure_services() -> CoreResult<Startup> {
     };
 
     let (settings, settings_path) = load_settings(None)?;
-    let provider = tokens.as_ref().expect("catalog token checked above");
-    let identity = match provider.media_user_token()? {
-        Some(token) => token,
-        None => provider.developer_or_web_token()?,
-    };
-    let session_path = external_session_path(&settings_path, engine.is_some(), &identity).into();
+    let provider = tokens.expect("catalog token checked above");
+    let identity = catalog_identity(provider.as_ref())?;
+    let session_path: Arc<Path> =
+        external_session_path(&settings_path, engine.is_some(), &identity).into();
     Ok(Startup::Player(Services {
-        tokens,
+        catalog: Some(session_catalog(
+            provider,
+            normalized_storefront(storefront_override())?,
+            &session_path,
+            &identity,
+        )),
         engine,
-        storefront: normalized_storefront(storefront_override())?,
         settings,
         settings_path,
         session_path,
@@ -631,6 +630,40 @@ fn setup_error(error: std::io::Error) -> CoreError {
     CoreError::Settings(format!(
         "Could not access the Apple Music configuration: {error}"
     ))
+}
+
+fn catalog_identity(provider: &dyn TokenProvider) -> CoreResult<zeroize::Zeroizing<String>> {
+    Ok(zeroize::Zeroizing::new(
+        match provider.media_user_token()? {
+            Some(token) => token,
+            None => provider.developer_or_web_token()?,
+        },
+    ))
+}
+
+fn session_catalog(
+    tokens: Arc<dyn TokenProvider>,
+    storefront: Option<String>,
+    session: &Path,
+    identity: &str,
+) -> Arc<AppleCatalog> {
+    let cache = dirs::cache_dir().map(|root| {
+        root.join("Cortland")
+            .join("artwork-v2")
+            .join(artwork_partition(session, identity))
+    });
+    Arc::new(AppleCatalog::new(tokens, storefront).with_artwork_cache(cache))
+}
+
+// Keep token and profile names out of paths. The fixed-size digest also
+// separates the two inputs without assuming the profile name is UTF-8.
+fn artwork_partition(session: &Path, identity: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(Sha256::digest(identity.as_bytes()))
+        .chain_update(session.as_os_str().as_encoded_bytes())
+        .finalize();
+    format!("{digest:x}")
 }
 
 fn external_session_path(settings: &Path, local: bool, identity: &str) -> PathBuf {
@@ -694,6 +727,28 @@ mod tests {
             .unwrap();
         assert!(disconnected.account_email.is_none());
         assert_ne!(disconnected.profile, old.profile);
+    }
+
+    #[test]
+    fn artwork_is_scoped_to_the_session_without_disclosing_profile_names() {
+        let root = tempfile::tempdir().unwrap();
+        let first = Path::new("alice/cortland-session.json");
+        let other = Path::new("bob/cortland-session.json");
+        let cache = |path: &Path, token| root.path().join(super::artwork_partition(path, token));
+        let original = cache(first, "first-subscriber");
+        std::fs::create_dir_all(&original).unwrap();
+        std::fs::write(original.join("cover"), b"fixture").unwrap();
+        assert!(cache(first, "first-subscriber").join("cover").exists());
+        assert!(!cache(other, "first-subscriber").join("cover").exists());
+        assert!(!cache(first, "second-subscriber").join("cover").exists());
+        let name = original.file_name().unwrap().to_str().unwrap();
+        assert_eq!(name.len(), 64);
+        assert!(name.bytes().all(|b| b.is_ascii_hexdigit()));
+        let settings = Path::new("settings.json");
+        assert_ne!(
+            cache(&external_session_path(settings, true, "a"), "a"),
+            cache(&external_session_path(settings, false, "a"), "a")
+        );
     }
 
     #[test]
