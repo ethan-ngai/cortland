@@ -15,6 +15,10 @@ See the [desktop completion checklist](TODO.md) for feature status and remaining
 - Choose **Library → Refresh Library** or press **⌘R** / **Ctrl+R** to fetch library changes. Press **M** outside a text input to mute or restore the previous volume.
 - Private listening pauses local queue history, recent searches and session saves until disabled or the app quits. Turning it off resumes saving the current page and queue. Apple Music may still record plays.
 
+Local matching recognizes mixed-width characters and equivalent Unicode spellings. Music dates and counts follow the system locale for English, French, German, Spanish, Japanese and Chinese. Interface controls remain in English.
+
+In **Settings → Library**, **Group compilations** places albums marked as compilations together under Various Artists when sorted by artist. Their displayed credits stay intact.
+
 ## Playback preferences
 
 In **Settings → General**, enable **Skip explicit songs** to filter marked songs and albums in search and discovery and skip marked songs during playback. Library and playlist entries stay visible. Unrated tracks, live broadcasts and videos can still contain explicit content.
@@ -26,6 +30,14 @@ In **Settings → Playback**, enable **Crossfade between tracks** and choose 1�
 In **Settings → Output & DSP**, choose a device for the next native PCM stream. Reopen Settings to refresh connected devices. Devices with duplicate names are omitted. If the selected device disconnects, choose another output or **System default**. System spatial audio follows the OS route.
 
 Adjust mono, balance, preamp and ten EQ bands for stereo playback. Changes apply as new samples enter the output buffer. Native spatial streams bypass these effects.
+
+## Optional sharing
+
+Both integrations start off each launch. Configure the environment before opening Cortland, then enable each one separately in **Settings → Integrations** with a connected player. Private listening clears Discord presence and stops new submissions. It cannot recall data already sent.
+
+- Set `CORTLAND_DISCORD_APP_ID` to your numeric Discord application ID and run Discord on the same computer. Rich Presence shows the song and artist. Pausing hides the status by default.
+- Set `CORTLAND_LISTENBRAINZ_TOKEN_FILE` to the path of a regular file containing only your [ListenBrainz user token](https://listenbrainz.org/settings/). On Unix, restrict it to your account with `chmod 600`. Keep the file outside the repository. Listens can be public.
+- Cortland submits song, artist, album and start time after half the duration or four minutes of listening, whichever comes first, following the [ListenBrainz submission rules](https://listenbrainz.readthedocs.io/en/latest/users/api/core.html). Pauses and skipped time do not count. Failed submissions are not queued for later.
 
 ## Apple Music development
 

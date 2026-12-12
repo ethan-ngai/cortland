@@ -48,6 +48,8 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Allow manual library refresh after edits on another device. Ignore stale page completions.
 - [x] Sort Albums, Artists and Songs by title or artist, optionally ignoring English articles. Keep Recently Added in service order.
 - [x] Filter library pages by title, artist and album. Fetch remaining pages and support canceling queued Play All or Shuffle All requests.
+- [x] Group albums flagged as compilations under Various Artists for artist sorting. Keep the original display credits.
+- [x] Exercise 100,000 synthetic songs with repeated page boundaries. Preserve first occurrences, detect cursor cycles and cancel incomplete Play All requests.
 - [ ] Verify sort order and pagination under concurrent remote edits on a large subscriber library.
 - [ ] Verify add, remove, favorite, suggest less, pin and playlist mutations against server readback after restart.
 - [x] Check edit permission and the playlist snapshot before saving. Reconcile track replacements and appends with fresh reads. Exercise stale order, repeated songs, permission rejection and lost responses in tests.
@@ -79,16 +81,19 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Discover PCM outputs in the background and apply a selected device on stream open. Refuse missing and ambiguous routes.
 - [ ] Implement exclusive mode. Test output routing, stereo processing, spatial bypass and sample rate negotiation on physical devices.
 - [x] Hold an idle sleep assertion during playback. Offer off, background and always modes for song banners. Suppress private listening and avoid duplicate banners on resume.
-- [ ] Verify OS delivery, focus changes, sleep assertions and confirmation dialogs on each platform. Implement opt-in Rich Presence and scrobbling with private listening exclusions.
+- [x] Gate Discord Rich Presence and ListenBrainz submissions behind separate session-only opt-ins. Test private mode, pauses, seeks, repeat plays, file permissions and payload scope without contacting either service.
+- [ ] Verify OS delivery, focus changes, sleep assertions, confirmation dialogs, Discord updates and ListenBrainz receipts on each platform with test accounts.
 
 ## P1 • Ship and maintain
 
 - [ ] Verify keyboard-only completion, screen readers, focus restoration, high contrast, reduced motion and transparency at multiple scales.
-- [ ] Localize strings, dates, durations and plural forms. Exercise RTL, long titles, CJK search and IME input.
+- [x] Format release dates, album runtimes and counts for English, French, German, Spanish, Japanese and Chinese locales. Normalize local search and suggestions for mixed-width text, accents and Unicode case folding.
+- [ ] Translate remaining interface strings. Exercise RTL layout, long titles, live CJK catalog search and native IME composition.
 - [x] Bound artwork memory and disk caches and API response memory. Test cache eviction, corrupt settings, legacy migration and a simulated full disk after a partial checkpoint write.
 - [ ] Stress large libraries and crash recovery on each OS. Validate storage pressure during artwork downloads and a forced quit during a checkpoint.
 - [x] Reject symlinked local token and checkpoint files. Redact malformed preference contents, protect new Unix checkpoints and preserve the last valid session when a replacement exceeds 128 MiB.
-- [ ] Audit credential storage, permissions, logs and profile deletion. Confirm no signed media URLs or tokens leak into diagnostics.
+- [x] Validate staged profiles before replacement. Restrict renewed Unix token and session file permissions, reject linked files and keep the previous profile on failure.
+- [ ] Review platform ACLs, credential revocation and profile deletion. Check packaged application logs for signed media URLs or tokens. Disconnect currently leaves the original profile on disk.
 - [ ] Run format, Clippy and workspace tests on each OS. Smoke-test signed installs, upgrades, uninstall and clean-profile onboarding.
 - [ ] Record live pass/fail per OS for sign-in, search, playlist write/readback, ALAC, Atmos, video, radio, lyrics, media keys and session restore.
 
@@ -103,15 +108,15 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 | [Remote output](https://developer.apple.com/documentation/avkit/avroutepickerview) | Follow the system output. No in-app remote device picker or remote playback session. |
 | [Explicit content](https://developer.apple.com/documentation/applemusicapi/managing-content-ratings-alternate-versions-and-equivalencies) | Skip explicit songs uses ratings supplied by Apple. Unrated audio, live broadcasts and videos remain outside the filter. |
 | Private listening | Pauses local persistence. It cannot promise suppression of server-side play reporting. |
-| Optional integrations | Discord, scrobbling, compilation grouping, exclusive mode and offline audio cache controls remain unavailable. |
+| Optional integrations | Discord needs an application ID and a running desktop client. ListenBrainz needs a private token file. Exclusive output and an offline audio cache remain unavailable. |
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 351 tests. An isolated archive of the committed code passed the same checks with 346 tests. Each skipped one benchmark. The working checkout included five additional tests from concurrent work.
+The macOS checkout passed format, strict workspace Clippy and 358 tests. An isolated archive of the committed code passed the same checks with 353 tests. The standard runs excluded one benchmark. The 10,000-track decoding benchmark passed separately on the working checkout. The working checkout included five additional tests from concurrent work. Strict Clippy also passed with the baked-glass fallback.
 
 On macOS, the offline demo passed menu and keyboard seek, mute and restore, text-input isolation, Play All, Shuffle, paused restart, recent search removal and clearing, and filtered playback. The combined filter “Peach Lizzy” returned Peach. Selecting two songs in reverse order and choosing Play Next saved them in display order. Undo removed both. Clicking a timed lyric changed the saved playhead.
 
-In the native demo, moving two selected songs up, removing them, undoing the removal and saving preserved their new order after reopening the playlist. A separate macOS power probe observed the idle sleep assertion appear, disappear on pause, return and disappear on worker shutdown. Banner policy was unit tested. Notification delivery remains unverified.
+In the native demo, switching Skip explicit songs off and back on revealed and hid the marked result for “vampire” immediately. The preference was saved. Moving two selected songs up, removing them, undoing the removal and saving preserved their new order after reopening the playlist. A separate macOS power probe observed the idle sleep assertion appear, disappear on pause, return and disappear on worker shutdown. Banner policy was unit tested. Notification delivery remains unverified.
 
 The saved account returned 22 passes and one valid empty personal search. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
 
