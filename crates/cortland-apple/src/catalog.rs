@@ -500,14 +500,35 @@ impl AppleCatalog {
     ) -> CoreResult<()> {
         let (raw_tracks, token) = self.editable_resources(id)?;
         let body = playlist_track_replacement(raw_tracks, index, destination, visible_tracks)?;
-        // The web player replaces the playlist relationship. Keep original library IDs and types.
-        self.write_library(
-            &["library", "playlists", id, "tracks"],
-            None,
-            Some(body),
+        self.update_tracks(
+            id,
+            &[],
+            body,
             LibraryWrite::Web(&token, WebPlaylistMethod::Put),
         )
-        .map(drop)
+    }
+
+    fn update_tracks(
+        &self,
+        id: &str,
+        prefix: &[PlaylistEntry],
+        body: PlaylistTracks,
+        method: LibraryWrite<'_>,
+    ) -> CoreResult<()> {
+        reconcile_tracks(
+            prefix,
+            &body,
+            || {
+                self.write_library(
+                    &["library", "playlists", id, "tracks"],
+                    None,
+                    Some(&body),
+                    method,
+                )
+                .map(drop)
+            },
+            || self.editable_entries(id),
+        )
     }
 
     fn enrich_library_tracks(&self, tracks: &mut [Track]) {
@@ -1286,29 +1307,21 @@ impl CatalogProvider for AppleCatalog {
                 if !draft.changed() {
                     return Ok(());
                 }
-                let expected: Vec<_> = draft.rows().map(|(_, entry)| entry.clone()).collect();
                 let body = PlaylistTracks {
-                    data: expected
-                        .iter()
-                        .map(|entry| PlaylistTrack {
+                    data: draft
+                        .rows()
+                        .map(|(_, entry)| PlaylistTrack {
                             id: entry.id.clone(),
                             r#type: entry.kind.clone(),
                         })
                         .collect(),
                 };
-                let write = self.write_library(
-                    &["library", "playlists", &playlist, "tracks"],
-                    None,
-                    Some(body),
+                return self.update_tracks(
+                    &playlist,
+                    &[],
+                    body,
                     LibraryWrite::Web(&token, WebPlaylistMethod::Put),
                 );
-                // A dropped response can follow a successful PUT. Never submit twice.
-                let observed = self.editable_entries(&playlist);
-                return match (write, observed) {
-                    (_, Ok(entries)) if PlaylistEntry::same_order(&entries, &expected) => Ok(()),
-                    (Err(error), _) | (_, Err(error)) => Err(error),
-                    _ => Err(CoreError::PlaylistChanged),
-                };
             }
             LibraryUpdate::AppendTracks {
                 playlist,
@@ -1328,17 +1341,13 @@ impl CatalogProvider for AppleCatalog {
                 if !allowed {
                     return Err(CoreError::PlaylistChanged);
                 }
-                self.write_library(
-                    &["library", "playlists", &playlist, "tracks"],
-                    None,
-                    Some(PlaylistTracks {
-                        data: tracks
-                            .iter()
-                            .map(playlist_track)
-                            .collect::<CoreResult<Vec<_>>>()?,
-                    }),
-                    LibraryWrite::Post,
-                )
+                let body = PlaylistTracks {
+                    data: tracks
+                        .iter()
+                        .map(playlist_track)
+                        .collect::<CoreResult<Vec<_>>>()?,
+                };
+                return self.update_tracks(&playlist, &current, body, LibraryWrite::Post);
             }
             LibraryUpdate::EditPlaylist { playlist, edits } => {
                 let (_, token) = self.editable_playlist(&playlist, false)?;
@@ -1987,6 +1996,38 @@ struct PlaylistTracks {
 struct PlaylistTrack {
     id: String,
     r#type: String,
+}
+
+// An append returns library IDs even for catalog requests. Replacements keep
+// exact library IDs, including duplicates, hidden slots and mixed media.
+fn reconcile_tracks(
+    prefix: &[PlaylistEntry],
+    requested: &PlaylistTracks,
+    write: impl FnOnce() -> CoreResult<()>,
+    read: impl FnOnce() -> CoreResult<Vec<PlaylistEntry>>,
+) -> CoreResult<()> {
+    let outcome = write();
+    if matches!(&outcome, Err(error) if !error.can_retry_read()) {
+        return outcome;
+    }
+    // A dropped response can follow a successful write. Never submit twice.
+    let observed = read()?;
+    let matches = observed.len() == prefix.len() + requested.data.len()
+        && PlaylistEntry::same_order(prefix, &observed[..prefix.len()])
+        && requested
+            .data
+            .iter()
+            .zip(&observed[prefix.len()..])
+            .all(|(want, got)| {
+                (want.r#type == got.kind && want.id == got.id)
+                    || (got.kind.strip_prefix("library-") == Some(want.r#type.as_str())
+                        && got.catalog_id.as_ref() == Some(&want.id))
+            });
+    if matches {
+        Ok(())
+    } else {
+        outcome.and(Err(CoreError::PlaylistChanged))
+    }
 }
 
 fn playlist_track(track: &SearchResultId) -> CoreResult<PlaylistTrack> {
@@ -2781,6 +2822,50 @@ mod tests {
         assert!(page.collections.iter().any(|collection| {
             collection.id == "featured-playlists" && collection.kind == CollectionKind::Playlist
         }));
+    }
+
+    #[test]
+    fn reconcile_lost_append_response_checks_prefix_media_and_occurrence_count() {
+        let entry = |kind: &str, id: &str, catalog: &str| PlaylistEntry {
+            kind: kind.into(),
+            id: id.into(),
+            catalog_id: Some(catalog.into()),
+            title: String::new(),
+            artist: String::new(),
+            isrc: None,
+        };
+        let prefix = [entry("library-songs", "i.1", "1")];
+        let video = entry("library-music-videos", "i.2", "2");
+        let body = PlaylistTracks {
+            data: vec![playlist_track(&SearchResultId::MusicVideo("2".into())).unwrap()],
+        };
+        let lost = || Err(CoreError::Network("lost response".into()));
+        let expected = vec![prefix[0].clone(), video.clone()];
+        assert!(reconcile_tracks(&prefix, &body, lost, || Ok(expected.clone())).is_ok());
+        for wrong in [
+            vec![prefix[0].clone(), entry("library-songs", "i.2", "2")],
+            vec![video.clone(), prefix[0].clone()],
+            vec![prefix[0].clone(), video.clone(), video],
+            prefix.to_vec(),
+        ] {
+            assert!(matches!(
+                reconcile_tracks(&prefix, &body, || Ok(()), || Ok(wrong)),
+                Err(CoreError::PlaylistChanged)
+            ));
+        }
+        assert!(matches!(
+            reconcile_tracks(&prefix, &body, lost, || Ok(prefix.to_vec())),
+            Err(CoreError::Network(_))
+        ));
+        assert!(matches!(
+            reconcile_tracks(
+                &prefix,
+                &body,
+                || Err(CoreError::AuthRequired("expired".into())),
+                || panic!("definitive rejection")
+            ),
+            Err(CoreError::AuthRequired(_))
+        ));
     }
 
     #[test]
