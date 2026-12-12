@@ -61,7 +61,6 @@ translations! {
     ART_CACHE: ["Artwork cache", "Cache des illustrations", "Bildcache", "Caché de imágenes", "アートワークキャッシュ", "插图缓存", "插圖快取"];
     ART_CACHE_HELP: ["Clear cached album covers and artist portraits from memory.", "Effacez de la mémoire les pochettes et photos d’artistes en cache.", "Albumcover und Künstlerbilder aus dem Arbeitsspeicher entfernen.", "Elimina de la memoria las portadas y fotos de artistas en caché.", "メモリ内のアルバムカバーとアーティスト写真を消去します。", "从内存中清除缓存的专辑封面和艺人照片。", "從記憶體清除快取的專輯封面和藝人相片。"];
     CLEAR_CACHE: ["Clear cache", "Vider le cache", "Cache leeren", "Vaciar caché", "キャッシュを消去", "清除缓存", "清除快取"];
-    SHORT_DEMO: ["Demo", "Démo", "Demo", "Demo", "デモ", "演示", "示範"];
     SHORT_LOCAL: ["Local", "Local", "Lokal", "Local", "ローカル", "本地", "本機"];
     RESET_SETTINGS: ["Reset all settings", "Réinitialiser tous les réglages", "Alle Einstellungen zurücksetzen", "Restablecer todos los ajustes", "すべての設定をリセット", "重置所有设置", "重置所有設定"];
     RESET_HELP: ["Restore every Cortland preference across all categories to defaults.", "Rétablissez les valeurs par défaut de tous les réglages de Cortland.", "Alle Einstellungen von Cortland auf die Standardwerte zurücksetzen.", "Restaura los valores predeterminados de todas las preferencias de Cortland.", "Cortlandのすべての設定をデフォルトに戻します。", "将 Cortland 的所有设置恢复为默认值。", "將 Cortland 的所有設定還原為預設值。"];

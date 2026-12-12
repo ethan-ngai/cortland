@@ -292,7 +292,15 @@ impl CortlandApp {
         use MenuAction::*;
         let target = match subject {
             MenuSubject::Account(_) => {
-                return vec![MenuRow::new(crate::labels::SETTINGS.text(), Settings)];
+                let mut rows = Vec::new();
+                if self.is_demo_mode() && self.account_handler.is_some() {
+                    rows.push(MenuRow::new(
+                        crate::sign_in::CONNECT.text(),
+                        ConnectAppleMusic,
+                    ));
+                }
+                rows.push(MenuRow::new(crate::labels::SETTINGS.text(), Settings));
+                return rows;
             }
             MenuSubject::Station(station) => {
                 let playing = self.station_playback(&station.id, cx) == MusicVideoPlayback::Playing;
@@ -729,6 +737,10 @@ impl CortlandApp {
             return;
         }
         match subject {
+            MenuSubject::Account(_) if action == MenuAction::ConnectAppleMusic => {
+                self.close_item_menu(window, cx);
+                self.connect_demo(cx);
+            }
             MenuSubject::Account(_) => self.open_settings(window, cx),
             MenuSubject::Item(target) => self.run_item_action(action, target, window, cx),
             MenuSubject::Station(station) => {

@@ -11,6 +11,7 @@ pub enum AccountAction {
 
 pub(super) struct AccountHandler {
     managed: bool,
+    profile: Option<std::path::PathBuf>,
     run: Box<dyn Fn(AccountAction) -> CoreResult<()>>,
 }
 
@@ -252,12 +253,51 @@ impl CortlandApp {
     pub fn set_account_handler(
         &mut self,
         managed: bool,
+        profile: Option<std::path::PathBuf>,
         handler: impl Fn(AccountAction) -> CoreResult<()> + 'static,
     ) {
         self.account_handler = Some(AccountHandler {
             managed,
+            profile,
             run: Box::new(handler),
         });
+    }
+
+    pub(crate) fn connect_demo(&mut self, cx: &mut Context<Self>) {
+        if self.is_demo_mode() {
+            self.leave_account(AccountAction::Reconnect, cx);
+        }
+    }
+
+    fn confirm_disconnect(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::sign_in as text;
+        let Some(profile) = self
+            .account_handler
+            .as_ref()
+            .and_then(|h| h.profile.clone())
+        else {
+            return;
+        };
+        let response = window.prompt(
+            PromptLevel::Warning,
+            text::LEAVE.text(),
+            Some(text::LOCAL_ONLY.text()),
+            &[
+                text::CANCEL.text(),
+                text::REVEAL.text(),
+                crate::labels::DISCONNECT.text(),
+            ],
+            cx,
+        );
+        cx.spawn(async move |app, cx| {
+            let Ok(choice) = response.await else { return };
+            let _ = app.update(cx, |app, cx| match choice {
+                1 => cx.reveal_path(&profile),
+                2 => app.leave_account(AccountAction::Disconnect, cx),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     pub(super) fn leave_account(&mut self, action: AccountAction, cx: &mut Context<Self>) {
@@ -265,6 +305,7 @@ impl CortlandApp {
             return;
         };
         match (handler.run)(action) {
+            Ok(()) if matches!(action, AccountAction::Switch) => {}
             Ok(()) => {
                 // Startup and a restored track can report the same expired session.
                 self.account_handler = None;
@@ -428,9 +469,9 @@ impl CortlandApp {
                     root.on_action(cx.listener(|app, _: &SwitchAccount, _, cx| {
                         app.leave_account(AccountAction::Switch, cx)
                     }))
-                    .on_action(cx.listener(|app, _: &Disconnect, _, cx| {
-                        app.leave_account(AccountAction::Disconnect, cx)
-                    }))
+                    .on_action(cx.listener(
+                        |app, _: &Disconnect, window, cx| app.confirm_disconnect(window, cx),
+                    ))
                 },
             )
             .on_action(cx.listener(|app, _: &AccountSettings, window, cx| {

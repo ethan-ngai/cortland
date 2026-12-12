@@ -266,7 +266,7 @@ impl AppleSetup {
             AccountAction::Disconnect => edit.commit(&self.fresh_account()),
             AccountAction::Reconnect => launch_sign_in("--connect"),
             AccountAction::Switch => {
-                // Process isolation also closes video windows, native playback and media bridges.
+                // The saved-connection watcher retires this player only after a successful switch.
                 launch_sign_in("--switch-account")
             }
         }
@@ -398,7 +398,9 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
     let path = services.settings_path;
     let save = move |settings| preferences::save_app_settings(&path, &settings);
     let Some(catalog) = services.catalog else {
-        return CortlandApp::with_demo_settings(services.settings, save, cx);
+        let mut demo = CortlandApp::with_demo_settings(services.settings, save, cx);
+        demo.set_account_handler(true, None, |_| launch_sign_in("--connect"));
+        return demo;
     };
     match (services.subscriber, services.engine) {
         (Some(setup), Some(engine)) => {

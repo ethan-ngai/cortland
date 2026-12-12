@@ -1577,6 +1577,7 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
     let clear_entity = cx.entity();
     let reset_entity = cx.entity();
 
+    let connect_entity = cx.entity();
     let (account_title, account_status) = if app.is_live_connected() {
         ("Apple Music", crate::labels::CONNECTED.text())
     } else if app.is_demo_mode() {
@@ -1617,28 +1618,38 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 account_title,
                 account_status,
                 "account connection apple music sign in status",
-                div()
-                    .px(rems(0.5625))
-                    .py(rems(0.25))
-                    .rounded(rems(0.4375))
-                    .bg(theme.settings_control_bg)
-                    .border_1()
-                    .border_color(theme.settings_card_border)
-                    .font(ui_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(rems(0.75))
-                    .text_color(if app.is_live_connected() {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    })
-                    .child(if app.is_live_connected() {
-                        crate::labels::CONNECTED.text()
-                    } else if app.is_demo_mode() {
-                        crate::labels::SHORT_DEMO.text()
-                    } else {
-                        crate::labels::SHORT_LOCAL.text()
-                    }),
+                if app.is_demo_mode() {
+                    SettingsActionButton::new(
+                        "demo-connect",
+                        crate::sign_in::CONNECT.text(),
+                        theme,
+                        move |_, _, cx| connect_entity.update(cx, |app, cx| app.connect_demo(cx)),
+                    )
+                    .primary(true)
+                    .into_any_element()
+                } else {
+                    div()
+                        .px(rems(0.5625))
+                        .py(rems(0.25))
+                        .rounded(rems(0.4375))
+                        .bg(theme.settings_control_bg)
+                        .border_1()
+                        .border_color(theme.settings_card_border)
+                        .font(ui_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(rems(0.75))
+                        .text_color(if app.is_live_connected() {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        })
+                        .child(if app.is_live_connected() {
+                            crate::labels::CONNECTED.text()
+                        } else {
+                            crate::labels::SHORT_LOCAL.text()
+                        })
+                        .into_any_element()
+                },
                 theme,
             ),
             SettingRowSpec::new(

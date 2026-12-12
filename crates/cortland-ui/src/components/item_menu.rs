@@ -142,6 +142,7 @@ pub(crate) enum MenuAction {
     PinPlaylist(bool),
     SuggestLess(bool),
     Favorite(bool),
+    ConnectAppleMusic,
     Settings,
 }
 

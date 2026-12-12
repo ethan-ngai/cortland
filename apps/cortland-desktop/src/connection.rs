@@ -38,7 +38,9 @@ pub(super) fn attach_account(
     let setup = Arc::new(setup);
     let current = setup.clone();
     let managed = std::env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_some();
-    player.set_account_handler(managed, move |action| current.leave_account(action));
+    player.set_account_handler(managed, Some(setup.profile.clone()), move |action| {
+        current.leave_account(action)
+    });
     if managed {
         return;
     }

@@ -667,6 +667,7 @@ impl ItemMenuRow {
                 )
                 .into_any_element();
             }
+            MenuAction::ConnectAppleMusic => CortlandIcon::User,
             MenuAction::Settings => CortlandIcon::Settings,
         };
         icon(glyph, size, color).flex_none().into_any_element()
