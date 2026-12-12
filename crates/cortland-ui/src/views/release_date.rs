@@ -1,20 +1,10 @@
-use chrono::NaiveDate;
-
 pub(super) fn release_date_label(date: Option<&str>, year: Option<u16>) -> Option<String> {
-    if let Some(date) = date.filter(|date| !date.trim().is_empty()) {
-        // Catalog dates can be year-only, and sample dates can already be display text.
-        return Some(match date.parse::<NaiveDate>() {
-            Ok(date) => date.format("%B %-d, %Y").to_string(),
-            Err(_) => date.to_owned(),
-        });
-    }
-
-    year.filter(|year| *year > 0).map(|year| year.to_string())
+    crate::metadata::METADATA.release(date, year)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::metadata::Metadata;
 
     #[test]
     fn formats_release_dates_at_their_available_precision() {
@@ -28,7 +18,10 @@ mod tests {
             (None, Some(0), None),
             (None, None, None),
         ] {
-            assert_eq!(release_date_label(date, year).as_deref(), expected);
+            assert_eq!(
+                Metadata::new("en-US").release(date, year).as_deref(),
+                expected
+            );
         }
     }
 }

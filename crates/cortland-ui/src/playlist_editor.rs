@@ -619,7 +619,11 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                         .child(if tracks.is_empty() {
                             source.clone()
                         } else {
-                            format!("{source} · {} items", tracks.len())
+                            format!(
+                                "{source} · {}",
+                                crate::metadata::METADATA
+                                    .count(crate::metadata::Unit::Item, tracks.len() as u64)
+                            )
                         })
                 }))
                 .children(public.map(|is_public| {

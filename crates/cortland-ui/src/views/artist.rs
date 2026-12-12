@@ -718,7 +718,6 @@ pub fn render_artist_bio_sheet(
     let scroll = scroll_handle("artist-bio-scroll-handle", window, cx);
     let translate_y = (1.0 - open_t) * 18.0;
     let album_count = artist.albums.len();
-    let album_label = if album_count == 1 { "Album" } else { "Albums" };
     let metadata = [
         (
             CortlandIcon::Birthday,
@@ -822,7 +821,10 @@ pub fn render_artist_bio_sheet(
                                         .pt_1()
                                         .text_size(rems(0.71875))
                                         .text_color(theme.text_secondary)
-                                        .child(format!("{album_count} {album_label}")),
+                                        .child(crate::metadata::METADATA.count(
+                                            crate::metadata::Unit::Album,
+                                            album_count as u64,
+                                        )),
                                 ),
                         )
                         .when(has_bio, |el| {
@@ -1135,11 +1137,6 @@ impl RenderOnce for SpringLatestReleaseCard {
             Some(self.release.release_year),
         )
         .unwrap_or_default();
-        let song_word = if self.release.track_count == 1 {
-            "Song"
-        } else {
-            "Songs"
-        };
         let prefetch = collection_id.map(|id| ArtworkIntentTarget::new(self.app.clone(), id));
 
         div()
@@ -1209,7 +1206,10 @@ impl RenderOnce for SpringLatestReleaseCard {
                         div()
                             .text_size(px(12.5))
                             .text_color(theme.text_secondary)
-                            .child(format!("{} {song_word}", self.release.track_count)),
+                            .child(crate::metadata::METADATA.count(
+                                crate::metadata::Unit::Song,
+                                u64::from(self.release.track_count),
+                            )),
                     )
                     .child(
                         div()

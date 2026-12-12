@@ -1019,29 +1019,10 @@ impl TracklistRows {
 }
 
 fn collection_summary(tracks: &[Track]) -> String {
-    let count = tracks.len();
-    let song_word = if count == 1 { "song" } else { "songs" };
-    if count == 0 {
-        return format!("{count} {song_word}");
-    }
-    let total_secs: u64 = tracks.iter().map(|track| track.duration.as_secs()).sum();
-    let total_mins = (total_secs + 30) / 60;
-    let runtime = if total_mins >= 60 {
-        let hrs = total_mins / 60;
-        let rem_mins = total_mins % 60;
-        let hr_word = if hrs == 1 { "hour" } else { "hours" };
-        if rem_mins == 0 {
-            format!("{hrs} {hr_word}")
-        } else {
-            let min_word = if rem_mins == 1 { "minute" } else { "minutes" };
-            format!("{hrs} {hr_word}, {rem_mins} {min_word}")
-        }
-    } else {
-        let mins = total_mins.max(1);
-        let min_word = if mins == 1 { "minute" } else { "minutes" };
-        format!("{mins} {min_word}")
-    };
-    format!("{count} {song_word}, {runtime}")
+    crate::metadata::METADATA.summary(
+        tracks.len(),
+        tracks.iter().map(|track| track.duration.as_secs()).sum(),
+    )
 }
 
 pub fn render_editorial_sheet(
