@@ -2,6 +2,17 @@
 use chrono::{Locale, NaiveDate};
 use std::sync::LazyLock;
 
+/// Only normalize local comparisons. Keep original titles for display and Apple requests.
+pub(crate) fn search_key(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let compatible = icu_normalizer::ComposingNormalizer::new_nfkc().normalize(text);
+    icu_casemap::CaseMapper::new()
+        .fold_string(&compatible)
+        .into_owned()
+}
+
 pub(crate) static METADATA: LazyLock<Metadata> =
     LazyLock::new(|| Metadata::new(&sys_locale::get_locale().unwrap_or_default()));
 

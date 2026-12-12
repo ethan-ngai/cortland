@@ -93,7 +93,7 @@ fn song_queue(hits: &[SearchHit<'_>]) -> Vec<QueuedTrack> {
 }
 
 fn sort_text(text: &str, ignore_articles: bool) -> String {
-    let mut key = text.trim().to_lowercase();
+    let mut key = crate::metadata::search_key(text.trim());
     if ignore_articles
         && let Some((article, rest)) = key.split_once(char::is_whitespace)
         && matches!(article, "the" | "a" | "an")
@@ -228,7 +228,7 @@ impl CortlandApp {
                                     set.clear();
                                 }
                                 app.library_pages.query =
-                                    input.read(cx).value().trim().to_lowercase();
+                                    crate::metadata::search_key(input.read(cx).value().trim());
                                 app.stage_scroll
                                     .set_offset(point(Pixels::ZERO, Pixels::ZERO));
                                 if !app.library_pages.query.is_empty()

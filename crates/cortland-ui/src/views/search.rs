@@ -1,3 +1,4 @@
+use crate::metadata::search_key;
 use crate::{
     app::{CortlandApp, StageView},
     assets::CortlandIcon,
@@ -269,13 +270,13 @@ impl<'a> SearchHit<'a> {
         scratch.push_str(self.creator().unwrap_or_default());
         scratch.push(' ');
         scratch.push_str(album);
-        // Preserve Unicode context-sensitive lowercasing for non-ASCII metadata.
+        // Reuse the ASCII buffer for large libraries. Unicode keys use the same fold as the query.
         let folded;
         let searchable = if scratch.is_ascii() {
             scratch.make_ascii_lowercase();
             scratch.as_str()
         } else {
-            folded = scratch.to_lowercase();
+            folded = search_key(scratch);
             &folded
         };
         terms.iter().all(|term| searchable.contains(term))
@@ -283,7 +284,7 @@ impl<'a> SearchHit<'a> {
 }
 
 fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
-    let normalized = query.trim().to_lowercase();
+    let normalized = search_key(query.trim());
     let terms: Vec<_> = normalized.split_whitespace().collect();
     if terms.is_empty() {
         return Vec::new();
@@ -312,7 +313,7 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
         .collect();
 
     hits.sort_by_cached_key(|hit| {
-        let title = hit.title().to_lowercase();
+        let title = search_key(hit.title());
         (
             title != normalized,
             !title.starts_with(&normalized),
@@ -323,19 +324,17 @@ fn search<'a>(library: &'a CatalogCache, query: &str) -> Vec<SearchHit<'a>> {
 }
 
 fn suggestion_positions<'a>(titles: impl Iterator<Item = &'a str>, query: &str) -> Vec<usize> {
-    let query_lower = query.to_lowercase();
+    let query_lower = search_key(query);
     let mut positions = Vec::with_capacity(2);
     let mut previous = None;
     for (position, title) in titles.enumerate() {
-        if Some(title) != previous
-            && !title.eq_ignore_ascii_case(query)
-            && title.to_lowercase().starts_with(&query_lower)
-        {
+        let key = search_key(title);
+        if previous.as_ref() != Some(&key) && key != query_lower && key.starts_with(&query_lower) {
             positions.push(position);
             if positions.len() == 2 {
                 break;
             }
-            previous = Some(title);
+            previous = Some(key);
         }
     }
     positions
@@ -453,7 +452,7 @@ fn catalog_hits(results: &CatalogResults) -> impl Iterator<Item = SearchHit<'_>>
 
 fn catalog_rank(results: &CatalogResults, query: &str, scope: SearchScope) -> Vec<usize> {
     let mut hits = catalog_hits(results).enumerate().collect::<Vec<_>>();
-    let query = query.to_lowercase();
+    let query = search_key(query);
     let terms: Vec<_> = query.split_whitespace().collect();
     let top_order: HashMap<_, _> = results
         .top_results
@@ -470,7 +469,7 @@ fn catalog_rank(results: &CatalogResults, query: &str, scope: SearchScope) -> Ve
             SearchHit::ArtistSong(_, song) => SearchResultId::Song(song.id.clone()),
         };
         let rank = top_order.get(&id).copied().unwrap_or(usize::MAX);
-        let exact = hit.title().to_lowercase() == query;
+        let exact = search_key(hit.title()) == query;
         let saved = results.library_matches.contains(&id);
         let preferred = saved && hit.matches(&terms, &mut scratch);
         (
@@ -1986,14 +1985,36 @@ mod tests {
         track.title = "ΟΣ".into();
         track.artist = "İpek".into();
         track.album = "Deluxe".into();
+        let greek = super::search_key("ος");
         assert!(
             super::SearchHit::Song(&track, "")
-                .matches(&["ος", "i\u{307}pek", "deluxe"], &mut scratch)
+                .matches(&[&greek, "i\u{307}pek", "deluxe"], &mut scratch)
         );
         track.title = "AAA".into();
         track.artist = "BBB".into();
-        assert!(!super::SearchHit::Song(&track, "").matches(&["ος"], &mut scratch));
+        assert!(!super::SearchHit::Song(&track, "").matches(&[&greek], &mut scratch));
         assert!(super::SearchHit::Song(&track, "").matches(&["aaa", "bbb"], &mut scratch));
+    }
+
+    #[test]
+    fn full_width_titles_diacritics_and_cjk_queries_match_without_mutating_display_text() {
+        let mut track = sample_library().default_collection().tracks[0].clone();
+        track.title = "東京 ＬＩＶＥ ｶﾀｶﾅ".into();
+        track.artist = "Café Straße".into();
+        let mut scratch = String::new();
+        let query = super::search_key("東京　live カタカナ Cafe\u{301} STRASSE");
+        assert!(
+            super::SearchHit::Song(&track, "")
+                .matches(&query.split_whitespace().collect::<Vec<_>>(), &mut scratch)
+        );
+        assert_eq!(track.title, "東京 ＬＩＶＥ ｶﾀｶﾅ");
+        assert_eq!(
+            super::suggestion_positions(
+                ["ＬＩＶＥ", "LIVE band", "ＬＩＶＥ band", "Live mix"].into_iter(),
+                "live"
+            ),
+            [1, 3]
+        );
     }
 
     #[test]
