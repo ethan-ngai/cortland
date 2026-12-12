@@ -540,7 +540,8 @@ impl ConnectWindow {
         let started = thread::Builder::new()
             .name("cortland-sign-in-fixture".into())
             .spawn(move || {
-                let result = run_fixture_auth(&password, &send, &cancel_worker);
+                let result = run_fixture_auth(&password, &send, &cancel_worker)
+                    .and_then(|()| Services::demo());
                 let _ = send.send_blocking(Update::Finished(result));
             });
         if started.is_err() {
@@ -1493,9 +1494,9 @@ fn run_fixture_auth(
     password: &str,
     send: &async_channel::Sender<Update>,
     canceled: &AtomicBool,
-) -> CoreResult<Services> {
+) -> CoreResult<()> {
     let sleep_step = |ms: u64| -> CoreResult<()> {
-        let deadline = Instant::now() + Duration::from_millis(ms);
+        let deadline = Instant::now() + Duration::from_millis(if cfg!(test) { 0 } else { ms });
         while Instant::now() < deadline {
             if canceled.load(Ordering::Relaxed) {
                 return Err(CoreError::AuthRequired(
@@ -1545,7 +1546,7 @@ fn run_fixture_auth(
             sleep_step(400)?;
             emit(AuthStage::Finalizing);
             sleep_step(300)?;
-            return Services::demo();
+            return Ok(());
         }
     }
 
@@ -1561,11 +1562,15 @@ fn request_code(
 ) -> CoreResult<Code> {
     let (to, from) = mpsc::channel();
     let canceled_error = || CoreError::AuthRequired("Apple Music sign-in canceled".into());
+    if canceled.load(Ordering::Relaxed) {
+        return Err(canceled_error());
+    }
     send.send_blocking(Update::Verification { to, attempt })
         .map_err(|_| canceled_error())?;
     let deadline = Instant::now() + Duration::from_secs(180);
     while !canceled.load(Ordering::Relaxed) && Instant::now() < deadline {
         match from.recv_timeout(Duration::from_millis(100)) {
+            Ok(_) if canceled.load(Ordering::Relaxed) => return Err(canceled_error()),
             Ok(code) => return Ok(code),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(canceled_error()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1577,5 +1582,67 @@ fn request_code(
         Err(CoreError::AuthRequired(
             "Apple Music verification expired".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AtomicBool, CoreError, CoreResult, Update, Zeroizing, request_code, run_fixture_auth,
+        thread,
+    };
+
+    fn fixture(codes: &[&str]) -> CoreResult<()> {
+        let (send, updates) = async_channel::unbounded();
+        let canceled = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let worker = scope.spawn(move || run_fixture_auth("fixture", &send, &canceled));
+            let mut attempts = 0;
+            while let Ok(update) = updates.recv_blocking() {
+                if let Update::Verification { to, attempt } = update {
+                    assert_eq!(attempt as usize, attempts + 1);
+                    if let Some(code) = codes.get(attempts) {
+                        to.send(Zeroizing::new((*code).to_owned())).unwrap();
+                        attempts += 1;
+                    }
+                }
+            }
+            assert_eq!(attempts, codes.len());
+            worker.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn verification_retries_stop_at_success_or_three_rejections() {
+        fixture(&["000000", "123456"]).unwrap();
+        assert!(
+            matches!(fixture(&["000000"; 3]), Err(CoreError::AuthRequired(message)) if message.contains("wasn't accepted"))
+        );
+        assert!(
+            matches!(fixture(&[]), Err(CoreError::AuthRequired(message)) if message.contains("canceled"))
+        );
+    }
+
+    #[test]
+    fn canceled_verification_never_waits_for_a_code() {
+        let (send, updates) = async_channel::unbounded();
+        assert!(matches!(
+            request_code(&send, 1, &AtomicBool::new(true)),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn sign_in_distinguishes_offline_from_credential_rejection() {
+        let (send, updates) = async_channel::unbounded();
+        let attempt = |password| run_fixture_auth(password, &send, &AtomicBool::new(false));
+        assert!(matches!(attempt("network"), Err(CoreError::Network(_))));
+        for password in ["bad", "locked"] {
+            assert!(matches!(attempt(password), Err(CoreError::AuthRequired(_))));
+        }
+        while let Ok(update) = updates.try_recv() {
+            assert!(matches!(update, Update::Stage(_)));
+        }
     }
 }
