@@ -9,6 +9,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Validate storefront syntax and helper executability on Unix. Preserve the queue and playhead when the saved sign-in email matches during renewal.
 - [ ] Verify runtime compatibility, storefront availability and profile permissions on each OS.
 - [x] Switch saved accounts in a fresh process and profile. Disconnect locally and quit. Preserve the previous connection if sign-in is canceled.
+- [x] Serialize desktop connection changes across processes. Reject stale sign-in forms, preserve the saved account on cancellation and isolate a different login even after reselecting the same profile folder.
 - [ ] Verify playback and request shutdown, cache isolation and helper credential revocation with two subscriber accounts.
 - [x] Test simulated credential rejection, a locked account, network failure, cancellation and verification retries. Suppress canceled code prompts.
 - [ ] Exercise live expired credentials, offline launch, subscription loss and reauthorization without losing the queue.
@@ -102,6 +103,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Reject symlinked local token and checkpoint files. Redact malformed preference contents, protect new Unix checkpoints and preserve the last valid session when a replacement exceeds 128 MiB.
 - [x] Validate staged profiles before replacement. Restrict renewed Unix token and session file permissions, reject linked files and keep the previous profile on failure.
 - [x] Reject hard-linked Unix tokens and checkpoints. Test same-length, same-mtime credential replacement and deletion.
+- [x] Exclude signed artwork from saved queues and listening history. Keep only canonical Apple Music links in saved search URLs and track links. Test recovery and migration with both session formats.
 - [ ] Review platform ACLs, credential revocation and profile deletion. Check packaged playback logs for signed media URLs or tokens. Disconnect currently leaves the original profile on disk.
 - [ ] Run format, Clippy and workspace tests on each OS. Smoke-test signed installs, upgrades, uninstall and clean-profile onboarding.
 - [ ] Record live pass/fail per OS for sign-in, search, playlist write/readback, ALAC, Atmos, video, radio, lyrics, media keys and session restore.
@@ -121,7 +123,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 384 tests. An isolated archive of the committed code passed the same checks with 379 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 379 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 391 tests. An isolated archive of the committed code passed the same checks with 386 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 386 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
 
 Search verification used the offline macOS demo. After submitting “a”, scrolling to Albums and submitting “lizzy”, Command-[ restored “a” at Albums and Command-] returned to the top of “lizzy”. Automated tests cover delayed completions, retries, overlapping pages and invalid offsets. Read-only requests returned new artists, albums, playlists, songs and personal songs on page two. The live scrolling footer still needs interactive acceptance.
 
@@ -136,6 +138,8 @@ The macOS ownership tests simulated contention, failed readback and repeated rel
 The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 32 passes and three empty results. The personal search was empty. Recently Added and Artists passed continuation checks. Albums and Songs returned no further rows, leaving their live pagination unverified. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback. A loopback HTTP fixture dropped the connection after two of four bytes and returned different data on the next connection. The reader delivered only the complete second response. The test output preserved the active song and PCM samples when the next stream disconnected with both zero and five seconds of crossfade configured.
 
 A temporary macOS bundle with a unique identifier received a song URL through NSWorkspace. It was explicitly targeted without registering a new scheme handler. Only the selected window showed the connection notice when two instances were running. A link sent during fixture sign-in appeared on entering the demo. The accessibility tree exposed the status and Dismiss action. Pressing Dismiss twice across separate deliveries preserved the paused track and playhead.
+
+Temporary account tests ran with disposable configuration files. A competing disconnect failed while another process held the connection lock. After force-quit the lock released and disconnect succeeded. Additional checks covered connection replacement, removal, path aliases and linked lock files. Session tests retained public artwork, song selections and the latest playhead while removing private fixture URLs. These checks do not verify remote credential revocation.
 
 The isolated account-switch launch preserved the saved connection. The live account-switch form remains unverified. With `--connect-fixture`, the native form showed a rejection and accepted a second code, then opened the demo. macOS accessibility exposed the secure verification field, error text, sign-in buttons and bulk song actions. No live sign-in changes, subscription changes, playback or library writes were authorized in this pass.
 

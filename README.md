@@ -117,7 +117,7 @@ Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sen
 
 Run `cargo run -- --connect` to enter the native helper, runtime and profile paths, or use the launch variables below. Choose a dedicated, empty or new profile folder under a private parent. Reauthentication replaces the profile contents. Desktop renewal retains the queue and playback position when the sign-in email matches the saved one. An existing valid profile opens the player directly. Cortland remembers the helper, runtime, profile paths, and storefront after connecting. Subsequent launches can omit the launch variables.
 
-For saved connections, **Account → Switch Account…** opens sign-in with a new profile. Canceling leaves the saved connection intact. **Disconnect and Quit** forgets the active connection locally. Both actions leave the old profile, including helper credentials, on disk and do not revoke Apple authorization. Environment-managed profiles use their configured paths instead.
+For saved connections, **Account → Switch Account…** opens sign-in with a new profile. Canceling leaves the saved connection intact. Finish sign-in in one Cortland window before switching or disconnecting in another. If the saved account changes while a form is open, reopen Cortland before signing in again. **Disconnect and Quit** forgets the active connection locally. Both actions leave the old profile, including helper credentials, on disk and do not revoke Apple authorization. Environment-managed profiles use their configured paths instead.
 
 Token-only launches keep separate sessions by backend and token digest. Rotating the user token starts fresh. The previous shared session stays on disk and is never imported automatically.
 
@@ -126,6 +126,8 @@ To create a profile from a terminal instead:
 ```sh
 cargo run -p cortland-audio -- auth /path/to/native-helper /path/to/runtime /path/to/new-profile
 ```
+
+Session checkpoints retain public cover URLs and canonical Apple Music links. Signed artwork URLs are omitted from the queue and history, so some covers may need to reload. Older checkpoints are filtered before restore and rewritten on the next normal session save.
 
 Both prompts hide the password and verification code and forward them to the installed helper over its private stdin. The helper saves Apple account state and Apple Music tokens in the profile. Keep that directory private.
 
