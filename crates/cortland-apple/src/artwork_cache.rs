@@ -825,6 +825,61 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn artwork_survives_partial_disk_writes() {
+        const CHILD: &str = "CORTLAND_TEST_FILE_QUOTA";
+        if std::env::var_os(CHILD).is_none() {
+            // Limit only the child. Ignoring SIGXFSZ delivers a real write error.
+            let result = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"trap '' XFSZ && ulimit -f 1 && exec "$@""#, "quota"])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "artwork_cache::tests::artwork_survives_partial_disk_writes",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("quota checked"));
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let cache = ArtworkCache {
+            directory: Some(root.to_owned()),
+            ..Default::default()
+        };
+        let old = cache_path(root, "old");
+        let small = [0xff, 0xd8, 0xff, 1];
+        cache.write_image(&old, &small).unwrap();
+        let mut image = vec![0; 8192];
+        image[..4].copy_from_slice(&small);
+        assert!(cache.write_image(&old, &image).is_err());
+        assert_eq!(std::fs::read(&old).unwrap(), small);
+        let loaded = cache
+            .load("new", true, 8192, [], || Ok(image.clone()))
+            .unwrap();
+        assert_eq!(*loaded, image);
+        assert!(!cache_path(root, "new").exists());
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+        assert_eq!(cache.disk.lock().unwrap().as_ref().unwrap().bytes, 4);
+        let cached = cache
+            .load("new", true, 8192, [], || panic!("already fetched"))
+            .unwrap();
+        assert_eq!(*cached, image);
+        cache
+            .write_image(&cache_path(root, "next"), &small)
+            .unwrap();
+        println!("quota checked");
+    }
+
     #[test]
     fn concurrent_disk_writes_and_replacement_update_the_index() {
         let directory = tempfile::tempdir().unwrap();
