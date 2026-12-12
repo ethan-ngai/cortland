@@ -342,7 +342,9 @@ impl Resource {
             genre: a.genre_names.first().cloned(),
             release_year: a.release_year(),
             release_date: a.release_date.clone(),
-            album_details: (self.kind == "albums").then(|| Box::new(self.album_details())),
+            album_details: (self.kind == "albums"
+                || (self.kind == "library-albums" && a.is_compilation))
+                .then(|| Box::new(self.album_details())),
             editorial_notes: a
                 .editorial_notes
                 .as_ref()
@@ -473,6 +475,7 @@ impl Resource {
         let a = &self.attributes;
         let label = self.related("record-labels").next();
         AlbumDetails {
+            compilation: a.is_compilation,
             record_label: a
                 .record_label
                 .as_deref()

@@ -2402,6 +2402,7 @@ impl CortlandApp {
             self.prepare_playback_boundary();
         }
         if previous.library.default_sort != self.app_settings().library.default_sort
+            || previous.library.group_compilations != self.app_settings().library.group_compilations
             || previous.library.ignore_leading_articles
                 != self.app_settings().library.ignore_leading_articles
         {

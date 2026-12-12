@@ -1374,11 +1374,16 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 .min_width(px(156.)),
                 theme,
             ),
-            SettingRowSpec::unavailable(
+            toggle_row(
+                "lib-compilations",
                 "Group compilations",
-                "Albums use the artist credits supplied by Apple Music.",
+                "When sorting albums by artist, file compilations together under Various Artists.",
                 "various artists soundtrack",
+                library.group_compilations,
+                false,
                 theme,
+                cx,
+                |s, v| s.library.group_compilations = v,
             ),
             toggle_row(
                 "lib-ignore-articles",

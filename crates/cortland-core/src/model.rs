@@ -203,8 +203,10 @@ pub struct Collection {
     pub tracks: Vec<Track>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumDetails {
+    #[serde(default)]
+    pub compilation: bool,
     pub record_label: Option<String>,
     pub record_label_url: Option<String>,
     pub copyright: Option<String>,

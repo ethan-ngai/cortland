@@ -208,7 +208,14 @@ fn library_album_summary(album: &Resource, tracks: Vec<Track>) -> Collection {
         collection.release_year = catalog.release_year.or(collection.release_year);
         collection.release_date = catalog.release_date.or(collection.release_date);
         collection.genre = catalog.genre.or(collection.genre);
+        let compilation = collection
+            .album_details
+            .as_ref()
+            .is_some_and(|info| info.compilation);
         collection.album_details = catalog.album_details;
+        if let Some(info) = collection.album_details.as_mut() {
+            info.compilation |= compilation;
+        }
         collection.editorial_notes = catalog.editorial_notes;
         collection.qualities = catalog.qualities;
         if collection.artwork_url.is_none() && catalog.artwork_url.is_some() {
@@ -306,7 +313,7 @@ mod tests {
                 {"id":"i.saved","type":"library-songs","attributes":{"name":"Song","playParams":{"catalogId":"123"}}},
                 {"id":"l.saved","type":"library-albums","attributes":{"name":"Album"},"relationships":{
                     "catalog":{"data":[{"id":"456","type":"albums","attributes":{
-                        "releaseDate":"2024-10-28","recordLabel":"Example Records","contentRating":"explicit"
+                        "releaseDate":"2024-10-28","recordLabel":"Example Records","contentRating":"explicit","isCompilation":true
                     }}]}
                 }},
                 {"id":"i.imported","type":"library-songs","attributes":{"name":"Imported song"}}
@@ -325,6 +332,7 @@ mod tests {
                 && song.id == "123"
                 && album.id == "l.saved"
                 && album.is_explicit()
+                && album.album_details.as_ref().is_some_and(|info| info.compilation)
                 && album.release_year == Some(2024)
                 && album.album_details.as_deref().and_then(|details| details.record_label.as_deref())
                     == Some("Example Records")

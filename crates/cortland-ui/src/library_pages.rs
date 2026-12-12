@@ -82,6 +82,15 @@ fn sort_text(text: &str, ignore_articles: bool) -> String {
 fn sort_key(hit: SearchHit<'_>, settings: &LibrarySettings) -> (String, String) {
     let title = sort_text(hit.title(), settings.ignore_leading_articles);
     if settings.default_sort == LibrarySortOrder::Artist
+        && settings.group_compilations
+        && let SearchHit::Collection(album) = hit
+        && album
+            .album_details
+            .as_ref()
+            .is_some_and(|info| info.compilation)
+    {
+        ("various artists".into(), title)
+    } else if settings.default_sort == LibrarySortOrder::Artist
         && let Some(artist) = hit.creator()
     {
         (sort_text(artist, settings.ignore_leading_articles), title)
@@ -888,6 +897,31 @@ mod tests {
         assert_eq!(sort_text("A Song", false), "a song");
         assert_eq!(sort_text("The", true), "the");
         assert_eq!(sort_text("Therapy", true), "therapy");
+    }
+
+    #[test]
+    fn compilation_grouping_only_changes_the_album_artist_sort_key() {
+        let mut album = sample_library().collections()[0].clone();
+        album.subtitle = "The Band".into();
+        album.title = "A Record".into();
+        album.album_details = Some(Box::new(cortland_core::model::AlbumDetails {
+            compilation: true,
+            ..Default::default()
+        }));
+        let mut settings = LibrarySettings {
+            default_sort: LibrarySortOrder::Artist,
+            ..Default::default()
+        };
+        let hit = SearchHit::Collection(&album);
+        assert_eq!(
+            sort_key(hit, &settings),
+            ("various artists".into(), "record".into())
+        );
+        settings.group_compilations = false;
+        assert_eq!(sort_key(hit, &settings), ("band".into(), "record".into()));
+        settings.default_sort = LibrarySortOrder::Title;
+        settings.group_compilations = true;
+        assert_eq!(sort_key(hit, &settings), ("record".into(), String::new()));
     }
 
     #[test]
