@@ -569,7 +569,7 @@ impl CortlandApp {
         self.request_library_update(cx, update, move |app, result, cx| {
             app.refresh_edited_playlist(id, cx);
             if let Err(error) = result {
-                app.playback_error = Some(error.to_string());
+                app.playback_error = Some(error.into());
             }
         });
     }

@@ -136,7 +136,7 @@ impl CortlandApp {
                             app.refresh_playlist_root(cx);
                         }
                     }
-                    Err(error) => app.playback_error = Some(error.to_string()),
+                    Err(error) => app.playback_error = Some(error.into()),
                 }
             },
         );
@@ -187,7 +187,7 @@ impl CortlandApp {
         self.request_library_update(cx, update, move |app, result, cx| {
             app.item_library.feedback_writes.remove(&item);
             if let Err(error) = result {
-                app.playback_error = Some(error.to_string());
+                app.playback_error = Some(error.into());
                 return;
             }
             app.apply_item_feedback(&item, rating);

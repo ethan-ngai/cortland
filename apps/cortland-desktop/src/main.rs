@@ -264,13 +264,10 @@ impl AppleSetup {
         let edit = connection::Edit::begin(path, Some(self))?;
         match action {
             AccountAction::Disconnect => edit.commit(&self.fresh_account()),
+            AccountAction::Reconnect => launch_sign_in("--connect"),
             AccountAction::Switch => {
                 // Process isolation also closes video windows, native playback and media bridges.
-                std::process::Command::new(env::current_exe().map_err(setup_error)?)
-                    .arg("--switch-account")
-                    .spawn()
-                    .map_err(setup_error)?;
-                Ok(())
+                launch_sign_in("--switch-account")
             }
         }
     }
@@ -333,6 +330,14 @@ impl AppleSetup {
             subscriber: Some(Box::new(self.clone())),
         })
     }
+}
+
+fn launch_sign_in(flag: &str) -> CoreResult<()> {
+    std::process::Command::new(env::current_exe().map_err(setup_error)?)
+        .arg(flag)
+        .spawn()
+        .map_err(setup_error)?;
+    Ok(())
 }
 
 fn configure_switch() -> CoreResult<Startup> {
@@ -401,9 +406,7 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
             let videos = music_video::NativeMusicVideos::new(catalog.clone(), cx);
             let mut app =
                 CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx);
-            if env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_none() {
-                connection::watch_saved_player(*setup, &mut app, cx);
-            }
+            connection::attach_account(*setup, &mut app, cx);
             #[cfg(target_os = "macos")]
             let app = {
                 app.set_music_video_host(videos);

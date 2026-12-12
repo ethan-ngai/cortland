@@ -254,7 +254,7 @@ pub struct CortlandApp {
     stations: station::StationPlayback,
     music_video_host: Option<Box<dyn MusicVideoHost>>,
     music_video_playback: Option<(String, Entity<MusicVideoPlayback>)>,
-    playback_error: Option<String>,
+    playback_error: Option<player::PlaybackNotice>,
     preferences: SettingsState,
     account_name: Option<String>,
     account_avatar: Option<crate::artwork::ArtworkWithBleed>,

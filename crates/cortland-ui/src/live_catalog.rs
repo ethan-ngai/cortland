@@ -1644,7 +1644,7 @@ impl CortlandApp {
             self.extend_playlist_queue(&id, true, cx);
         }
         let play = self.take_collection_play_intent(&id, true);
-        let playback_error = status.as_ref().err().map(ToString::to_string);
+        let playback_error = status.clone().err().map(Into::into);
         let live = self.live.as_mut().unwrap();
         live.collections
             .insert(id.clone(), LoadState::Complete(status.clone()));

@@ -59,6 +59,32 @@ impl PlayerCommand {
     }
 }
 
+pub(super) enum PlaybackNotice {
+    SignIn,
+    Message(String),
+}
+
+impl From<cortland_core::CoreError> for PlaybackNotice {
+    fn from(error: cortland_core::CoreError) -> Self {
+        match error {
+            cortland_core::CoreError::AuthRequired(_) => Self::SignIn,
+            other => Self::Message(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for PlaybackNotice {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for PlaybackNotice {
+    fn from(message: &str) -> Self {
+        Self::Message(message.into())
+    }
+}
+
 pub(super) struct LivePlayer {
     commands: Arc<mpsc::Sender<PlayerCommand>>,
     refresh_pending: bool,
@@ -760,12 +786,16 @@ impl CortlandApp {
                 if !refresh
                     || self.playback.is_playing
                     || self.playback.is_buffering
-                    || matches!(error, cortland_core::CoreError::PlaybackSwitch(_)) =>
+                    || matches!(
+                        error,
+                        cortland_core::CoreError::PlaybackSwitch(_)
+                            | cortland_core::CoreError::AuthRequired(_)
+                    ) =>
             {
                 if refresh && !matches!(error, cortland_core::CoreError::PlaybackSwitch(_)) {
                     self.clear_live_playback();
                 }
-                self.playback_error = Some(error.to_string());
+                self.playback_error = Some(error.into());
                 cx.notify();
             }
             Err(_) => {}
@@ -976,7 +1006,11 @@ impl CortlandApp {
             window,
             cx,
         );
-        let message = self.playback_error.as_ref()?;
+        let notice = self.playback_error.as_ref()?;
+        let message = match notice {
+            PlaybackNotice::SignIn => crate::labels::sign_in::REAUTH.text().to_owned(),
+            PlaybackNotice::Message(message) => message.clone(),
+        };
         Some(
             div()
                 .absolute()
@@ -999,8 +1033,25 @@ impl CortlandApp {
                         .id("player-error-message")
                         .role(Role::Status)
                         .aria_label(message.clone())
+                        .flex_1()
                         .min_w_0()
-                        .child(message.clone()),
+                        .child(message),
+                )
+                .when(
+                    matches!(notice, PlaybackNotice::SignIn) && self.account_handler.is_some(),
+                    |row| {
+                        let label = crate::labels::sign_in::SIGN_IN.text();
+                        row.child(
+                            gpui_kit::base::Link::new("sign-in-player-error")
+                                .accessibility_label(label)
+                                .child(label)
+                                .text_color(theme.accent_text)
+                                .on_activate(cx.listener(|app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.leave_account(AccountAction::Reconnect, cx);
+                                })),
+                        )
+                    },
                 )
                 .child(
                     gpui_kit::base::Link::new("dismiss-player-error")
@@ -1042,5 +1093,31 @@ mod queue_preparation_tests {
         assert!(!queue_preparation_ready(&state, 0));
         state.duration = Duration::from_secs(120);
         assert!(queue_preparation_ready(&state, 0));
+    }
+}
+
+#[cfg(test)]
+mod playback_notice_tests {
+    use super::PlaybackNotice;
+    use cortland_core::CoreError;
+
+    #[test]
+    fn only_typed_authentication_failures_prompt_for_sign_in() {
+        let error = CoreError::AuthRequired("private helper details".into());
+        let similar = CoreError::Playback(error.to_string());
+        assert!(matches!(
+            PlaybackNotice::from(error),
+            PlaybackNotice::SignIn
+        ));
+        for error in [
+            similar,
+            CoreError::Network("offline".into()),
+            CoreError::PlaybackSwitch("format".into()),
+        ] {
+            let text = error.to_string();
+            assert!(
+                matches!(PlaybackNotice::from(error), PlaybackNotice::Message(message) if message == text)
+            );
+        }
     }
 }

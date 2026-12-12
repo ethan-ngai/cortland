@@ -151,7 +151,7 @@ impl CortlandApp {
                     Ok(StationStart::ProtectedStream) => {
                         app.play_native_media(station, MusicVideoSource::Station, cx)
                     }
-                    Err(error) => app.playback_error = Some(error.to_string()),
+                    Err(error) => app.playback_error = Some(error.into()),
                 }
             },
         );
@@ -304,7 +304,7 @@ impl CortlandApp {
                             app.playback_error = Some("The station returned no more songs.".into());
                         }
                     }
-                    Err(error) if queue.waiting => app.playback_error = Some(error.to_string()),
+                    Err(error) if queue.waiting => app.playback_error = Some(error.into()),
                     Err(_) => {}
                 }
             },

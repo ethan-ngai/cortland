@@ -80,7 +80,7 @@ impl CortlandApp {
                 self.music_video_playback = Some((id, playback));
                 self.send_player(PlayerCommand::Pause, cx);
             }
-            Err(error) => self.playback_error = Some(error.to_string()),
+            Err(error) => self.playback_error = Some(error.into()),
         }
         cx.notify();
     }

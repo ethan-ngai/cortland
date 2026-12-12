@@ -872,7 +872,7 @@ impl CortlandApp {
                                     "The playing queue changed. Choose the item again.".into(),
                                 );
                             }
-                            Err(error) => app.playback_error = Some(error),
+                            Err(error) => app.playback_error = Some(error.into()),
                         },
                     );
                 }
@@ -905,7 +905,7 @@ impl CortlandApp {
                         Ok(tracks) => tracks,
                         Err(error) => {
                             app.playlist_writes.remove(&playlist);
-                            app.playback_error = Some(error);
+                            app.playback_error = Some(error.into());
                             cx.notify();
                             return;
                         }
@@ -923,7 +923,7 @@ impl CortlandApp {
                         app.playlist_writes.remove(&id);
                         match result {
                             Ok(()) => app.request_item_update(RemoveFromPlaylist, &target, cx),
-                            Err(error) => app.playback_error = Some(error.to_string()),
+                            Err(error) => app.playback_error = Some(error.into()),
                         }
                     });
                 }
@@ -1166,7 +1166,7 @@ impl CortlandApp {
             let snapshot = match result {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    app.playback_error = Some(error.to_string());
+                    app.playback_error = Some(error.into());
                     app.refresh_edited_playlist(playlist, cx);
                     return;
                 }
@@ -1249,7 +1249,7 @@ impl CortlandApp {
                 // An interrupted response can follow an accepted write.
                 app.refresh_edited_playlist(playlist, cx);
                 match result {
-                    Err(error) => app.playback_error = Some(error.to_string()),
+                    Err(error) => app.playback_error = Some(error.into()),
                     Ok(())
                         if selected.is_some_and(|items| {
                             app.selected_songs()
@@ -1288,7 +1288,7 @@ impl CortlandApp {
             }
             match result {
                 Ok(()) => app.apply_item_update(action, &target, cx),
-                Err(error) => app.playback_error = Some(error.to_string()),
+                Err(error) => app.playback_error = Some(error.into()),
             }
         }) {
             self.playback_error = Some("A playlist edit is already in progress.".into());

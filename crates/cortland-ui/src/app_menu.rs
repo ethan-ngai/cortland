@@ -4,11 +4,15 @@ use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 #[derive(Clone, Copy)]
 pub enum AccountAction {
+    Reconnect,
     Switch,
     Disconnect,
 }
 
-pub(super) type AccountHandler = Box<dyn Fn(AccountAction) -> CoreResult<()>>;
+pub(super) struct AccountHandler {
+    managed: bool,
+    run: Box<dyn Fn(AccountAction) -> CoreResult<()>>,
+}
 
 actions!(
     cortland_menu,
@@ -247,19 +251,23 @@ fn menus(native: bool) -> Vec<Menu> {
 impl CortlandApp {
     pub fn set_account_handler(
         &mut self,
+        managed: bool,
         handler: impl Fn(AccountAction) -> CoreResult<()> + 'static,
     ) {
-        self.account_handler = Some(Box::new(handler));
+        self.account_handler = Some(AccountHandler {
+            managed,
+            run: Box::new(handler),
+        });
     }
 
-    fn leave_account(&mut self, action: AccountAction, cx: &mut Context<Self>) {
+    pub(super) fn leave_account(&mut self, action: AccountAction, cx: &mut Context<Self>) {
         let Some(handler) = &self.account_handler else {
             return;
         };
-        match handler(action) {
+        match (handler.run)(action) {
             Ok(()) => cx.quit(),
             Err(error) => {
-                self.playback_error = Some(error.to_string());
+                self.playback_error = Some(error.into());
                 cx.notify();
             }
         }
@@ -406,14 +414,21 @@ impl CortlandApp {
                     .on_action(cx.listener(|app, _: &Mute, _, cx| app.toggle_mute(cx)))
                     .on_action(cx.listener(|app, _: &VolumeDown, _, cx| app.step_volume(false, cx)))
             })
-            .when(browsing && self.account_handler.is_some(), |root| {
-                root.on_action(cx.listener(|app, _: &SwitchAccount, _, cx| {
-                    app.leave_account(AccountAction::Switch, cx)
-                }))
-                .on_action(cx.listener(|app, _: &Disconnect, _, cx| {
-                    app.leave_account(AccountAction::Disconnect, cx)
-                }))
-            })
+            .when(
+                browsing
+                    && self
+                        .account_handler
+                        .as_ref()
+                        .is_some_and(|handler| !handler.managed),
+                |root| {
+                    root.on_action(cx.listener(|app, _: &SwitchAccount, _, cx| {
+                        app.leave_account(AccountAction::Switch, cx)
+                    }))
+                    .on_action(cx.listener(|app, _: &Disconnect, _, cx| {
+                        app.leave_account(AccountAction::Disconnect, cx)
+                    }))
+                },
+            )
             .on_action(cx.listener(|app, _: &AccountSettings, window, cx| {
                 app.open_settings(window, cx);
                 app.select_settings_section(SettingsSection::Storage, window, cx);

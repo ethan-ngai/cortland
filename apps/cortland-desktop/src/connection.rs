@@ -30,14 +30,18 @@ fn watch_changes(
     Some(watcher)
 }
 
-pub(super) fn watch_saved_player(
+pub(super) fn attach_account(
     setup: AppleSetup,
     player: &mut CortlandApp,
     cx: &mut Context<CortlandApp>,
 ) {
     let setup = Arc::new(setup);
     let current = setup.clone();
-    player.set_account_handler(move |action| current.leave_account(action));
+    let managed = std::env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_some();
+    player.set_account_handler(managed, move |action| current.leave_account(action));
+    if managed {
+        return;
+    }
     cx.spawn(async move |app, cx| {
         let (wake, changes) = async_channel::bounded(1);
         let watcher = cx
