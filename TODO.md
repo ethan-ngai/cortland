@@ -107,7 +107,8 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Validate staged profiles before replacement. Restrict renewed Unix token and session file permissions, reject linked files and keep the previous profile on failure.
 - [x] Reject hard-linked Unix tokens and checkpoints. Test same-length, same-mtime credential replacement and deletion.
 - [x] Exclude signed artwork from saved queues and listening history. Keep only canonical Apple Music links in saved search URLs and track links. Test recovery and migration with both session formats.
-- [ ] Review platform ACLs, credential revocation and profile deletion. Check packaged playback logs for signed media URLs or tokens. Disconnect currently leaves the original profile on disk.
+- [x] Keep private media paths, signed URLs and key identifiers out of manifest errors and stream debug output. Test startup and playback diagnostics with synthetic credentials in the macOS app bundle and audio executable.
+- [ ] Review platform ACLs, credential revocation and profile deletion. Verify live subscriber playback logs on each OS, including helper failures and video playback. Disconnect currently leaves the original profile on disk.
 - [ ] Run format, Clippy and workspace tests on each OS. Smoke-test signed installs, upgrades, uninstall and clean-profile onboarding.
 - [ ] Record live pass/fail per OS for sign-in, search, playlist write/readback, ALAC, Atmos, video, radio, lyrics, media keys and session restore.
 
@@ -126,7 +127,9 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 398 tests. Before the watcher and artwork partition changes, an isolated archive passed the same checks with 391 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 391 tests with `CORTLAND_LOCALE` set to each of `fr-FR`, `de-DE`, `es-ES`, `ja-JP`, `zh-CN` and `zh-TW`. Native screen reader and long-label layout checks remain open. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 400 tests. An isolated build of the committed code passed the same checks with 395 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 395 tests with `CORTLAND_LOCALE` set to each of `fr-FR`, `de-DE`, `es-ES`, `ja-JP`, `zh-CN` and `zh-TW`. Native screen reader and long-label layout checks remain open. Strict Clippy also passed with the baked-glass fallback.
+
+The original standalone player echoed private markers from a signed URL, a JSON field name and a malformed track ID. After the fix, 14 diagnostic checks passed using the ad hoc signed macOS debug bundle and standalone audio binary. They cover startup rejection, missing tracks and files, and a subsequent idle state query. The script uses temporary files and captures stdout and stderr. Windows and Linux runs remain unverified.
 
 A duplicate file handle reproduced a busy account lock after an edit ended. Explicit unlock on drop passed 20 consecutive runs of all six account tests using temporary profiles.
 
