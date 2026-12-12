@@ -63,7 +63,25 @@ pub(crate) fn open_local_file(path: &Path, write: bool) -> io::Result<fs::File> 
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a private file",
+            ));
+        }
+    }
+    Ok(file)
 }
 
 const LOCAL_FILE_LIMIT: u64 = 128 * 1024 * 1024;
@@ -151,6 +169,51 @@ mod tests {
     use cortland_core::{AtmosMode, PlaybackSettings, StereoQuality, ThemePreference};
 
     #[test]
+    fn interrupted_checkpoint_keeps_the_previous_session() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+
+        const CHILD: &str = "CORTLAND_TEST_CHECKPOINT_DIR";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let path = Path::new(&root).join("session.json");
+            // The parent kills this process after the partial write but before persist.
+            let _ = replace_checkpoint(&path, LOCAL_FILE_LIMIT, |file| {
+                file.write_all(b"{")?;
+                println!("partial checkpoint ready");
+                io::stdout().flush()?;
+                let _ = io::stdin().read(&mut [0]);
+                Err(io::ErrorKind::Interrupted.into())
+            });
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let queue = (0..10_000).collect::<Vec<u32>>();
+        save(&path, &queue).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "preferences::tests::interrupted_checkpoint_keeps_the_previous_session",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ready = io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .any(|line| line.unwrap().contains("partial checkpoint ready"));
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        assert!(ready && !status.success());
+        assert_eq!(load::<Vec<u32>>(&path).unwrap(), Some(queue));
+        save(&path, &42).unwrap();
+        assert_eq!(load::<u32>(&path).unwrap(), Some(42));
+    }
+
+    #[test]
     fn disk_full_after_partial_write_preserves_checkpoint_and_removes_temp_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
@@ -197,6 +260,10 @@ mod tests {
         symlink(&file, &link).unwrap();
         assert!(open_local_file(&link, true).is_err());
         assert!(open_local_file(&link, false).is_err());
+        let alias = dir.path().join("other");
+        fs::hard_link(&file, &alias).unwrap();
+        assert!(open_local_file(&alias, true).is_err());
+        assert!(open_local_file(&alias, false).is_err());
     }
 
     #[test]

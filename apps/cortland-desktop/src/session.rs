@@ -431,9 +431,7 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "paired session decoding benchmark"]
-    fn compare_session_decoding() {
+    fn large_session() -> PlaybackSession {
         let mut saved = playback();
         let sample = cortland_core::sample_library();
         let song = &sample.default_collection().tracks[0];
@@ -447,6 +445,27 @@ mod tests {
             });
             saved.tracks.push(track);
         }
+        saved
+    }
+
+    #[test]
+    fn large_queue_and_latest_playhead_recover_without_clean_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path: Arc<Path> = dir.path().join("session.json").into();
+        let mut saved = large_session();
+        let mut writer = Checkpoints::open(path.clone());
+        writer.save_session(page(), Some(saved.clone())).unwrap();
+        saved.position = Duration::from_secs(93);
+        writer.save_position(saved.position, false).unwrap();
+        drop(writer);
+        let reopened = Checkpoints::open(path).last_saved.unwrap();
+        assert_eq!(reopened.playback(), Some(&saved));
+    }
+
+    #[test]
+    #[ignore = "paired session decoding benchmark"]
+    fn compare_session_decoding() {
+        let saved = large_session();
         let bytes = serde_json::to_vec_pretty(&CurrentSession {
             page: page(),
             playback: Some(saved.clone()),
