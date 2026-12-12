@@ -44,6 +44,7 @@ impl QueueUndo {
 #[derive(Default)]
 struct LibraryLoad {
     request: u64,
+    restarted: bool,
     play_all: Option<PlayAll>,
     pending: bool,
     items: Vec<SearchResultId>,
@@ -55,6 +56,19 @@ struct LibraryLoad {
 }
 
 impl LibraryLoad {
+    // A changing library must never trigger an unbounded reload or release a
+    // partial Play All. One fresh pass can retain the original queue intent.
+    fn restart_after_change(&mut self) -> bool {
+        let previous = std::mem::take(self);
+        if previous.restarted {
+            self.error = Some(CoreError::LibraryChanged);
+            return false;
+        }
+        self.restarted = true;
+        self.play_all = previous.play_all;
+        true
+    }
+
     // Preserve the current cursor for an explicit retry. A repeated page must
     // never release a pending Play All with a truncated list.
     fn finish_page(&mut self, next: Option<String>) -> bool {
@@ -512,12 +526,32 @@ impl CortlandApp {
         let Some(load) = self.library_pages.loads.get_mut(&section) else {
             return;
         };
-        if load.request != request {
+        if load.request != request || !load.pending {
             return;
         }
         load.pending = !complete;
         let LibraryPage { items, next } = match result {
             Ok(page) => page,
+            Err(CoreError::LibraryChanged) => {
+                if let Some(live) = self.live.as_mut() {
+                    live.discard_library_rows(&load.items);
+                }
+                for id in &load.items {
+                    self.added_items.remove(id);
+                }
+                if self.stage_view != StageView::Library(section) {
+                    self.library_pages.loads.remove(&section);
+                    return;
+                }
+                let restart = load.restart_after_change();
+                if section == LibrarySection::Songs {
+                    self.finish_library_selection();
+                }
+                if restart {
+                    self.load_more_library(section, cx);
+                }
+                return;
+            }
             Err(error) => {
                 load.play_all = None;
                 load.error = Some(error);
@@ -933,6 +967,40 @@ mod tests {
         assert_eq!(sort_text("A Song", false), "a song");
         assert_eq!(sort_text("The", true), "the");
         assert_eq!(sort_text("Therapy", true), "therapy");
+    }
+
+    #[test]
+    fn changed_library_restarts_once_without_releasing_partial_shuffle() {
+        use super::{CoreError, LibraryLoad, PlayAll, SearchResultId};
+        let mut load = LibraryLoad {
+            request: 17,
+            pending: true,
+            play_all: Some(PlayAll {
+                shuffle: true,
+                generation: 4,
+            }),
+            ..Default::default()
+        };
+        load.insert(SearchResultId::Song("stale".into()));
+        load.sorted.insert((("artist".into(), "title".into()), 0));
+        assert!(load.finish_page(Some("a".into())));
+        assert!(load.finish_page(Some("b".into())));
+        assert!(load.restart_after_change());
+        assert!(load.items.is_empty() && load.seen.is_empty() && load.sorted.is_empty());
+        assert!(load.next.is_none() && load.visited.is_empty() && !load.pending);
+        assert_eq!(load.request, 0);
+        assert!(matches!(
+            load.play_all,
+            Some(PlayAll {
+                shuffle: true,
+                generation: 4
+            })
+        ));
+        assert!(load.finish_page(Some("a".into())));
+        assert!(!load.restart_after_change());
+        assert!(load.play_all.is_none() && load.next.is_none());
+        assert!(matches!(load.error, Some(CoreError::LibraryChanged)));
+        assert!(load.error.unwrap().can_retry_read());
     }
 
     #[test]

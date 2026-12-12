@@ -582,6 +582,13 @@ impl LiveCatalog {
         self.preview_query = query.to_owned();
     }
 
+    pub(super) fn discard_library_rows(&mut self, ids: &[SearchResultId]) {
+        self.provider.invalidate_library_cache();
+        for id in ids {
+            self.known_library_items.remove(id);
+        }
+    }
+
     pub(super) fn new(provider: Arc<dyn CatalogProvider>) -> Self {
         Self {
             provider,
