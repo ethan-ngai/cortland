@@ -795,6 +795,12 @@ impl CortlandApp {
                 if refresh && !matches!(error, cortland_core::CoreError::PlaybackSwitch(_)) {
                     self.clear_live_playback();
                 }
+                if matches!(error, cortland_core::CoreError::AuthRequired(_))
+                    && self.account_handler.is_some()
+                {
+                    self.leave_account(AccountAction::Reconnect, cx);
+                    return;
+                }
                 self.playback_error = Some(error.into());
                 cx.notify();
             }

@@ -265,7 +265,11 @@ impl CortlandApp {
             return;
         };
         match (handler.run)(action) {
-            Ok(()) => cx.quit(),
+            Ok(()) => {
+                // Startup and a restored track can report the same expired session.
+                self.account_handler = None;
+                cx.quit();
+            }
             Err(error) => {
                 self.playback_error = Some(error.into());
                 cx.notify();
