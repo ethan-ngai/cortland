@@ -1496,11 +1496,63 @@ pub(crate) fn library_song_rows(
         .flex_col()
         .children(hits.iter().copied().enumerate().map(|(index, hit)| {
             let show_divider = index + 1 < hits.len();
-            let (link, hovered, id) =
-                hit_link(SearchSection::Songs.title(), hit, false, theme, window, cx);
+            let selection = app.library_selected(hit.id());
+            let (link, hovered, id) = if let Some(checked) = selection {
+                let song = hit.id().to_owned();
+                let key = hit_key("selection", hit.kind(), &song);
+                let (link, _) = result_link(
+                    key.clone(),
+                    theme,
+                    false,
+                    None,
+                    window,
+                    move |app, _, cx| app.toggle_library_selection(&song, cx),
+                    cx,
+                );
+                let state = if checked { "Selected" } else { "Select" };
+                (
+                    link.accessibility_label(format!("{state} {}", hit.title()))
+                        .disabled(hit.playback_id().is_none()),
+                    false,
+                    key,
+                )
+            } else {
+                hit_link(SearchSection::Songs.title(), hit, false, theme, window, cx)
+            };
+            let check = selection.map(|checked| {
+                spring(
+                    (id.clone(), "checked"),
+                    f32::from(checked),
+                    SEARCH_SPRING.with_travel(!theme.reduce_motion),
+                    window,
+                    cx,
+                )
+                .clamp(0., 1.)
+            });
             let build =
                 move |app: &CortlandApp, hit: SearchHit<'_>, cx: &mut Context<CortlandApp>| {
                     hit_row(app, hit, side, show_divider, hovered, id, true)
+                        .when_some(check, |row, alpha| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .size_5()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme.row_divider)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        icon(
+                                            CortlandIcon::Check,
+                                            rems(0.875).to_pixels(rem),
+                                            theme.accent_text,
+                                        )
+                                        .opacity(alpha),
+                                    ),
+                            )
+                        })
                         .children(hit.demand_release_covers(app, cx))
                 };
             let content = if defer

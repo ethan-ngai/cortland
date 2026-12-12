@@ -512,7 +512,7 @@ impl CortlandApp {
         )
     }
 
-    fn available_playlist_destinations(&self) -> impl Iterator<Item = &Collection> {
+    pub(super) fn available_playlist_destinations(&self) -> impl Iterator<Item = &Collection> {
         self.editable_playlists()
             .filter(|playlist| !self.playlist_writes.contains(&playlist.id))
     }
@@ -836,48 +836,7 @@ impl CortlandApp {
                             return;
                         }
                     };
-                    app.with_collection_loaded(&playlist.clone(), cx, move |app, result, cx| {
-                        app.playlist_writes.remove(&playlist);
-                        if let Err(error) = result {
-                            app.playback_error = Some(error.to_string());
-                            cx.notify();
-                            return;
-                        }
-                        let Some(destination) = app
-                            .library
-                            .collection(&playlist)
-                            .filter(|item| app.playlist_can_edit(item))
-                        else {
-                            app.playback_error =
-                                Some("This playlist is no longer editable.".into());
-                            cx.notify();
-                            return;
-                        };
-                        let duplicates = duplicate_count(
-                            destination.tracks.iter().map(|song| song.id.as_str()),
-                            &tracks,
-                        );
-                        let pending = PendingAppend {
-                            playlist,
-                            tracks,
-                            source,
-                        };
-                        if duplicates == 0 {
-                            app.append_checked(pending, cx);
-                        } else {
-                            let name = destination.title.clone();
-                            let entity = cx.weak_entity();
-                            cx.defer(move |cx| {
-                                let _ = window.update(cx, |_, window, cx| {
-                                    let _ = entity.update(cx, |app, cx| {
-                                        app.confirm_duplicates(
-                                            pending, name, duplicates, window, cx,
-                                        );
-                                    });
-                                });
-                            });
-                        }
-                    });
+                    app.check_append(playlist, tracks, Some(source), window, cx);
                 });
             }
             RemoveFromPlaylist if self.is_live() => {
@@ -1100,6 +1059,67 @@ impl CortlandApp {
         self.write_item_update(action, target, update, cx);
     }
 
+    pub(super) fn append_selection(
+        &mut self,
+        playlist: String,
+        tracks: Vec<SearchResultId>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_live() && !tracks.is_empty() && self.playlist_writes.insert(playlist.clone()) {
+            self.check_append(playlist, tracks, None, window.window_handle(), cx);
+        }
+    }
+
+    fn check_append(
+        &mut self,
+        playlist: String,
+        tracks: Vec<SearchResultId>,
+        source: Option<MenuTarget>,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_collection_loaded(&playlist.clone(), cx, move |app, result, cx| {
+            app.playlist_writes.remove(&playlist);
+            if let Err(error) = result {
+                app.playback_error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+            let Some(destination) = app
+                .library
+                .collection(&playlist)
+                .filter(|item| app.playlist_can_edit(item))
+            else {
+                app.playback_error = Some("This playlist is no longer editable.".into());
+                cx.notify();
+                return;
+            };
+            let duplicates = duplicate_count(
+                destination.tracks.iter().map(|song| song.id.as_str()),
+                &tracks,
+            );
+            let pending = PendingAppend {
+                playlist,
+                tracks,
+                source,
+            };
+            if duplicates == 0 {
+                app.append_checked(pending, cx);
+            } else {
+                let name = destination.title.clone();
+                let entity = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        let _ = entity.update(cx, |app, cx| {
+                            app.confirm_duplicates(pending, name, duplicates, window, cx);
+                        });
+                    });
+                });
+            }
+        });
+    }
+
     pub(super) fn append_checked(&mut self, pending: PendingAppend, cx: &mut Context<Self>) {
         let PendingAppend {
             playlist,
@@ -1111,16 +1131,36 @@ impl CortlandApp {
             cx.notify();
             return;
         }
-        let action = MenuAction::AppendTo(playlist.clone());
         if self.is_live() {
-            self.write_item_update(
-                action,
-                &source,
-                LibraryUpdate::AppendTracks { playlist, tracks },
-                cx,
-            );
-        } else {
-            self.apply_item_update(action, &source, cx);
+            let selected = source.is_none().then(|| tracks.clone());
+            let update = LibraryUpdate::AppendTracks {
+                playlist: playlist.clone(),
+                tracks,
+            };
+            if !self.request_library_update(cx, update, move |app, result, cx| {
+                // An interrupted response can follow an accepted write.
+                app.refresh_edited_playlist(playlist, cx);
+                match result {
+                    Err(error) => app.playback_error = Some(error.to_string()),
+                    Ok(())
+                        if selected.is_some_and(|items| {
+                            app.selected_songs()
+                                .into_iter()
+                                .map(SearchResultId::Song)
+                                .eq(items)
+                        }) =>
+                    {
+                        app.finish_library_selection()
+                    }
+                    Ok(()) => {}
+                }
+                cx.notify();
+            }) {
+                self.playback_error = Some("A playlist edit is already in progress.".into());
+            }
+            cx.notify();
+        } else if let Some(source) = source {
+            self.apply_item_update(MenuAction::AppendTo(playlist), &source, cx);
         }
     }
 
@@ -1137,12 +1177,6 @@ impl CortlandApp {
                 && let Some((playlist, _)) = &target.collection_row
             {
                 app.refresh_edited_playlist(playlist.clone(), cx);
-            }
-            if result.is_err()
-                && let MenuAction::AppendTo(id) = &action
-            {
-                // Apple may have accepted the append before the response was interrupted.
-                app.refresh_edited_playlist(id.clone(), cx);
             }
             match result {
                 Ok(()) => app.apply_item_update(action, &target, cx),
@@ -1264,7 +1298,7 @@ fn owned_link((url, title): (&str, &str)) -> (String, String) {
 pub(super) struct PendingAppend {
     playlist: String,
     tracks: Vec<SearchResultId>,
-    source: MenuTarget,
+    source: Option<MenuTarget>,
 }
 
 fn duplicate_count<'a>(

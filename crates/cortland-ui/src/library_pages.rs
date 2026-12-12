@@ -25,6 +25,20 @@ pub(super) struct LibraryPages {
     next_request: u64,
     pub(super) filter: Option<Entity<InputState>>,
     query: String,
+    selection: Option<HashSet<String>>,
+    undo: Option<QueueUndo>,
+}
+
+struct QueueUndo {
+    before: Arc<Vec<QueuedTrack>>,
+    after: std::sync::Weak<Vec<QueuedTrack>>,
+    cursor: Option<usize>,
+}
+
+impl QueueUndo {
+    fn valid(&self, queue: &Arc<Vec<QueuedTrack>>, cursor: Option<usize>) -> bool {
+        self.cursor == cursor && self.after.ptr_eq(&Arc::downgrade(queue))
+    }
 }
 
 #[derive(Default)]
@@ -77,7 +91,70 @@ fn sort_key(hit: SearchHit<'_>, settings: &LibrarySettings) -> (String, String) 
 }
 
 impl CortlandApp {
+    pub(crate) fn library_selected(&self, id: &str) -> Option<bool> {
+        self.library_pages
+            .selection
+            .as_ref()
+            .map(|set| set.contains(id))
+    }
+
+    pub(crate) fn toggle_library_selection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(selected) = self.library_pages.selection.as_mut() {
+            if !selected.remove(id) {
+                selected.insert(id.to_owned());
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_library_selection(&mut self) {
+        self.library_pages.selection = None;
+    }
+
+    pub(super) fn selected_songs(&self) -> Vec<String> {
+        let Some(set) = &self.library_pages.selection else {
+            return Vec::new();
+        };
+        self.library_hits(LibrarySection::Songs)
+            .into_iter()
+            .filter_map(|hit| hit.playback_id())
+            .filter(|id| set.contains(*id))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn queue_selected_songs(&mut self, placement: QueuePlacement, cx: &mut Context<Self>) {
+        let ids = self.selected_songs();
+        if ids.is_empty() || self.playback_pending() {
+            return;
+        }
+        let before = self.playback_order.clone();
+        self.enqueue_track_ids(ids, placement, cx);
+        self.library_pages.undo = Some(QueueUndo {
+            before,
+            after: Arc::downgrade(&self.playback_order),
+            cursor: self.queue_cursor,
+        });
+        self.finish_library_selection();
+        cx.notify();
+    }
+
+    fn undo_library_queue(&mut self, cx: &mut Context<Self>) {
+        if !self.playback_pending()
+            && let Some(undo) = self.library_pages.undo.take()
+            && undo.valid(&self.playback_order, self.queue_cursor)
+        {
+            self.playback_order = undo.before;
+            self.prepare_autoplay(cx);
+            self.prefetch_upcoming_track();
+            self.prepare_playback_boundary();
+            cx.notify();
+        }
+    }
+
     pub(super) fn reset_library_filter(&mut self) {
+        self.finish_library_selection();
+        self.library_pages.undo = None;
         self.library_pages.filter = None;
         self.library_pages.query.clear();
         self.cancel_library_play();
@@ -114,6 +191,9 @@ impl CortlandApp {
                         match event {
                             InputEvent::Change => {
                                 app.cancel_library_play();
+                                if let Some(set) = app.library_pages.selection.as_mut() {
+                                    set.clear();
+                                }
                                 app.library_pages.query =
                                     input.read(cx).value().trim().to_lowercase();
                                 app.stage_scroll
@@ -381,6 +461,7 @@ impl CortlandApp {
     }
 
     pub(super) fn invalidate_library_sections(&mut self, cx: &mut Context<Self>) {
+        self.finish_library_selection();
         self.library_pages.loads.clear();
         if let StageView::Library(section) = self.stage_view {
             self.load_library_section(section, cx);
@@ -525,34 +606,126 @@ pub(super) fn render(
         .items_center()
         .gap_3()
         .child(filter);
-    if section == LibrarySection::Songs
-        && !empty
-        && app.can_play_queue()
-        && !app.library_play_pending()
-    {
-        for (label, shuffle) in [("Play All", false), ("Shuffle", true)] {
-            let (link, _) = crate::views::search::result_link(
-                format!("library-{label}").into(),
-                app.theme(),
-                false,
-                None,
-                window,
-                move |app, _, cx| app.play_library_songs(shuffle, cx),
-                cx,
-            );
+    if section == LibrarySection::Songs && !empty && !app.library_play_pending() {
+        use crate::components::settings_controls::{
+            SelectOption, SettingsActionButton, SettingsSelect,
+        };
+        let theme = app.theme();
+        let selecting = app.library_pages.selection.is_some();
+        actions = actions.child(SettingsActionButton::new(
+            "songs-select",
+            if selecting { "Cancel" } else { "Select" },
+            theme,
+            cx.listener(|app, _, _, cx| {
+                app.library_pages.selection = if app.library_pages.selection.is_some() {
+                    None
+                } else {
+                    Some(HashSet::new())
+                };
+                cx.notify();
+            }),
+        ));
+        if let Some(selected) = &app.library_pages.selection {
             actions = actions.child(
-                link.accessibility_label(label)
-                    .disabled(app.playback_pending())
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(app.theme().accent_text)
-                            .child(label),
-                    ),
+                div()
+                    .text_sm()
+                    .text_color(theme.text_secondary)
+                    .child(format!("{} selected", selected.len())),
             );
+            if app.can_play_queue() {
+                for (label, placement) in [
+                    ("Play Next", QueuePlacement::Next),
+                    ("Add to Queue", QueuePlacement::Append),
+                ] {
+                    actions = actions.child(
+                        SettingsActionButton::new(
+                            format!("songs-{label}"),
+                            label,
+                            theme,
+                            cx.listener(move |app, _, _, cx| {
+                                app.queue_selected_songs(placement, cx)
+                            }),
+                        )
+                        .disabled(selected.is_empty() || app.playback_pending()),
+                    );
+                }
+            }
+            if app.can_create_playlist() {
+                let options = std::iter::once(SelectOption::new("new", "New Playlist…"))
+                    .chain(
+                        app.available_playlist_destinations()
+                            .map(|item| SelectOption::new(item.id.clone(), item.title.clone())),
+                    )
+                    .collect();
+                let entity = cx.weak_entity();
+                actions = actions.child(
+                    SettingsSelect::new(
+                        "bulk-playlist",
+                        "Add to Playlist",
+                        options,
+                        theme,
+                        move |value, window, cx| {
+                            let _ = entity.update(cx, |app, cx| {
+                                let tracks: Vec<_> = app
+                                    .selected_songs()
+                                    .into_iter()
+                                    .map(SearchResultId::Song)
+                                    .collect();
+                                if tracks.is_empty() {
+                                    return;
+                                }
+                                if value.as_ref() == "new" {
+                                    app.open_new_playlist(tracks, window, cx);
+                                } else {
+                                    app.append_selection(value.to_string(), tracks, window, cx);
+                                }
+                            });
+                        },
+                    )
+                    .disabled(selected.is_empty()),
+                );
+            }
+        } else if app.can_play_queue() {
+            if app
+                .library_pages
+                .undo
+                .as_ref()
+                .is_some_and(|undo| undo.valid(&app.playback_order, app.queue_cursor))
+            {
+                actions = actions.child(
+                    SettingsActionButton::new(
+                        "songs-undo",
+                        "Undo Queue Addition",
+                        theme,
+                        cx.listener(|app, _, _, cx| app.undo_library_queue(cx)),
+                    )
+                    .disabled(app.playback_pending()),
+                );
+            }
+            for (label, shuffle) in [("Play All", false), ("Shuffle", true)] {
+                let (link, _) = crate::views::search::result_link(
+                    format!("library-{label}").into(),
+                    app.theme(),
+                    false,
+                    None,
+                    window,
+                    move |app, _, cx| app.play_library_songs(shuffle, cx),
+                    cx,
+                );
+                actions = actions.child(
+                    link.accessibility_label(label)
+                        .disabled(app.playback_pending())
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(app.theme().accent_text)
+                                .child(label),
+                        ),
+                );
+            }
         }
     }
     let mut content = div().flex().flex_col().gap_4().flex_none().child(actions);
@@ -670,6 +843,21 @@ mod tests {
     use super::{
         LibrarySettings, LibrarySortOrder, SearchHit, sample_library, sort_key, sort_text,
     };
+
+    #[test]
+    fn queue_undo_rejects_cursor_changes_and_in_place_edits() {
+        use std::sync::Arc;
+        let mut queue = Arc::new(Vec::new());
+        let undo = super::QueueUndo {
+            before: Arc::default(),
+            after: Arc::downgrade(&queue),
+            cursor: None,
+        };
+        assert!(undo.valid(&queue, None));
+        assert!(!undo.valid(&queue, Some(0)));
+        Arc::make_mut(&mut queue).clear();
+        assert!(!undo.valid(&queue, None));
+    }
 
     #[test]
     fn play_all_keeps_display_order_and_skips_unavailable_imports() {
