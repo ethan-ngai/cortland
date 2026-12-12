@@ -15,9 +15,11 @@ See the [desktop completion checklist](TODO.md) for feature status and remaining
 - Choose **Library → Refresh Library** or press **⌘R** / **Ctrl+R** to fetch library changes. Press **M** outside a text input to mute or restore the previous volume.
 - Private listening pauses local queue history, recent searches and session saves until disabled or the app quits. Turning it off resumes saving the current page and queue. Apple Music may still record plays.
 
-Local matching recognizes mixed-width characters and equivalent Unicode spellings. Music dates and counts follow the system locale for English, French, German, Spanish, Japanese and Chinese. Interface controls remain in English.
+Local matching recognizes mixed-width characters and equivalent Unicode spellings. Navigation, search, application menus, common playback controls, music dates and counts follow the desktop language. Supported languages include English, French, German, Spanish, Japanese and Chinese (Simplified and Traditional). Some settings, messages and dialogs remain in English. To preview a language, run `CORTLAND_LOCALE=ja-JP cargo run -- --demo`. This override leaves the Apple Music storefront unchanged.
 
 In **Settings → Library**, **Group compilations** places albums marked as compilations together under Various Artists when sorted by artist. Their displayed credits stay intact.
+
+In **Settings → Appearance**, enable **Increase Contrast** for stronger secondary text, lyrics, dividers and control outlines. You can independently enable **Reduce Motion** and **Reduce Transparency**.
 
 ## Playback preferences
 
@@ -47,7 +49,7 @@ Both integrations start off each launch. Configure the environment before openin
 
 Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo` for offline demo data. On macOS, Cargo launches the desktop executable from `Cortland.app` in its build directory. Use `scripts/run-macos.sh` on macOS or `cargo run --release` on Windows and Linux to evaluate scrolling, artwork loading, or video playback. For initial sign-in, see [Apple Music streaming](#apple-music-streaming).
 
-Run `cargo run -- --check-account` to check the saved subscriber profile with read-only catalog, library and discovery requests. It starts no player and prints status labels without account details. An empty result can be valid. Request failures produce a nonzero exit status. This command uses the subscriber storefront even when playback has an override.
+Run `cargo run -- --check-account` to check the saved subscriber profile with read-only catalog, library and discovery requests. It compares artist IDs across Chinese, Japanese and Korean searches and their Latin-script equivalents. It starts no player and prints status labels without account details. An empty result can be valid. Request failures produce a nonzero exit status. This command uses the subscriber storefront even when playback has an override.
 
 For catalog development without the native subscriber runtime, use these environment variables.
 

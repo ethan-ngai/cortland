@@ -87,14 +87,18 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## P1 • Ship and maintain
 
+- [x] Add independent contrast, motion and transparency settings. Preserve contrast through palette and appearance changes. Check text and background contrast for both themes.
 - [ ] Verify keyboard-only completion, screen readers, focus restoration, high contrast, reduced motion and transparency at multiple scales.
 - [x] Format release dates, album runtimes and counts for English, French, German, Spanish, Japanese and Chinese locales. Normalize local search and suggestions for mixed-width text, accents and Unicode case folding.
-- [ ] Translate remaining interface strings. Exercise RTL layout, long titles, live CJK catalog search and native IME composition.
+- [x] Localize navigation, search, app menus, common playback controls, queue headings and accessibility settings. Compare artist IDs across Chinese, Japanese and Korean catalog searches and their Latin-script equivalents.
+- [ ] Translate remaining settings, dialogs, status messages and errors. Exercise RTL layout, long titles and native IME composition.
 - [x] Bound artwork memory and disk caches and API response memory. Test cache eviction, corrupt settings, legacy migration and a simulated full disk after a partial checkpoint write.
-- [ ] Stress large libraries and crash recovery on each OS. Validate storage pressure during artwork downloads and a forced quit during a checkpoint.
+- [x] Test a forced quit during a partial checkpoint write, reopen a 10,000-track session with its latest playhead, and verify artwork availability under a Unix file size limit.
+- [ ] Stress large libraries and crash recovery on each OS. Verify physical disk exhaustion and recovery during concurrent artwork downloads.
 - [x] Reject symlinked local token and checkpoint files. Redact malformed preference contents, protect new Unix checkpoints and preserve the last valid session when a replacement exceeds 128 MiB.
 - [x] Validate staged profiles before replacement. Restrict renewed Unix token and session file permissions, reject linked files and keep the previous profile on failure.
-- [ ] Review platform ACLs, credential revocation and profile deletion. Check packaged application logs for signed media URLs or tokens. Disconnect currently leaves the original profile on disk.
+- [x] Reject hard-linked Unix tokens and checkpoints. Test same-length, same-mtime credential replacement and deletion.
+- [ ] Review platform ACLs, credential revocation and profile deletion. Check packaged playback logs for signed media URLs or tokens. Disconnect currently leaves the original profile on disk.
 - [ ] Run format, Clippy and workspace tests on each OS. Smoke-test signed installs, upgrades, uninstall and clean-profile onboarding.
 - [ ] Record live pass/fail per OS for sign-in, search, playlist write/readback, ALAC, Atmos, video, radio, lyrics, media keys and session restore.
 
@@ -113,7 +117,9 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 361 tests. An isolated archive of the committed code passed the same checks with 356 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the working checkout. The working checkout included five additional tests from concurrent work. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 366 tests. An isolated archive of the committed code passed the same checks with 361 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 361 tests with `CORTLAND_LOCALE=ja-JP`. An earlier run checked strict Clippy with the baked-glass fallback.
+
+The native album screen was inspected in French, German, Spanish, Japanese, Simplified Chinese and Traditional Chinese. The Spanish light theme and Traditional Chinese dark theme used Increase Contrast, Reduce Motion and Reduce Transparency together. These checks used isolated demo profiles.
 
 On macOS, the offline demo passed menu and keyboard seek, mute and restore, text-input isolation, Play All, Shuffle, paused restart, recent search removal and clearing, and filtered playback. The combined filter “Peach Lizzy” returned Peach. Selecting two songs in reverse order and choosing Play Next saved them in display order. Undo removed both. Clicking a timed lyric changed the saved playhead.
 
@@ -121,7 +127,7 @@ In the native demo, switching Skip explicit songs off and back on revealed and h
 
 The macOS ownership tests simulated contention, failed readback and repeated release. The only connected device was active. On an idle output, set `CORTLAND_EXCLUSIVE_DEVICE` to its exact name and `CORTLAND_EXCLUSIVE_RATE` to its current rate in Hz. Run `cargo test -p cortland-audio exclusive_silent_device_cycle -- --ignored` to check silent playback, pause, resume and teardown. The WASAPI code type-checked with the backend selected in a temporary macOS build. Native Windows and Linux checks remain pending.
 
-The saved account returned 22 passes and one valid empty personal search. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
+The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 25 passes and one valid empty personal search. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
 
 The isolated account-switch launch preserved the saved connection. The live account-switch form remains unverified. With `--connect-fixture`, the native form showed a rejection and accepted a second code, then opened the demo. macOS accessibility exposed the secure verification field, error text, sign-in buttons and bulk song actions. No live sign-in changes, subscription changes, playback or library writes were authorized in this pass.
 
