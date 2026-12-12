@@ -604,6 +604,165 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     return out;
 }
 
+// Snapshot coordinates are in device pixels. Clamp texel centers even on
+// renderers whose atlas sampler wraps at the edge of the window.
+fn glass_sample(p: vec2f) -> vec3f {
+    let viewport: vec2f = globals.viewport_size;
+    let uv: vec2f = clamp(p, vec2f(0.5), viewport - 0.5) / viewport;
+    return textureSampleLevel(t_sprite, s_sprite, uv, 0.0).rgb;
+}
+
+// Binomial filter, widened progressively for edge fades and tinted menus.
+fn glass_blur(p: vec2f, radius: f32) -> vec3f {
+    let dx: vec2f = vec2f(radius, 0.0);
+    let dy: vec2f = vec2f(0.0, radius);
+    return glass_sample(p) * 0.25
+        + (glass_sample(p+dx) + glass_sample(p-dx) + glass_sample(p+dy) + glass_sample(p-dy)) * 0.125
+        + (glass_sample(p+dx+dy) + glass_sample(p-dx-dy) + glass_sample(p+dx-dy) + glass_sample(p-dx+dy)) * 0.0625;
+}
+
+fn glass_displacement(si: f32, ci: f32, ior: f32, thickness: f32) -> f32 {
+    let st: f32 = si / ior;
+    let ct: f32 = sqrt(1.0 - st * st);
+    return thickness * max(si * ct - ci * st, 0.0) / max(ci * ct + si * st, 0.00001);
+}
+
+fn glass_color(quad: Quad, p: vec2f) -> vec4f {
+    var bg: Background = quad.background;
+    var bounds: Bounds = quad.bounds;
+    let mode: f32 = -bg.gradient_angle_or_pattern_height;
+    let tint: vec4f = hsla_to_rgba(bg.colors[0].color);
+    let param: f32 = bg.colors[1].percentage;
+    let size: vec2f = bounds.size;
+    let local: vec2f = p - bounds.origin;
+    if (mode >= 7335.0 && mode <= 7338.0) {
+        let horizontal: bool = mode >= 7337.0;
+        let leading: bool = mode == 7335.0 || mode == 7337.0;
+        let axis: vec2f = vec2f(select(0.0, 1.0, horizontal), select(1.0, 0.0, horizontal));
+        let span: f32 = max(dot(size, axis), 1.0);
+        let progress: f32 = dot(local, axis) / span;
+        let edge: f32 = select(progress, 1.0-progress, leading);
+        let fade: f32 = smoothstep(0.46, 1.0, edge);
+        let coverage: f32 = mix(smoothstep(0.04, 0.56, edge), 1.0, fade);
+        let radius: f32 = min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, edge);
+        var clean: vec3f = tint.rgb;
+        if (param < 0.25) {
+            let offset: f32 = select((1.0-progress)*span + 2.0, -progress*span - 2.0, leading);
+            clean = glass_sample(p + axis * offset);
+        } else {
+            let angle: f32 = bg.colors[0].percentage;
+            bg.gradient_angle_or_pattern_height = 180.0;
+            if (angle < 0.0) {
+                bg.gradient_angle_or_pattern_height = 90.0;
+            } else if (param > 0.75) {
+                bg.gradient_angle_or_pattern_height = angle * 360.0;
+                bounds.origin = vec2f(0.0);
+                bounds.size = globals.viewport_size;
+            }
+            bg.colors[0].percentage = 0.0;
+            bg.colors[1].percentage = 1.0;
+            clean = background_color(prepare_background(bg), bg, bounds, p).rgb;
+        }
+        return vec4f(mix(glass_blur(p, radius), clean, fade/max(coverage, 0.0001)), coverage*tint.a);
+    }
+
+    let tinted: bool = mode >= 7339.0;
+    let frosted: bool = mode == 7333.0 || mode == 7334.0;
+    let dark: bool = mode == 7331.0 || mode == 7333.0 || mode == 7339.0;
+    let active_lens: bool = !tinted && !frosted && param > 0.5;
+    let short_side: f32 = min(size.x, size.y);
+    let radius: f32 = bg.colors[1].color.l * short_side;
+    let center: vec2f = local - size*0.5;
+    let corner: vec2f = abs(center) - size*0.5 + radius;
+    var distance_field: f32 = max(corner.x, corner.y) - radius;
+    var normal: vec2f = vec2f(select(0.0, 1.0, corner.x > corner.y), select(1.0, 0.0, corner.x > corner.y));
+    if (radius > 0.0 && min(corner.x, corner.y) > 0.0) {
+        let radii: vec2f = vec2f(radius);
+        let sdf: vec3f = superellipse_corner(corner, radii, corner_exponent(radii, size*0.5));
+        distance_field = sdf.x;
+        normal = sdf.yz;
+    }
+    normal *= sign(center);
+    let depth: f32 = max(-distance_field, 0.0);
+    let coverage: f32 = 1.0 - smoothstep(-0.75, 0.75, distance_field);
+
+    // Quartic bevel and Snell displacement. Frosted panels have an
+    // unshifted interior, independent of the radius of their corners.
+    var bezel: f32 = clamp(short_side*0.38, 18.0, 50.0);
+    if (frosted) { bezel = min(bezel, max(param, 0.001)); }
+    let x: f32 = clamp(1.0-depth/bezel, 0.0, 0.9995);
+    let h: f32 = pow(1.0-x*x*x*x, 0.25);
+    let slope: f32 = 0.72*x*x*x / max(h*h*h, 0.0001);
+    let ci: f32 = 1.0 / sqrt(1.0+slope*slope);
+    let si: f32 = slope*ci;
+    let st: f32 = si/1.50;
+    let ct: f32 = sqrt(1.0-st*st);
+    let thickness: f32 = bezel*(h*0.72+0.92)*(1.0-smoothstep(short_side*0.2,short_side*0.5,depth));
+    let warp: f32 = glass_displacement(si, ci, 1.50, thickness);
+    let refracted: vec2f = p-normal*warp*select(1.0, 0.35, tinted);
+    let blur: f32 = select(2.5, min(8.0*param, 20.0), tinted);
+    var color: vec3f = glass_blur(refracted, blur);
+    let weights: vec3f = vec3f(0.2126, 0.7152, 0.0722);
+    let density: f32 = clamp(bg.colors[0].percentage, 0.0, 0.96);
+    if (tinted) {
+        color = (color + glass_blur(refracted+vec2f(0.41,0.27)*blur, blur*0.55)
+            + glass_blur(refracted-vec2f(0.41,0.27)*blur, blur*0.55))/3.0;
+        if (dark && density < 0.94) {
+            let y: f32 = dot(color, weights);
+            color = saturate(vec3f(0.127+0.448*y)+(color-y)*0.65);
+        }
+        color = mix(color, tint.rgb, density);
+    } else {
+        if (x > 0.001) {
+            let red: vec2f = p - normal * glass_displacement(si, ci, 1.43, thickness);
+            let blue: vec2f = p - normal * glass_displacement(si, ci, 1.59, thickness);
+            let sharp: vec3f = vec3f(glass_sample(red).r, glass_sample(refracted).g, glass_sample(blue).b);
+            color = mix(color, sharp, pow(x, 1.45) * select(0.82, 0.18, frosted));
+            let fresnel: f32 = (0.04 + 0.96 * pow(1.0 - ci, 5.0)) * x;
+            color = mix(color, glass_sample(p + normal * bezel * 0.65), min(fresnel * 0.34, 0.32));
+        }
+        let y: f32 = dot(color,weights);
+        if (frosted) {
+            color = mix(vec3f(y), tint.rgb, density);
+        } else {
+            var sheen: vec3f = vec3f(0.95+0.04*y);
+            if (dark) { sheen = vec3f(mix(0.82,0.42,smoothstep(0.35,0.85,y))); }
+            if (active_lens) { sheen = saturate(tint.rgb*(0.86+0.24*y)+select(0.0,0.1,dark)); }
+            color = mix(saturate(mix(vec3f(y), color, 1.14)), sheen, density*(0.85+0.18*(1.0/ct-1.0)));
+        }
+    }
+    let luma: f32 = dot(color,weights);
+    if (!active_lens && dark && !tinted && luma > 0.34) {
+        let excess: f32 = luma-0.34;
+        color *= (0.34+0.88*excess/(1.0+3.6*excess))/luma;
+    } else if (!active_lens && !dark && luma < 0.62) {
+        let deficit: f32 = 0.62-luma;
+        color = saturate(color+deficit-0.78*deficit/(1.0+3.2*deficit));
+    }
+    if (!tinted) {
+        let band: f32 = smoothstep(0.02, 0.28, 1.0-x) * (1.0-smoothstep(0.22, 0.88, 1.0-x));
+        let gain: f32 = band * select(0.09, 0.065, dark) * (0.45 + 0.85 * luma);
+        color = saturate(color + (color + 0.35) * gain);
+    }
+    let light: f32 = dot(normal,vec2f(-0.34896,-0.93714));
+    let glint: f32 = pow(max(light,0.0),5.0)+0.42*pow(max(-light,0.0),7.0);
+    let rim: f32 = (1.0-smoothstep(0.0,2.2,depth))*select(0.15,0.0,frosted);
+    color = mix(color,vec3f(1.0),rim+glint*0.30*(1.0-smoothstep(0.0,5.0,depth)));
+    if (!tinted && !frosted && fract(param) > 0.1) {
+        let body: vec3f = mix(color, 1.0-color, select(1.0,0.0,dark));
+        let brightness: f32 = sqrt(dot(body*body,weights));
+        let excess: f32 = max(brightness-0.18,0.0);
+        let gain: f32 = 1.0-smoothstep(0.0,3.0,depth)*excess/max(brightness,0.0001)*excess/(excess+0.08);
+        color = mix(1.0-body*gain, body*gain, select(0.0,1.0,dark));
+    }
+    return vec4f(color, coverage*tint.a);
+}
+
+@fragment
+fn fs_glass(input: QuadVarying) -> @location(0) vec4f {
+    return blend_color(glass_color(load_quad(input.quad_id), input.position.xy), 1.0);
+}
+
 @fragment
 fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {

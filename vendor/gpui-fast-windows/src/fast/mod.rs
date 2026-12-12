@@ -20,6 +20,9 @@ pub(crate) mod dynamic_textures;
 pub(crate) mod font_fallback;
 pub(crate) mod frame;
 pub(crate) mod frame_schedule;
+#[path = "../../../glass.rs"]
+pub(crate) mod glass;
+mod glass_snapshot;
 pub(crate) mod globals;
 pub(crate) mod initial_placement;
 pub(crate) mod layers;

@@ -122,6 +122,7 @@ pub struct WgpuSurfaceConfig {
 }
 
 pub(crate) struct WgpuPipelines {
+    pub(crate) glass: wgpu::RenderPipeline,
     pub(crate) quads: wgpu::RenderPipeline,
     pub(crate) opaque_quads: wgpu::RenderPipeline,
     pub(crate) shadows: wgpu::RenderPipeline,
@@ -466,7 +467,8 @@ impl WgpuRenderer {
         }
 
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -856,6 +858,19 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
+        let glass = create_pipeline(
+            "glass",
+            "vs_quad",
+            "fs_glass",
+            &layouts.globals,
+            &layouts.instances,
+            Some(&layouts.texture),
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(color_target.clone())],
+            false,
+            &shader_module,
+        );
+
         let opaque_quads = create_pipeline(
             "opaque_quads",
             "vs_opaque_quad",
@@ -987,6 +1002,7 @@ impl WgpuRendererCore {
 
         WgpuPipelines {
             quads,
+            glass,
             opaque_quads,
             shadows,
             path_tiles,

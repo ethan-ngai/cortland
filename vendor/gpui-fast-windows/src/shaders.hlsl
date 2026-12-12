@@ -548,12 +548,170 @@ QuadFragmentInput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_
     return output;
 }
 
+// Snapshot coordinates are in device pixels. Clamp texel centers even on
+// renderers whose atlas sampler wraps at the edge of the window.
+float3 glass_sample(float2 p) {
+    float2 viewport = global_viewport_size;
+    float2 uv = clamp(p, (0.5).xx, viewport - 0.5) / viewport;
+    return t_sprite.SampleLevel( s_sprite, uv, 0.0).rgb;
+}
+
+// Binomial filter, widened progressively for edge fades and tinted menus.
+float3 glass_blur(float2 p, float radius) {
+    float2 dx = float2(radius, 0.0);
+    float2 dy = float2(0.0, radius);
+    return glass_sample(p) * 0.25
+        + (glass_sample(p+dx) + glass_sample(p-dx) + glass_sample(p+dy) + glass_sample(p-dy)) * 0.125
+        + (glass_sample(p+dx+dy) + glass_sample(p-dx-dy) + glass_sample(p+dx-dy) + glass_sample(p-dx+dy)) * 0.0625;
+}
+
+float glass_displacement(float si, float ci, float ior, float thickness) {
+    float st = si / ior;
+    float ct = sqrt(1.0 - st * st);
+    return thickness * max(si * ct - ci * st, 0.0) / max(ci * ct + si * st, 0.00001);
+}
+
+float4 glass_color(Quad quad, float2 p) {
+    Background bg = quad.background;
+    Bounds bounds = quad.bounds;
+    float mode = -bg.gradient_angle_or_pattern_height;
+    float4 tint = hsla_to_rgba(bg.colors[0].color);
+    float param = bg.colors[1].percentage;
+    float2 size = bounds.size;
+    float2 local = p - bounds.origin;
+    if (mode >= 7335.0 && mode <= 7338.0) {
+        bool horizontal = mode >= 7337.0;
+        bool leading = mode == 7335.0 || mode == 7337.0;
+        float2 axis = float2((horizontal ? 1.0 : 0.0), (horizontal ? 0.0 : 1.0));
+        float span = max(dot(size, axis), 1.0);
+        float progress = dot(local, axis) / span;
+        float edge = (leading ? 1.0-progress : progress);
+        float fade = smoothstep(0.46, 1.0, edge);
+        float coverage = lerp(smoothstep(0.04, 0.56, edge), 1.0, fade);
+        float radius = min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, edge);
+        float3 clean = tint.rgb;
+        if (param < 0.25) {
+            float offset = (leading ? -progress*span - 2.0 : (1.0-progress)*span + 2.0);
+            clean = glass_sample(p + axis * offset);
+        } else {
+            float angle = bg.colors[0].percentage;
+            bg.gradient_angle_or_pattern_height = 180.0;
+            if (angle < 0.0) {
+                bg.gradient_angle_or_pattern_height = 90.0;
+            } else if (param > 0.75) {
+                bg.gradient_angle_or_pattern_height = angle * 360.0;
+                bounds.origin = (0.0).xx;
+                bounds.size = global_viewport_size;
+            }
+            bg.colors[0].percentage = 0.0;
+            bg.colors[1].percentage = 1.0;
+            clean = background_color(prepare_background(bg), bg, bounds, p).rgb;
+        }
+        return float4(lerp(glass_blur(p, radius), clean, fade/max(coverage, 0.0001)), coverage*tint.a);
+    }
+
+    bool tinted = mode >= 7339.0;
+    bool frosted = mode == 7333.0 || mode == 7334.0;
+    bool dark = mode == 7331.0 || mode == 7333.0 || mode == 7339.0;
+    bool active_lens = !tinted && !frosted && param > 0.5;
+    float short_side = min(size.x, size.y);
+    float radius = bg.colors[1].color.l * short_side;
+    float2 center = local - size*0.5;
+    float2 corner = abs(center) - size*0.5 + radius;
+    float distance_field = max(corner.x, corner.y) - radius;
+    float2 normal = float2((corner.x > corner.y ? 1.0 : 0.0), (corner.x > corner.y ? 0.0 : 1.0));
+    if (radius > 0.0 && min(corner.x, corner.y) > 0.0) {
+        float2 radii = (radius).xx;
+        float3 sdf = superellipse_corner(corner, radii, corner_exponent(radii, size*0.5));
+        distance_field = sdf.x;
+        normal = sdf.yz;
+    }
+    normal *= sign(center);
+    float depth = max(-distance_field, 0.0);
+    float coverage = 1.0 - smoothstep(-0.75, 0.75, distance_field);
+
+    // Quartic bevel and Snell displacement. Frosted panels have an
+    // unshifted interior, independent of the radius of their corners.
+    float bezel = clamp(short_side*0.38, 18.0, 50.0);
+    if (frosted) { bezel = min(bezel, max(param, 0.001)); }
+    float x = clamp(1.0-depth/bezel, 0.0, 0.9995);
+    float h = pow(1.0-x*x*x*x, 0.25);
+    float slope = 0.72*x*x*x / max(h*h*h, 0.0001);
+    float ci = 1.0 / sqrt(1.0+slope*slope);
+    float si = slope*ci;
+    float st = si/1.50;
+    float ct = sqrt(1.0-st*st);
+    float thickness = bezel*(h*0.72+0.92)*(1.0-smoothstep(short_side*0.2,short_side*0.5,depth));
+    float warp = glass_displacement(si, ci, 1.50, thickness);
+    float2 refracted = p-normal*warp*(tinted ? 0.35 : 1.0);
+    float blur = (tinted ? min(8.0*param, 20.0) : 2.5);
+    float3 color = glass_blur(refracted, blur);
+    float3 weights = float3(0.2126, 0.7152, 0.0722);
+    float density = clamp(bg.colors[0].percentage, 0.0, 0.96);
+    if (tinted) {
+        color = (color + glass_blur(refracted+float2(0.41,0.27)*blur, blur*0.55)
+            + glass_blur(refracted-float2(0.41,0.27)*blur, blur*0.55))/3.0;
+        if (dark && density < 0.94) {
+            float y = dot(color, weights);
+            color = saturate((0.127+0.448*y).xxx+(color-y)*0.65);
+        }
+        color = lerp(color, tint.rgb, density);
+    } else {
+        if (x > 0.001) {
+            float2 red = p - normal * glass_displacement(si, ci, 1.43, thickness);
+            float2 blue = p - normal * glass_displacement(si, ci, 1.59, thickness);
+            float3 sharp = float3(glass_sample(red).r, glass_sample(refracted).g, glass_sample(blue).b);
+            color = lerp(color, sharp, pow(x, 1.45) * (frosted ? 0.18 : 0.82));
+            float fresnel = (0.04 + 0.96 * pow(1.0 - ci, 5.0)) * x;
+            color = lerp(color, glass_sample(p + normal * bezel * 0.65), min(fresnel * 0.34, 0.32));
+        }
+        float y = dot(color,weights);
+        if (frosted) {
+            color = lerp((y).xxx, tint.rgb, density);
+        } else {
+            float3 sheen = (0.95+0.04*y).xxx;
+            if (dark) { sheen = lerp(0.82,0.42,smoothstep(0.35,0.85,y)).xxx; }
+            if (active_lens) { sheen = saturate(tint.rgb*(0.86+0.24*y)+(dark ? 0.1 : 0.0)); }
+            color = lerp(saturate(lerp((y).xxx, color, 1.14)), sheen, density*(0.85+0.18*(1.0/ct-1.0)));
+        }
+    }
+    float luma = dot(color,weights);
+    if (!active_lens && dark && !tinted && luma > 0.34) {
+        float excess = luma-0.34;
+        color *= (0.34+0.88*excess/(1.0+3.6*excess))/luma;
+    } else if (!active_lens && !dark && luma < 0.62) {
+        float deficit = 0.62-luma;
+        color = saturate(color+deficit-0.78*deficit/(1.0+3.2*deficit));
+    }
+    if (!tinted) {
+        float band = smoothstep(0.02, 0.28, 1.0-x) * (1.0-smoothstep(0.22, 0.88, 1.0-x));
+        float gain = band * (dark ? 0.065 : 0.09) * (0.45 + 0.85 * luma);
+        color = saturate(color + (color + 0.35) * gain);
+    }
+    float light = dot(normal,float2(-0.34896,-0.93714));
+    float glint = pow(max(light,0.0),5.0)+0.42*pow(max(-light,0.0),7.0);
+    float rim = (1.0-smoothstep(0.0,2.2,depth))*(frosted ? 0.0 : 0.15);
+    color = lerp(color,(1.0).xxx,rim+glint*0.30*(1.0-smoothstep(0.0,5.0,depth)));
+    if (!tinted && !frosted && frac(param) > 0.1) {
+        float3 body = lerp(color, 1.0-color, (dark ? 0.0 : 1.0));
+        float brightness = sqrt(dot(body*body,weights));
+        float excess = max(brightness-0.18,0.0);
+        float gain = 1.0-smoothstep(0.0,3.0,depth)*excess/max(brightness,0.0001)*excess/(excess+0.08);
+        color = lerp(1.0-body*gain, body*gain, (dark ? 1.0 : 0.0));
+    }
+    return float4(color, coverage*tint.a);
+}
+
 float4 quad_fragment(QuadFragmentInput input): SV_Target {
     if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return input.background.color0;
     }
 
     Quad quad = quads[input.quad_id];
+    if (quad.background.tag == 1u && quad.background.gradient_angle_or_pattern_height <= -7331.0
+        && quad.background.gradient_angle_or_pattern_height >= -7340.0) {
+        return glass_color(quad, input.position.xy);
+    }
     float4 background =
         background_color(input.background, quad.background, quad.bounds, input.position.xy);
     bool unrounded = !has_rounded_corners(quad.corner_radii);

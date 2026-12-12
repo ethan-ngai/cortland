@@ -62,7 +62,7 @@ impl RenderOnce for CollectionPlay {
         let rem = window.rem_size();
         let side = rems(2.25).to_pixels(rem);
         let build = move |focus: FocusHandle, _cx: &App| {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(feature = "baked-glass")]
             let backdrop = revealed
                 .then(|| {
                     self.app
@@ -87,7 +87,7 @@ impl RenderOnce for CollectionPlay {
                         app.play_collection_from_card(&self.collection, cx);
                     });
                 });
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(feature = "baked-glass")]
             let glass = match backdrop {
                 Some((image, id)) => glass.backdrop(image, id),
                 None => glass,

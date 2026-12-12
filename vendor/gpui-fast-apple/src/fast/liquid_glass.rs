@@ -1,7 +1,7 @@
 //! Real-time GPU Liquid Glass backdrop blur & Snell refraction pass for Metal.
 //!
 //! Any `Quad` tagged with `BackgroundTag::LinearGradient` and sentinel angle
-//! `<= -7330.0` triggers a lightweight GPU framebuffer blit + half-res separable
+//! `-7340..=-7331` triggers a lightweight GPU framebuffer blit + half-res separable
 //! 13-tap Gaussian blur, then draws the glass surface with exact rounded-rect
 //! SDF Snell refraction, chromatic dispersion, and two-sided specular rim over
 //! the live blurred + sharp scene behind it.
@@ -21,22 +21,9 @@ use objc2_metal::{
 };
 use std::{mem, ops::Range, ptr};
 
-pub(crate) const LIQUID_GLASS_SENTINEL_MAX: f32 = -7330.0;
-
-#[inline]
-fn glass_angle(quad: &Quad) -> Option<f32> {
-    // BackgroundTag::LinearGradient == 1u in GPUI's Background layout; we check via
-    // raw repr bytes so we don't depend on private Background fields.
-    // SAFETY: Quad.background is repr(C) with tag: u32 at offset 0 and
-    // gradient_angle_or_pattern_height: f32 at offset 24 (after tag:4, color_space:4, solid:16).
-    let (tag, angle) = unsafe {
-        let base = (&raw const quad.background).cast::<u8>();
-        let tag = base.cast::<u32>().read();
-        let angle = base.add(24).cast::<f32>().read();
-        (tag, angle)
-    };
-    (tag == 1 && angle <= LIQUID_GLASS_SENTINEL_MAX).then_some(angle)
-}
+#[path = "../../../glass_angle.rs"]
+mod glass_angle;
+use glass_angle::angle as glass_angle;
 
 pub(crate) fn is_liquid_glass_quad(quad: &Quad) -> bool {
     glass_angle(quad).is_some()

@@ -1248,6 +1248,11 @@ pub(crate) fn draw(
             partial.reset();
             return Ok(false);
         };
+        // A change outside a damaged rectangle can refract into it.
+        if scene.quads.iter().any(|q| super::glass::angle(q).is_some()) {
+            partial.reset();
+            return Ok(false);
+        }
         let devices = renderer.devices.as_ref().context("devices missing")?;
         let (device, context) = (devices.device.clone(), devices.device_context.clone());
         let size = (renderer.width, renderer.height);

@@ -151,7 +151,7 @@ fn edge_blur(
         },
         move |_, edges, window, _| {
             for (leading, edge) in edges.into_iter().flatten() {
-                #[cfg(target_os = "macos")]
+                #[cfg(not(feature = "baked-glass"))]
                 if let ScrollEdgeSurface::Fullscreen(surface) = &surface
                     && axis == Axis::Vertical
                     && if leading {
@@ -174,7 +174,7 @@ fn edge_blur(
     .inset_0()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(feature = "baked-glass"))]
 fn paint_fullscreen_window_edge(
     edge: Bounds<Pixels>,
     leading: bool,
@@ -237,7 +237,7 @@ fn edge_background(
     edge: Bounds<Pixels>,
     _window: &Window,
 ) -> Background {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(feature = "baked-glass"))]
     let sentinel = match (axis, leading) {
         (Axis::Vertical, true) => -7335.,
         (Axis::Vertical, false) => -7336.,
@@ -246,9 +246,9 @@ fn edge_background(
     };
     let (stops, placement) = match surface {
         ScrollEdgeSurface::Ambient(stops) => (*stops, 1.),
-        #[cfg(target_os = "macos")]
+        #[cfg(not(feature = "baked-glass"))]
         ScrollEdgeSurface::Fullscreen(_) => ([hsla(0., 0., 1., 1.); 2], 0.),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(feature = "baked-glass")]
         ScrollEdgeSurface::Fullscreen(surface) => {
             let center = edge.center();
             let sample = match (axis, leading) {
@@ -275,16 +275,16 @@ fn edge_background(
         ScrollEdgeSurface::Glass { fallback } => ([fallback.alpha(1.); 2], 0.),
     };
     let [top, bottom] = stops;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(feature = "baked-glass"))]
     {
-        // The first stop carries the canvas angle for the Metal pass.
+        // The first stop carries the canvas angle for the backdrop pass.
         linear_gradient(
             sentinel,
             linear_color_stop(top, AMBIENT_GRADIENT_ANGLE / 360.),
             linear_color_stop(bottom, placement),
         )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(feature = "baked-glass")]
     {
         let viewport = _window.viewport_size();
         let midpoint = edge.center();

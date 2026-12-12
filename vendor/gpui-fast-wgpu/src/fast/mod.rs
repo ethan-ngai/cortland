@@ -15,6 +15,8 @@ pub(crate) mod composition;
 pub(crate) mod dynamic_textures;
 pub(crate) mod emoji_fonts;
 pub(crate) mod frame;
+#[path = "../../../glass.rs"]
+pub(crate) mod glass;
 pub(crate) mod globals;
 pub(crate) mod layers;
 pub(crate) mod native_gl;

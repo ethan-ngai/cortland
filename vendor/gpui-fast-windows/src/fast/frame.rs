@@ -35,6 +35,7 @@ use crate::{DirectXAtlas, DirectXRenderer};
 /// The renderer's gpui-fast state, kept from frame to frame.
 #[derive(Default)]
 pub(crate) struct FrameState {
+    backdrop: Option<super::glass_snapshot::Backdrop>,
     pub(crate) globals: UploadedGlobals,
     pub(crate) state: DrawState,
     /// The frame's path tiles, curves and paints, kept from frame to frame.
@@ -69,6 +70,7 @@ impl FrameState {
         atlas: &DirectXAtlas,
         adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1,
     ) {
+        self.backdrop = None;
         let cull = crate::fast::occlusion::wanted(adapter);
         self.skip_occlusion = !cull;
         atlas.track_opaque_tiles(cull);
@@ -99,7 +101,10 @@ pub(crate) fn draw_batches(renderer: &mut DirectXRenderer, scene: &Scene) -> Res
         .annotation
         .as_ref()
         .is_some_and(|annotation| unsafe { annotation.GetStatus().as_bool() });
-    if capturing && scene.layers.frames.is_empty() {
+    if capturing
+        && scene.layers.frames.is_empty()
+        && !scene.quads.iter().any(|q| super::glass::angle(q).is_some())
+    {
         return Ok(false);
     }
     let target = Target {
@@ -315,19 +320,36 @@ pub(crate) fn draw_scene_masked(
             PrimitiveBatch::Shadows(range) => {
                 draw.instances(&pipelines.shadow_pipeline, range.start, range.len(), None)
             }
-            PrimitiveBatch::Quads(range) if !occlusion.is_empty() => {
-                // Hidden quads are skipped; the depth buffer culls what a
-                // partly covered one has under later opaque rectangles.
-                crate::fast::occlusion::visible_runs(range, |i| {
-                    occlusion.hides_quad(&scene.quads[i])
-                })
-                .into_iter()
-                .try_for_each(|run| {
-                    draw.instances(&pipelines.quad_pipeline, run.start, run.len(), None)
-                })
-            }
             PrimitiveBatch::Quads(range) => {
-                draw.instances(&pipelines.quad_pipeline, range.start, range.len(), None)
+                for (run, glass) in super::glass::runs(&scene.quads, range) {
+                    if glass {
+                        let texture = super::glass_snapshot::snapshot(
+                            &mut frame.backdrop,
+                            target,
+                            &scene.quads[run.clone()],
+                        )?;
+                        draw.instances(
+                            &pipelines.quad_pipeline,
+                            run.start,
+                            run.len(),
+                            Some(&texture),
+                        )?;
+                    } else if occlusion.is_empty() {
+                        draw.instances(&pipelines.quad_pipeline, run.start, run.len(), None)?;
+                    } else {
+                        for visible in crate::fast::occlusion::visible_runs(run, |i| {
+                            occlusion.hides_quad(&scene.quads[i])
+                        }) {
+                            draw.instances(
+                                &pipelines.quad_pipeline,
+                                visible.start,
+                                visible.len(),
+                                None,
+                            )?;
+                        }
+                    }
+                }
+                Ok(())
             }
             PrimitiveBatch::Paths(range) => {
                 let tiles_start = path_tile_cursor;

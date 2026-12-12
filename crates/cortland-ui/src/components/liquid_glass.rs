@@ -11,10 +11,10 @@
 //! - Calibrated `+0.06` Gaussian internal touch illumination (`sigma = min(w, h)`)
 //!   that tracks while pressed and freezes while fading out (`260ms`) on release
 
-#[cfg(target_os = "macos")]
+#[cfg(not(feature = "baked-glass"))]
 use crate::liquid_glass_optics::FROSTED_GLASS_BEVEL_WIDTH;
 pub use crate::liquid_glass_optics::GlassClarity;
-#[cfg(not(target_os = "macos"))]
+#[cfg(feature = "baked-glass")]
 use crate::liquid_glass_optics::{GlassLensParams, cached_glass_lens};
 use crate::{
     artwork::BackdropAsset,
@@ -258,7 +258,7 @@ impl RenderOnce for LiquidGlass {
         let snap = *state.read(cx);
 
         let reduce_motion = self.theme.reduce_motion || cx.reduce_motion();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(feature = "baked-glass")]
         let (lens_width, lens_height) = (self.width, self.height);
         if let Some((motion, maximum)) = self.width_motion {
             self.width = spring(
@@ -545,7 +545,7 @@ impl RenderOnce for LiquidGlass {
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)
             })
-            .when(!menu || !cfg!(target_os = "macos"), |el| {
+            .when(!menu || cfg!(feature = "baked-glass"), |el| {
                 el.child(tracker_canvas)
             });
 
@@ -567,6 +567,7 @@ impl RenderOnce for LiquidGlass {
         };
 
         let dark = self.theme.mode == AppearanceMode::Dark;
+        #[cfg(not(feature = "baked-glass"))]
         let effective_radius = f32::from(self.radius).min(self.width.min(self.height) * 0.5);
         let glass_tint = match self.clarity {
             GlassClarity::Tinted => self.theme.glass_tinted,
@@ -575,13 +576,10 @@ impl RenderOnce for LiquidGlass {
             GlassClarity::Clear => self.theme.glass_dock,
         };
 
-        // On macOS, our patched `gpui-fast-apple` Metal renderer executes a real-time
-        // GPU framebuffer snapshot + 13-tap separable Gaussian blur + Snell refraction
-        // pass directly on the GPU for any quad tagged with the Liquid Glass sentinel
-        // angles, blurring and refracting the live UI without baking textures.
-        #[cfg(target_os = "macos")]
+        // Metal, Direct3D and wgpu decode the same gradient metadata.
+        #[cfg(not(feature = "baked-glass"))]
         let (lens_image, gpu_glass_bg) = {
-            let _ = (uv_rect, effective_radius);
+            let _ = uv_rect;
             let bg = if self.kind != GlassKind::PrimaryPill {
                 let sentinel_angle = match (self.clarity, dark) {
                     (GlassClarity::Clear, true) => -7331.0,
@@ -608,7 +606,7 @@ impl RenderOnce for LiquidGlass {
                 } else {
                     0.22
                 };
-                // Metal owns the corner so GPUI never splits the lens into strips.
+                // The shader owns the corner so GPUI never splits the lens into strips.
                 let corner_fraction = effective_radius / self.width.min(self.height).max(1.);
                 let material_parameter = match self.clarity {
                     GlassClarity::Clear => {
@@ -619,7 +617,7 @@ impl RenderOnce for LiquidGlass {
                 };
                 Some(linear_gradient(
                     sentinel_angle,
-                    // Keep material density separate from element opacity in Metal.
+                    // Keep material density separate from element opacity.
                     linear_color_stop(glass_tint.alpha(1.0), tint_strength),
                     linear_color_stop(hsla(0., 0., corner_fraction, 1.), material_parameter),
                 ))
@@ -629,7 +627,7 @@ impl RenderOnce for LiquidGlass {
             (None::<std::sync::Arc<Image>>, bg)
         };
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(feature = "baked-glass")]
         let (lens_image, gpu_glass_bg) = {
             let lens = if self.kind != GlassKind::PrimaryPill {
                 // Stretch the target lens during resize instead of baking a texture per frame.

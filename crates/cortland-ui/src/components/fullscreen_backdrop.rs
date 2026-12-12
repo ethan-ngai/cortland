@@ -62,7 +62,7 @@ pub(crate) struct FullscreenEdgeColors {
 }
 
 impl FullscreenEdgeColors {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(feature = "baked-glass"))]
     pub(crate) fn spill_right(&self) -> Pixels {
         spill_bounds(self.artwork).right()
     }

@@ -261,6 +261,7 @@ pub(crate) fn shader(source: &str) -> String {
     );
     for name in [
         "fs_quad",
+        "fs_glass",
         "fs_shadow",
         "fs_path_tile",
         "fs_underline",

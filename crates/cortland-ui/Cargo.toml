@@ -9,6 +9,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For renderers without live framebuffer sampling.
+baked-glass = []
+
 [dependencies]
 qoi = "0.4.1"
 async-channel = "2"

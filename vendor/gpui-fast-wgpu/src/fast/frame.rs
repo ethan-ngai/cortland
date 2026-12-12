@@ -44,6 +44,7 @@ use crate::wgpu_renderer::{
 /// The renderer's state that outlives a frame.
 #[derive(Default)]
 pub(crate) struct FrameState {
+    backdrop: std::cell::RefCell<Option<Backdrop>>,
     pub(crate) bind_groups: BindGroupCache,
     pub(crate) globals: SceneGlobals,
     pub(crate) depth: DepthTargets,
@@ -761,7 +762,48 @@ fn collect_steps(
     }
 }
 
-/// Records the pass that draws `draw.scene` into `draw.view`.
+struct Backdrop {
+    snapshot: wgpu::TextureView,
+    // Some compositors cannot copy from a swapchain image. Render to a
+    // sampleable attachment there and present it once at frame end.
+    intermediate: Option<(wgpu::TextureView, wgpu::util::TextureBlitter)>,
+}
+
+impl Backdrop {
+    fn new(target: &FrameTarget, width: u32, height: u32, direct: bool) -> Self {
+        use wgpu::TextureUsages as Usage;
+        let view = |usage| {
+            target
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("glass_backdrop"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: target.format,
+                    usage: Usage::TEXTURE_BINDING | usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        Self {
+            snapshot: view(Usage::COPY_DST),
+            intermediate: (!direct).then(|| {
+                (
+                    view(Usage::RENDER_ATTACHMENT | Usage::COPY_SRC),
+                    wgpu::util::TextureBlitter::new(target.device, target.format),
+                )
+            }),
+        }
+    }
+}
+
+/// Records the passes that draw `draw.scene` into `draw.view`.
 pub(crate) fn draw_scene(
     target: &FrameTarget,
     state: &FrameState,
@@ -810,27 +852,71 @@ pub(crate) fn draw_scene(
         .unwrap_or(&target.bind_group_layouts.fast_rounded_clip.unmasked);
     let clip_alignment = clip_data.as_ref().map_or(0, |data| data.1);
 
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(draw.label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: draw.view,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(draw.clear),
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth_view,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(0.0),
-                store: wgpu::StoreOp::Discard,
-            }),
-            stencil_ops: None,
-        }),
-        ..Default::default()
+    let mut cache = state.backdrop.borrow_mut();
+    let needs_glass = steps.iter().any(|step| match &step.kind {
+        StepKind::Batch(PrimitiveBatch::Quads(range)) => {
+            let quads = &graph.scenes[step.scene].scene.quads[range.clone()];
+            quads.iter().any(|quad| super::glass::angle(quad).is_some())
+        }
+        _ => false,
     });
+    let backdrop = needs_glass.then(|| {
+        let direct = draw
+            .view
+            .texture()
+            .usage()
+            .contains(wgpu::TextureUsages::COPY_SRC);
+        if cache.as_ref().is_none_or(|b| {
+            let tex = b.snapshot.texture();
+            tex.width() != width
+                || tex.height() != height
+                || tex.format() != target.format
+                || b.intermediate.is_some() == direct
+        }) {
+            *cache = Some(Backdrop::new(target, width, height, direct));
+        }
+        cache.as_ref().unwrap()
+    });
+    let intermediate = backdrop.and_then(|b| b.intermediate.as_ref());
+    let view = intermediate.map_or(draw.view, |(view, _)| view);
+    let begin = |encoder: &mut wgpu::CommandEncoder, resume: bool| {
+        encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(draw.label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if resume {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(draw.clear)
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if resume {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(0.0)
+                        },
+                        store: if needs_glass {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            })
+            .forget_lifetime()
+    };
+    let mut pass = begin(encoder, false);
     let mut bound = PassState::default();
     let mut viewport = None;
     for step in steps {
@@ -864,15 +950,62 @@ pub(crate) fn draw_scene(
             StepKind::Batch(batch) => batch,
         };
         match batch {
-            PrimitiveBatch::Quads(range) => draw_batch(
-                &mut pass,
-                &mut bound,
-                scene_globals,
-                &pipelines.quads,
-                &upload.quads,
-                None,
-                range,
-            ),
+            PrimitiveBatch::Quads(range) => {
+                for (run, glass) in super::glass::runs(&scene.quads, range) {
+                    let texture = if glass {
+                        let Some([x, y, right, bottom]) =
+                            super::glass::region(&scene.quads[run.clone()], width, height)
+                        else {
+                            continue;
+                        };
+                        let snapshot = &backdrop.unwrap().snapshot;
+                        let origin = wgpu::Origin3d { x, y, z: 0 };
+                        drop(pass);
+                        encoder.copy_texture_to_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                origin,
+                                ..view.texture().as_image_copy()
+                            },
+                            wgpu::TexelCopyTextureInfo {
+                                origin,
+                                ..snapshot.texture().as_image_copy()
+                            },
+                            wgpu::Extent3d {
+                                width: right - x,
+                                height: bottom - y,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        pass = begin(encoder, true);
+                        bound = PassState::default();
+                        pass.set_bind_group(3, clip_binding, &[clip_offset]);
+                        pass.set_viewport(
+                            0.,
+                            0.,
+                            width as f32,
+                            height as f32,
+                            step.depth.0.clamp(0., 1.),
+                            step.depth.1.clamp(0., 1.),
+                        );
+                        Some(texture_bind_group("glass", snapshot))
+                    } else {
+                        None
+                    };
+                    draw_batch(
+                        &mut pass,
+                        &mut bound,
+                        scene_globals,
+                        if glass {
+                            &pipelines.glass
+                        } else {
+                            &pipelines.quads
+                        },
+                        &upload.quads,
+                        texture.as_ref(),
+                        run,
+                    );
+                }
+            }
             PrimitiveBatch::Shadows(range) => draw_batch(
                 &mut pass,
                 &mut bound,
@@ -983,6 +1116,9 @@ pub(crate) fn draw_scene(
         }
     }
     drop(pass);
+    if let Some((source, blitter)) = intermediate {
+        blitter.copy(target.device, encoder, source, draw.view);
+    }
 }
 
 /// The bind group of an atlas texture, or `None` once the atlas has released
