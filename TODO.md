@@ -92,6 +92,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [ ] Verify keyboard-only completion, screen readers, focus restoration, high contrast, reduced motion and transparency at multiple scales.
 - [x] Format release dates, album runtimes and counts for English, French, German, Spanish, Japanese and Chinese locales. Normalize local search and suggestions for mixed-width text, accents and Unicode case folding.
 - [x] Localize navigation, search, app menus, common playback controls, queue headings and accessibility settings. Compare artist IDs across Chinese, Japanese and Korean catalog searches and their Latin-script equivalents.
+- [x] Translate Library, Integrations & Privacy and Storage & Account settings. Match localized settings across headings and descriptions with Unicode normalization.
 - [ ] Translate remaining settings, dialogs, status messages and errors. Exercise RTL layout, long titles and native IME composition.
 - [x] Bound artwork memory and disk caches and API response memory. Test cache eviction, corrupt settings, legacy migration and a simulated full disk after a partial checkpoint write.
 - [x] Test a forced quit during a partial checkpoint write, reopen a 10,000-track session with its latest playhead, and verify artwork availability under a Unix file size limit.
@@ -118,7 +119,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 371 tests. An isolated archive of the committed code passed the same checks with 366 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 366 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 372 tests. An isolated archive of the committed code passed the same checks with 367 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 367 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
 
 Search verification used the offline macOS demo. After submitting “a”, scrolling to Albums and submitting “lizzy”, Command-[ restored “a” at Albums and Command-] returned to the top of “lizzy”. Automated tests cover delayed completions, retries, overlapping pages and invalid offsets. Read-only requests returned new artists, albums, playlists, songs and personal songs on page two. The live scrolling footer still needs interactive acceptance.
 

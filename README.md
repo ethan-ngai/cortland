@@ -15,7 +15,7 @@ See the [desktop completion checklist](TODO.md) for feature status and remaining
 - Choose **Library → Refresh Library** or press **⌘R** / **Ctrl+R** to fetch library changes. Press **M** outside a text input to mute or restore the previous volume.
 - Private listening pauses local queue history, recent searches and session saves until disabled or the app quits. Turning it off resumes saving the current page and queue. Apple Music may still record plays.
 
-Local matching recognizes mixed-width characters and equivalent Unicode spellings. Navigation, search, application menus, common playback controls, music dates and counts follow the desktop language. Supported languages include English, French, German, Spanish, Japanese and Chinese (Simplified and Traditional). Some settings, messages and dialogs remain in English. To preview a language, run `CORTLAND_LOCALE=ja-JP cargo run -- --demo`. This override leaves the Apple Music storefront unchanged.
+Local matching recognizes mixed-width characters and equivalent Unicode spellings. Navigation, search, application menus, common playback controls, music dates, counts, library, privacy and storage preferences follow the desktop language. Supported languages include English, French, German, Spanish, Japanese and Chinese (Simplified and Traditional). Some settings, messages and dialogs remain in English. To preview a language, run `CORTLAND_LOCALE=ja-JP cargo run -- --demo`. This override leaves the Apple Music storefront unchanged.
 
 In **Settings → Library**, **Group compilations** places albums marked as compilations together under Various Artists when sorted by artist. Their displayed credits stay intact.
 
