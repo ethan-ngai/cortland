@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# CI and offline diagnostics can inspect the sealed app without registering
+# a URL handler, installing to Applications or activating a desktop window.
+package_only=0
+if [[ "${1:-}" == --package-only ]]; then
+    package_only=1
+    shift
+fi
+
 binary="$1"
 shift
 
 # Cargo also invokes the runner for test executables and standalone tools.
 if [[ "${binary##*/}" != cortland-desktop ]]; then
+    if (( package_only )); then exit 2; fi
     exec "$binary" "$@"
 fi
 
 # Core Audio uses the bundle identifier for per-app spatial audio preferences.
 build_dir="$(cd "$(dirname "$binary")" && pwd -P)"
 bundle_dir="$build_dir"
-if [[ "${CORTLAND_INSTALL_MACOS_APP:-0}" == 1 ]]; then
+if (( ! package_only )) && [[ "${CORTLAND_INSTALL_MACOS_APP:-0}" == 1 ]]; then
     # Control Center's bundle-ID icon lookup expects an installed application.
     bundle_dir="$HOME/Applications"
     mkdir -p "$bundle_dir"
@@ -101,6 +110,10 @@ if ! bundle_is_current; then
         mv "$bundle" "$stage/Previous.app"
     fi
     mv "$prepared" "$bundle"
+fi
+if (( package_only )); then
+    printf '%s\n' "$executable"
+    exit 0
 fi
 "$registration" -f "$bundle"
 cleanup

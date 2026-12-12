@@ -82,6 +82,22 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Check desktop and audio playback diagnostics with synthetic credentials
+        shell: bash
+        run: |
+          cargo build --locked -p cortland-desktop -p cortland-audio --bins
+          interpreter=python3
+          desktop=target/debug/cortland-desktop
+          audio=target/debug/cortland-audio
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            desktop="$(scripts/macos-cargo-runner.sh --package-only "$desktop")"
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            interpreter=python
+            desktop+=.exe
+            audio+=.exe
+          fi
+          "$interpreter" scripts/check-playback-diagnostics.py "$desktop" "$audio"
+
       - name: Test live glass with headless Vulkan
         if: runner.os == 'Linux'
         run: cargo test -p cortland-ui --features renderer-tests --test live_glass
