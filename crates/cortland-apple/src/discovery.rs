@@ -215,7 +215,12 @@ impl AppleCatalog {
                         token,
                     );
                     match result {
-                        Ok(page) => Ok(replay_sections(&page)),
+                        Ok(mut page) => {
+                            resolve_replay_songs(&mut page, |ids| {
+                                self.discovery_catalog(&["songs"], &[("ids", ids)], None)
+                            })?;
+                            Ok(replay_sections(&page))
+                        }
                         // Replay eligibility and access are independent of recommendations.
                         Err(error) if !error.can_retry_read() => Ok(Vec::new()),
                         Err(error) => Err(error),
@@ -643,6 +648,54 @@ fn recommendation_sections(
     sections
 }
 
+// Song summaries may contain only an ID and href. Keep the original rank
+// even when the storefront omits a song or returns a different order.
+fn resolve_replay_songs(
+    page: &mut Page,
+    mut fetch: impl FnMut(&str) -> CoreResult<Page>,
+) -> CoreResult<()> {
+    let Some(view) = page
+        .data
+        .first_mut()
+        .and_then(|s| s.views.get_mut("top-songs"))
+    else {
+        return Ok(());
+    };
+    for batch in view.data.chunks_mut(25) {
+        let missing: Vec<_> = batch
+            .iter_mut()
+            .filter_map(|rank| rank.relationships.get_mut("song")?.data.first_mut())
+            .filter(|song| {
+                song.kind == "songs"
+                    && song.attributes.name.is_empty()
+                    && !song.id.is_empty()
+                    && song.id.bytes().all(|b| b.is_ascii_digit())
+            })
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let ids = missing
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut songs: HashMap<_, _> = fetch(&ids)?
+            .resolve_resources()
+            .data
+            .into_iter()
+            .filter(|s| s.kind == "songs")
+            .map(|s| (s.id.clone(), s))
+            .collect();
+        for song in missing {
+            if let Some(full) = songs.remove(&song.id) {
+                *song = full;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn replay_sections(page: &Page) -> Vec<DiscoverySection> {
     let Some(summary) = page.data.first() else {
         return Vec::new();
@@ -741,16 +794,25 @@ mod tests {
     #[test]
     fn replay_keeps_rank_order_and_omits_missing_or_empty_views() {
         assert!(replay_sections(&Page::default()).is_empty());
-        let page: Page = serde_json::from_value(serde_json::json!({
+        let mut page: Page = serde_json::from_value(serde_json::json!({
             "data": [{"id": "latest", "type": "music-summaries", "views": {
                 "top-songs": {"data": [
-                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "99", "type": "songs", "attributes": {"name": "First"}}]}}},
-                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "2", "type": "songs", "attributes": {"name": "Second"}}]}}},
-                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "99", "type": "songs", "attributes": {"name": "First"}}]}}}
+                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "99", "type": "songs"}]}}},
+                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "2", "type": "songs"}]}}},
+                    {"id": "rank", "type": "song-period-summaries", "relationships": {"song": {"data": [{"id": "99", "type": "songs"}]}}}
                 ]},
                 "top-artists": {"data": []}
             }}]
         }))
+        .unwrap();
+        resolve_replay_songs(&mut page, |ids| {
+            assert_eq!(ids, "99,2,99");
+            Ok(serde_json::from_value(serde_json::json!({"data": [
+                {"id": "2", "type": "songs", "attributes": {"name": "Second"}},
+                {"id": "99", "type": "songs", "attributes": {"name": "First"}}
+            ]}))
+            .unwrap())
+        })
         .unwrap();
         let sections = replay_sections(&page);
         assert_eq!(sections.len(), 1);
