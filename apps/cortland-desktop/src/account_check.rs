@@ -40,9 +40,63 @@ pub(super) fn run() -> CoreResult<()> {
         });
         check(label, result);
     }
+    use cortland_core::model::SearchCategory;
+    check(
+        "Library song pagination",
+        catalog.search_library("the").and_then(|first| {
+            let Some(cursor) = first
+                .next
+                .iter()
+                .find(|c| c.category == SearchCategory::Songs)
+            else {
+                return Ok(false);
+            };
+            let page = catalog
+                .search_page_while("the", *cursor, &|| true)?
+                .unwrap_or_default();
+            Ok(page
+                .tracks
+                .iter()
+                .any(|item| !first.tracks.iter().any(|old| old.id == item.id)))
+        }),
+    );
     let query = "Adele";
     let results = catalog.search(query);
     if let Ok(page) = &results {
+        for (category, label) in [
+            (SearchCategory::Artists, "Artist search pagination"),
+            (SearchCategory::Albums, "Album search pagination"),
+            (SearchCategory::Songs, "Song search pagination"),
+            (SearchCategory::Playlists, "Playlist search pagination"),
+        ] {
+            let Some(cursor) = page.next.iter().find(|c| c.category == category) else {
+                check(label, Ok(false));
+                continue;
+            };
+            check(
+                label,
+                catalog
+                    .search_page_while(query, *cursor, &|| true)
+                    .map(|second| {
+                        second.is_some_and(|second| {
+                            second
+                                .artists
+                                .iter()
+                                .any(|a| !page.artists.iter().any(|old| old.id == a.id))
+                                || second
+                                    .tracks
+                                    .iter()
+                                    .any(|t| !page.tracks.iter().any(|old| old.id == t.id))
+                                || second.collections.iter().any(|c| {
+                                    !page
+                                        .collections
+                                        .iter()
+                                        .any(|old| old.id == c.id && old.kind == c.kind)
+                                })
+                        })
+                    }),
+            );
+        }
         if let Some(album) = page
             .collections
             .iter()
