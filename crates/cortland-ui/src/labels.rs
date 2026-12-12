@@ -40,6 +40,8 @@ macro_rules! translations {
     };
 }
 
+pub(crate) mod preferences;
+
 translations! {
     ART_CLEARED: ["Cached images cleared · {}", "Images en cache effacées · {}", "Bilder aus Cache entfernt · {}", "Imágenes eliminadas de la caché · {}", "消去したキャッシュ画像 · {}", "已清除缓存图片 · {}", "已清除快取圖片 · {}"];
     CONNECTED: ["Connected", "Connecté", "Verbunden", "Conectado", "接続済み", "已连接", "已連接"];

@@ -1,4 +1,5 @@
 use super::section_title;
+use crate::labels::preferences as prefs;
 use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
@@ -48,11 +49,12 @@ struct SettingGroupSpec {
 impl SettingRowSpec {
     fn new(
         title: &'static str,
-        description: &'static str,
-        keywords: &'static str,
+        description: impl Into<SharedString>,
+        keywords: impl std::fmt::Display,
         control: impl IntoElement,
         theme: CortlandTheme,
     ) -> Self {
+        let description: SharedString = description.into();
         Self {
             search_text: format!("{title} {description} {keywords}"),
             element: settings_row(title, description, control, theme).into_any_element(),
@@ -81,12 +83,12 @@ impl SettingRowSpec {
     fn new_rich(
         title: impl IntoElement,
         description: impl IntoElement,
-        search_text: &'static str,
+        search_text: String,
         control: impl IntoElement,
         theme: CortlandTheme,
     ) -> Self {
         Self {
-            search_text: search_text.to_owned(),
+            search_text,
             element: settings_row_rich(title, description, control, theme).into_any_element(),
         }
     }
@@ -205,7 +207,7 @@ fn build_section_groups(
 fn toggle_row(
     id: &'static str,
     title: &'static str,
-    description: &'static str,
+    description: impl Into<SharedString>,
     keywords: &'static str,
     checked: bool,
     disabled: bool,
@@ -245,6 +247,14 @@ fn segmented_row<T: Clone + PartialEq + 'static>(
     apply: impl Fn(&mut AppSettings, T) + Copy + 'static,
 ) -> SettingRowSpec {
     let entity = cx.entity();
+    let keywords = format!(
+        "{keywords} {}",
+        options
+            .iter()
+            .map(|(label, _)| *label)
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     let opts = options
         .into_iter()
         .map(|(label, value)| (SharedString::from(label), value))
@@ -253,7 +263,7 @@ fn segmented_row<T: Clone + PartialEq + 'static>(
         title,
         description,
         keywords,
-        SettingsSegmented::new(id, selected, opts, theme, move |value, _, cx| {
+        SettingsSegmented::new(id, title, selected, opts, theme, move |value, _, cx| {
             entity.update(cx, |app, cx| {
                 let mut settings = app.app_settings().clone();
                 apply(&mut settings, value);
@@ -294,13 +304,13 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             rows: vec![
                 segmented_row(
                     "gen-startup",
-                    "On launch",
-                    "Choose where Cortland opens when you start the app.",
+                    prefs::START.text(),
+                    prefs::START_HELP.text(),
                     "startup window launch home session",
                     general.startup_behavior,
                     vec![
-                        ("Restore session", StartupBehavior::RestoreLastSession),
-                        ("Open Home", StartupBehavior::OpenHome),
+                        (prefs::RESTORE.text(), StartupBehavior::RestoreLastSession),
+                        (prefs::OPEN_HOME.text(), StartupBehavior::OpenHome),
                     ],
                     false,
                     theme,
@@ -309,8 +319,8 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 ),
                 toggle_row(
                     "gen-idle-sleep",
-                    "Prevent sleep while playing",
-                    "Ask the system to stay awake during playback. The display can still turn off.",
+                    prefs::AWAKE.text(),
+                    prefs::AWAKE_HELP.text(),
                     "power idle awake",
                     general.prevent_sleep_while_playing,
                     false,
@@ -320,14 +330,14 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 ),
                 segmented_row(
                     "gen-track-banners",
-                    "Track change notifications",
-                    "Show the song and artist in a system banner. Private listening silences banners.",
+                    prefs::ALERTS.text(),
+                    prefs::ALERTS_HELP.text(),
                     "alerts notifications",
                     general.track_notifications,
                     vec![
-                        ("Off", NotificationMode::Off),
-                        ("In background", NotificationMode::WhenUnfocused),
-                        ("Always", NotificationMode::Always),
+                        (prefs::OFF.text(), NotificationMode::Off),
+                        (prefs::BACKGROUND.text(), NotificationMode::WhenUnfocused),
+                        (prefs::ALWAYS.text(), NotificationMode::Always),
                     ],
                     false,
                     theme,
@@ -336,8 +346,8 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 ),
                 toggle_row(
                     "gen-explicit",
-                    "Skip explicit songs",
-                    "Hide marked songs and albums in search and discovery. Skip marked songs during playback. Unrated audio, live broadcasts and videos can still contain explicit content.",
+                    prefs::EXPLICIT.text(),
+                    prefs::EXPLICIT_HELP.text(),
                     "allow hide advisory clean parental filter",
                     general.explicit_content == cortland_core::ExplicitContentMode::Hide,
                     false,
@@ -354,13 +364,13 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             ],
         },
         SettingGroupSpec {
-            heading: "Confirmations".into(),
+            heading: prefs::CONFIRM.text().into(),
             badge: None,
             rows: vec![
                 toggle_row(
                     "gen-confirm-queue",
-                    "Confirm before clearing a queue section",
-                    "Ask before clearing upcoming songs or local listening history.",
+                    prefs::CLEAR.text(),
+                    prefs::CLEAR_HELP.text(),
                     "queue prompt dialog",
                     general.confirm_clear_queue,
                     false,
@@ -369,13 +379,13 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                     |s, v| s.general.confirm_clear_queue = v,
                 ),
                 SettingRowSpec::new(
-                    "Playlist deletion",
-                    "Cortland always asks before deleting a playlist.",
+                    prefs::DELETE.text(),
+                    prefs::DELETE_HELP.text(),
                     "confirm remove library",
                     div()
                         .text_sm()
                         .text_color(theme.text_secondary)
-                        .child("Always ask"),
+                        .child(prefs::ASK.text()),
                     theme,
                 ),
             ],
@@ -387,11 +397,11 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
     let theme = app.theme();
     let appearance = app.app_settings().appearance.clone();
     let entries = &appearance.sidebar_entries;
-    let enabled_badge = SharedString::from(format!(
-        "{} of {} on",
+    let enabled_badge = SharedString::from(prefs::COUNT.with(&format!(
+        "{}/{}",
         entries.enabled_count(),
         SidebarVisibility::total_count()
-    ));
+    )));
 
     vec![
         SettingGroupSpec {
@@ -400,14 +410,14 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
             rows: vec![
                 segmented_row(
                     "app-theme-mode",
-                    "Theme mode",
-                    "Match system appearance or lock Cortland to dark or light.",
+                    prefs::MODE.text(),
+                    prefs::MODE_HELP.text(),
                     "appearance dark light system theme color scheme",
                     appearance.theme_mode,
                     vec![
                         (crate::labels::SYSTEM.text(), ThemePreference::System),
-                        ("Dark", ThemePreference::Dark),
-                        ("Light", ThemePreference::Light),
+                        (prefs::DARK.text(), ThemePreference::Dark),
+                        (prefs::LIGHT.text(), ThemePreference::Light),
                     ],
                     false,
                     theme,
@@ -416,8 +426,8 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-ambient-backdrop",
-                    "Ambient artwork backdrop",
-                    "Tint the background with artwork colors.",
+                    prefs::BACKDROP.text(),
+                    prefs::BACKDROP_HELP.text(),
                     "gradient atmosphere background color wash",
                     appearance.ambient_backdrop,
                     false,
@@ -427,13 +437,13 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 segmented_row(
                     "app-accent-mode",
-                    "Accent color",
-                    "Use Cortland's warm coral signature or adapt to the active album.",
+                    prefs::ACCENT.text(),
+                    prefs::ACCENT_HELP.text(),
                     "coral tint highlight color",
                     appearance.accent_mode,
                     vec![
-                        ("Cortland Coral", AccentMode::CortlandCoral),
-                        ("Match Album", AccentMode::MatchAlbum),
+                        (prefs::CORAL.text(), AccentMode::CortlandCoral),
+                        (prefs::ALBUM.text(), AccentMode::MatchAlbum),
                     ],
                     false,
                     theme,
@@ -442,13 +452,13 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 segmented_row(
                     "app-favorite-icon",
-                    "Favorite icon",
-                    "Choose a yellow star or a red heart for favorites.",
+                    prefs::ICON.text(),
+                    prefs::ICON_HELP.text(),
                     "favorite icon glyph star heart",
                     appearance.favorite_icon,
                     vec![
-                        ("Star", FavoriteIconStyle::Star),
-                        ("Heart", FavoriteIconStyle::Heart),
+                        (prefs::STAR.text(), FavoriteIconStyle::Star),
+                        (prefs::HEART.text(), FavoriteIconStyle::Heart),
                     ],
                     false,
                     theme,
@@ -490,8 +500,8 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-popularity-dots",
-                    "Show track popularity dots",
-                    "Display subtle markers next to popular songs on albums.",
+                    prefs::DOTS.text(),
+                    prefs::DOTS_HELP.text(),
                     "tracklist songs dots markers",
                     appearance.show_popularity_dots,
                     false,
@@ -501,8 +511,8 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 ),
                 toggle_row(
                     "app-compact-tracklist",
-                    "Compact tracklist density",
-                    "Tighten vertical row spacing to fit more tracks on screen.",
+                    prefs::COMPACT.text(),
+                    prefs::COMPACT_HELP.text(),
                     "tracklist rows density spacing",
                     appearance.compact_tracklist,
                     false,
@@ -513,19 +523,19 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
             ],
         },
         SettingGroupSpec {
-            heading: "Sidebar".into(),
+            heading: prefs::SIDEBAR.text().into(),
             badge: Some(enabled_badge),
             rows: vec![
                 segmented_row(
                     "app-sidebar-default",
-                    "Default sidebar state",
-                    "Choose how the navigation sidebar opens on launch.",
-                    "rail collapsed expanded navigation",
+                    prefs::STATE.text(),
+                    prefs::STATE_HELP.text(),
+                    prefs::NAV.text(),
                     appearance.sidebar_default,
                     vec![
-                        ("Remember last", SidebarDefaultState::RememberLast),
-                        ("Expanded", SidebarDefaultState::Expanded),
-                        ("Collapsed", SidebarDefaultState::Collapsed),
+                        (prefs::REMEMBER.text(), SidebarDefaultState::RememberLast),
+                        (prefs::EXPAND.text(), SidebarDefaultState::Expanded),
+                        (prefs::COLLAPSE.text(), SidebarDefaultState::Collapsed),
                     ],
                     false,
                     theme,
@@ -535,7 +545,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-home",
                     crate::labels::HOME.text(),
-                    "Show Home in the sidebar.",
+                    prefs::SHOW.with(crate::labels::HOME.text()),
                     "sidebar navigation menu",
                     entries.home,
                     false,
@@ -546,7 +556,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-new",
                     crate::labels::NEW_MUSIC.text(),
-                    "Show New releases and charts in the sidebar.",
+                    prefs::SHOW.with(crate::labels::NEW_MUSIC.text()),
                     "sidebar navigation browse",
                     entries.new,
                     false,
@@ -557,7 +567,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-radio",
                     crate::labels::RADIO.text(),
-                    "Show Radio stations in the sidebar.",
+                    prefs::SHOW.with(crate::labels::RADIO.text()),
                     "sidebar navigation",
                     entries.radio,
                     false,
@@ -568,7 +578,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-recent",
                     crate::labels::RECENT.text(),
-                    "Show Recently Added under Library.",
+                    prefs::SHOW.with(crate::labels::RECENT.text()),
                     "sidebar navigation library",
                     entries.recently_added,
                     false,
@@ -579,7 +589,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-artists",
                     crate::labels::ARTISTS.text(),
-                    "Show Artists under Library.",
+                    prefs::SHOW.with(crate::labels::ARTISTS.text()),
                     "sidebar navigation library",
                     entries.artists,
                     false,
@@ -590,7 +600,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-albums",
                     crate::labels::ALBUMS.text(),
-                    "Show Albums under Library.",
+                    prefs::SHOW.with(crate::labels::ALBUMS.text()),
                     "sidebar navigation library",
                     entries.albums,
                     false,
@@ -601,7 +611,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-songs",
                     crate::labels::SONGS.text(),
-                    "Show Songs under Library.",
+                    prefs::SHOW.with(crate::labels::SONGS.text()),
                     "sidebar navigation library",
                     entries.songs,
                     false,
@@ -612,7 +622,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-made-for-you",
                     crate::labels::MADE_FOR_YOU.text(),
-                    "Show personalized mixes under Library.",
+                    prefs::SHOW.with(crate::labels::MADE_FOR_YOU.text()),
                     "sidebar navigation library",
                     entries.made_for_you,
                     false,
@@ -623,7 +633,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-playlists",
                     crate::labels::ALL_PLAYLISTS.text(),
-                    "Show All Playlists in the sidebar.",
+                    prefs::SHOW.with(crate::labels::ALL_PLAYLISTS.text()),
                     "sidebar navigation playlists",
                     entries.all_playlists,
                     false,
@@ -634,7 +644,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                 toggle_row(
                     "app-sb-favorites",
                     crate::labels::FAVORITES.text(),
-                    "Show Favorite Songs in the sidebar.",
+                    prefs::SHOW.with(crate::labels::FAVORITES.text()),
                     "sidebar navigation playlists hearts",
                     entries.favorite_songs,
                     false,
@@ -657,13 +667,13 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         rows: vec![
             segmented_row(
                 "lyr-highlight",
-                "Highlighting style",
-                "Sweep through letters using Apple Music’s word and syllable timing.",
+                prefs::HIGHLIGHT.text(),
+                prefs::HIGHLIGHT_HELP.text(),
                 "lyrics karaoke syllable sync ttml",
                 lyrics.highlight_mode,
                 vec![
-                    ("Letter-by-letter", LyricHighlightMode::WordByWord),
-                    ("Line-by-line", LyricHighlightMode::LineByLine),
+                    (prefs::LETTER.text(), LyricHighlightMode::WordByWord),
+                    (prefs::LINE.text(), LyricHighlightMode::LineByLine),
                 ],
                 false,
                 theme,
@@ -672,14 +682,14 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             ),
             segmented_row(
                 "lyr-text-size",
-                "Lyrics text size",
-                "Adjust the typography scale in the floating lyrics panel.",
+                prefs::SIZE.text(),
+                prefs::SIZE_HELP.text(),
                 "lyrics font scale typography",
                 lyrics.text_size,
                 vec![
-                    ("Small", LyricTextSize::Small),
-                    ("Default", LyricTextSize::Default),
-                    ("Large", LyricTextSize::Large),
+                    (prefs::SMALL.text(), LyricTextSize::Small),
+                    (prefs::DEFAULT.text(), LyricTextSize::Default),
+                    (prefs::LARGE.text(), LyricTextSize::Large),
                 ],
                 false,
                 theme,
@@ -688,13 +698,13 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             ),
             segmented_row(
                 "lyr-alignment",
-                "Lyrics alignment",
-                "Align lyric lines along the left edge or center them.",
+                prefs::ALIGN.text(),
+                prefs::ALIGN_HELP.text(),
                 "lyrics layout left center",
                 lyrics.alignment,
                 vec![
-                    ("Left", LyricAlignment::Left),
-                    ("Centered", LyricAlignment::Centered),
+                    (prefs::LEFT.text(), LyricAlignment::Left),
+                    (prefs::CENTERED.text(), LyricAlignment::Centered),
                 ],
                 false,
                 theme,
@@ -703,8 +713,8 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             ),
             toggle_row(
                 "lyr-translations",
-                "Show translations & romanization",
-                "Display secondary translated or romanized lines when provided.",
+                prefs::TRANSLATE.text(),
+                prefs::TRANSLATE_HELP.text(),
                 "lyrics language subtitles",
                 lyrics.show_translations,
                 false,
@@ -714,12 +724,12 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             ),
             segmented_row(
                 "lyr-companion-tab",
-                "Default companion tab",
-                "Choose whether the right panel opens to Lyrics or Playing Next.",
+                prefs::TAB.text(),
+                prefs::TAB_HELP.text(),
                 "queue lyrics panel sidebar",
                 lyrics.default_companion_tab,
                 vec![
-                    ("Remember last", CompanionDefaultTab::RememberLast),
+                    (prefs::REMEMBER.text(), CompanionDefaultTab::RememberLast),
                     (crate::labels::LYRICS.text(), CompanionDefaultTab::Lyrics),
                     (crate::labels::QUEUE.text(), CompanionDefaultTab::Queue),
                 ],
@@ -743,8 +753,8 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
             rows: vec![
                 segmented_row(
                     "kb-seek-step",
-                    "Seek step",
-                    "Amount of time skipped when pressing Left or Right arrow keys.",
+                    prefs::SEEK.text(),
+                    prefs::SEEK_HELP.text(),
                     "keyboard scrub jump seconds",
                     keys.seek_step_secs,
                     vec![("5s", 5), ("10s", 10), ("15s", 15), ("30s", 30)],
@@ -755,8 +765,8 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                 ),
                 segmented_row(
                     "kb-vol-step",
-                    "Volume step",
-                    "Volume change per press of the - or = keys.",
+                    prefs::VOLUME.text(),
+                    prefs::VOLUME_HELP.text(),
                     "keyboard volume percentage",
                     keys.volume_step_pct,
                     vec![("2%", 2), ("5%", 5), ("10%", 10)],
@@ -768,54 +778,54 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
             ],
         },
         SettingGroupSpec {
-            heading: "Shortcuts".into(),
+            heading: crate::labels::SHORTCUTS.text().into(),
             badge: None,
             rows: vec![
                 SettingRowSpec::new(
                     crate::labels::PLAY_PAUSE.text(),
-                    "Toggle playback for the active track.",
+                    prefs::PLAY_HELP.text(),
                     "shortcut hotkey space transport playback",
-                    keycap_group(&["Space"], theme),
+                    keycap_group(&[prefs::SPACE.text()], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Seek Back / Forward",
-                    "Jump backward or forward by your configured seek step.",
+                    prefs::SKIP.text(),
+                    prefs::SKIP_HELP.text(),
                     "shortcut hotkey arrows scrub playback",
                     keycap_group(&["←", "/", "→"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Volume Down / Up",
-                    "Adjust playback volume by your configured volume step.",
+                    prefs::LEVEL.text(),
+                    prefs::LEVEL_HELP.text(),
                     "shortcut hotkey minus plus sound playback",
                     keycap_group(&["-", "/", "="], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
                     crate::labels::TOGGLE_MUTE.text(),
-                    "Silence playback or restore the previous volume.",
+                    prefs::MUTE_HELP.text(),
                     "shortcut hotkey mute sound volume",
                     keycap_group(&["M"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
                     crate::labels::SHUFFLE.text(),
-                    "Toggle shuffle order for the current queue.",
+                    prefs::SHUFFLE_HELP.text(),
                     "shortcut hotkey random playback",
                     keycap_group(&["S"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Repeat",
-                    "Cycle between Off, Repeat All, and Repeat One.",
+                    prefs::REPEAT.text(),
+                    prefs::REPEAT_HELP.text(),
                     "shortcut hotkey loop playback",
                     keycap_group(&["R"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Global Search",
-                    "Focus the sidebar search field from anywhere.",
+                    prefs::SEARCH.text(),
+                    prefs::SEARCH_HELP.text(),
                     "shortcut hotkey find navigation",
                     keycap_group(
                         &[if cfg!(target_os = "macos") {
@@ -828,8 +838,8 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Fullscreen Player",
-                    "Show or hide the fullscreen player.",
+                    prefs::FULL.text(),
+                    prefs::FULL_HELP.text(),
                     "shortcut hotkey fullscreen now playing",
                     keycap_group(
                         &[if cx.platform_info().is_mac() {
@@ -843,42 +853,42 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                 ),
                 SettingRowSpec::new(
                     crate::labels::TOGGLE_LYRICS.text(),
-                    "Show or hide the synced lyrics companion panel.",
+                    prefs::LYRICS_HELP.text(),
                     "shortcut hotkey panel navigation",
                     keycap_group(&["L"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
                     crate::labels::TOGGLE_QUEUE.text(),
-                    "Show or hide the Playing Next queue panel.",
+                    prefs::QUEUE_HELP.text(),
                     "shortcut hotkey up next navigation",
                     keycap_group(&["Q"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Toggle Appearance",
-                    "Quickly switch between dark and light appearance.",
+                    prefs::SWITCH.text(),
+                    prefs::SWITCH_HELP.text(),
                     "shortcut hotkey theme navigation",
                     keycap_group(&["T"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Open Settings",
-                    "Open or dismiss the Settings panel.",
+                    prefs::SETTINGS.text(),
+                    prefs::SETTINGS_HELP.text(),
                     "shortcut hotkey preferences navigation",
                     keycap_group(&["⌘,"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Focus Settings Search",
-                    "Jump straight to the search box while Settings is open.",
+                    prefs::FIND.text(),
+                    prefs::FIND_HELP.text(),
                     "shortcut hotkey filter slash navigation",
                     keycap_group(&["/"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
-                    "Close / Back",
-                    "Dismiss the active sheet or return to the previous view.",
+                    prefs::BACK.text(),
+                    prefs::BACK_HELP.text(),
                     "shortcut hotkey escape dismiss navigation",
                     keycap_group(&["Esc"], theme),
                     theme,
@@ -916,26 +926,30 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
 
     let quality_control = SettingsSegmented::new_rich(
         "aud-quality",
+        prefs::QUALITY.text(),
         playback.quality,
         vec![
             (
                 lossless_segment_label(
-                    "Hi-Res Lossless",
+                    prefs::HIRES.text(),
                     playback.quality == StereoQuality::HiResLossless,
                     theme,
                 ),
+                prefs::HIRES.text(),
                 StereoQuality::HiResLossless,
             ),
             (
                 lossless_segment_label(
-                    "Lossless",
+                    prefs::LOSSLESS.text(),
                     playback.quality == StereoQuality::Lossless,
                     theme,
                 ),
+                prefs::LOSSLESS.text(),
                 StereoQuality::Lossless,
             ),
             (
-                div().child("High Quality").into_any_element(),
+                div().child(prefs::HIGH.text()).into_any_element(),
+                prefs::HIGH.text(),
                 StereoQuality::HighQuality,
             ),
         ],
@@ -958,11 +972,12 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
 
     let atmos_control = SettingsSegmented::new(
         "aud-atmos",
+        "Dolby Atmos",
         playback.atmos,
         vec![
-            (SharedString::from("Automatic"), AtmosMode::Automatic),
-            (SharedString::from("Always On"), AtmosMode::AlwaysOn),
-            (SharedString::from("Off"), AtmosMode::Off),
+            (SharedString::from(prefs::AUTO.text()), AtmosMode::Automatic),
+            (SharedString::from(prefs::ON.text()), AtmosMode::AlwaysOn),
+            (SharedString::from(prefs::OFF.text()), AtmosMode::Off),
         ],
         theme,
         move |value, _, cx| {
@@ -979,28 +994,39 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
         badge: None,
         rows: vec![
             SettingRowSpec::new(
-                "Audio Quality",
-                "Used when Dolby Atmos is off or unavailable on the active output.",
-                "lossless hi-res alac hires bitrate streaming",
+                prefs::QUALITY.text(),
+                prefs::QUALITY_HELP.text(),
+                format!(
+                    "lossless hi-res alac hires bitrate streaming {} {} {}",
+                    prefs::HIRES.text(),
+                    prefs::LOSSLESS.text(),
+                    prefs::HIGH.text()
+                ),
                 quality_control,
                 theme,
             ),
             SettingRowSpec::new_rich(
                 atmos_title,
-                "Automatic uses Spatial Audio on compatible outputs and headphones.",
-                "Dolby Atmos Automatic uses Spatial Audio on compatible outputs and headphones. spatial surround ec3 joc",
+                prefs::ATMOS_HELP.text(),
+                format!(
+                    "Dolby Atmos {} {} {} {} spatial surround ec3 joc",
+                    prefs::ATMOS_HELP.text(),
+                    prefs::AUTO.text(),
+                    prefs::ON.text(),
+                    prefs::OFF.text()
+                ),
                 atmos_control,
                 theme,
             ),
             segmented_row(
                 "aud-renderer",
-                "Atmos Renderer",
-                "Falls back to Custom when system spatial audio is unavailable.",
+                prefs::RENDER.text(),
+                prefs::RENDER_HELP.text(),
                 "spatial decoder native custom",
                 playback.renderer,
                 vec![
-                    ("Native", AtmosRenderer::Native),
-                    ("Custom", AtmosRenderer::Custom),
+                    (prefs::NATIVE.text(), AtmosRenderer::Native),
+                    (prefs::CUSTOM.text(), AtmosRenderer::Custom),
                 ],
                 false,
                 theme,
@@ -1009,8 +1035,8 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
             ),
             toggle_row(
                 "aud-sound-check",
-                "Sound Check",
-                "Automatically level track loudness when metadata is available.",
+                prefs::SOUND.text(),
+                prefs::SOUND_HELP.text(),
                 "normalization replaygain volume loudness",
                 playback.sound_check,
                 false,
@@ -1031,7 +1057,12 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
         "crossfade-seconds",
         behavior.crossfade_secs.to_string(),
         (1..=12)
-            .map(|seconds| SelectOption::new(seconds.to_string(), format!("{seconds} s")))
+            .map(|seconds| {
+                SelectOption::new(
+                    seconds.to_string(),
+                    prefs::SECONDS.with(&seconds.to_string()),
+                )
+            })
             .collect(),
         theme,
         move |value, _, cx| {
@@ -1044,6 +1075,7 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
             }
         },
     )
+    .aria_label(prefs::LENGTH.text())
     .disabled(disabled || !behavior.crossfade_enabled);
     vec![SettingGroupSpec {
         heading: crate::labels::PLAYBACK.text().into(),
@@ -1051,8 +1083,8 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
         rows: vec![
             toggle_row(
                 "crossfade-tracks",
-                "Crossfade between tracks",
-                "Blend compatible stereo songs. Live radio and spatial audio play without overlap.",
+                prefs::FADE.text(),
+                prefs::FADE_HELP.text(),
                 "gapless transition blend overlap",
                 behavior.crossfade_enabled,
                 disabled,
@@ -1061,16 +1093,16 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
                 |s, enabled| s.playback_behavior.crossfade_enabled = enabled,
             ),
             SettingRowSpec::new(
-                "Crossfade duration",
-                "Short songs and late arrivals may use a shorter fade.",
+                prefs::LENGTH.text(),
+                prefs::LENGTH_HELP.text(),
                 "transition seconds overlap",
                 duration,
                 theme,
             ),
             toggle_row(
                 "pb-autoplay",
-                "Autoplay similar music",
-                "Continue with related songs when your queue reaches the end.",
+                prefs::AUTOPLAY.text(),
+                prefs::AUTOPLAY_HELP.text(),
                 "infinity radio queue recommendations",
                 behavior.autoplay_similar,
                 false,
@@ -1080,8 +1112,8 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
             ),
             toggle_row(
                 "pb-prev-restart",
-                "Previous button restarts track after 3s",
-                "Pressing Previous returns to 0:00 once past three seconds.",
+                prefs::PREVIOUS.text(),
+                prefs::PREVIOUS_HELP.text(),
                 "skip back rewind transport",
                 behavior.previous_restarts_track,
                 false,
@@ -1091,13 +1123,13 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
             ),
             segmented_row(
                 "pb-track-click",
-                "Clicking a track",
-                "Replace the queue with the surrounding list or play only that song.",
+                prefs::CLICK.text(),
+                prefs::CLICK_HELP.text(),
                 "queue play double click selection",
                 behavior.track_click_behavior,
                 vec![
-                    ("Replace queue", TrackClickBehavior::ReplaceQueue),
-                    ("Play song only", TrackClickBehavior::PlaySongOnly),
+                    (prefs::REPLACE.text(), TrackClickBehavior::ReplaceQueue),
+                    (prefs::ONLY.text(), TrackClickBehavior::PlaySongOnly),
                 ],
                 false,
                 theme,
@@ -1115,14 +1147,14 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
     let disabled = !app.supports_playback_settings();
     let route = output.output_device.as_deref().unwrap_or_default();
     let available = !route.is_empty() && app.preferences.devices.iter().any(|name| name == route);
-    let mut options = vec![SelectOption::new("", "System default")];
+    let mut options = vec![SelectOption::new("", prefs::SYSTEM.text())];
     for name in &app.preferences.devices {
         options.push(SelectOption::new(name.clone(), name.clone()));
     }
     if !route.is_empty() && !available {
         options.push(SelectOption::new(
             route.to_owned(),
-            format!("{route} (unavailable)"),
+            prefs::MISSING.with(route),
         ));
     }
     let owner = cx.entity();
@@ -1142,35 +1174,36 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             });
         },
     )
+    .aria_label(prefs::DEVICE.text())
     .disabled(disabled || (app.preferences.devices.is_empty() && route.is_empty()));
     let mut groups = vec![SettingGroupSpec {
-        heading: "Audio Output".into(),
+        heading: prefs::OUTPUT.text().into(),
         badge: None,
         rows: vec![
             SettingRowSpec::new(
-                "Output device",
-                "Applies when the next PCM stream opens. System spatial audio follows the system output.",
+                prefs::DEVICE.text(),
+                prefs::DEVICE_HELP.text(),
                 "speaker headphones dac",
                 device,
                 theme,
             ),
             SettingRowSpec::new(
-                "Sample rate",
-                "Cortland negotiates a supported rate when opening the audio stream.",
+                prefs::RATE.text(),
+                prefs::RATE_HELP.text(),
                 "automatic khz switching",
                 div()
                     .text_sm()
                     .text_color(theme.text_secondary)
-                    .child("Automatic"),
+                    .child(prefs::AUTO.text()),
                 theme,
             ),
             toggle_row(
                 "pcm-exclusive",
-                "Exclusive mode",
+                prefs::EXCLUSIVE.text(),
                 if available {
-                    "Reserve this device for stereo playback starting with the next stream. Pausing releases it. Other apps may go silent."
+                    prefs::EXCLUSIVE_HELP.text()
                 } else {
-                    "Choose a connected output device to reserve it for stereo playback."
+                    prefs::CONNECT.text()
                 },
                 "hog mixer wasapi alsa",
                 output.exclusive_mode,
@@ -1183,11 +1216,11 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
     }];
     if disabled {
         groups.push(SettingGroupSpec {
-            heading: "Stereo Processing".into(),
+            heading: prefs::STEREO.text().into(),
             badge: None,
             rows: vec![SettingRowSpec::unavailable(
-                "Mono, balance and equalizer",
-                "Connect the Apple Music player to adjust stereo output.",
+                prefs::MIX.text(),
+                prefs::PLAYER.text(),
                 "eq preamp channels",
                 theme,
             )],
@@ -1195,18 +1228,18 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         return groups;
     }
     let presets = [
-        ("Flat", EqPreset::Flat),
-        ("Acoustic", EqPreset::Acoustic),
-        ("Bass Booster", EqPreset::BassBooster),
-        ("Classical", EqPreset::Classical),
-        ("Electronic", EqPreset::Electronic),
-        ("Late Night", EqPreset::LateNight),
-        ("Vocal", EqPreset::Vocal),
-        ("Custom", EqPreset::Custom),
+        ("Flat", prefs::FLAT.text(), EqPreset::Flat),
+        ("Acoustic", prefs::ACOUSTIC.text(), EqPreset::Acoustic),
+        ("BassBooster", prefs::BASS.text(), EqPreset::BassBooster),
+        ("Classical", prefs::CLASSICAL.text(), EqPreset::Classical),
+        ("Electronic", prefs::ELECTRONIC.text(), EqPreset::Electronic),
+        ("LateNight", prefs::NIGHT.text(), EqPreset::LateNight),
+        ("Vocal", prefs::VOCAL.text(), EqPreset::Vocal),
+        ("Custom", prefs::CUSTOM.text(), EqPreset::Custom),
     ];
     let selected = presets
         .iter()
-        .find(|(_, preset)| *preset == output.eq_preset)
+        .find(|(_, _, preset)| *preset == output.eq_preset)
         .unwrap()
         .0;
     let entity = cx.entity();
@@ -1215,11 +1248,11 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         selected,
         presets
             .iter()
-            .map(|(name, _)| SelectOption::new(*name, *name))
+            .map(|(key, name, _)| SelectOption::new(*key, *name))
             .collect(),
         theme,
         move |name, _, cx| {
-            if let Some((_, preset)) = presets.iter().find(|(label, _)| *label == name.as_ref()) {
+            if let Some((_, _, preset)) = presets.iter().find(|(key, _, _)| *key == name.as_ref()) {
                 entity.update(cx, |app, cx| {
                     let mut settings = app.app_settings().clone();
                     settings.output.eq_preset = *preset;
@@ -1228,6 +1261,7 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             }
         },
     )
+    .aria_label(prefs::PRESET.text())
     .disabled(!output.eq_enabled);
     let level =
         |id: &'static str, value: i8, band: Option<usize>, cx: &mut Context<CortlandApp>| {
@@ -1254,13 +1288,18 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
                     }
                 },
             )
+            .aria_label(if band.is_some() {
+                id
+            } else {
+                prefs::PREAMP.text()
+            })
             .disabled(!output.eq_enabled)
         };
     let mut rows = vec![
         toggle_row(
             "stereo-mono",
-            "Mono audio",
-            "Mix the left and right channels before applying balance.",
+            prefs::MONO.text(),
+            prefs::MONO_HELP.text(),
             "downmix stereo",
             output.mono_audio,
             false,
@@ -1270,16 +1309,16 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         ),
         segmented_row(
             "stereo-balance",
-            "Balance",
-            "Attenuate one channel without boosting the other.",
+            prefs::BALANCE.text(),
+            prefs::BALANCE_HELP.text(),
             "left right stereo",
             output.balance,
             vec![
-                ("L", -100),
-                ("L 50", -50),
-                ("Center", 0),
-                ("R 50", 50),
-                ("R", 100),
+                (prefs::L.text(), -100),
+                (prefs::L50.text(), -50),
+                (prefs::CENTER.text(), 0),
+                (prefs::R50.text(), 50),
+                (prefs::R.text(), 100),
             ],
             false,
             theme,
@@ -1288,8 +1327,8 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         ),
         toggle_row(
             "stereo-eq",
-            "Equalizer",
-            "Stereo PCM only. Native spatial streams bypass these controls.",
+            prefs::EQ.text(),
+            prefs::EQ_HELP.text(),
             "eq stereo bands",
             output.eq_enabled,
             false,
@@ -1298,15 +1337,22 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             |s, v| s.output.eq_enabled = v,
         ),
         SettingRowSpec::new(
-            "Preset",
-            "Choose a tone curve or edit ten frequency bands.",
-            "flat acoustic bass vocal custom",
+            prefs::PRESET.text(),
+            prefs::PRESET_HELP.text(),
+            format!(
+                "flat acoustic bass vocal custom {}",
+                presets
+                    .iter()
+                    .map(|(_, label, _)| *label)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             preset,
             theme,
         ),
         SettingRowSpec::new(
-            "Preamp",
-            "Applied after reserving headroom for boosted bands. High levels can clip.",
+            prefs::PREAMP.text(),
+            prefs::PREAMP_HELP.text(),
             "eq gain level",
             level("eq-preamp", output.eq_preamp_db, None, cx),
             theme,
@@ -1322,7 +1368,7 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         {
             rows.push(SettingRowSpec::new(
                 label,
-                "Adjust this frequency band.",
+                prefs::BAND.text(),
                 "custom equalizer",
                 level(label, output.eq_bands_db[i], Some(i), cx),
                 theme,
@@ -1330,7 +1376,7 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         }
     }
     groups.push(SettingGroupSpec {
-        heading: "Stereo Processing".into(),
+        heading: prefs::STEREO.text().into(),
         badge: None,
         rows,
     });
@@ -1396,6 +1442,7 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                         });
                     },
                 )
+                .aria_label(crate::labels::SORT_DEFAULT.text())
                 .min_width(px(156.)),
                 theme,
             ),

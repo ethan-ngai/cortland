@@ -543,12 +543,13 @@ struct SegmentedState {
 
 enum SegmentLabel {
     Text(SharedString),
-    Custom(AnyElement),
+    Custom(AnyElement, &'static str),
 }
 
 #[derive(IntoElement)]
 pub struct SettingsSegmented<T: Clone + PartialEq + 'static> {
     id: SharedString,
+    name: SharedString,
     selected: T,
     options: Vec<(SegmentLabel, T)>,
     disabled: bool,
@@ -559,6 +560,7 @@ pub struct SettingsSegmented<T: Clone + PartialEq + 'static> {
 impl<T: Clone + PartialEq + 'static> SettingsSegmented<T> {
     pub fn new(
         id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
         selected: T,
         options: Vec<(SharedString, T)>,
         theme: CortlandTheme,
@@ -566,6 +568,7 @@ impl<T: Clone + PartialEq + 'static> SettingsSegmented<T> {
     ) -> Self {
         Self {
             id: id.into(),
+            name: name.into(),
             selected,
             options: options
                 .into_iter()
@@ -579,17 +582,19 @@ impl<T: Clone + PartialEq + 'static> SettingsSegmented<T> {
 
     pub fn new_rich(
         id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
         selected: T,
-        options: Vec<(AnyElement, T)>,
+        options: Vec<(AnyElement, &'static str, T)>,
         theme: CortlandTheme,
         on_select: impl Fn(T, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             id: id.into(),
+            name: name.into(),
             selected,
             options: options
                 .into_iter()
-                .map(|(label, value)| (SegmentLabel::Custom(label), value))
+                .map(|(label, text, value)| (SegmentLabel::Custom(label, text), value))
                 .collect(),
             disabled: false,
             theme,
@@ -617,6 +622,17 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
             .position(|(_, value)| *value == self.selected)
             .unwrap_or(0);
 
+        let accessible_name = self
+            .options
+            .get(selected_index)
+            .map(|(label, _)| {
+                let value = match label {
+                    SegmentLabel::Text(value) => value.as_ref(),
+                    SegmentLabel::Custom(_, value) => *value,
+                };
+                format!("{}, {value}", self.name)
+            })
+            .unwrap_or_else(|| self.name.to_string());
         let state = window.use_keyed_state(
             ElementId::from(SharedString::from(format!("settings-seg-{base_id}"))),
             cx,
@@ -931,7 +947,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
 
                 match label {
                     SegmentLabel::Text(text) => cell.child(text).into_any_element(),
-                    SegmentLabel::Custom(el) => cell.child(el).into_any_element(),
+                    SegmentLabel::Custom(el, _) => cell.child(el).into_any_element(),
                 }
             })
             .collect();
@@ -950,6 +966,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
             .border_1()
             .border_color(theme.settings_card_border)
             .role(Role::Group)
+            .aria_label(accessible_name)
             .when(disabled, |el| el.opacity(0.45))
             .when(!disabled, |el| {
                 el.cursor_pointer()
@@ -990,16 +1007,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                 if disabled || count == 0 || event.keystroke.modifiers.modified() {
                     return;
                 }
-                let next_idx = match event.keystroke.key.as_str() {
-                    "left" => Some(selected_index.saturating_sub(1)),
-                    "right" => Some((selected_index + 1).min(count - 1)),
-                    _ => None,
+                let Some(idx) = segment_target(event.keystroke.key.as_str(), selected_index, count)
+                else {
+                    return;
                 };
-                if let Some(idx) = next_idx
-                    && idx != selected_index
+                cx.stop_propagation();
+                if idx != selected_index
                     && let Some(value) = key_values.get(idx)
                 {
-                    cx.stop_propagation();
                     (key_select)(value.clone(), window, cx);
                 }
             })
@@ -1039,6 +1054,7 @@ type SelectHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'static>;
 #[derive(IntoElement)]
 pub struct SettingsSelect {
     id: SharedString,
+    name: Option<SharedString>,
     selected: SharedString,
     options: Vec<SelectOption>,
     disabled: bool,
@@ -1057,6 +1073,7 @@ impl SettingsSelect {
     ) -> Self {
         Self {
             id: id.into(),
+            name: None,
             selected: selected.into(),
             options,
             disabled: false,
@@ -1066,6 +1083,10 @@ impl SettingsSelect {
         }
     }
 
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.name = Some(label.into());
+        self
+    }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -1239,7 +1260,10 @@ impl RenderOnce for SettingsSelect {
             .gap(rems(0.5))
             .opacity(if disabled { 0.45 } else { 1.0 - press_t * 0.12 })
             .role(Role::Button)
-            .aria_label(current_label.clone())
+            .aria_label(self.name.map_or_else(
+                || current_label.clone(),
+                |name| SharedString::from(format!("{name}, {current_label}")),
+            ))
             .when(!disabled, |el| {
                 el.cursor_pointer()
                     .focusable()
@@ -1776,5 +1800,30 @@ impl RenderOnce for SettingsKeycap {
             .line_height(rems(0.875))
             .text_color(self.theme.text_secondary)
             .child(self.label)
+    }
+}
+
+fn segment_target(key: &str, current: usize, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    match key {
+        "left" => Some(current.saturating_sub(1)),
+        "right" => Some((current + 1).min(last)),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::segment_target;
+    #[test]
+    fn segment_navigation_consumes_edges_without_changing_selection() {
+        assert_eq!(segment_target("left", 0, 3), Some(0));
+        assert_eq!(segment_target("right", 2, 3), Some(2));
+        assert_eq!(segment_target("home", 2, 3), Some(0));
+        assert_eq!(segment_target("end", 0, 3), Some(2));
+        assert_eq!(segment_target("right", 0, 0), None);
+        assert_eq!(segment_target("q", 1, 3), None);
     }
 }
