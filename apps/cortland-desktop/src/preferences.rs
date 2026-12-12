@@ -66,6 +66,8 @@ pub(crate) fn open_local_file(path: &Path, write: bool) -> io::Result<fs::File> 
     options.open(path)
 }
 
+const LOCAL_FILE_LIMIT: u64 = 128 * 1024 * 1024;
+
 pub(crate) fn load_with<T>(
     path: &Path,
     decode: impl FnOnce(&[u8]) -> serde_json::Result<T>,
@@ -73,10 +75,10 @@ pub(crate) fn load_with<T>(
     match open_local_file(path, false) {
         Ok(file) => {
             let mut bytes = Vec::new();
-            file.take(128 * 1024 * 1024 + 1)
+            file.take(LOCAL_FILE_LIMIT + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|error| io_error("read", path, error))?;
-            if bytes.len() > 128 * 1024 * 1024 {
+            if bytes.len() as u64 > LOCAL_FILE_LIMIT {
                 return Err(io_error("read", path, "file exceeds the local data limit"));
             }
             // Serde errors can quote user data, including signed artwork URLs.
@@ -98,6 +100,10 @@ pub(crate) fn load_with<T>(
 }
 
 pub(crate) fn save(path: &Path, value: &impl Serialize) -> CoreResult<()> {
+    save_with_limit(path, value, LOCAL_FILE_LIMIT)
+}
+
+fn save_with_limit(path: &Path, value: &impl Serialize, limit: u64) -> CoreResult<()> {
     let directory = path.parent().expect("settings file has a parent directory");
     fs::create_dir_all(directory).map_err(|error| io_error("save", path, error))?;
     let mut file = tempfile::NamedTempFile::new_in(directory)
@@ -109,6 +115,15 @@ pub(crate) fn save(path: &Path, value: &impl Serialize) -> CoreResult<()> {
         writer
             .flush()
             .map_err(|error| io_error("save", path, error))?;
+    }
+    if file
+        .as_file()
+        .metadata()
+        .map_err(|error| io_error("save", path, error))?
+        .len()
+        > limit
+    {
+        return Err(io_error("save", path, "file exceeds the local data limit"));
     }
     file.as_file()
         .sync_all()
@@ -129,6 +144,15 @@ pub(crate) fn io_error(action: &str, path: &Path, error: impl std::fmt::Display)
 mod tests {
     use super::*;
     use cortland_core::{AtmosMode, PlaybackSettings, StereoQuality, ThemePreference};
+
+    #[test]
+    fn oversized_save_keeps_the_previous_readable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        save_with_limit(&file, &123, 3).unwrap();
+        assert!(save_with_limit(&file, &1234, 3).is_err());
+        assert_eq!(load::<u32>(&file).unwrap(), Some(123));
+    }
 
     #[test]
     fn invalid_preferences_never_echo_field_contents() {
