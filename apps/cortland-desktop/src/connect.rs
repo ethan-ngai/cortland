@@ -14,10 +14,13 @@ use cortland_audio::streaming::AuthStage;
 use cortland_core::{ArtworkPalette, CoreError, CoreResult};
 use cortland_ui::{
     AppearanceMode, CortlandTheme,
-    assets::CortlandIcon,
-    components::glass::icon,
+    assets::{CORTLAND_GLASS_RIBBON, CortlandIcon},
+    components::{
+        glass::{SpringButtonGlyph, SpringIconButton, slashed_icon},
+        liquid_glass::{GlassKind, LiquidGlass},
+    },
     loading_indicator, sign_in as text,
-    theme::{TRAFFIC_LIGHT_INSET, display_font, tabular_sans_font, ui_font},
+    theme::{RADIUS_FULL, TRAFFIC_LIGHT_INSET, display_font, ui_font},
 };
 use gpui_kit::{
     base::{
@@ -46,14 +49,14 @@ fn open_form(
     cx: &mut App,
 ) -> gpui_kit::Result<(AnyWindowHandle, Entity<ConnectWindow>)> {
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(420.), px(468.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(460.), px(568.)), cx)),
         titlebar: Some(TitlebarOptions {
             title: Some("Cortland".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(TRAFFIC_LIGHT_INSET, TRAFFIC_LIGHT_INSET)),
         }),
         window_background: WindowBackgroundAppearance::Blurred,
-        is_resizable: false,
+        window_min_size: Some(size(px(400.), px(400.))),
         ..app_window_defaults()
     };
     open_window(options, cx, |window, cx| {
@@ -65,6 +68,9 @@ fn open_form(
 type Code = Zeroizing<String>;
 
 enum Phase {
+    Welcome,
+    Guide,
+    Connected,
     RuntimeSetup,
     Email,
     Password,
@@ -89,6 +95,11 @@ struct HoverPress {
 }
 
 struct ConnectWindow {
+    appearance: cortland_core::AppearanceSettings,
+    code_deadline: Option<Instant>,
+    code_timer: Option<Task<()>>,
+    verifying: bool,
+    action_focus: FocusHandle,
     saved: Option<Box<AppleSetup>>,
     setup: Option<AppleSetup>,
     reauth: bool,
@@ -110,7 +121,17 @@ struct ConnectWindow {
 
 impl ConnectWindow {
     fn new(launch: ConnectLaunch, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let initial_theme = theme_for_window(window, cx);
+        let appearance = crate::preferences::app_settings_path()
+            .ok()
+            .and_then(|path| {
+                crate::preferences::load::<cortland_core::AppSettings>(&path)
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default()
+            .appearance;
+        let initial_theme = theme_for_window(window, cx, &appearance);
+        let action_focus = cx.focus_handle().tab_stop(true);
         let initial_email = launch
             .setup
             .as_ref()
@@ -134,7 +155,7 @@ impl ConnectWindow {
 
         let email = make_input(
             text::ACCOUNT.text(),
-            text::ACCOUNT.text(),
+            "name@example.com",
             false,
             319,
             &initial_email,
@@ -144,7 +165,7 @@ impl ConnectWindow {
         );
         let password = make_input(
             text::PASSWORD.text(),
-            text::PASSWORD.text(),
+            "",
             true,
             700,
             "",
@@ -163,10 +184,7 @@ impl ConnectWindow {
             cx,
         );
         code.update(cx, |input, cx| {
-            input.set_validator(
-                |value, _| value.len() <= 6 && value.bytes().all(|byte| byte.is_ascii_digit()),
-                cx,
-            );
+            input.set_validator(|value, _| valid_code_input(value), cx);
         });
 
         let helper_path = make_input(
@@ -200,6 +218,7 @@ impl ConnectWindow {
             cx,
         );
 
+        cx.observe(&code, |_, _, cx| cx.notify()).detach();
         let all_inputs = [
             email.clone(),
             password.clone(),
@@ -211,9 +230,9 @@ impl ConnectWindow {
 
         cx.observe_window_appearance(window, {
             let inputs = all_inputs.clone();
-            move |_, window, cx| {
+            move |this, window, cx| {
                 sync_appearance(window, cx);
-                let theme = theme_for_window(window, cx);
+                let theme = theme_for_window(window, cx, &this.appearance);
                 for input in &inputs {
                     input.update(cx, |state, _| {
                         state.set_editor_style(theme.search_input_style());
@@ -246,7 +265,9 @@ impl ConnectWindow {
                     }
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
                     InputEvent::Change if *input == this.code => {
-                        let value = this.code.read(cx).value();
+                        this.error = None;
+                        let raw = this.code.read(cx).value();
+                        let value = code_digits(&raw);
                         if value.len() == 6
                             && value.bytes().all(|b| b.is_ascii_digit())
                             && matches!(this.phase, Phase::Verification(_))
@@ -259,7 +280,12 @@ impl ConnectWindow {
                             cx.notify();
                         }
                     }
-                    InputEvent::Change => cx.notify(),
+                    InputEvent::Change => {
+                        if !matches!(this.phase, Phase::Waiting(_) | Phase::Canceling) {
+                            this.error = None;
+                        }
+                        cx.notify();
+                    }
                     _ => {}
                 },
             )
@@ -271,7 +297,9 @@ impl ConnectWindow {
                 .setup
                 .as_ref()
                 .is_some_and(AppleSetup::runtime_available);
-        let initial_phase = if needs_runtime {
+        let initial_phase = if needs_runtime && launch.setup.is_none() {
+            Phase::Welcome
+        } else if needs_runtime {
             Phase::RuntimeSetup
         } else if initial_email.is_empty() {
             Phase::Email
@@ -283,11 +311,21 @@ impl ConnectWindow {
             Phase::Email => email.clone(),
             _ => password.clone(),
         };
-        window.defer(cx, move |window, cx| {
-            initial_focus.update(cx, |field, cx| field.focus(window, cx));
-        });
+        if matches!(initial_phase, Phase::Welcome) {
+            let focus = action_focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        } else {
+            window.defer(cx, move |window, cx| {
+                initial_focus.update(cx, |field, cx| field.focus(window, cx));
+            });
+        }
 
         Self {
+            appearance,
+            action_focus,
+            verifying: false,
+            code_deadline: None,
+            code_timer: None,
             saved: launch.saved,
             setup: launch.setup,
             reauth: launch.reauth,
@@ -308,6 +346,65 @@ impl ConnectWindow {
         }
     }
 
+    fn choose(
+        &mut self,
+        field: Option<Entity<InputState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = field.as_ref() == Some(&self.helper_path);
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files,
+            directories: !files,
+            multiple: false,
+            prompt: Some(text::BROWSE.text().into()),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let Ok(Ok(Some(paths))) = picker.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                if !matches!(this.phase, Phase::Guide | Phase::RuntimeSetup) {
+                    return;
+                }
+                if let Some(field) = field {
+                    field.update(cx, |input, cx| {
+                        input.set_value(path.to_string_lossy().into_owned(), window, cx)
+                    });
+                } else {
+                    let (helper, runtime) = bundle_paths(&path);
+                    if !helper.is_file() || !runtime.is_dir() {
+                        this.error = Some(text::NOT_FOUND.text().to_owned());
+                        cx.notify();
+                        return;
+                    }
+                    for (input, path) in
+                        [(&this.helper_path, helper), (&this.runtime_path, runtime)]
+                    {
+                        input.update(cx, |input, cx| {
+                            input.set_value(path.to_string_lossy().into_owned(), window, cx)
+                        });
+                    }
+                    this.open_runtime_setup(window, cx);
+                    this.save_runtime_setup(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn clear_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_password = false;
+        self.password.update(cx, |field, cx| {
+            field.set_masked(true, window, cx);
+            field.set_value("", window, cx);
+        });
+    }
+
     fn toggle_password_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_password = !self.show_password;
         let masked = !self.show_password;
@@ -319,7 +416,7 @@ impl ConnectWindow {
 
     fn advance_from_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = self.email.read(cx).value();
-        if email.trim().is_empty() {
+        if !valid_email(&email) {
             self.error = Some(text::EMAIL_REQUIRED.text().into());
             cx.notify();
             return;
@@ -338,9 +435,7 @@ impl ConnectWindow {
         }
         self.error = None;
         // A revealed password must not reappear after visiting another screen.
-        if self.show_password {
-            self.toggle_password_visibility(window, cx);
-        }
+        self.clear_password(window, cx);
         self.set_phase(Phase::RuntimeSetup, cx);
         self.helper_path
             .update(cx, |field, cx| field.focus(window, cx));
@@ -420,13 +515,38 @@ impl ConnectWindow {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         match &self.phase {
+            Phase::Welcome => {
+                if self.fixture
+                    || self
+                        .setup
+                        .as_ref()
+                        .is_some_and(AppleSetup::runtime_available)
+                {
+                    self.focus_credentials(window, cx);
+                } else {
+                    self.set_phase(Phase::Guide, cx);
+                    window.focus(&self.action_focus, cx);
+                }
+            }
+            Phase::Guide => self.choose(None, window, cx),
+            Phase::Connected => {
+                if crate::configure_services().is_ok_and(|startup| match startup {
+                    crate::Startup::Player(services) => open_player(services, cx).is_ok(),
+                    _ => false,
+                }) {
+                    window.remove_window();
+                } else {
+                    self.error = Some(text::REOPEN.text().into());
+                    cx.notify();
+                }
+            }
             Phase::RuntimeSetup => self.save_runtime_setup(window, cx),
             Phase::Email => self.advance_from_email(window, cx),
             Phase::Password => {
                 let email_raw = self.email.read(cx).value().trim().to_string();
                 let email = Zeroizing::new(email_raw);
                 let password = Zeroizing::new(self.password.read(cx).value().to_string());
-                if email.is_empty() {
+                if !valid_email(&email) {
                     self.error = Some(text::EMAIL_REQUIRED.text().into());
                     self.email.update(cx, |field, cx| field.focus(window, cx));
                     cx.notify();
@@ -440,11 +560,7 @@ impl ConnectWindow {
                     return;
                 }
                 if self.fixture {
-                    self.show_password = false;
-                    self.password.update(cx, |field, cx| {
-                        field.set_masked(true, window, cx);
-                        field.set_value("", window, cx);
-                    });
+                    self.clear_password(window, cx);
                     self.start_fixture(password, window, cx);
                     return;
                 }
@@ -457,15 +573,11 @@ impl ConnectWindow {
                     self.error = Some(text::PATHS_REQUIRED.text().into());
                     return;
                 }
-                self.show_password = false;
-                self.password.update(cx, |field, cx| {
-                    field.set_masked(true, window, cx);
-                    field.set_value("", window, cx);
-                });
+                self.clear_password(window, cx);
                 self.start(setup, email, password, window, cx);
             }
             Phase::Verification(to) => {
-                let code = Zeroizing::new(self.code.read(cx).value().trim().to_string());
+                let code = Zeroizing::new(code_digits(&self.code.read(cx).value()));
                 if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
                     self.auto_submitted_code = false;
                     self.error = Some(text::CODE_REQUIRED.text().into());
@@ -601,7 +713,24 @@ impl ConnectWindow {
             Update::Verification { to, attempt } => {
                 if !matches!(self.phase, Phase::Canceling) {
                     self.auto_submitted_code = false;
-                    self.error = (attempt > 1).then(|| text::RETRY.text().into());
+                    self.verifying = true;
+                    self.error = (attempt > 1).then(|| {
+                        if attempt >= 3 {
+                            text::LAST.text().into()
+                        } else {
+                            text::RETRY.text().into()
+                        }
+                    });
+                    let deadline = Instant::now() + CODE_TIMEOUT;
+                    self.code_deadline = Some(deadline);
+                    self.code_timer = Some(cx.spawn(async move |view, cx| {
+                        while Instant::now() < deadline {
+                            cx.background_executor().timer(Duration::from_secs(1)).await;
+                            if view.update(cx, |_, cx| cx.notify()).is_err() {
+                                break;
+                            }
+                        }
+                    }));
                     self.set_phase(Phase::Verification(to), cx);
                     self.code.update(cx, |field, cx| {
                         field.set_value("", window, cx);
@@ -612,6 +741,7 @@ impl ConnectWindow {
             Update::Finished(result) => {
                 let was_canceled = matches!(self.phase, Phase::Canceling);
                 self.canceled = None;
+                self.verifying = false;
                 self.auto_submitted_code = false;
                 match result {
                     Ok(services) => {
@@ -619,8 +749,8 @@ impl ConnectWindow {
                             window.remove_window();
                             return;
                         }
-                        self.error = Some(text::REOPEN.text().into());
-                        self.set_phase(Phase::Password, cx);
+                        self.set_phase(Phase::Connected, cx);
+                        window.focus(&self.action_focus, cx);
                     }
                     Err(error) => {
                         self.error = (!was_canceled).then(|| sign_in_error(error));
@@ -634,6 +764,10 @@ impl ConnectWindow {
     }
 
     fn set_phase(&mut self, phase: Phase, cx: &mut Context<Self>) {
+        if !matches!(phase, Phase::Verification(_)) {
+            self.code_deadline = None;
+            self.code_timer = None;
+        }
         self.phase = phase;
         self.transition = self.transition.wrapping_add(1);
         cx.notify();
@@ -646,12 +780,25 @@ impl ConnectWindow {
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.error = None;
             self.set_phase(Phase::Canceling, cx);
+        } else if matches!(self.phase, Phase::Password) {
+            self.error = None;
+            self.clear_password(window, cx);
+            self.set_phase(Phase::Email, cx);
+            self.email.update(cx, |field, cx| field.focus(window, cx));
+        } else if matches!(self.phase, Phase::Guide | Phase::Email) {
+            self.error = None;
+            self.set_phase(Phase::Welcome, cx);
+            window.focus(&self.action_focus, cx);
         } else if matches!(self.phase, Phase::RuntimeSetup)
-            && self
+            && !self
                 .setup
                 .as_ref()
                 .is_some_and(AppleSetup::runtime_available)
         {
+            self.error = None;
+            self.set_phase(Phase::Guide, cx);
+            window.focus(&self.action_focus, cx);
+        } else if matches!(self.phase, Phase::RuntimeSetup) {
             self.error = None;
             self.focus_credentials(window, cx);
         } else {
@@ -668,526 +815,43 @@ impl Drop for ConnectWindow {
     }
 }
 
-impl Render for ConnectWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme_for_window(window, cx);
-        let dark = theme.mode == AppearanceMode::Dark;
-        let reduce_motion = theme.reduce_motion;
+mod form;
 
-        let setup_mode = matches!(self.phase, Phase::RuntimeSetup);
-        let verifying = matches!(self.phase, Phase::Verification(_));
-        let busy = matches!(self.phase, Phase::Waiting(_) | Phase::Canceling);
-        let show_password_row = matches!(
-            self.phase,
-            Phase::Password | Phase::Waiting(_) | Phase::Canceling
-        );
-
-        let (title, subtitle) = match &self.phase {
-            Phase::RuntimeSetup => (text::SETUP.text(), text::SETUP_HELP.text()),
-            Phase::Verification(_) => (text::TWO_FACTOR.text(), text::CODE_HELP.text()),
-            Phase::Waiting(stage) => (
-                if self.reauth {
-                    text::REFRESH.text()
-                } else {
-                    text::TITLE.text()
-                },
-                text::native_message(stage.label()).unwrap_or_else(|| stage.label()),
-            ),
-            Phase::Canceling => (text::TITLE.text(), text::CANCELING.text()),
-            Phase::Email | Phase::Password if self.reauth => (
-                text::TITLE.text(),
-                self.notice.as_deref().unwrap_or(text::REAUTH.text()),
-            ),
-            Phase::Email | Phase::Password => (text::TITLE.text(), text::WELCOME.text()),
-        };
-
-        let email_val = self.email.read(cx).value();
-        let password_val = self.password.read(cx).value();
-        let code_val = self.code.read(cx).value().to_string();
-
-        let email_focused = self.email.read(cx).focus_handle(cx).is_focused(window);
-        let password_focused = self.password.read(cx).focus_handle(cx).is_focused(window);
-        let code_focused = self.code.read(cx).focus_handle(cx).is_focused(window);
-        let helper_focused = self
-            .helper_path
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-        let runtime_focused = self
-            .runtime_path
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-        let profile_focused = self
-            .profile_path
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-
-        let group_focused = if setup_mode {
-            helper_focused || runtime_focused || profile_focused
-        } else {
-            email_focused || password_focused
-        };
-        let focus_t = spring(
-            "apple-auth-group-focus",
-            if group_focused { 1.0_f32 } else { 0.0 },
-            FOCUS_SPRING.with_travel(!reduce_motion),
-            window,
-            cx,
-        )
-        .clamp(0.0, 1.0);
-
-        let password_reveal = spring(
-            "apple-auth-password-reveal",
-            if show_password_row { 1.0_f32 } else { 0.0 },
-            REVEAL_SPRING.with_travel(!reduce_motion),
-            window,
-            cx,
-        )
-        .clamp(0.0, 1.0);
-
-        let field_bg = if dark {
-            theme.settings_card_bg.alpha(0.08)
-        } else {
-            theme.settings_card_bg
-        };
-        let field_border = theme
-            .settings_card_border
-            .blend(theme.accent.alpha(focus_t * 0.65));
-
-        let can_advance_email = !email_val.trim().is_empty() && !busy;
-        let can_submit_password = !email_val.trim().is_empty() && !password_val.is_empty() && !busy;
-
-        let on_advance_email =
-            cx.listener(|this, _, window, cx| this.advance_from_email(window, cx));
-        let on_submit = cx.listener(|this, _, window, cx| this.submit(window, cx));
-        let on_toggle_password =
-            cx.listener(|this, _, window, cx| this.toggle_password_visibility(window, cx));
-        let on_cancel = cx.listener(|this, _, window, cx| this.cancel(window, cx));
-        let on_demo = cx.listener(|this, _, window, cx| this.launch_demo(window, cx));
-        let on_runtime = cx.listener(|this, _, window, cx| this.open_runtime_setup(window, cx));
-
-        let password_toggle = (show_password_row && !busy && !password_val.is_empty()).then(|| {
-            subtle_link(
-                "password-visibility-toggle",
-                if self.show_password {
-                    text::HIDE.text()
-                } else {
-                    text::SHOW.text()
-                },
-                theme,
-                window,
-                cx,
-                on_toggle_password,
-            )
-            .aria_label(if self.show_password {
-                text::HIDE_PASSWORD.text()
-            } else {
-                text::SHOW_PASSWORD.text()
-            })
-        });
-
-        let email_arrow = (!show_password_row).then(|| {
-            circle_submit_button(
-                "email-continue",
-                can_advance_email,
-                false,
-                theme,
-                window,
-                cx,
-                on_advance_email,
-            )
-        });
-        let password_arrow = show_password_row.then(|| {
-            circle_submit_button(
-                "password-submit",
-                can_submit_password,
-                busy,
-                theme,
-                window,
-                cx,
-                on_submit,
-            )
-        });
-
-        let helper_ok = resolve_path(self.helper_path.read(cx).value().trim()).is_file();
-        let runtime_ok = resolve_path(self.runtime_path.read(cx).value().trim()).is_dir();
-        let profile_ok = !self.profile_path.read(cx).value().trim().is_empty();
-
-        let on_save_runtime =
-            cx.listener(|this, _, window, cx| this.save_runtime_setup(window, cx));
-        let setup_continue_btn = setup_mode.then(|| {
-            primary_pill_button(
-                "save-runtime-paths",
-                text::CONTINUE.text(),
-                !(helper_ok && runtime_ok && profile_ok),
-                theme,
-                window,
-                cx,
-                on_save_runtime,
-            )
-        });
-
-        let cancel_link = (matches!(self.phase, Phase::Waiting(_))
-            || verifying
-            || (setup_mode
-                && self
-                    .setup
-                    .as_ref()
-                    .is_some_and(AppleSetup::runtime_available)))
-        .then(|| {
-            let label = if verifying || setup_mode {
-                text::BACK.text()
-            } else {
-                text::CANCEL.text()
-            };
-            subtle_link("auth-cancel-link", label, theme, window, cx, on_cancel)
-        });
-
-        let demo_link = (!busy).then(|| {
-            subtle_link(
-                "auth-demo-link",
-                text::DEMO.text(),
-                theme,
-                window,
-                cx,
-                on_demo,
-            )
-        });
-        let runtime_link = (!self.fixture && !setup_mode && !busy && !verifying).then(|| {
-            subtle_link(
-                "auth-runtime-link",
-                text::PATHS.text(),
-                theme,
-                window,
-                cx,
-                on_runtime,
-            )
-        });
-
-        let feedback = self.error.clone().or_else(|| {
-            self.notice
-                .as_ref()
-                .filter(|_| !self.reauth && !busy && !verifying)
-                .cloned()
-        });
-        let is_error = self.error.is_some();
-
-        // Calm, restrained canvas matching macOS Dark/Light sheet with a whisper of Cortland warmth.
-        let top_bg = theme
-            .background
-            .blend(theme.accent.alpha(if dark { 0.045 } else { 0.025 }))
-            .alpha(1.0);
-        let bottom_bg = theme.background.alpha(1.0);
-
-        let body =
-            if setup_mode {
-                v_flex()
-                    .w(px(320.))
-                    .gap(rems(1.))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .rounded(px(12.))
-                            .bg(field_bg)
-                            .border_1()
-                            .border_color(field_border)
-                            .overflow_hidden()
-                            .child(runtime_row(
-                                text::HELPER.text(),
-                                &self.helper_path,
-                                helper_ok,
-                                theme,
-                            ))
-                            .child(div().w_full().h(px(1.)).bg(theme.row_divider))
-                            .child(runtime_row(
-                                text::RUNTIME.text(),
-                                &self.runtime_path,
-                                runtime_ok,
-                                theme,
-                            ))
-                            .child(div().w_full().h(px(1.)).bg(theme.row_divider))
-                            .child(runtime_row(
-                                text::PROFILE.text(),
-                                &self.profile_path,
-                                profile_ok,
-                                theme,
-                            )),
-                    )
-                    .when_some(setup_continue_btn, |col, btn| {
-                        col.child(h_flex().w_full().justify_center().child(btn))
-                    })
-                    .into_any_element()
-            } else if verifying {
-                let code_entity = self.code.clone();
-                let active_index = code_val.len().min(5);
-                let digits: Vec<Option<char>> = (0..6).map(|i| code_val.chars().nth(i)).collect();
-                const OTP_IDS: [&str; 6] = ["otp-0", "otp-1", "otp-2", "otp-3", "otp-4", "otp-5"];
-                let slots: Vec<Div> = digits
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, ch)| {
-                        let is_active = code_focused && idx == active_index;
-                        let slot_focus_t = spring(
-                            OTP_IDS[idx],
-                            if is_active { 1.0_f32 } else { 0.0 },
-                            FOCUS_SPRING.with_travel(!reduce_motion),
-                            window,
-                            cx,
-                        )
-                        .clamp(0.0, 1.0);
-                        div()
-                            .w(px(42.))
-                            .h(px(48.))
-                            .rounded(px(10.))
-                            .bg(field_bg)
-                            .border_1()
-                            .border_color(
-                                theme
-                                    .settings_card_border
-                                    .blend(theme.accent.alpha(slot_focus_t * 0.85)),
-                            )
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font(tabular_sans_font())
-                            .text_size(px(22.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .child(ch.map(|c| c.to_string()).unwrap_or_default())
-                    })
-                    .collect();
-
-                v_flex()
-                    .w(px(320.))
-                    .items_center()
-                    .gap(rems(0.75))
-                    .child(
-                        div()
-                            .id("otp-box-group")
-                            .relative()
-                            .cursor_text()
-                            .on_click(move |_, window, cx| {
-                                code_entity.update(cx, |field, cx| field.focus(window, cx));
-                            })
-                            .child(h_flex().gap(px(8.)).children(slots))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .opacity(0.001)
-                                    .overflow_hidden()
-                                    .child(Input::new(&self.code).appearance(false)),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                // Apple's iconic unified Account + unfolding Password grouped container.
-                v_flex()
-                    .w(px(316.))
-                    .rounded(px(12.))
-                    .bg(field_bg)
-                    .border_1()
-                    .border_color(field_border)
-                    .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .h(px(44.))
-                            .pl(px(14.))
-                            .pr(px(8.))
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div().flex_1().min_w_0().text_size(px(14.5)).child(
-                                    Input::new(&self.email).disabled(busy).appearance(false),
-                                ),
-                            )
-                            .when_some(email_arrow, |row, arrow| row.child(arrow)),
-                    )
-                    .when(show_password_row, |group| {
-                        group
-                            .child(
-                                div().w_full().h(px(1.)).bg(theme
-                                    .row_divider
-                                    .alpha(theme.row_divider.a * password_reveal)),
-                            )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .h(px(44. * password_reveal))
-                                    .pl(px(14.))
-                                    .pr(px(8.))
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .opacity(password_reveal)
-                                    .overflow_hidden()
-                                    .child(div().flex_1().min_w_0().text_size(px(14.5)).child(
-                                        Input::new(&self.password).disabled(busy).appearance(false),
-                                    ))
-                                    .when_some(password_toggle, |row, toggle| row.child(toggle))
-                                    .when_some(password_arrow, |row, arrow| row.child(arrow)),
-                            )
-                    })
-                    .into_any_element()
-            };
-
-        div()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
-                    && !event.is_held && !matches!(this.phase, Phase::Canceling) {
-                    cx.stop_propagation();
-                    this.cancel(window, cx);
-                }
-            }))
-            .size_full()
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(top_bg, 0.),
-                linear_color_stop(bottom_bg, 1.),
-            ))
-            .text_color(theme.text_primary)
-            .font(ui_font())
-            .child(
-                v_flex()
-                    .size_full()
-                    .px(rems(2.))
-                    .pt(rems(3.5))
-                    .pb(rems(1.5))
-                    .items_center()
-                    .justify_between()
-                    // Centered main stack
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .items_center()
-                            .gap(rems(1.5))
-                            // Emblem + Title + concise subtitle
-                            .child(
-                                v_flex()
-                                    .items_center()
-                                    .gap(rems(0.625))
-                                    .child(icon(
-                                        if verifying {
-                                            CortlandIcon::Shield
-                                        } else {
-                                            CortlandIcon::LosslessWave
-                                        },
-                                        px(34.),
-                                        theme.accent,
-                                    ))
-                                    .child(
-                                        div()
-                                            .pt(rems(0.25))
-                                            .font(display_font())
-                                            .text_center()
-                                            .text_size(px(23.))
-                                            .line_height(px(28.))
-                                            .text_color(theme.text_primary)
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div()
-                                            .max_w(px(300.))
-                                            .text_center()
-                                            .text_size(px(13.))
-                                            .line_height(px(18.))
-                                            .text_color(theme.text_secondary)
-                                            .child(subtitle.to_owned()),
-                                    ),
-                            )
-                            // Input stage with smooth phase transition
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap(rems(0.75))
-                                    .child(body)
-                                    .when_some(feedback, |col, msg| {
-                                        col.child(
-                                            div()
-                                                .id("sign-in-feedback")
-                                                .role(if is_error { Role::Alert } else { Role::Status })
-                                                .aria_label(msg.clone())
-                                                .max_w(px(316.))
-                                                .text_center()
-                                                .text_size(px(12.5))
-                                                .line_height(px(17.))
-                                                .text_color(if is_error {
-                                                    theme.accent_text
-                                                } else {
-                                                    theme.text_secondary
-                                                })
-                                                .child(msg),
-                                        )
-                                    })
-                                    .with_animation(
-                                        ("apple-auth-phase", self.transition),
-                                        Animation::new(Duration::from_millis(if reduce_motion {
-                                            1
-                                        } else {
-                                            180
-                                        })),
-                                        |el, t| el.opacity(0.6 + t * 0.4),
-                                    ),
-                            ),
-                    )
-                    // Quiet Apple-style footer links
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(rems(0.875))
-                            .flex_wrap()
-                            .when_some(cancel_link, |row, link| row.child(link))
-                            .when_some(runtime_link, |row, link| row.child(link))
-                            .when_some(demo_link, |row, link| row.child(link)),
-                    ),
-            )
-    }
+const CODE_TIMEOUT: Duration = Duration::from_secs(180);
+fn valid_email(value: &str) -> bool {
+    let email = value.trim();
+    !email.chars().any(char::is_whitespace)
+        && email.split_once('@').is_some_and(|(user, domain)| {
+            !user.is_empty()
+                && !domain.contains('@')
+                && domain.split_once('.').is_some()
+                && domain.split('.').all(|part| !part.is_empty())
+        })
+}
+fn code_digits(value: &str) -> String {
+    value.chars().filter(char::is_ascii_digit).collect()
+}
+fn valid_code_input(value: &str) -> bool {
+    value.len() <= 16
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '\u{00a0}' | '\u{202f}'))
+        && code_digits(value).len() <= 6
 }
 
-fn runtime_row(
-    label: &'static str,
-    input: &Entity<InputState>,
-    valid: bool,
-    theme: CortlandTheme,
-) -> Div {
-    h_flex()
-        .w_full()
-        .h(px(42.))
-        .px(px(12.))
-        .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .w(rems(4.25))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_secondary)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(13.))
-                .child(Input::new(input).appearance(false)),
-        )
-        .child(icon(
-            if valid {
-                CortlandIcon::Check
-            } else {
-                CortlandIcon::Close
-            },
-            px(13.),
-            if valid {
-                theme.accent_text
-            } else {
-                theme.text_muted.alpha(0.55)
-            },
-        ))
+fn bundle_paths(root: &std::path::Path) -> (PathBuf, PathBuf) {
+    let platform = if cfg!(target_os = "macos") {
+        "darwin-arm64"
+    } else if cfg!(windows) {
+        "windows-amd64"
+    } else {
+        "linux-amd64"
+    };
+    let helper = root
+        .join("build/bundle/native")
+        .join(platform)
+        .join(format!("native-helper{}", env::consts::EXE_SUFFIX));
+    (helper, root.join("data/runtime"))
 }
 
 fn keyboard_button(
@@ -1202,124 +866,6 @@ fn keyboard_button(
         .focusable()
         .tab_stop(true)
         .focus_visible(move |style| style.border_1().border_color(theme.accent_text))
-}
-
-fn circle_submit_button(
-    id: &'static str,
-    enabled: bool,
-    busy: bool,
-    theme: CortlandTheme,
-    window: &mut Window,
-    cx: &mut App,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let state = window.use_keyed_state(
-        ElementId::from(SharedString::from(format!("circle-btn-{id}"))),
-        cx,
-        |_, _| HoverPress::default(),
-    );
-    let snap = *state.read(cx);
-    let hover_t = spring(
-        ("circle-hover", id),
-        if snap.hovered && enabled && !busy {
-            1.0_f32
-        } else {
-            0.0
-        },
-        FOCUS_SPRING.with_travel(!theme.reduce_motion),
-        window,
-        cx,
-    )
-    .clamp(0.0, 1.0);
-    let press_t = spring(
-        ("circle-press", id),
-        if snap.pressed && enabled && !busy {
-            1.0_f32
-        } else {
-            0.0
-        },
-        BUTTON_SPRING.with_travel(!theme.reduce_motion),
-        window,
-        cx,
-    )
-    .clamp(0.0, 1.0);
-
-    let bg = if busy {
-        theme.settings_control_bg.alpha(0.0)
-    } else if enabled {
-        lerp_hsla(
-            theme.primary_button_bg,
-            theme.primary_button_bg.blend(theme.accent.alpha(0.14)),
-            hover_t,
-        )
-    } else {
-        theme.settings_control_bg
-    };
-    let fg = if enabled {
-        theme.primary_button_fg
-    } else {
-        theme.text_muted
-    };
-
-    let h_state = state.clone();
-    let d_state = state.clone();
-    let u_state = state.clone();
-    let uo_state = state;
-
-    div()
-        .id(id)
-        .when(enabled && !busy, |el| {
-            keyboard_button(
-                el,
-                if id == "email-continue" {
-                    text::CONTINUE.text()
-                } else {
-                    text::SIGN_IN.text()
-                },
-                theme,
-            )
-        })
-        .size(px(28.))
-        .rounded(px(9999.))
-        .bg(bg)
-        .opacity(1.0 - press_t * 0.14)
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(enabled && !busy, |el| el.cursor_pointer())
-        .on_hover(move |hovered, _, cx| {
-            h_state.update(cx, |s, cx| {
-                s.hovered = *hovered;
-                if !*hovered {
-                    s.pressed = false;
-                }
-                cx.notify();
-            });
-        })
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            d_state.update(cx, |s, cx| {
-                s.pressed = true;
-                cx.notify();
-            });
-        })
-        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            u_state.update(cx, |s, cx| {
-                s.pressed = false;
-                cx.notify();
-            });
-        })
-        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-            uo_state.update(cx, |s, cx| {
-                s.pressed = false;
-                cx.notify();
-            });
-        })
-        .when(enabled && !busy, |el| el.on_click(on_click))
-        .child(if busy {
-            loading_indicator(&theme, theme.text_secondary)
-        } else {
-            icon(CortlandIcon::ChevronRight, px(15.), fg).into_any_element()
-        })
 }
 
 fn primary_pill_button(
@@ -1375,9 +921,10 @@ fn primary_pill_button(
     h_flex()
         .id(id)
         .when(!disabled, |el| keyboard_button(el, label, theme))
-        .h(px(36.))
+        .w_full()
+        .h(rems(2.625))
         .px(rems(1.5))
-        .rounded(px(9999.))
+        .rounded(RADIUS_FULL)
         .bg(bg)
         .opacity(if disabled { 0.42 } else { 1.0 - press_t * 0.12 })
         .items_center()
@@ -1443,7 +990,7 @@ fn subtle_link(
         cx,
     )
     .clamp(0.0, 1.0);
-    let fg = lerp_hsla(theme.text_muted, theme.text_primary, hover_t);
+    let fg = lerp_hsla(theme.text_secondary, theme.text_primary, hover_t);
     let h_state = state;
 
     keyboard_button(div().id(id), label, theme)
@@ -1475,13 +1022,20 @@ fn lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
     .into()
 }
 
-fn theme_for_window(window: &Window, cx: &App) -> CortlandTheme {
-    let mode = match window.appearance() {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => AppearanceMode::Dark,
-        _ => AppearanceMode::Light,
-    };
-    CortlandTheme::from_palette(mode, ArtworkPalette::default())
-        .with_accessibility(false, cx.reduce_motion())
+fn theme_for_window(
+    window: &Window,
+    cx: &App,
+    settings: &cortland_core::AppearanceSettings,
+) -> CortlandTheme {
+    CortlandTheme::from_settings(
+        settings,
+        AppearanceMode::from_window(window.appearance()),
+        ArtworkPalette::default(),
+    )
+    .with_accessibility(
+        settings.reduce_transparency,
+        settings.reduce_motion || cx.reduce_motion(),
+    )
 }
 
 fn sync_appearance(window: &mut Window, cx: &mut App) {
@@ -1639,7 +1193,7 @@ fn request_code(
     }
     send.send_blocking(Update::Verification { to, attempt })
         .map_err(|_| canceled_error())?;
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let deadline = Instant::now() + CODE_TIMEOUT;
     while !canceled.load(Ordering::Relaxed) && Instant::now() < deadline {
         match from.recv_timeout(Duration::from_millis(100)) {
             Ok(_) if canceled.load(Ordering::Relaxed) => return Err(canceled_error()),

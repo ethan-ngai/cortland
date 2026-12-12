@@ -184,3 +184,48 @@ fn verification_rejects_letters_submits_once_and_handles_escape(cx: &mut TestApp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn back_masks_and_discards_password_and_invalid_email_recovers(cx: &mut TestAppContext) {
+    let (handle, view) = form(cx, None);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("fixture", cx);
+        window.press("tab", cx);
+        window.press("enter", cx);
+        assert!(matches!(view.read(cx).phase, Phase::Email));
+        assert!(view.read(cx).error.is_some());
+        window.press("shift-tab", cx);
+        window.input("@example.test", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(view.read(cx).error.is_none());
+        window.press("tab", cx);
+        window.press("enter", cx);
+        window.input("sample", cx);
+        window.press("tab", cx);
+        window.press("space", cx);
+        assert!(view.read(cx).show_password);
+        window.press("escape", cx);
+        assert!(matches!(view.read(cx).phase, Phase::Email));
+        assert!(view.read(cx).password.read(cx).value().is_empty());
+        assert!(!view.read(cx).show_password);
+        window.press("escape", cx);
+        assert!(matches!(view.read(cx).phase, Phase::Welcome));
+        window.press("enter", cx);
+        assert!(matches!(view.read(cx).phase, Phase::Password));
+    })
+    .unwrap();
+}
+
+#[test]
+fn formatted_codes_accept_separators_but_not_arbitrary_text() {
+    for raw in ["123 456", "123-456", "123\u{202f}456"] {
+        assert!(super::valid_code_input(raw));
+        assert_eq!(super::code_digits(raw), "123456");
+    }
+    assert!(!super::valid_code_input("1234567"));
+    assert!(!super::valid_code_input("a123456"));
+}
