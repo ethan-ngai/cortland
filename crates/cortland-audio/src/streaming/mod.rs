@@ -431,7 +431,8 @@ pub(crate) fn open(
     }
     let mut config = config.clone();
     config.system_spatial = selection.system_spatial;
-    if matches!(mode, StreamStartMode::Next) {
+    let preparing_next = matches!(mode, StreamStartMode::Next);
+    if preparing_next {
         // Starting a speculative helper must not block the current reader's key requests.
         config.runtime = Arc::new(Mutex::new(PlaybackRuntime::new(
             config.runtime_config.clone(),
@@ -452,16 +453,17 @@ pub(crate) fn open(
     let publish_prepared = prepared.clone();
     let (notify, events) = mpsc::sync_channel(1);
     // A prepared boundary must have enough decoded packets for output preroll.
-    let packet_capacity = if matches!(mode, StreamStartMode::Next) {
-        64
-    } else {
-        8
-    };
+    let packet_capacity = if preparing_next { 64 } else { 8 };
     let (send, packets) = mpsc::sync_channel(packet_capacity);
     let producer_cancelled = cancelled.clone();
     thread::Builder::new()
         .name("cortland-apple-stream".into())
         .spawn(move || {
+            // The next reader has an isolated helper. Start its handshake
+            // alongside catalog and media I/O, without blocking the output worker.
+            if preparing_next && !producer_cancelled.load(Ordering::Relaxed) {
+                config.prewarm_runtime();
+            }
             let mut producer = Producer {
                 send,
                 notify: Some(StreamEventSender::new(notify, wake)),
