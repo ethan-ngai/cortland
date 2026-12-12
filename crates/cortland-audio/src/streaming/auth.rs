@@ -199,7 +199,6 @@ fn authenticate(
     on_stage(AuthStage::Finalizing);
     child.finish()?;
     check_canceled(canceled)?;
-    ProfileTokens::load(profile.path())?;
     profile.commit(renewing)?;
     Ok(())
 }
@@ -497,8 +496,15 @@ impl PendingProfile {
             Ok(meta) if meta.is_file() => {}
             _ => return Err(failed()),
         }
-        let mut input = fs::File::open(source).map_err(|_| failed())?;
-        let mut output = fs::File::create_new(destination).map_err(|_| failed())?;
+        let mut input = open_profile_file(&source).map_err(|_| failed())?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut output = options.open(destination).map_err(|_| failed())?;
         io::copy(&mut input, &mut output).map_err(|_| failed())?;
         output.sync_all().map_err(|_| failed())
     }
@@ -506,6 +512,14 @@ impl PendingProfile {
     fn commit(mut self, renewing: bool) -> CoreResult<()> {
         // The user can change the destination while verification is pending.
         validate_profile_target(&self.target)?;
+        ProfileTokens::load(self.path())?;
+        #[cfg(unix)]
+        for name in ["DEVELOPER_TOKEN", "MUSIC_TOKEN"] {
+            use std::os::unix::fs::PermissionsExt as _;
+            open_profile_file(&self.staging.join(name))
+                .and_then(|file| file.set_permissions(fs::Permissions::from_mode(0o600)))
+                .map_err(|_| auth_error("Could not restrict access to the new profile"))?;
+        }
         if !self.target.exists() {
             fs::rename(&self.staging, &self.target)
                 .map_err(|_| auth_error("Could not save the authenticated profile"))?;
@@ -557,6 +571,31 @@ impl Drop for PendingProfile {
             let _ = fs::remove_dir_all(&self.staging);
         }
     }
+}
+
+// Operate on the opened file so a link swapped in during sign-in cannot
+// redirect a checkpoint copy or permission change to an unrelated file.
+fn open_profile_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.nlink() != 1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(file)
 }
 
 fn create_private_dir(path: &Path) -> CoreResult<()> {
@@ -632,6 +671,8 @@ mod tests {
         fs::write(target.join("cortland-session.json"), "queue").unwrap();
         fs::write(target.join("cortland-session.playhead-v1"), "position").unwrap();
         let conflict = PendingProfile::create_staging(&target).unwrap();
+        fs::write(conflict.path().join("DEVELOPER_TOKEN"), "dev").unwrap();
+        fs::write(conflict.path().join("MUSIC_TOKEN"), "music").unwrap();
         fs::write(conflict.path().join("cortland-session.json"), "unexpected").unwrap();
         assert!(conflict.commit(true).is_err());
         assert_eq!(
@@ -656,7 +697,40 @@ mod tests {
             fs::read_to_string(target.join("cortland-session.playhead-v1")).unwrap(),
             "position"
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for name in [
+                "DEVELOPER_TOKEN",
+                "MUSIC_TOKEN",
+                "cortland-session.json",
+                "cortland-session.playhead-v1",
+                "cortland-playback.json",
+            ] {
+                assert_eq!(
+                    fs::metadata(target.join(name))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o077,
+                    0
+                );
+            }
+            let linked = PendingProfile::create_staging(&target).unwrap();
+            fs::hard_link(
+                target.join("DEVELOPER_TOKEN"),
+                linked.path().join("DEVELOPER_TOKEN"),
+            )
+            .unwrap();
+            fs::write(linked.path().join("MUSIC_TOKEN"), "music").unwrap();
+            assert!(linked.commit(false).is_err());
+        }
+        let incomplete = PendingProfile::create_staging(&target).unwrap();
+        assert!(incomplete.commit(false).is_err());
+        assert_eq!(check_profile(&target), ProfileStatus::Valid);
         let other = PendingProfile::create_staging(&target).unwrap();
+        fs::write(other.path().join("DEVELOPER_TOKEN"), "dev-v3").unwrap();
+        fs::write(other.path().join("MUSIC_TOKEN"), "music-v3").unwrap();
         other.commit(false).unwrap();
         assert!(!target.join("cortland-session.json").exists());
         assert!(!target.join("cortland-session.playhead-v1").exists());
