@@ -23,7 +23,8 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Resolve standalone song links as exact search results. Prioritize library matches when selected in Settings.
 - [x] Offer cross-storefront alternatives when linked songs are unavailable.
 - [x] Share link parsing across search, command-line launch and incoming app URLs. Register the custom scheme in the macOS bundle, Linux desktop entry and opt-in Windows handler. Confirm before playing a linked station or video.
-- [ ] Verify OS delivery with the app closed and running on each platform. Check handling of multiple instances and links received during sign-in.
+- [x] Verify explicitly targeted macOS URL delivery at launch, with one or two instances running and while the sign-in fixture is open. Test the resulting demo notice through Accessibility.
+- [ ] Verify the default scheme handler on each platform, including multiple running instances and activation during real sign-in.
 - [x] Keep eight submitted searches per saved session with individual removal and Clear All. Exclude links and private searches.
 - [x] Separate environment-token playback sessions and search history by token digest and backend.
 - [ ] Verify pagination, keyboard navigation, back/forward scroll restoration and cancellation on slow searches.
@@ -117,7 +118,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 366 tests. An isolated archive of the committed code passed the same checks with 361 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 361 tests with `CORTLAND_LOCALE=ja-JP`. An earlier run checked strict Clippy with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 366 tests. An isolated archive of the committed code passed the same checks with 361 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 361 tests with `CORTLAND_LOCALE=ja-JP`. Strict Clippy also passed with the baked-glass fallback.
 
 The native album screen was inspected in French, German, Spanish, Japanese, Simplified Chinese and Traditional Chinese. The Spanish light theme and Traditional Chinese dark theme used Increase Contrast, Reduce Motion and Reduce Transparency together. These checks used isolated demo profiles.
 
@@ -128,6 +129,8 @@ In the native demo, switching Skip explicit songs off and back on revealed and h
 The macOS ownership tests simulated contention, failed readback and repeated release. The only connected device was active. On an idle output, set `CORTLAND_EXCLUSIVE_DEVICE` to its exact name and `CORTLAND_EXCLUSIVE_RATE` to its current rate in Hz. Run `cargo test -p cortland-audio exclusive_silent_device_cycle -- --ignored` to check silent playback, pause, resume and teardown. The WASAPI code type-checked with the backend selected in a temporary macOS build. Native Windows and Linux checks remain pending.
 
 The ad hoc signed macOS debug bundle passed strict signature verification. The saved account returned 25 passes and one valid empty personal search. All three multilingual artist checks passed. The account diagnostic emitted status lines only and no stderr. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
+
+A temporary macOS bundle with a unique identifier received a song URL through NSWorkspace. It was explicitly targeted without registering a new scheme handler. Only the selected window showed the connection notice when two instances were running. A link sent during fixture sign-in appeared on entering the demo. The accessibility tree exposed the status and Dismiss action. Pressing Dismiss twice across separate deliveries preserved the paused track and playhead.
 
 The isolated account-switch launch preserved the saved connection. The live account-switch form remains unverified. With `--connect-fixture`, the native form showed a rejection and accepted a second code, then opened the demo. macOS accessibility exposed the secure verification field, error text, sign-in buttons and bulk song actions. No live sign-in changes, subscription changes, playback or library writes were authorized in this pass.
 
