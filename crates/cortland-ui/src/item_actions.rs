@@ -43,12 +43,17 @@ impl CortlandApp {
         self.share_handler = Some(Box::new(handler));
     }
 
-    pub(crate) fn page_share_link<'a>(
+    pub(crate) fn page_link_action<'a>(
         &'a self,
         target: &'a MenuTarget,
-    ) -> Option<(&'a str, &'a str)> {
-        self.share_handler.as_ref()?;
-        self.item_share_link(target)
+    ) -> Option<(MenuAction, (&'a str, &'a str))> {
+        let link = self.item_share_link(target)?;
+        let action = if self.share_handler.is_some() {
+            MenuAction::Share
+        } else {
+            MenuAction::CopyLink
+        };
+        Some((action, link))
     }
 
     fn item_share_link<'a>(&'a self, target: &'a MenuTarget) -> Option<(&'a str, &'a str)> {
@@ -96,13 +101,10 @@ impl CortlandApp {
         let Some(target) = self.page_menu_target() else {
             return;
         };
-        self.run_link_action(
-            MenuAction::Share,
-            self.item_share_link(&target).map(owned_link),
-            position,
-            window,
-            cx,
-        );
+        let Some((action, link)) = self.page_link_action(&target) else {
+            return;
+        };
+        self.run_link_action(action, Some(owned_link(link)), position, window, cx);
     }
 
     fn run_link_action(

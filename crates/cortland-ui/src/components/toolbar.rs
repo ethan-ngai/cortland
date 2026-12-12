@@ -3,6 +3,7 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::SpringIconButton,
+        item_menu::MenuAction,
         liquid_glass::{GlassKind, LiquidGlass},
     },
 };
@@ -23,9 +24,10 @@ pub fn render_toolbar(
     let theme = app.theme();
     let (backdrop, backdrop_id) = app.active_backdrop();
     let menu_target = app.page_menu_target();
-    let can_share = menu_target
+    let link_action = menu_target
         .as_ref()
-        .is_some_and(|target| app.page_share_link(target).is_some());
+        .and_then(|target| app.page_link_action(target))
+        .map(|(action, _)| action);
     let motion = Spring::new(Duration::from_millis(160))
         .with_travel(!theme.reduce_motion && !cx.reduce_motion());
     let actions_opacity = spring(
@@ -38,7 +40,7 @@ pub fn render_toolbar(
     .clamp(0., 1.);
     let share_width = spring(
         "toolbar-share-width",
-        34. * f32::from(can_share),
+        34. * f32::from(link_action.is_some()),
         motion,
         window,
         cx,
@@ -148,7 +150,12 @@ pub fn render_toolbar(
                     .flex()
                     .items_center()
                     .justify_end()
-                    .children(can_share.then(|| {
+                    .children(link_action.map(|action| {
+                        let (icon, label) = if action == MenuAction::CopyLink {
+                            (CortlandIcon::Link, "Copy Link")
+                        } else {
+                            (CortlandIcon::Share, "Share")
+                        };
                         div()
                             .w(px(share_width))
                             .flex()
@@ -158,7 +165,7 @@ pub fn render_toolbar(
                             .child(
                                 SpringIconButton::new(
                                     "toolbar-share",
-                                    CortlandIcon::Share,
+                                    icon,
                                     26.,
                                     14.,
                                     false,
@@ -169,7 +176,7 @@ pub fn render_toolbar(
                                         app.share_page(event.position(), window, cx);
                                     }),
                                 )
-                                .tooltip("Share", theme),
+                                .tooltip(label, theme),
                             )
                     }))
                     .children(menu_target.map(|target| {
