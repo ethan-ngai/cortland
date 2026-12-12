@@ -575,7 +575,7 @@ impl Drop for PendingProfile {
 
 // Operate on the opened file so a link swapped in during sign-in cannot
 // redirect a checkpoint copy or permission change to an unrelated file.
-fn open_profile_file(path: &Path) -> io::Result<fs::File> {
+pub(super) fn open_profile_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

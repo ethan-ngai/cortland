@@ -4,7 +4,7 @@ use cortland_core::{
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
-    fs::{self, File},
+    fs,
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
@@ -26,6 +26,35 @@ const TOKEN_EXPIRY_SKEW_SECS: u64 = 60;
 struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl FileStamp {
+    fn from_metadata(metadata: &fs::Metadata) -> CoreResult<Self> {
+        if !metadata.is_file() || metadata.len() > TOKEN_LIMIT {
+            return Err(sign_in());
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 {
+                return Err(sign_in());
+            }
+            (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            )
+        };
+        Ok(Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            #[cfg(unix)]
+            identity,
+        })
+    }
 }
 
 struct CachedToken {
@@ -65,13 +94,7 @@ impl ProfileTokens {
     fn read_cached(&self, name: &str, slot: &RwLock<Option<CachedToken>>) -> CoreResult<String> {
         let path = self.directory.join(name);
         let metadata = fs::symlink_metadata(&path).map_err(|_| sign_in())?;
-        if !metadata.is_file() || metadata.len() > TOKEN_LIMIT {
-            return Err(sign_in());
-        }
-        let stamp = FileStamp {
-            modified: metadata.modified().ok(),
-            len: metadata.len(),
-        };
+        let stamp = FileStamp::from_metadata(&metadata)?;
         if let Ok(guard) = slot.read()
             && let Some(cached) = guard.as_ref()
             && cached.stamp == stamp
@@ -80,16 +103,12 @@ impl ProfileTokens {
         }
 
         let mut value = Zeroizing::new(String::new());
-        let mut options = File::options();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        options
-            .open(&path)
-            .and_then(|file| file.take(TOKEN_LIMIT + 1).read_to_string(&mut value))
+        let file = super::auth::open_profile_file(&path).map_err(|_| sign_in())?;
+        // A renewal can replace the profile between the cache lookup and open.
+        // Only cache bytes under the stamp of the handle they were read from.
+        let stamp = FileStamp::from_metadata(&file.metadata().map_err(|_| sign_in())?)?;
+        file.take(TOKEN_LIMIT + 1)
+            .read_to_string(&mut value)
             .map_err(|_| sign_in())?;
         let token = value.trim();
         if value.len() as u64 > TOKEN_LIMIT
@@ -1245,7 +1264,29 @@ song.mp4?revision=1
         #[cfg(unix)]
         {
             let path = dir.join("MUSIC_TOKEN");
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            let replacement = dir.join("replacement");
+            fs::write(&replacement, "music-token-2\n").unwrap();
+            fs::File::open(&replacement)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            fs::rename(&replacement, &path).unwrap();
+            assert_eq!(
+                tokens.media_user_token().unwrap().as_deref(),
+                Some("music-token-2")
+            );
+
+            let alias = dir.join("alias");
+            fs::hard_link(&path, &alias).unwrap();
+            assert!(tokens.media_user_token().is_err());
+            fs::remove_file(alias).unwrap();
+            assert_eq!(
+                tokens.media_user_token().unwrap().as_deref(),
+                Some("music-token-2")
+            );
             fs::remove_file(&path).unwrap();
+            assert!(tokens.media_user_token().is_err());
             std::os::unix::fs::symlink(dir.join("DEVELOPER_TOKEN"), path).unwrap();
             assert!(tokens.media_user_token().is_err());
         }
