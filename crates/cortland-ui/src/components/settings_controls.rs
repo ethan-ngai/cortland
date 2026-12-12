@@ -480,6 +480,7 @@ impl RenderOnce for SettingsOptionPill {
             .text_color(fg)
             .opacity(if disabled { 0.45 } else { 1.0 - press_t * 0.14 })
             .role(Role::Button)
+            .aria_label(self.label.clone())
             .when(!disabled, |el| {
                 el.cursor_pointer()
                     .focusable()
@@ -1238,6 +1239,7 @@ impl RenderOnce for SettingsSelect {
             .gap(rems(0.5))
             .opacity(if disabled { 0.45 } else { 1.0 - press_t * 0.12 })
             .role(Role::Button)
+            .aria_label(current_label.clone())
             .when(!disabled, |el| {
                 el.cursor_pointer()
                     .focusable()
@@ -1356,6 +1358,7 @@ impl RenderOnce for SettingsSelectRow {
             .gap(rems(0.625))
             .cursor_pointer()
             .role(Role::Button)
+            .aria_label(self.label.clone())
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
                 hover_state.update(cx, |s, cx| {
@@ -1495,6 +1498,7 @@ impl RenderOnce for SettingsNavItem {
             .focus_visible(|s| s.opacity(0.76))
             .opacity(1.0 - press_t * 0.12)
             .role(Role::Button)
+            .aria_label(self.label.clone())
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
                 hover_state.update(cx, |s, cx| {
@@ -1688,6 +1692,7 @@ impl RenderOnce for SettingsActionButton {
             .text_color(fg)
             .opacity(if disabled { 0.45 } else { 1.0 - press_t * 0.14 })
             .role(Role::Button)
+            .aria_label(self.label.clone())
             .when(!disabled, |el| {
                 el.cursor_pointer()
                     .focusable()
