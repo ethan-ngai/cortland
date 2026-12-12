@@ -10,6 +10,7 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [ ] Verify runtime compatibility, storefront availability and profile permissions on each OS.
 - [x] Switch saved accounts in a fresh process and profile. Disconnect locally and quit. Preserve the previous connection if sign-in is canceled.
 - [x] Serialize desktop connection changes across processes. Reject stale sign-in forms, preserve the saved account on cancellation and isolate a different login even after reselecting the same profile folder.
+- [x] Watch for saved connection replacement and removal. Detect another process disconnecting a temporary account and isolate artwork by credential and session.
 - [ ] Verify playback and request shutdown, cache isolation and helper credential revocation with two subscriber accounts.
 - [x] Test simulated credential rejection, a locked account, network failure, cancellation and verification retries. Suppress canceled code prompts.
 - [ ] Exercise live expired credentials, offline launch, subscription loss and reauthorization without losing the queue.
@@ -125,9 +126,11 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 396 tests. An isolated archive of the committed code passed the same checks with 391 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 391 tests with `CORTLAND_LOCALE` set to each of `fr-FR`, `de-DE`, `es-ES`, `ja-JP`, `zh-CN` and `zh-TW`. Native screen reader and long-label layout checks remain open. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 398 tests. Before the watcher and artwork partition changes, an isolated archive passed the same checks with 391 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the isolated build. The working checkout included five additional tests from concurrent work. The isolated workspace also passed all 391 tests with `CORTLAND_LOCALE` set to each of `fr-FR`, `de-DE`, `es-ES`, `ja-JP`, `zh-CN` and `zh-TW`. Native screen reader and long-label layout checks remain open. Strict Clippy also passed with the baked-glass fallback.
 
 A duplicate file handle reproduced a busy account lock after an edit ended. Explicit unlock on drop passed 20 consecutive runs of all six account tests using temporary profiles.
+
+A separate process disconnected a temporary saved account. The macOS watcher detected the replacement in 20 consecutive runs. This checks the signal and saved identity. Actual player shutdown during subscriber playback still needs verification.
 
 Search verification used the offline macOS demo. After submitting “a”, scrolling to Albums and submitting “lizzy”, Command-[ restored “a” at Albums and Command-] returned to the top of “lizzy”. Automated tests cover delayed completions, retries, overlapping pages and invalid offsets. Read-only requests returned new artists, albums, playlists, songs and personal songs on page two. The live scrolling footer still needs interactive acceptance.
 
