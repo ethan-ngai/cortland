@@ -55,6 +55,10 @@ impl Default for ArtworkPalette {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
+    /// Explicitly unavailable in this storefront. Missing playback metadata on
+    /// unrelated endpoints and transient request failures do not set this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
@@ -83,6 +87,10 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn is_playable(&self) -> bool {
+        !self.unavailable && !self.is_library_only()
+    }
+
     /// An unresolved Apple library identifier cannot address a catalog stream.
     pub fn is_library_only(&self) -> bool {
         self.id.starts_with("i.")
@@ -225,6 +233,10 @@ pub struct AlbumPresentation {
 }
 
 impl Collection {
+    pub fn has_playable_tracks(&self) -> bool {
+        self.tracks.iter().any(Track::is_playable)
+    }
+
     pub fn can_edit_playlist(&self) -> bool {
         self.kind == CollectionKind::Playlist && self.playlist_editable == Some(true)
     }
@@ -458,6 +470,7 @@ mod tests {
     #[test]
     fn formats_track_duration_with_zero_padded_seconds() {
         let track = Track {
+            unavailable: false,
             id: "1".into(),
             isrc: None,
             web_url: None,

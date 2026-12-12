@@ -216,7 +216,7 @@ impl<'a> SearchHit<'a> {
     }
 
     fn library_only(self) -> bool {
-        matches!(self, Self::Song(track, _) if track.is_library_only())
+        matches!(self, Self::Song(track, _) if !track.is_playable())
     }
 
     fn kind(self) -> &'static str {
@@ -272,7 +272,7 @@ impl<'a> SearchHit<'a> {
     pub(crate) fn playback_id(self) -> Option<&'a str> {
         match self {
             // Imported library tracks can appear in the library without a catalog stream.
-            Self::Song(track, _) if track.is_library_only() => None,
+            Self::Song(track, _) if !track.is_playable() => None,
             Self::Song(track, _) => Some(&track.id),
             Self::ArtistSong(_, song) => Some(song.playback_id()),
             _ => None,

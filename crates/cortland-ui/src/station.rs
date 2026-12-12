@@ -161,6 +161,7 @@ impl CortlandApp {
         self.stations.reset();
         self.replace_queue(self.take_upcoming_manual(), None);
         self.stations.broadcast = Some(Track {
+            unavailable: false,
             id: station.id.clone(),
             isrc: None,
             web_url: None,

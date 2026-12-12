@@ -38,8 +38,8 @@ pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
 // JPEG decodes faster and stays smaller at icon sizes on Apple's CDN.
 const WEBP_MIN_SIDE: u32 = 144;
 const MAX_INITIAL_ARTWORK_CAPACITY: u64 = 2 * 1024 * 1024;
-const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber,url";
-const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,trackNumber,url";
+const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,playParams,trackNumber,url";
+const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,playParams,trackNumber,url";
 const LIBRARY_PLAYLIST_TAGS: (&str, &str) = ("extend[library-playlists]", "tags");
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[LIBRARY_PLAYLIST_TAGS];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
@@ -1451,7 +1451,7 @@ impl CatalogProvider for AppleCatalog {
         }
         let playable = |song: &Resource| {
             if personal || song.kind == "songs" {
-                song.playable_track()
+                song.playlist_song()
             } else {
                 None
             }
@@ -2032,13 +2032,13 @@ fn playlist_track_replacement(
     destination: Option<usize>,
     visible_tracks: &[String],
 ) -> CoreResult<PlaylistTracks> {
-    // The UI omits unplayable entries. Compare its full snapshot and map its index back.
+    // The UI omits non-song entries. Compare its full snapshot and map its index back.
     let mut visible_entries = Vec::with_capacity(visible_tracks.len());
     let matches_snapshot = raw_tracks
         .iter()
         .enumerate()
         .filter_map(|(index, entry)| {
-            let id = entry.playable_id()?;
+            let id = entry.playlist_song_id()?;
             visible_entries.push(index);
             Some(id)
         })
@@ -2047,7 +2047,7 @@ fn playlist_track_replacement(
         return Err(CoreError::PlaylistChanged);
     };
     if let Some(to) = destination {
-        // Rotate only playable slots so unsupported entries stay at their original positions.
+        // Rotate only song slots so unsupported entries stay at their original positions.
         let slots = visible_entries
             .get(index.min(to)..=index.max(to))
             .ok_or_else(|| {
@@ -2888,14 +2888,18 @@ mod tests {
         assert_eq!(
             library
                 .iter()
-                .filter_map(Resource::playable_id)
+                .filter_map(Resource::playlist_song_id)
                 .collect::<Vec<_>>(),
-            ["1", "3", "1"]
+            ["1", "3", "1", "i.other"]
         );
         assert_eq!(library[2].playlist_entry().catalog_id.as_deref(), Some("3"));
-        let edited =
-            playlist_track_replacement(library, 1, None, &["1".into(), "3".into(), "1".into()])
-                .unwrap();
+        let edited = playlist_track_replacement(
+            library,
+            1,
+            None,
+            &["1".into(), "3".into(), "1".into(), "i.other".into()],
+        )
+        .unwrap();
         assert!(
             edited
                 .data
@@ -2906,11 +2910,39 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_songs_keep_their_edit_positions() {
+        let raw: Vec<Resource> = serde_json::from_value(serde_json::json!([
+            {"id":"i.local","type":"library-songs","attributes":{"name":"Local"}},
+            {"id":"i.ok","type":"library-songs","attributes":{"playParams":{"catalogId":"10"}}},
+            {"id":"i.old","type":"library-songs","relationships":{"catalog":{"data":[
+                {"type":"songs","id":"20","attributes":{"name":"Retired"}}
+            ]}}},
+            {"id":"i.local","type":"library-songs","attributes":{"name":"Local"}}
+        ]))
+        .unwrap();
+        let visible: Vec<_> = raw.iter().filter_map(Resource::playlist_song).collect();
+        assert_eq!(visible.len(), 4);
+        assert_eq!(
+            visible.iter().map(Track::is_playable).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        let ids: Vec<_> = visible.into_iter().map(|t| t.id).collect();
+        let edited = playlist_track_replacement(raw, 3, None, &ids).unwrap();
+        assert!(
+            edited
+                .data
+                .iter()
+                .map(|row| row.id.as_str())
+                .eq(["i.local", "i.ok", "i.old"])
+        );
+    }
+
+    #[test]
     fn playlist_replacement_preserves_hidden_entries_and_removes_one_occurrence() {
         let tracks = || {
             serde_json::from_value::<Vec<Resource>>(serde_json::json!([
                 {"id": "i.first", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}},
-                {"id": "i.upload", "type": "library-songs"},
+                {"id": "i.video", "type": "library-music-videos"},
                 {"id": "i.second", "type": "library-songs", "attributes": {"playParams": {"catalogId": "20"}}},
                 {"id": "i.duplicate", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}}
             ])).unwrap()
@@ -2922,7 +2954,7 @@ mod tests {
             serde_json::to_value(body).unwrap(),
             serde_json::json!({"data": [
                 {"id": "i.first", "type": "library-songs"},
-                {"id": "i.upload", "type": "library-songs"},
+                {"id": "i.video", "type": "library-music-videos"},
                 {"id": "i.second", "type": "library-songs"}
             ]}),
         );
@@ -2933,8 +2965,8 @@ mod tests {
 
         let snapshot = ["10".into(), "20".into(), "10".into()];
         for (from, to, expected) in [
-            (0, 1, ["i.second", "i.upload", "i.first", "i.duplicate"]),
-            (2, 0, ["i.duplicate", "i.upload", "i.first", "i.second"]),
+            (0, 1, ["i.second", "i.video", "i.first", "i.duplicate"]),
+            (2, 0, ["i.duplicate", "i.video", "i.first", "i.second"]),
         ] {
             let moved = playlist_track_replacement(tracks(), from, Some(to), &snapshot).unwrap();
             assert!(

@@ -84,7 +84,7 @@ pub fn render_collection_stage(
     let pending = !app.collection_tracks_ready();
     let error = app.stage_catalog_error();
     let can_play = app.can_play_collection_tracks(collection);
-    let can_shuffle = !pending && !collection.tracks.is_empty();
+    let can_shuffle = !pending && collection.has_playable_tracks();
     let shuffle_t = spring(
         "collection-shuffle-ready",
         f32::from(can_shuffle),
@@ -930,14 +930,15 @@ impl TracklistRows {
         let appearance = &app.app_settings().appearance;
         let playback = app.playback_state();
         let track = &tracks[idx];
-        let is_current = app.is_current_track(&track.id);
+        let playable = track.is_playable();
+        let is_current = playable && app.is_current_track(&track.id);
         let is_playing = is_current && playback.is_playing;
-        let is_fav = app.is_track_favorited(&track.id);
+        let is_fav = playable && app.is_track_favorited(&track.id);
         let track_id_fav = track.id.clone();
 
         let show_artist = playlist && !track.artist.trim().is_empty();
         let artist = show_artist.then(|| ArtistCreditLine::for_track(app, track));
-        let album_link = show_album
+        let album_link = (playable && show_album)
             .then(|| track_album_link(app, track, cx))
             .flatten();
 
@@ -954,13 +955,17 @@ impl TracklistRows {
             .unwrap_or_default();
         let menu_target = MenuTarget::collection_song(&track.id, &collection.id, idx);
         let row = SpringTrackRow {
-            swipe: SongQueueSwipe::for_song(app, &track.id, None, cx).map(|swipe| {
-                if let Some(pin) = pin.clone() {
-                    swipe.pin_while_swiping(move |active| pin.set_swipe(active))
-                } else {
-                    swipe
-                }
-            }),
+            playable,
+            swipe: playable
+                .then(|| SongQueueSwipe::for_song(app, &track.id, None, cx))
+                .flatten()
+                .map(|swipe| {
+                    if let Some(pin) = pin.clone() {
+                        swipe.pin_while_swiping(move |active| pin.set_swipe(active))
+                    } else {
+                        swipe
+                    }
+                }),
             pin,
             on_menu: menu_trigger(cx.weak_entity(), menu_target),
             row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
@@ -993,12 +998,12 @@ impl TracklistRows {
             show_popularity_dot: appearance.show_popularity_dots && track.is_popular,
             row_height,
             theme,
-            on_play: can_play.then(|| {
+            on_play: (playable && can_play).then(|| {
                 Box::new(cx.listener(move |this, _, _, cx| {
                     this.play_active_collection_track(idx, cx);
                 })) as ClickHandler
             }),
-            can_favorite: app.can_favorite_track(&track.id),
+            can_favorite: playable && app.can_favorite_track(&track.id),
             on_fav: Box::new(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_favorite_track(&track_id_fav, cx);
@@ -1233,6 +1238,7 @@ struct TrackRowInteract {
 /// - Favorite glyph fades in on row hover and pops into its filled state.
 #[derive(IntoElement)]
 struct SpringTrackRow {
+    playable: bool,
     swipe: Option<SongQueueSwipe>,
     pin: Option<TrackInteractionPin>,
     row_key: SharedString,
@@ -1278,8 +1284,20 @@ impl RenderOnce for SpringTrackRow {
             cx,
             |_, _| TrackRowInteract::default(),
         );
-        let snap = *interact.read(cx);
+        let snap = if self.playable {
+            *interact.read(cx)
+        } else {
+            TrackRowInteract::default()
+        };
 
+        let availability = spring(
+            ("tr-availability", track_key.clone()),
+            if self.playable { 1.0_f32 } else { 0.45 },
+            ROW_ACTIVE_SPRING.with_travel(!self.theme.reduce_motion),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
         let row_hover_t = spring(
             ("tr-hover", track_key.clone()),
             if snap.row_hovered { 1.0_f32 } else { 0.0 },
@@ -1458,7 +1476,8 @@ impl RenderOnce for SpringTrackRow {
             .bg(row_bg)
             .flex()
             .items_center()
-            .on_hover(move |entered, _, cx| {
+            .opacity(availability)
+            .when(self.playable, |row| row.on_hover(move |entered, _, cx| {
                 let entered = *entered;
                 row_hover_st.update(cx, |s, cx| {
                     if s.row_hovered != entered {
@@ -1470,7 +1489,7 @@ impl RenderOnce for SpringTrackRow {
                         cx.notify();
                     }
                 });
-            })
+            }))
             .on_mouse_down(MouseButton::Right, self.on_menu)
             .when_some(self.on_play, |row, play| row.cursor_pointer().on_click(play))
             .when(!playlist, |row| {
@@ -1549,7 +1568,8 @@ impl RenderOnce for SpringTrackRow {
                                 )),
                         )
                     })
-                    .child(
+                    .when(!self.playable, |row| row.child(div().size(px(28.))))
+                    .when(self.playable, |row| row.child(
                         div()
                             .id(SharedString::from(format!("fav-{track_key}")))
                             .size(px(28.))
@@ -1606,7 +1626,7 @@ impl RenderOnce for SpringTrackRow {
                                 window,
                                 cx,
                             )),
-                    )
+                    ))
                     .child(
                         div()
                             .w(px(38.))

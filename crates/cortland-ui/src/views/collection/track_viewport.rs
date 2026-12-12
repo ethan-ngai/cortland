@@ -151,6 +151,9 @@ fn track_links(
     playlist: bool,
     show_album: bool,
 ) -> (usize, bool) {
+    if !track.is_playable() {
+        return (0, false);
+    }
     let artists = if playlist {
         ArtistCreditLine::for_track(app, track).link_count()
     } else {

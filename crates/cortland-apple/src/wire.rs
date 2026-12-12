@@ -528,6 +528,7 @@ impl Resource {
     fn track_with_id(&self, id: &str) -> Track {
         let a = &self.attributes;
         Track {
+            unavailable: false,
             id: id.to_owned(),
             isrc: a
                 .isrc
@@ -621,8 +622,23 @@ impl Resource {
         self.relationships.entry("catalog".into()).or_default().data = vec![song];
     }
 
-    pub(crate) fn playable_id(&self) -> Option<&str> {
-        self.playable_source().map(|(_, id)| id)
+    fn playlist_source(&self) -> Option<(&Self, &str)> {
+        self.playable_source()
+            .or_else(|| (self.kind == "library-songs").then_some((self, self.id.as_str())))
+    }
+
+    pub(crate) fn playlist_song_id(&self) -> Option<&str> {
+        self.playlist_source().map(|(_, id)| id)
+    }
+
+    // Playlist requests explicitly include playParams on catalog songs. Keep
+    // unmatched library songs in place even when no stream can be addressed.
+    pub(crate) fn playlist_song(&self) -> Option<Track> {
+        let (source, id) = self.playlist_source()?;
+        let mut track = source.track_with_id(id);
+        track.unavailable = source.attributes.play_params.is_none()
+            || (self.kind == "library-songs" && self.id == id);
+        Some(track)
     }
 
     // A library song may supply its own metadata but use a catalog ID for playback.
@@ -1108,7 +1124,10 @@ mod tests {
         ).unwrap();
         let expected = [Some("1"), Some("2"), Some("3"), Some("4"), None, None];
         for (song, id) in songs.iter().zip(expected) {
-            assert_eq!(song.playable_id(), id);
+            assert_eq!(
+                song.playlist_song_id(),
+                id.or_else(|| (song.kind == "library-songs").then_some(song.id.as_str()))
+            );
             assert_eq!(
                 song.playable_track()
                     .as_ref()

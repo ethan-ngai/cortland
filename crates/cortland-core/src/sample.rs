@@ -580,6 +580,7 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
                 |list| list.iter().map(|w| (*w).into()).collect(),
             );
             Track {
+                unavailable: false,
                 isrc: None,
                 web_url: None,
                 artist_id: None,

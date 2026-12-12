@@ -204,7 +204,9 @@ impl CortlandApp {
         if self.settings_open() {
             return;
         }
-        if let MenuSubject::Item(target) = &subject {
+        if let MenuSubject::Item(target) = &subject
+            && !self.disabled_collection_row(target)
+        {
             self.refresh_item_menu_state(&target.item, cx);
         }
         let rows = self.item_menu_rows(&subject, cx);
@@ -250,6 +252,42 @@ impl CortlandApp {
         cx.notify();
     }
 
+    fn disabled_collection_row(&self, target: &MenuTarget) -> bool {
+        target.collection_row.as_ref().is_some_and(|(id, index)| {
+            self.library
+                .collection(id)
+                .and_then(|list| list.tracks.get(*index))
+                .is_some_and(|track| !track.is_playable())
+        })
+    }
+
+    fn append_playlist_edit_rows(&self, rows: &mut Vec<MenuRow>, target: &MenuTarget) {
+        use MenuAction::*;
+        if let Some((playlist, index)) = &target.collection_row
+            && self
+                .library
+                .collection(playlist)
+                .is_some_and(|list| self.playlist_can_edit(list))
+        {
+            for (direction, label) in [
+                (-1, crate::labels::MOVE_UP.text()),
+                (1, crate::labels::MOVE_DOWN.text()),
+            ] {
+                if self
+                    .playlist_move_destination(playlist, *index, direction)
+                    .is_some()
+                {
+                    rows.push(MenuRow::new(label, MovePlaylistTrack(direction)));
+                }
+            }
+            rows.extend(MenuRow::when_available(
+                crate::labels::REMOVE_PLAYLIST.text(),
+                RemoveFromPlaylist,
+                !self.playlist_writes.contains(playlist),
+            ));
+        }
+    }
+
     pub(crate) fn item_menu_rows(&self, subject: &MenuSubject, cx: &App) -> Vec<MenuRow> {
         use MenuAction::*;
         let target = match subject {
@@ -275,6 +313,10 @@ impl CortlandApp {
         };
         let item = &target.item;
         let mut rows = Vec::new();
+        if self.disabled_collection_row(target) {
+            self.append_playlist_edit_rows(&mut rows, target);
+            return rows;
+        }
         let song = self.menu_song(target);
         let can_use_song =
             song.is_some() && !item.is_library_resource() && !self.is_broadcast_item(item);
@@ -444,29 +486,7 @@ impl CortlandApp {
                 can_append,
             ));
         }
-        if let Some((playlist, index)) = &target.collection_row
-            && self
-                .library
-                .collection(playlist)
-                .is_some_and(|list| self.playlist_can_edit(list))
-        {
-            for (direction, label) in [
-                (-1, crate::labels::MOVE_UP.text()),
-                (1, crate::labels::MOVE_DOWN.text()),
-            ] {
-                if self
-                    .playlist_move_destination(playlist, *index, direction)
-                    .is_some()
-                {
-                    rows.push(MenuRow::new(label, MovePlaylistTrack(direction)));
-                }
-            }
-            rows.extend(MenuRow::when_available(
-                crate::labels::REMOVE_PLAYLIST.text(),
-                RemoveFromPlaylist,
-                !self.playlist_writes.contains(playlist),
-            ));
-        }
+        self.append_playlist_edit_rows(&mut rows, target);
         self.append_feedback_rows(&mut rows, item);
         if let Some(track) = song.as_ref() {
             if let Some(id) = self.track_album_id(track)
@@ -957,7 +977,7 @@ impl CortlandApp {
                 && collection
                     .tracks
                     .get(index)
-                    .is_some_and(|track| track.id == song)
+                    .is_some_and(|track| track.id == song && track.is_playable())
         })
     }
 
@@ -988,7 +1008,12 @@ impl CortlandApp {
                 .collection(id)
                 .filter(|_| self.collection_load_complete(id))
                 .map_or_else(Vec::new, |collection| {
-                    collection.tracks.iter().map(project).collect()
+                    collection
+                        .tracks
+                        .iter()
+                        .filter(|track| track.is_playable())
+                        .map(project)
+                        .collect()
                 });
         }
         self.menu_song(target).iter().map(project).collect()

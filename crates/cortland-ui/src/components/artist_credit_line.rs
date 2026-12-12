@@ -16,6 +16,9 @@ struct ArtistDestination {
 impl ArtistCreditLine {
     pub(crate) fn for_track(app: &CortlandApp, track: &Track) -> Self {
         let text = &track.artist;
+        if !track.is_playable() {
+            return Self(vec![(text.clone(), None)]);
+        }
         let cached = app.cached_track_artist_credits(track);
         let credits = track.artist_credits.iter().chain(cached);
         if credits.clone().next().is_none() {

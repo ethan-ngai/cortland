@@ -342,6 +342,7 @@ fn collect_queue<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Vec<QueuedT
     tracks
         .into_iter()
         .enumerate()
+        .filter(|(_, track)| track.is_playable())
         .map(|(source_index, track)| QueuedTrack {
             id: track.id.clone(),
             source_index,
@@ -381,6 +382,7 @@ fn append_playlist_page(
             .iter()
             .enumerate()
             .skip(loaded)
+            .filter(|(_, track)| track.is_playable())
             .map(|(source_index, track)| QueuedTrack {
                 id: track.id.clone(),
                 source_index,
@@ -1775,6 +1777,7 @@ impl CortlandApp {
     fn artist_song_metadata(&self, artist_id: &str, song: &ArtistTopSong) -> Option<Track> {
         let artist_name = self.library.artist(artist_id)?.name.clone();
         Some(Track {
+            unavailable: false,
             id: song.id.clone(),
             isrc: None,
             web_url: None,
@@ -1891,17 +1894,20 @@ impl CortlandApp {
     }
 
     pub(crate) fn can_play_collection_tracks(&self, collection: &Collection) -> bool {
-        !collection.tracks.is_empty()
+        collection.has_playable_tracks()
             && (self.collection_load_complete(&collection.id)
                 || (collection.kind == CollectionKind::Playlist
                     && !self.playback.shuffle
                     && (!self.skips_explicit()
-                        || collection.tracks.iter().any(|track| !track.explicit))))
+                        || collection
+                            .tracks
+                            .iter()
+                            .any(|track| track.is_playable() && !track.explicit))))
     }
 
     pub(crate) fn can_play_collection_row(&self, collection: &Collection) -> bool {
         self.can_play_collection_tracks(collection)
-            || (!collection.tracks.is_empty()
+            || (collection.has_playable_tracks()
                 && collection.kind == CollectionKind::Playlist
                 && self.app_settings().playback_behavior.track_click_behavior
                     == TrackClickBehavior::PlaySongOnly)
@@ -1943,7 +1949,11 @@ impl CortlandApp {
             && !self.playback.shuffle
             && source.kind == CollectionKind::Playlist
             && !self.collection_load_complete(&source.id);
-        let loaded = queue.len();
+        // The paging cursor counts source rows, including disabled entries.
+        let loaded = self
+            .library
+            .collection(&source.id)
+            .map_or(queue.len(), |list| list.tracks.len());
         let generation = self.queue_generation;
         self.play_queue(queue, Some(source), current, cx);
         if progressive && generation != self.queue_generation {
@@ -2005,11 +2015,9 @@ impl CortlandApp {
     }
 
     fn shuffle_collection_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(collection) = self
-            .library
-            .collection(id)
-            .filter(|collection| !collection.tracks.is_empty() && self.collection_load_complete(id))
-        {
+        if let Some(collection) = self.library.collection(id).filter(|collection| {
+            collection.has_playable_tracks() && self.collection_load_complete(id)
+        }) {
             let queue = collect_queue(&collection.tracks);
             let source = self.collection_source(collection);
             self.playback.shuffle = true;
@@ -2035,7 +2043,8 @@ impl CortlandApp {
 
     pub(crate) fn play_active_collection_track(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(collection) = self.active_collection().filter(|collection| {
-            index < collection.tracks.len() && self.can_play_collection_row(collection)
+            collection.tracks.get(index).is_some_and(Track::is_playable)
+                && self.can_play_collection_row(collection)
         }) else {
             return;
         };
@@ -2062,6 +2071,9 @@ impl CortlandApp {
         let Some(collection) = self.library.collection(collection_id) else {
             return;
         };
+        if !collection.tracks.get(index).is_some_and(Track::is_playable) {
+            return;
+        }
         let source = self.collection_source(collection);
         match self.app_settings().playback_behavior.track_click_behavior {
             TrackClickBehavior::ReplaceQueue => {
@@ -3198,6 +3210,29 @@ mod queue_tests {
         assert_eq!(recent[1], "Artist 9");
         assert_eq!(recent[7], "Artist 2");
         assert!(!recent.iter().any(|item| item == "Artist 3"));
+    }
+
+    #[test]
+    fn disabled_rows_preserve_source_indices_through_paging_and_shuffle() {
+        let library = sample_library();
+        let mut list = library.collections()[0].clone();
+        list.tracks.truncate(3);
+        list.tracks[0].unavailable = true;
+        list.tracks[2].id = "i.local".into();
+        let mut queue = super::collect_queue(&list.tracks);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].source_index, 1);
+        list.tracks.push(list.tracks[1].clone());
+        assert!(super::append_playlist_page(&mut queue, &list.tracks, 3, 1));
+        assert_eq!(queue[1].source_index, 3);
+        assert_eq!(reorder_playback(&mut queue, true, Some(3)), Some(0));
+        assert_eq!(queue[0].source_index, 3);
+        assert_eq!(reorder_playback(&mut queue, false, Some(3)), Some(1));
+        list.tracks
+            .iter_mut()
+            .for_each(|track| track.unavailable = true);
+        assert!(!list.has_playable_tracks());
+        assert!(super::collect_queue(&list.tracks).is_empty());
     }
 
     #[test]

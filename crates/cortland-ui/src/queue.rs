@@ -232,6 +232,9 @@ impl CortlandApp {
         placement: QueuePlacement,
         cx: &mut Context<Self>,
     ) {
+        if !track.is_playable() {
+            return;
+        }
         let id = if self.library_track(&track.id).is_none() {
             let id = track.id.clone();
             self.queued_track_details.insert(id.clone(), track);

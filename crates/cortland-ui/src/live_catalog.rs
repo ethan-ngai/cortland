@@ -1252,7 +1252,7 @@ impl CortlandApp {
             && self
                 .library
                 .collection(id)
-                .is_some_and(|collection| !collection.tracks.is_empty())
+                .is_some_and(Collection::has_playable_tracks)
         {
             self.shuffle_collection_by_id(id, cx);
             true
@@ -1314,7 +1314,7 @@ impl CortlandApp {
         }
         self.library
             .collection(id)
-            .is_some_and(|item| !item.tracks.is_empty())
+            .is_some_and(Collection::has_playable_tracks)
             || self.live.as_ref().is_some_and(|live| {
                 !matches!(live.collections.get(id), Some(LoadState::Complete(Ok(()))))
             })
