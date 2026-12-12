@@ -18,6 +18,8 @@ gpui-kit.workspace = true
 cortland-apple = { path = "../../crates/cortland-apple" }
 cortland-audio = { path = "../../crates/cortland-audio" }
 dirs = "6"
+futures-lite = "2"
+notify = "8"
 serde.workspace = true
 serde_json = "1"
 sha2 = "0.10"

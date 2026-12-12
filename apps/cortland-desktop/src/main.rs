@@ -404,7 +404,7 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
             let mut app =
                 CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx);
             if env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_none() {
-                app.set_account_handler(move |action| setup.leave_account(action));
+                connection::watch_saved_player(*setup, &mut app, cx);
             }
             #[cfg(target_os = "macos")]
             let app = {

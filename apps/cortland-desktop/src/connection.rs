@@ -2,10 +2,97 @@
 //! lock beside the connection file because a save replaces the file itself.
 use crate::{AppleSetup, preferences};
 use cortland_core::{CoreError, CoreResult};
-use std::{fs, path::Path};
+use cortland_ui::CortlandApp;
+use gpui_kit::Context;
+use notify::{RecursiveMode, Watcher};
+use std::{fs, path::Path, sync::Arc, time::Duration};
+
+// Watch the parent because committing a connection replaces the file. Only
+// re-read the saved setup on the background executor, never on the UI thread.
+fn watch_changes(
+    path: &Path,
+    wake: async_channel::Sender<()>,
+) -> Option<notify::RecommendedWatcher> {
+    let name = path.file_name()?.to_owned();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.map_or(true, |event| {
+            event.need_rescan()
+                || (!event.kind.is_access()
+                    && event.paths.iter().any(|p| p.file_name() == Some(&name)))
+        }) {
+            let _ = wake.try_send(());
+        }
+    })
+    .ok()?;
+    watcher
+        .watch(path.parent()?, RecursiveMode::NonRecursive)
+        .ok()?;
+    Some(watcher)
+}
+
+pub(super) fn watch_saved_player(
+    setup: AppleSetup,
+    player: &mut CortlandApp,
+    cx: &mut Context<CortlandApp>,
+) {
+    let setup = Arc::new(setup);
+    let current = setup.clone();
+    player.set_account_handler(move |action| current.leave_account(action));
+    cx.spawn(async move |app, cx| {
+        let (wake, changes) = async_channel::bounded(1);
+        let watcher = cx
+            .background_executor()
+            .spawn(async move { watch_changes(&preferences::connection_path().ok()?, wake) })
+            .await;
+        let mut errors = 0;
+        // Check immediately after registration to close the startup race. Keep
+        // a periodic check in case the OS loses an event or replaces the parent.
+        while app.upgrade().is_some() {
+            let expected = setup.clone();
+            let active = cx
+                .background_executor()
+                .spawn(
+                    async move { matches_saved(&preferences::connection_path()?, Some(&expected)) },
+                )
+                .await;
+            match active {
+                Ok(true) => errors = 0,
+                // Retry transient read failures, but do not keep playing
+                // indefinitely if the saved identity can no longer be verified.
+                Err(_) if errors < 2 => {
+                    errors += 1;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    continue;
+                }
+                Ok(false) | Err(_) => {
+                    let _ = app.update(cx, |_, cx| cx.quit());
+                    return;
+                }
+            }
+            if watcher.is_some() && !changes.is_closed() {
+                futures_lite::future::or(
+                    async {
+                        let _ = changes.recv().await;
+                    },
+                    cx.background_executor().timer(Duration::from_secs(30)),
+                )
+                .await;
+            } else {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        }
+    })
+    .detach();
+}
+
+fn matches_saved(path: &Path, expected: Option<&AppleSetup>) -> CoreResult<bool> {
+    Ok(preferences::load::<AppleSetup>(path)?.as_ref() == expected)
+}
 
 pub(super) fn verify(path: &Path, expected: Option<&AppleSetup>) -> CoreResult<()> {
-    if preferences::load::<AppleSetup>(path)?.as_ref() != expected {
+    if !matches_saved(path, expected)? {
         return Err(CoreError::Settings(
             "The saved account changed in another window. Reopen Cortland.".into(),
         ));
@@ -181,6 +268,49 @@ mod tests {
         );
         drop(edit);
         verify(&path, Some(&original)).unwrap();
+    }
+
+    #[test]
+    fn saved_player_detects_disconnect_in_another_process() {
+        const CHILD: &str = "CORTLAND_TEST_DISCONNECT_PROFILE";
+        if let Some(directory) = std::env::var_os(CHILD) {
+            let root = Path::new(&directory);
+            fixture(root)
+                .leave_saved_account(AccountAction::Disconnect, &root.join("account.json"))
+                .unwrap();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let original = fixture(root.path());
+        let path = root.path().join("account.json");
+        preferences::save(&path, &original).unwrap();
+        let (wake, changes) = async_channel::bounded(1);
+        let _watcher = watch_changes(&path, wake).expect("watch temporary account directory");
+        drop(Edit::begin(&path, Some(&original)).unwrap());
+        assert!(matches_saved(&path, Some(&original)).unwrap());
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "connection::tests::saved_player_detects_disconnect_in_another_process",
+            ])
+            .env(CHILD, root.path())
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while changes.try_recv().is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missed atomic connection replacement"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!matches_saved(&path, Some(&original)).unwrap());
+        let disconnected = preferences::load::<AppleSetup>(&path).unwrap().unwrap();
+        assert!(matches_saved(&path, Some(&disconnected)).unwrap());
+        fs::remove_file(&path).unwrap();
+        assert!(!matches_saved(&path, Some(&disconnected)).unwrap());
     }
 
     #[test]
