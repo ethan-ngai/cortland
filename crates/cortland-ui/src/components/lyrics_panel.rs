@@ -455,12 +455,19 @@ fn render_lyrics_body(
         return div()
             .id("untimed-lyrics")
             .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(lyrics_scroll)
             .pl(px(pad_l))
             .pr(px(pad_r))
             .py_6()
+            .when_some(fullscreen, |el, style| {
+                el.py(style.padding + style.viewport_extension)
+            })
             .opacity(alpha)
             .font(display_font())
             .font_weight(FontWeight::SEMIBOLD)
@@ -485,6 +492,8 @@ fn render_lyrics_body(
                             .filter(|_| settings.show_translations),
                     );
                 div()
+                    .flex_none()
+                    .w_full()
                     .relative()
                     .top(px(offset))
                     .pb_4()
@@ -504,6 +513,7 @@ fn render_lyrics_body(
             .when(!writers.is_empty(), |el| {
                 el.child(
                     div()
+                        .flex_none()
                         .text_sm()
                         .text_color(theme.text_secondary)
                         .child(crate::labels::WRITERS.with(&writers.join(", "))),

@@ -43,35 +43,66 @@ impl AppleCatalog {
             CoreError::AuthRequired("Apple Music subscriber sign-in required for lyrics".into())
         })?;
         let developer = self.tokens.developer_or_web_token()?;
-        let mut base = self.catalog_url(&["songs", track_id])?;
-        base.set_host(Some(WEB_API_HOST)).unwrap();
-        base.query_pairs_mut()
-            .append_pair("extend", "ttmlLocalizations");
+        let mut fetch = |track_id: &str| -> CoreResult<Vec<LyricLine>> {
+            let mut base = self.catalog_url(&["songs", track_id])?;
+            base.set_host(Some(WEB_API_HOST)).unwrap();
+            base.query_pairs_mut()
+                .append_pair("extend", "ttmlLocalizations");
 
-        let fetch_relationship = |relationship: &str| {
-            let mut url = base.clone();
-            url.path_segments_mut().unwrap().push(relationship);
-            let document = fetch_lyrics_document(
-                || {
-                    self.agent
-                        .get(url.as_str())
-                        .header("Authorization", format!("Bearer {developer}"))
-                        .header("Origin", "https://music.apple.com")
-                        .header("Referer", "https://music.apple.com/")
-                        .header("Media-User-Token", &user)
-                        .header("Cookie", format!("media-user-token={user}"))
-                        .config()
-                        .http_status_as_error(false)
-                        .timeout_global(Some(LYRICS_ATTEMPT_TIMEOUT))
-                        .build()
-                        .call()
-                },
-                thread::sleep,
-            )?;
-            read_lyrics(document)
+            let fetch_relationship = |relationship: &str| {
+                let mut url = base.clone();
+                url.path_segments_mut().unwrap().push(relationship);
+                let document = fetch_lyrics_document(
+                    || {
+                        self.agent
+                            .get(url.as_str())
+                            .header("Authorization", format!("Bearer {developer}"))
+                            .header("Origin", "https://music.apple.com")
+                            .header("Referer", "https://music.apple.com/")
+                            .header("Media-User-Token", &user)
+                            .header("Cookie", format!("media-user-token={user}"))
+                            .config()
+                            .http_status_as_error(false)
+                            .timeout_global(Some(LYRICS_ATTEMPT_TIMEOUT))
+                            .build()
+                            .call()
+                    },
+                    thread::sleep,
+                )?;
+                read_lyrics(document)
+            };
+
+            fetch_lyric_variants(fetch_relationship, publish)
         };
+        // A restored queue can still reference a retired release. Keep the
+        // queue identity, but use Apple's current equivalent for both variants.
+        lyrics_for_recording(track_id, &mut fetch, |id| {
+            let mut url = self.catalog_url(&["songs"])?;
+            crate::catalog::request_song_equivalent(&mut url, id);
+            let page: crate::wire::Page = self.request(&url, None)?;
+            Ok(match page.data.as_slice() {
+                [song] if song.kind == "songs" && !song.id.is_empty() => Some(song.id.clone()),
+                _ => None,
+            })
+        })
+    }
+}
 
-        fetch_lyric_variants(fetch_relationship, publish)
+fn lyrics_for_recording(
+    id: &str,
+    mut fetch: impl FnMut(&str) -> CoreResult<Vec<LyricLine>>,
+    equivalent: impl FnOnce(&str) -> CoreResult<Option<String>>,
+) -> CoreResult<Vec<LyricLine>> {
+    let original = fetch(id);
+    match &original {
+        Ok(lines) if lines.is_empty() => {}
+        Err(CoreError::RegionUnavailable | CoreError::NotFound(_)) => {}
+        _ => return original,
+    }
+    match equivalent(id) {
+        Ok(Some(current)) if current != id => fetch(&current),
+        Err(CoreError::NotFound(_)) | Ok(_) => original,
+        Err(error) => Err(error),
     }
 }
 
@@ -568,6 +599,49 @@ fn time(value: Option<&str>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_song_recovers_unsynced_lines_without_replacing_valid_lyrics() {
+        let plain = parse_ttml(r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p>One</p><p>Two</p></div></body></tt>"#).unwrap();
+        let mut published = Vec::new();
+        let result = lyrics_for_recording(
+            "1",
+            |id| {
+                fetch_lyric_variants(
+                    |kind| {
+                        if id == "2" && kind == "lyrics" {
+                            Ok(plain.clone())
+                        } else {
+                            Ok(vec![])
+                        }
+                    },
+                    &mut |lines| published.extend_from_slice(lines),
+                )
+            },
+            |_| Ok(Some("2".into())),
+        )
+        .unwrap();
+        assert_eq!(result, plain);
+        assert_eq!(published, plain);
+        assert!(result.iter().all(|line| line.untimed));
+        assert_eq!(
+            lyrics_for_recording("2", |_| Ok(plain.clone()), |_| panic!()).unwrap(),
+            plain
+        );
+        assert!(
+            lyrics_for_recording(
+                "2",
+                |_| Err(CoreError::Network("offline".into())),
+                |_| panic!()
+            )
+            .is_err()
+        );
+        assert!(
+            lyrics_for_recording("2", |_| Ok(vec![]), |_| Ok(Some("2".into())))
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn untimed_lyrics_keep_order_and_never_replace_real_timing() {

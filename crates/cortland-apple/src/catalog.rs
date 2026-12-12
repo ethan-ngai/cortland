@@ -2214,6 +2214,10 @@ fn catalog_search_results(mut results: HashMap<String, Page>) -> CatalogResults 
     found
 }
 
+pub(crate) fn request_song_equivalent(url: &mut Url, id: &str) {
+    url.query_pairs_mut().append_pair("filter[equivalents]", id);
+}
+
 fn linked_page(
     mut url: Url,
     kind: &str,
@@ -2234,7 +2238,7 @@ fn linked_page(
     // Ask Apple for its best available match in the subscriber's storefront.
     // Cancellation, authentication and network failures never trigger substitution.
     url.path_segments_mut().expect("catalog URL").pop();
-    url.query_pairs_mut().append_pair("filter[equivalents]", id);
+    request_song_equivalent(&mut url, id);
     match fetch(&url) {
         Ok(Some(page)) if regional && page.data.is_empty() => Err(CoreError::RegionUnavailable),
         Err(CoreError::NotFound(_)) if regional => Err(CoreError::RegionUnavailable),
