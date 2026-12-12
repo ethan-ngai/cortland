@@ -12,6 +12,20 @@ pub enum MusicLink {
 }
 
 impl MusicLink {
+    /// Retain only a recognized Apple Music destination, including the song
+    /// selection on an album link. Returns whether a checkpoint needs rewriting.
+    pub fn sanitize_saved_url(value: &mut Option<String>) -> bool {
+        let Some(raw) = value.as_deref() else {
+            return false;
+        };
+        let canonical = Self::parse(raw).map(|link| link.canonical_url());
+        if *value == canonical {
+            return false;
+        }
+        *value = canonical;
+        true
+    }
+
     pub fn canonical_url(&self) -> String {
         let path = match self {
             Self::Album {

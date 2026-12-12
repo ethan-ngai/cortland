@@ -57,10 +57,31 @@ struct LegacyPositionCheckpoint {
     position: Duration,
 }
 
+fn sanitize_playback(playback: &mut PlaybackSession) -> bool {
+    let mut changed = false;
+    for track in playback
+        .tracks
+        .iter_mut()
+        .chain(playback.history.iter_mut().map(|entry| &mut entry.track))
+    {
+        if track
+            .artwork_url
+            .as_deref()
+            .is_some_and(|url| !cortland_apple::AppleCatalog::can_persist_artwork(url))
+        {
+            track.artwork_url = None;
+            changed = true;
+        }
+        changed |= cortland_core::MusicLink::sanitize_saved_url(&mut track.web_url);
+    }
+    changed
+}
+
 struct Checkpoints {
     path: Arc<Path>,
     playhead: Playhead,
     last_saved: Option<Session>,
+    needs_rewrite: bool,
     closed: bool,
 }
 
@@ -91,25 +112,44 @@ impl Checkpoints {
                 playback.position = position;
             }
         }
+        // Never restore expired signatures from older snapshots. Keep their
+        // playhead revision usable until a normal (non-private) save succeeds.
+        let mut needs_rewrite = false;
+        match &mut last_saved {
+            Some(Session::Current(session)) => {
+                needs_rewrite |= session.page.sanitize_links();
+                if let Some(playback) = &mut session.playback {
+                    needs_rewrite |= sanitize_playback(playback);
+                }
+            }
+            Some(Session::PlaybackOnly(playback)) => needs_rewrite = sanitize_playback(playback),
+            None => {}
+        }
         Self {
             path,
             playhead,
             last_saved,
+            needs_rewrite,
             closed: false,
         }
     }
 
     fn save_session(
         &mut self,
-        page: SavedPage,
-        playback: Option<PlaybackSession>,
+        mut page: SavedPage,
+        mut playback: Option<PlaybackSession>,
     ) -> CoreResult<()> {
+        page.sanitize_links();
+        if let Some(playback) = &mut playback {
+            sanitize_playback(playback);
+        }
         // Pending playback and live radio can lack a resumable track.
         if let Some(Session::Current(CurrentSession {
             page: previous_page,
             playback: previous_playback,
             revision: Some(_),
         })) = &self.last_saved
+            && !self.needs_rewrite
             && *previous_page == page
             && playback
                 .as_ref()
@@ -124,6 +164,7 @@ impl Checkpoints {
         });
         preferences::save(&self.path, &session)?;
         self.last_saved = Some(session);
+        self.needs_rewrite = false;
         Ok(())
     }
 
@@ -364,6 +405,114 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    fn private_links() -> (SavedPage, PlaybackSession) {
+        let mut page_data = serde_json::to_value(page()).unwrap();
+        page_data["search_query"] =
+            "https://music.apple.com/gb/album/sample/42?i=7&token=fixture-private".into();
+        page_data["recent_searches"] =
+            serde_json::json!(["recent", "https://example.test/?token=fixture-private"]);
+        let mut played = playback();
+        let mut track = cortland_core::sample_library().collections()[0].tracks[0].clone();
+        track.id = played.track_id.clone();
+        track.artwork_url =
+            Some("https://store-035.blobstore.apple.com/cover?signature=fixture-private".into());
+        track.web_url =
+            Some("https://music.apple.com/us/album/song/42?i=7&secret=fixture-private".into());
+        played.tracks.push(track.clone());
+        track.artwork_url = Some("https://is1.mzstatic.com/cover.jpg?key=fixture-private".into());
+        track.web_url = Some("https://fixture-private@music.apple.com/song/42".into());
+        played.history.push(cortland_core::model::HistoryEntry {
+            track: track.clone(),
+            collection: None,
+        });
+        track.id = "other".into();
+        track.artwork_url = Some("https://is1.mzstatic.com/public.jpg".into());
+        track.web_url = None;
+        played.tracks.push(track);
+        (serde_json::from_value(page_data).unwrap(), played)
+    }
+
+    #[test]
+    fn saved_session_excludes_signed_queue_history_and_search_urls() {
+        let directory = tempfile::tempdir().unwrap();
+        let path: Arc<Path> = directory.path().join("session.json").into();
+        let mut writer = Checkpoints::open(path.clone());
+        let (page, played) = private_links();
+        writer
+            .save_session(page.clone(), Some(played.clone()))
+            .unwrap();
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        assert!(!bytes.contains("fixture-private"));
+        let Session::Current(snapshot) = Session::decode(bytes.as_bytes()).unwrap() else {
+            panic!()
+        };
+        let saved_page = serde_json::to_value(&snapshot.page).unwrap();
+        assert_eq!(saved_page["recent_searches"], serde_json::json!(["recent"]));
+        let link = "https://music.apple.com/album/42?i=7";
+        assert_eq!(saved_page["search_query"], link);
+        let saved = snapshot.playback.unwrap();
+        assert_eq!(saved.tracks[0].web_url.as_deref(), Some(link));
+        assert!(saved.tracks[0].artwork_url.is_none());
+        assert!(saved.history[0].track.artwork_url.is_none());
+        assert!(saved.history[0].track.web_url.is_none());
+        assert_eq!(saved.tracks[1], played.tracks[1]);
+        assert_eq!(saved.track_id, played.track_id);
+        // A second save with the same live URLs must not rotate the revision.
+        writer.save_session(page, Some(played)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn old_signed_links_are_ignored_before_restore_and_replaced_on_next_snapshot() {
+        for legacy in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let path: Arc<Path> = directory.path().join("session.json").into();
+            let (page, played) = private_links();
+            let revision = Uuid::new_v4();
+            let expected = if legacy {
+                preferences::save(&path, &played).unwrap();
+                played.position
+            } else {
+                preferences::save(
+                    &path,
+                    &CurrentSession {
+                        page: page.clone(),
+                        playback: Some(played),
+                        revision: Some(revision),
+                    },
+                )
+                .unwrap();
+                let position = Duration::from_secs(81);
+                Playhead::new(path.with_extension("playhead-v1"))
+                    .write(revision, position, true, Instant::now())
+                    .unwrap();
+                position
+            };
+            let mut writer = Checkpoints::open(path.clone());
+            assert!(writer.needs_rewrite);
+            let restored = writer.last_saved.as_ref().unwrap().playback().unwrap();
+            assert_eq!(restored.position, expected);
+            assert!(restored.tracks[0].artwork_url.is_none());
+            assert!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("fixture-private")
+            );
+            writer.close(page, None).unwrap();
+            assert!(
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("fixture-private")
+            );
+            let reopened = Checkpoints::open(path);
+            assert!(!reopened.needs_rewrite);
+            assert_eq!(
+                reopened.last_saved.unwrap().playback().unwrap().position,
+                expected
+            );
+        }
     }
 
     #[test]

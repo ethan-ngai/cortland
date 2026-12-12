@@ -187,6 +187,26 @@ pub struct SavedPage {
     collection: Option<PlaybackCollection>,
 }
 
+impl SavedPage {
+    pub fn sanitize_links(&mut self) -> bool {
+        let count = self.recent_searches.len();
+        self.recent_searches.retain(|query| !query.contains("://"));
+        let mut changed = self.recent_searches.len() != count;
+        if self
+            .search_query
+            .as_ref()
+            .is_some_and(|query| query.contains("://"))
+        {
+            changed |= cortland_core::MusicLink::sanitize_saved_url(&mut self.search_query);
+            if self.search_query.is_none() && self.destination.stage.is_search() {
+                self.destination.nav = SidebarNav::Home;
+                self.destination.stage = StageView::from_sidebar(SidebarNav::Home);
+            }
+        }
+        changed
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlaylistQueueProgress {
     Loading,

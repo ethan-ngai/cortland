@@ -143,6 +143,13 @@ impl AppleCatalog {
         }
     }
 
+    /// Only unsigned public artwork can outlive the current subscriber session.
+    pub fn can_persist_artwork(location: &str) -> bool {
+        Url::parse(location).is_ok_and(|url| {
+            url.fragment().is_none() && public_artwork_url(&url) && artwork_limit(&url).is_some()
+        })
+    }
+
     pub fn with_artwork_cache(mut self, directory: Option<PathBuf>) -> Self {
         self.artwork.directory = directory;
         self
