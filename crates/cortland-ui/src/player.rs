@@ -6,6 +6,14 @@ use std::sync::{
     mpsc,
 };
 
+// Play acknowledges the new ID before audio is ready. Wait for the
+// buffering transition (or a paused restore's duration) before doing extra I/O.
+fn queue_preparation_ready(state: &PlaybackState, pending_plays: usize) -> bool {
+    pending_plays == 0
+        && !state.is_buffering
+        && (state.current_track_id.is_none() || !state.duration.is_zero())
+}
+
 pub(super) enum PlayerCommand {
     Play {
         id: String,
@@ -646,6 +654,8 @@ impl CortlandApp {
         };
         match result {
             Ok(mut state) => {
+                let became_ready = !queue_preparation_ready(&self.playback, 0)
+                    && queue_preparation_ready(&state, player.play_pending);
                 let changed_track = state.current_track_id != self.playback.current_track_id;
                 if !player.seek_pending
                     && (changed_track
@@ -723,6 +733,7 @@ impl CortlandApp {
                         self.load_playing_lyrics(false, cx);
                     }
                     if changed_track
+                        || became_ready
                         || command.changes_track()
                         || matches!(command, PlayerCommand::Settings { .. })
                     {
@@ -853,7 +864,7 @@ impl CortlandApp {
 
     pub(super) fn prepare_playback_boundary(&self) {
         if let Some(player) = &self.live_player
-            && player.play_pending == 0
+            && queue_preparation_ready(&self.playback, player.play_pending)
         {
             let id = self.next_boundary_track_id().map(str::to_owned);
             let behavior = &self.app_settings().playback_behavior;
@@ -1004,5 +1015,32 @@ impl CortlandApp {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod queue_preparation_tests {
+    use super::{Duration, PlaybackState, queue_preparation_ready};
+
+    #[test]
+    fn foreground_load_owns_the_connection_until_output_is_ready() {
+        let mut state = PlaybackState {
+            current_track_id: Some("current".into()),
+            duration: Duration::from_secs(120),
+            is_playing: true,
+            ..Default::default()
+        };
+        assert!(queue_preparation_ready(&state, 0));
+        // A skip has been sent but the queue cursor still points at the old song.
+        assert!(!queue_preparation_ready(&state, 1));
+        state.is_buffering = true;
+        assert!(!queue_preparation_ready(&state, 0));
+        state.is_buffering = false;
+        assert!(queue_preparation_ready(&state, 0));
+        state.is_playing = false;
+        state.duration = Duration::ZERO;
+        assert!(!queue_preparation_ready(&state, 0));
+        state.duration = Duration::from_secs(120);
+        assert!(queue_preparation_ready(&state, 0));
     }
 }
