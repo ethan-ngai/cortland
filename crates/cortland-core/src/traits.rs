@@ -16,6 +16,8 @@ pub enum CoreError {
     RegionUnavailable,
     #[error("The playlist changed. Reload it before editing again.")]
     PlaylistChanged,
+    #[error("Your library changed while loading. Retry to load it from the beginning.")]
+    LibraryChanged,
     #[error("authentication required: {0}")]
     AuthRequired(String),
     #[error("Apple Music declined the request (HTTP {0}).")]
@@ -39,7 +41,7 @@ pub enum CoreError {
 impl CoreError {
     /// Applies only to idempotent reads. A failed mutation may already have taken effect.
     pub fn can_retry_read(&self) -> bool {
-        matches!(self, Self::Network(_))
+        matches!(self, Self::Network(_) | Self::LibraryChanged)
     }
 }
 
@@ -297,6 +299,8 @@ pub trait CatalogProvider: Send + Sync {
     /// Drop cached subscriber responses before an explicit refresh. Must not perform I/O.
     fn invalidate_library_cache(&self) {}
 
+    /// Pass the opaque continuation from the preceding page unchanged. On
+    /// LibraryChanged discard the partial section and start again without a cursor.
     fn fetch_library_page(
         &self,
         _section: LibrarySection,

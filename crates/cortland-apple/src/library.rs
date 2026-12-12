@@ -22,6 +22,93 @@ const ALBUM_TRACKS_OPTIONS: &[(&str, &str)] = &[
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
 ];
 
+#[derive(serde::Deserialize, Default)]
+struct LibraryBatch {
+    data: Vec<Resource>,
+    next: Option<String>,
+    meta: Option<LibraryMeta>,
+}
+
+#[derive(serde::Deserialize)]
+struct LibraryMeta {
+    total: Option<u64>,
+}
+
+// Offset paging can silently lose a row after a deletion, or repeat a row after
+// an insertion. Read one overlapping resource and compare before mapping to
+// catalog IDs (two different library resources may share a catalog ID).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LibraryCursor {
+    path: String,
+    kind: String,
+    id: String,
+    total: Option<u64>,
+}
+
+fn invalid_cursor() -> CoreError {
+    CoreError::Network("Invalid Apple Music library cursor".into())
+}
+
+impl LibraryCursor {
+    fn url(&self, section: LibrarySection) -> CoreResult<Url> {
+        let (endpoint, options) = AppleCatalog::library_endpoint(section);
+        if !self
+            .path
+            .starts_with(&format!("/v1/me/library/{endpoint}?"))
+        {
+            return Err(invalid_cursor());
+        }
+        let mut url = continuation_url(&self.path, options)?;
+        let mut pairs: Vec<_> = url.query_pairs().into_owned().collect();
+        let mut offsets = pairs.iter_mut().filter(|(name, _)| name == "offset");
+        let (_, offset) = offsets.next().ok_or_else(invalid_cursor)?;
+        if offsets.next().is_some() {
+            return Err(invalid_cursor());
+        }
+        *offset = offset
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(invalid_cursor)?
+            .to_string();
+        // A one-row page needs room for both the boundary and one new item.
+        for (key, value) in &mut pairs {
+            if key == "limit" && value == "1" {
+                *value = "2".into();
+            }
+        }
+        url.query_pairs_mut().clear().extend_pairs(pairs);
+        Ok(url)
+    }
+
+    fn accept(previous: Option<&Self>, page: &mut LibraryBatch) -> CoreResult<Option<String>> {
+        let total = page.meta.as_ref().and_then(|meta| meta.total);
+        if let Some(previous) = previous {
+            if previous.total.zip(total).is_some_and(|(a, b)| a != b)
+                || !page
+                    .data
+                    .first()
+                    .is_some_and(|row| row.id == previous.id && row.kind == previous.kind)
+            {
+                return Err(CoreError::LibraryChanged);
+            }
+            page.data.remove(0);
+        }
+        let Some(path) = page.next.take() else {
+            return Ok(None);
+        };
+        let last = page.data.last().ok_or_else(invalid_cursor)?;
+        serde_json::to_string(&Self {
+            path,
+            kind: last.kind.clone(),
+            id: last.id.clone(),
+            total: total.or_else(|| previous.and_then(|p| p.total)),
+        })
+        .map(Some)
+        .map_err(|_| invalid_cursor())
+    }
+}
+
 impl AppleCatalog {
     pub(super) fn library_token(&self) -> CoreResult<String> {
         self.tokens.media_user_token()?.ok_or_else(|| {
@@ -56,19 +143,39 @@ impl AppleCatalog {
         cursor: Option<&str>,
         preview: Option<&mut dyn FnMut(LibraryPage)>,
     ) -> CoreResult<LibraryPage> {
-        let token = self.library_token()?;
-        let (endpoint, options) = Self::library_endpoint(section);
-        let url = if let Some(path) = cursor {
-            if !path.starts_with(&format!("/v1/me/library/{endpoint}?")) {
-                return Err(CoreError::Network(
-                    "Invalid Apple Music library cursor".into(),
-                ));
-            }
-            continuation_url(path, options)?
+        let previous: Option<LibraryCursor> = cursor
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| invalid_cursor())?;
+        let url = if let Some(previous) = &previous {
+            previous.url(section)?
         } else {
+            let (endpoint, options) = Self::library_endpoint(section);
             Self::library_url(&[endpoint], options)
         };
-        let page: Page = self.request(&url, Some(&token))?;
+        self.read_library_page(url, previous.as_ref(), preview)
+    }
+
+    /// Exercise the normal continuation path in small libraries without
+    /// changing page sizes for interactive browsing or prefetching.
+    pub fn sample_library_page(&self, section: LibrarySection) -> CoreResult<LibraryPage> {
+        let (endpoint, options) = Self::library_endpoint(section);
+        let mut url = Self::library_url(&[endpoint], &[]);
+        url.query_pairs_mut()
+            .extend_pairs(options.iter().copied().filter(|(k, _)| *k != "limit"))
+            .append_pair("limit", "1");
+        self.read_library_page(url, None, None)
+    }
+
+    fn read_library_page(
+        &self,
+        url: Url,
+        previous: Option<&LibraryCursor>,
+        preview: Option<&mut dyn FnMut(LibraryPage)>,
+    ) -> CoreResult<LibraryPage> {
+        let token = self.library_token()?;
+        let mut page: LibraryBatch = self.request(&url, Some(&token))?;
+        let next = LibraryCursor::accept(previous, &mut page)?;
         let mut items = library_items(page.data);
         let song_needs_links = |item: &LibraryItem| matches!(item, LibraryItem::Song(track) if !track.id.starts_with("i.") && needs_catalog_links(track));
         let mut tracks: Vec<_> = items
@@ -79,13 +186,13 @@ impl AppleCatalog {
                 _ => None,
             })
             .collect();
-        if cursor.is_none()
+        if previous.is_none()
             && !tracks.is_empty()
             && let Some(publish) = preview
         {
             publish(LibraryPage {
                 items: items.clone(),
-                next: page.next.clone(),
+                next: next.clone(),
             });
         }
         self.enrich_library_tracks(&mut tracks);
@@ -96,10 +203,7 @@ impl AppleCatalog {
         {
             *item = LibraryItem::Song(track);
         }
-        Ok(LibraryPage {
-            items,
-            next: page.next,
-        })
+        Ok(LibraryPage { items, next })
     }
 
     pub(super) fn library_album_url(id: &str) -> Url {
@@ -298,7 +402,10 @@ mod tests {
             })
             .unwrap();
         for page in [early.unwrap(), page] {
-            assert_eq!(page.next.as_deref(), Some("next-page"));
+            let cursor: LibraryCursor =
+                serde_json::from_str(page.next.as_deref().unwrap()).unwrap();
+            assert_eq!(cursor.path, "next-page");
+            assert_eq!(cursor.id, "i.b");
             assert!(
                 matches!(page.items.as_slice(), [LibraryItem::Song(a), LibraryItem::Song(b)] if a.id == "123" && b.id == "i.b")
             );
@@ -338,5 +445,137 @@ mod tests {
                     == Some("Example Records")
                 && imported.id == "i.imported"
         ));
+    }
+
+    fn songs_page(ids: &[usize], offset: usize, limit: usize) -> LibraryBatch {
+        let end = (offset + limit).min(ids.len());
+        let mut page = LibraryBatch::default();
+        for id in &ids[offset..end] {
+            page.data.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("i.{id}"), "type": "library-songs",
+                    "attributes": { "playParams": {"catalogId": "shared"} }
+                }))
+                .unwrap(),
+            );
+        }
+        if end < ids.len() {
+            page.next = Some(format!("/v1/me/library/songs?limit={limit}&offset={end}"));
+        }
+        page
+    }
+
+    fn cursor_from(page: &mut LibraryBatch) -> LibraryCursor {
+        serde_json::from_str(&LibraryCursor::accept(None, page).unwrap().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn boundary_changes_detect_insertions_deletions_and_same_catalog_replacements() {
+        let original: Vec<_> = (0..10000).collect();
+        let previous = cursor_from(&mut songs_page(&original, 4900, 100));
+        for mut changed in [
+            {
+                let mut ids = original.clone();
+                ids.insert(0, 10001);
+                ids
+            },
+            {
+                let mut ids = original.clone();
+                ids.remove(17);
+                ids
+            },
+            {
+                let mut ids = original.clone();
+                ids[4999] = 10001;
+                ids
+            },
+        ] {
+            let mut next = songs_page(&changed, 4999, 100);
+            assert!(matches!(
+                LibraryCursor::accept(Some(&previous), &mut next),
+                Err(CoreError::LibraryChanged)
+            ));
+            changed.truncate(4999);
+            let mut next = songs_page(&changed, 4999, 100);
+            assert!(matches!(
+                LibraryCursor::accept(Some(&previous), &mut next),
+                Err(CoreError::LibraryChanged)
+            ));
+        }
+    }
+
+    #[test]
+    fn continuation_preserves_order_through_ten_thousand_raw_library_ids() {
+        let ids: Vec<_> = (0..10000).collect();
+        let mut cursor: Option<LibraryCursor> = None;
+        let mut received = Vec::new();
+        loop {
+            let offset = cursor.as_ref().map_or(0, |cursor| {
+                let url = cursor.url(LibrarySection::Songs).unwrap();
+                let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+                assert_eq!(params["limit"], "100");
+                assert_eq!(params["include"], "catalog");
+                params["offset"].parse().unwrap()
+            });
+            let mut page = songs_page(&ids, offset, 100);
+            let next = LibraryCursor::accept(cursor.as_ref(), &mut page).unwrap();
+            received.extend(page.data.into_iter().map(|row| row.id));
+            assert!(received.len() <= ids.len());
+            let Some(next) = next else {
+                break;
+            };
+            cursor = Some(serde_json::from_str(&next).unwrap());
+        }
+        assert!(
+            received
+                .iter()
+                .zip(&ids)
+                .all(|(id, n)| id == &format!("i.{n}"))
+        );
+        assert_eq!(received.len(), ids.len());
+    }
+
+    #[test]
+    fn changed_total_rejects_an_unchanged_boundary() {
+        let mut first = songs_page(&[0, 1, 2], 0, 1);
+        first.meta = Some(LibraryMeta { total: Some(3) });
+        let cursor = cursor_from(&mut first);
+        let url = cursor.url(LibrarySection::Songs).unwrap();
+        assert!(url.query_pairs().any(|(k, v)| k == "limit" && v == "2"));
+        let mut changed = songs_page(&[0, 1], 0, 2);
+        changed.meta = Some(LibraryMeta { total: Some(2) });
+        assert!(matches!(
+            LibraryCursor::accept(Some(&cursor), &mut changed),
+            Err(CoreError::LibraryChanged)
+        ));
+    }
+
+    #[test]
+    fn invalid_boundaries_cannot_request_a_different_section_or_loop() {
+        for path in [
+            "/v1/me/library/albums?offset=20",
+            "/v1/me/library/songs?offset=0",
+            "/v1/me/library/songs?offset=-1",
+            "/v1/me/library/songs?offset=10&offset=20",
+            "/v1/me/library/songs?limit=50",
+        ] {
+            let cursor = LibraryCursor {
+                path: path.into(),
+                id: "i.0".into(),
+                total: None,
+                kind: "library-songs".into(),
+            };
+            assert!(cursor.url(LibrarySection::Songs).is_err());
+        }
+        let cursor = cursor_from(&mut songs_page(&[0, 1], 0, 1));
+        let mut stalled = songs_page(&[0, 1], 0, 1);
+        assert!(LibraryCursor::accept(Some(&cursor), &mut stalled).is_err());
+        let mut last = songs_page(&[0], 0, 1);
+        assert!(
+            LibraryCursor::accept(Some(&cursor), &mut last)
+                .unwrap()
+                .is_none()
+        );
+        assert!(last.data.is_empty());
     }
 }
