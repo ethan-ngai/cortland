@@ -12,6 +12,8 @@ use thiserror::Error;
 pub enum CoreError {
     #[error("authentication required: {0}")]
     AuthRequired(String),
+    #[error("Apple Music declined the request (HTTP {0}).")]
+    RequestRejected(u16),
     #[error("network request failed: {0}")]
     Network(String),
     #[error("playback backend error: {0}")]
@@ -26,6 +28,13 @@ pub enum CoreError {
     Unavailable(&'static str),
     #[error("item not found: {0}")]
     NotFound(String),
+}
+
+impl CoreError {
+    /// Applies only to idempotent reads. A failed mutation may already have taken effect.
+    pub fn can_retry_read(&self) -> bool {
+        matches!(self, Self::Network(_))
+    }
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

@@ -2198,10 +2198,11 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
         ureq::Error::StatusCode(401 | 403) => {
             CoreError::AuthRequired("Apple Music rejected the configured credentials".into())
         }
-        ureq::Error::StatusCode(404) => CoreError::NotFound("Apple Music resource".into()),
-        ureq::Error::StatusCode(status) => {
+        ureq::Error::StatusCode(404 | 410) => CoreError::NotFound("Apple Music resource".into()),
+        ureq::Error::StatusCode(status @ (408 | 429 | 500 | 502 | 503 | 504)) => {
             CoreError::Network(format!("Apple Music returned HTTP {status}"))
         }
+        ureq::Error::StatusCode(status) => CoreError::RequestRejected(status),
         _ => CoreError::Network("Couldn't reach Apple Music".into()),
     }
 }
@@ -2209,6 +2210,16 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_transient_http_failures_offer_another_read() {
+        for status in [400, 401, 403, 404, 409, 410, 422, 451, 501] {
+            assert!(!map_http_error(ureq::Error::StatusCode(status)).can_retry_read());
+        }
+        for status in [408, 429, 500, 502, 503, 504] {
+            assert!(map_http_error(ureq::Error::StatusCode(status)).can_retry_read());
+        }
+    }
 
     #[test]
     fn equivalent_song_uses_the_current_storefront_only_for_missing_items() {

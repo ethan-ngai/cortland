@@ -2661,12 +2661,12 @@ impl CortlandApp {
             .gap_3()
             .text_color(theme.text_secondary)
             .child(error.to_string())
-            .child(
+            .children(error.can_retry_read().then(|| {
                 gpui_kit::base::Link::new("retry-apple-music")
                     .child("Retry")
                     .text_color(theme.accent_text)
-                    .on_click(cx.listener(|app, _, _, cx| app.retry_catalog(cx))),
-            )
+                    .on_click(cx.listener(|app, _, _, cx| app.retry_catalog(cx)))
+            }))
             .into_any_element()
     }
 

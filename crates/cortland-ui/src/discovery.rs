@@ -242,18 +242,13 @@ impl CortlandApp {
                     .child(self.catalog_loading_status())
                     .into_any_element();
             }
-            Some(DiscoveryLoad::Failed(error)) => self
-                .discovery_retry_status(
-                    page,
-                    if matches!(error, CoreError::AuthRequired(_)) {
-                        "Connect Apple Music to load this page."
-                    } else {
-                        "Couldn’t load this page."
-                    },
-                    false,
-                    window,
-                    cx,
-                )
+            Some(DiscoveryLoad::Failed(error)) if !error.can_retry_read() => div()
+                .px(inset)
+                .opacity(reveal)
+                .child(self.catalog_error_status(error, cx))
+                .into_any_element(),
+            Some(DiscoveryLoad::Failed(_)) => self
+                .discovery_retry_status(page, "Couldn’t load this page.", false, window, cx)
                 .px(inset)
                 .opacity(reveal)
                 .into_any_element(),

@@ -17,6 +17,7 @@ pub(super) fn run() -> CoreResult<()> {
             Err(CoreError::AuthRequired(_)) => "authorization failed",
             Err(CoreError::NotFound(_)) => "unavailable",
             Err(CoreError::Network(_)) => "request failed",
+            Err(CoreError::RequestRejected(_)) => "request rejected",
             Err(_) => "error",
         };
         failed |= result.is_err();
