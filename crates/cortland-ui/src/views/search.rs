@@ -22,6 +22,7 @@ use crate::{
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
         staggered_reveal::StaggeredReveal,
+        viewport_intent::viewport_intent,
         viewport_visual::{viewport_elements, viewport_visual},
     },
     theme::{
@@ -71,7 +72,25 @@ pub enum SearchSection {
     Songs,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageStatus {
+    More,
+    Loading,
+    Retry,
+}
+
 impl SearchSection {
+    pub(crate) fn category(self) -> Option<cortland_core::model::SearchCategory> {
+        use cortland_core::model::SearchCategory;
+        Some(match self {
+            Self::TopResults => return None,
+            Self::Artists => SearchCategory::Artists,
+            Self::Songs => SearchCategory::Songs,
+            Self::Playlists => SearchCategory::Playlists,
+            Self::Albums => SearchCategory::Albums,
+        })
+    }
+
     const ALL: [Self; 5] = [
         Self::TopResults,
         Self::Artists,
@@ -999,13 +1018,11 @@ pub fn render_search_results(
         }
     };
     if hits.is_empty() {
-        return viewport(
-            page.child(
-                div()
-                    .px(px(inset))
-                    .text_color(theme.text_secondary)
-                    .child(crate::labels::NO_MATCH.text()),
-            ),
+        page = page.child(
+            div()
+                .px(px(inset))
+                .text_color(theme.text_secondary)
+                .child(crate::labels::NO_MATCH.text()),
         );
     }
 
@@ -1037,6 +1054,7 @@ pub fn render_search_results(
                 .child(
                     div()
                         .px(px(inset))
+                        .flex_none()
                         .flex()
                         .flex_wrap()
                         .gap(px(layout.gap))
@@ -1093,6 +1111,67 @@ pub fn render_search_results(
                 .flex_none(),
             );
         }
+    }
+    if let Some(category) = section.and_then(SearchSection::category)
+        && let Some((cursor, status)) = app.search_page_status(category)
+    {
+        let busy = matches!(status, PageStatus::Loading);
+        let label = match status {
+            PageStatus::More => crate::labels::MORE_RESULTS.text(),
+            PageStatus::Loading => crate::labels::LOADING_SEARCH.text(),
+            PageStatus::Retry => crate::labels::RETRY_SEARCH_PAGE.text(),
+        };
+        let pending = spring(
+            "search-page-loading",
+            if busy { 1.0f32 } else { 0. },
+            SEARCH_SPRING.with_travel(!theme.reduce_motion),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        let entity = cx.weak_entity();
+        let term = query.to_owned();
+        page = page.child(
+            div()
+                .relative()
+                .flex_none()
+                .flex()
+                .justify_center()
+                .py_3()
+                .when(status == PageStatus::More, |footer| {
+                    footer.child(viewport_intent(rems(12.), move |cx| {
+                        let _ = entity.update(cx, |app, cx| {
+                            if app.search_query() == term
+                                && app.search_page_status(category)
+                                    == Some((cursor, PageStatus::More))
+                            {
+                                app.load_more_search(category, cx);
+                            }
+                        });
+                    }))
+                })
+                .child(
+                    Link::new("more-search-results")
+                        .accessibility_label(label)
+                        .disabled(busy)
+                        .text_color(theme.accent_text)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .opacity(1. - 0.25 * pending)
+                        .when(busy, |link| {
+                            link.child(sized_loading_indicator(
+                                &theme,
+                                theme.text_secondary,
+                                LOADING_INDICATOR_COMPACT,
+                            ))
+                        })
+                        .child(label)
+                        .on_activate(
+                            cx.listener(move |app, _, _, cx| app.load_more_search(category, cx)),
+                        ),
+                ),
+        );
     }
     viewport(page)
 }

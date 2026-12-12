@@ -200,7 +200,11 @@ impl ArtistHero {
     }
 }
 
+#[path = "search_pages.rs"]
+mod search_pages;
+
 struct SearchLoad {
+    paging: search_pages::Paging,
     dispatch: Arc<SearchDispatch>,
     pending: u8,
     last_used: u64,
@@ -530,6 +534,7 @@ impl LiveCatalog {
         self.searches.insert(
             query.to_owned(),
             SearchLoad {
+                paging: Default::default(),
                 dispatch: dispatch.clone(),
                 pending: 2,
                 last_used: self.search_access,
@@ -2411,6 +2416,18 @@ impl CortlandApp {
         }
     }
 
+    pub(super) fn cancel_search_preview(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.preview_search = None;
+            let submitted = if self.stage_view.is_search() {
+                self.search_query.trim()
+            } else {
+                ""
+            };
+            live.update_search_preview("", submitted);
+        }
+    }
+
     pub(super) fn debounce_search(&mut self, query: String, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.artwork_intent = None;
@@ -4067,6 +4084,13 @@ fn combine_search_results(
                 .into_iter()
                 .filter(|item| !saved.contains(&SearchResultId::Song(item.id.clone()))),
         );
+        // An enriched library preview may already be part of the catalog snapshot.
+        library.next.extend(
+            catalog
+                .next
+                .into_iter()
+                .filter(|cursor| cursor.source != cortland_core::model::SearchSource::Library),
+        );
         library.top_results = catalog.top_results;
     }
     Ok(library)
@@ -4427,6 +4451,7 @@ mod search_tests {
         use cortland_core::{CatalogResults, SearchScope, sample_library};
         let mut track = sample_library().collections()[0].tracks[0].clone();
         let mut state = super::SearchLoad {
+            paging: Default::default(),
             dispatch: Default::default(),
             pending: 2,
             last_used: 0,

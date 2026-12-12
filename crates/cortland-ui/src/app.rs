@@ -1525,7 +1525,11 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         let current = self.navigation_entry();
-        if current.destination != destination {
+        if current.destination != destination
+            || search_query
+                .as_ref()
+                .is_some_and(|q| current.search_query.as_ref() != Some(q))
+        {
             self.back_history.push(current);
             self.forward_history.clear();
             self.apply_navigation(
@@ -1540,6 +1544,14 @@ impl CortlandApp {
     }
 
     fn apply_navigation(&mut self, mut entry: NavigationEntry, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            let keep = entry
+                .destination
+                .stage
+                .is_search()
+                .then(|| entry.search_query.as_deref().unwrap_or(&self.search_query));
+            live.leave_search(keep);
+        }
         self.reset_library_filter();
         if entry.destination.stage == StageView::Collection
             && let Some(id) = self.editable_playlist_id(&entry.destination.collection_id)
@@ -2506,6 +2518,16 @@ impl CortlandApp {
         if self.search_preview_open {
             self.cancel_artwork_intent();
             self.search_preview_open = false;
+            // A suggestion can submit this same query during the activation.
+            // Wait for navigation before deciding which request to cancel.
+            let app = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = app.update(cx, |app, _| {
+                    if !app.search_preview_open {
+                        app.cancel_search_preview();
+                    }
+                });
+            });
             cx.notify();
         }
     }
@@ -2604,15 +2626,9 @@ impl CortlandApp {
                 input.set_value(query.to_owned(), window, cx);
             }
         });
-        if self.search_query.as_ref() != query && self.stage_view == StageView::Search {
-            self.forward_history.clear();
-            self.stage_scroll
-                .set_offset(point(Pixels::ZERO, Pixels::ZERO));
-        }
         self.dismiss_search_preview(cx);
         self.focus_handle.focus(window, cx);
-        if self.stage_view == StageView::Search {
-            self.search_query = query.into();
+        if self.stage_view == StageView::Search && self.search_query.as_ref() == query {
             self.load_search(query.to_owned(), cx);
         } else {
             self.navigate_with_query(
@@ -2657,7 +2673,7 @@ impl CortlandApp {
             input.set_editor_style(theme.search_input_style());
             input.set_accessibility(
                 InputAccessibility::new(Some(Role::SearchInput))
-                    .with_label(Some("Search music".into())),
+                    .with_label(Some(crate::labels::SEARCH_MUSIC.text().into())),
             );
             input
         });
@@ -2665,6 +2681,10 @@ impl CortlandApp {
         cx.on_focus_in(&input_focus, window, |this, _, cx| {
             this.sidebar_expanded = true;
             this.search_preview_open = true;
+            let term = this.search_input().read(cx).value().to_string();
+            if !term.trim().is_empty() {
+                this.debounce_search(term, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -2676,7 +2696,9 @@ impl CortlandApp {
             |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.search_preview_open = input.read(cx).focus_handle(cx).is_focused(window);
-                    this.debounce_search(input.read(cx).value().to_string(), cx);
+                    if this.search_preview_open {
+                        this.debounce_search(input.read(cx).value().to_string(), cx);
+                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {

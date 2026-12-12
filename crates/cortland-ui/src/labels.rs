@@ -41,6 +41,8 @@ macro_rules! translations {
 }
 
 translations! {
+    MORE_RESULTS: ["Show more results", "Afficher plus de résultats", "Weitere Ergebnisse anzeigen", "Mostrar más resultados", "検索結果をさらに表示", "显示更多结果", "顯示更多結果"];
+    RETRY_SEARCH_PAGE: ["Retry loading more results", "Réessayer de charger la suite", "Weitere Ergebnisse erneut laden", "Reintentar cargar más resultados", "続きの読み込みを再試行", "重试载入更多结果", "重試載入更多結果"];
     DISMISS: ["Dismiss", "Fermer", "Schließen", "Cerrar", "閉じる", "关闭", "關閉"];
     CONNECT_LINK: ["Connect Apple Music to open this link.", "Connectez-vous à Apple Music pour ouvrir ce lien.", "Melde dich bei Apple Music an, um diesen Link zu öffnen.", "Conéctate a Apple Music para abrir este enlace.", "このリンクを開くにはApple Musicに接続してください。", "连接 Apple Music 以打开此链接。", "連接 Apple Music 以打開此連結。"];
     INCREASE_CONTRAST: ["Increase Contrast", "Augmenter le contraste", "Kontrast erhöhen", "Aumentar contraste", "コントラストを上げる", "增强对比度", "增加對比"];
