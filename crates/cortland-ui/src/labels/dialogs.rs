@@ -1,0 +1,44 @@
+use super::Label;
+
+translations! {
+    ITEM: ["Selected item", "Élément sélectionné", "Ausgewähltes Objekt", "Elemento seleccionado", "選択した項目", "所选项目", "所選項目"];
+    PLAYLIST_NAME: ["Playlist name", "Nom de la playlist", "Playlistname", "Nombre de la playlist", "プレイリスト名", "播放列表名称", "播放列表名稱"];
+    DESCRIPTION: ["Description", "Description", "Beschreibung", "Descripción", "説明", "描述", "描述"];
+    BUSY: ["Finish the open playlist edit and try again.", "Terminez la modification de la playlist et réessayez.", "Beende die aktuelle Playlistbearbeitung und versuche es erneut.", "Termina de editar la playlist e inténtalo de nuevo.", "編集中のプレイリストを閉じてからやり直してください。", "请完成当前播放列表编辑后重试。", "請完成目前的播放列表編輯後再試一次。"];
+    RELOAD: ["Reload", "Recharger", "Neu laden", "Recargar", "再読み込み", "重新加载", "重新載入"];
+    SAVE: ["Save", "Enregistrer", "Speichern", "Guardar", "保存", "保存", "儲存"];
+    CREATE: ["Create", "Créer", "Erstellen", "Crear", "作成", "创建", "建立"];
+    NAME: ["Name", "Nom", "Name", "Nombre", "名前", "名称", "名稱"];
+    PUBLIC: ["Show in My Profile and in Search", "Afficher sur mon profil et dans les recherches", "In meinem Profil und in der Suche anzeigen", "Mostrar en mi perfil y en las búsquedas", "プロフィールと検索に表示", "在个人资料和搜索中显示", "在個人檔案和搜尋中顯示"];
+    STATION: ["Play Station?", "Écouter la station ?", "Sender abspielen?", "¿Reproducir emisora?", "ステーションを再生しますか？", "播放电台？", "播放電台？"];
+    VIDEO: ["Play Music Video?", "Lire le clip ?", "Musikvideo abspielen?", "¿Reproducir videoclip?", "ミュージックビデオを再生しますか？", "播放音乐视频？", "播放音樂錄影帶？"];
+    OPEN_FAILED: ["Couldn’t open this link.", "Impossible d’ouvrir ce lien.", "Dieser Link konnte nicht geöffnet werden.", "No se pudo abrir este enlace.", "リンクを開けませんでした。", "无法打开此链接。", "無法開啟此連結。"];
+    LOOKUP: ["Looking up Apple Music…", "Recherche sur Apple Music…", "Suche in Apple Music…", "Buscando en Apple Music…", "Apple Music で検索中…", "正在查询 Apple Music…", "正在查詢 Apple Music…"];
+    HISTORY: ["Remove listening history from this profile. Upcoming songs will stay in the queue.", "Effacer l’historique d’écoute de ce profil. Les titres à suivre restent dans la file.", "Den Hörverlauf dieses Profils löschen. Die nächsten Titel bleiben in der Warteschlange.", "Borra el historial de escucha de este perfil. Las próximas canciones seguirán en la cola.", "このプロフィールの再生履歴を消去します。次の曲はキューに残ります。", "清除此个人资料的播放历史。待播歌曲将保留在队列中。", "清除此個人檔案的播放記錄。待播歌曲會保留在佇列中。"];
+    QUEUE: ["Remove your upcoming manual picks. The playback source will stay in the queue.", "Retirer les titres ajoutés manuellement. La source de lecture reste dans la file.", "Manuell hinzugefügte Titel entfernen. Die Wiedergabequelle bleibt in der Warteschlange.", "Quita tus próximas selecciones manuales. El origen de reproducción seguirá en la cola.", "手動で追加した次の曲を削除します。再生元はキューに残ります。", "移除手动添加的待播歌曲。播放来源将保留在队列中。", "移除手動加入的待播歌曲。播放來源會保留在佇列中。"];
+    SOURCE: ["Remove the remaining songs from the playback source. Your manual picks will stay in the queue.", "Retirer les titres restants de la source de lecture. Les ajouts manuels restent dans la file.", "Übrige Titel der Wiedergabequelle entfernen. Manuell hinzugefügte Titel bleiben in der Warteschlange.", "Quita las canciones restantes del origen de reproducción. Tus selecciones manuales seguirán en la cola.", "再生元の残りの曲を削除します。手動で追加した曲はキューに残ります。", "移除播放来源中的剩余歌曲。手动添加的歌曲将保留在队列中。", "移除播放來源中的剩餘歌曲。手動加入的歌曲會保留在佇列中。"];
+    AFTER: ["Remove songs queued after the playback source.", "Retirer les titres placés après la source de lecture.", "Titel nach der Wiedergabequelle entfernen.", "Quita las canciones en cola después del origen de reproducción.", "再生元の後に追加した曲を削除します。", "移除排在播放来源之后的歌曲。", "移除排在播放來源之後的歌曲。"];
+    LAST: ["Remove songs queued at the end of playback.", "Retirer les titres placés en fin de lecture.", "Am Ende eingereihte Titel entfernen.", "Quita las canciones añadidas al final de la cola.", "再生順の最後に追加した曲を削除します。", "移除排在播放末尾的歌曲。", "移除排在播放末尾的歌曲。"];
+    AUTO: ["Remove the upcoming recommendations.", "Retirer les recommandations à venir.", "Die nächsten Empfehlungen entfernen.", "Quita las próximas recomendaciones.", "次のおすすめ曲を削除します。", "移除待播的推荐歌曲。", "移除待播的推薦歌曲。"];
+    CLEAR: ["Clear", "Effacer", "Leeren", "Vaciar", "消去", "清空", "清除"];
+    CHANGED: ["The queue changed. Cancel and choose the section again.", "La file a changé. Annulez et choisissez à nouveau la section.", "Die Warteschlange hat sich geändert. Brich ab und wähle den Bereich erneut.", "La cola ha cambiado. Cancela y vuelve a elegir la sección.", "キューが変更されました。キャンセルしてセクションを選び直してください。", "队列已更改。请取消并重新选择分区。", "佇列已變更。請取消並重新選擇區段。"];
+    DUPLICATES: ["Add Duplicate Items?", "Ajouter les doublons ?", "Duplikate hinzufügen?", "¿Añadir duplicados?", "重複する項目を追加しますか？", "添加重复项目？", "加入重複項目？"];
+    ANYWAY: ["Add Anyway", "Ajouter quand même", "Trotzdem hinzufügen", "Añadir igualmente", "そのまま追加", "仍然添加", "仍要加入"];
+    SINGLE: ["Adding this selection to “{}” will create one duplicate.", "Cet ajout créera un doublon dans « {} ».", "Dadurch entsteht ein Duplikat in „{}“.", "Se creará un duplicado en «{}».", "「{}」に追加すると1項目が重複します。", "添加到“{}”后将产生一个重复项。", "加入「{}」後將產生一個重複項目。"];
+    MANY: ["Adding this selection to “{}” will create {} duplicates.", "L’ajout à « {} » créera {} doublons.", "Das Hinzufügen zu „{}“ erzeugt {} Duplikate.", "Al añadir a «{}» se crearán {} duplicados.", "「{}」に追加すると{}項目が重複します。", "添加到“{}”后将产生 {} 个重复项。", "加入「{}」後將產生 {} 個重複項目。"];
+    DELETE_TITLE: ["Delete Playlist?", "Supprimer la playlist ?", "Playlist löschen?", "¿Eliminar playlist?", "プレイリストを削除しますか？", "删除播放列表？", "刪除播放列表？"];
+    DELETE: ["Delete", "Supprimer", "Löschen", "Eliminar", "削除", "删除", "刪除"];
+    DELETE_HELP: ["Delete “{}” from your Apple Music library? Its songs stay in your library.", "Supprimer « {} » de votre bibliothèque Apple Music ? Ses titres y resteront.", "„{}“ aus deiner Apple Music-Mediathek löschen? Die Titel bleiben in der Mediathek.", "¿Eliminar «{}» de tu biblioteca de Apple Music? Las canciones seguirán en la biblioteca.", "Apple Music ライブラリから「{}」を削除しますか？曲はライブラリに残ります。", "从 Apple Music 资料库中删除“{}”？其中的歌曲将保留在资料库中。", "從 Apple Music 資料庫刪除「{}」？其中的歌曲會保留在資料庫中。"];
+    CANCEL: ["Cancel", "Annuler", "Abbrechen", "Cancelar", "キャンセル", "取消", "取消"];
+    UP: ["Up", "Monter", "Hoch", "Subir", "上へ", "上移", "上移"];
+    DOWN: ["Down", "Descendre", "Runter", "Bajar", "下へ", "下移", "下移"];
+    REMOVE: ["Remove", "Retirer", "Entfernen", "Quitar", "取り除く", "移除", "移除"];
+    UNAVAILABLE: ["Unavailable item", "Élément indisponible", "Nicht verfügbares Objekt", "Elemento no disponible", "利用できない項目", "不可用项目", "無法使用的項目"];
+    KEPT: ["Unavailable for playback · Kept in place", "Lecture impossible · Position conservée", "Nicht abspielbar · Position bleibt erhalten", "No se puede reproducir · Se conserva su posición", "再生不可・位置を保持", "无法播放 · 保留原位", "無法播放 · 保留原位"];
+    MUSIC_VIDEO: ["Music video · {}", "Clip · {}", "Musikvideo · {}", "Videoclip · {}", "ミュージックビデオ · {}", "音乐视频 · {}", "音樂錄影帶 · {}"];
+    SELECT: ["Select item {} · {}", "Sélectionner l’élément {} · {}", "Objekt {} auswählen · {}", "Seleccionar elemento {} · {}", "項目{}を選択 · {}", "选择第 {} 项 · {}", "選取第 {} 項 · {}"];
+    PREVIOUS: ["Previous", "Précédent", "Zurück", "Anterior", "前へ", "上一页", "上一頁"];
+    NEXT: ["Next", "Suivant", "Weiter", "Siguiente", "次へ", "下一页", "下一頁"];
+    SELECTED: ["{} selected", "Sélection · {}", "Ausgewählt · {}", "Selección · {}", "選択済み {}", "已选择 {}", "已選取 {}"];
+    REMOVED: ["{} removed", "Retraits · {}", "Entfernt · {}", "Quitados · {}", "削除済み {}", "已移除 {}", "已移除 {}"];
+}

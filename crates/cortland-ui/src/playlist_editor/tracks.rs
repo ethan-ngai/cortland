@@ -131,7 +131,7 @@ impl CortlandApp {
                 Err(error) => app.playlist_dialog_error(error, cx),
             }
         }) {
-            self.playlist_dialog_error("Another playlist edit is in progress.", cx);
+            self.playlist_dialog_error(dialogs::BUSY.text(), cx);
         }
     }
 
@@ -194,7 +194,10 @@ impl TrackEditor {
                     .text_sm()
                     .text_color(theme.text_secondary)
                     .child(format!(
-                        "{total} items · {selected} selected · {removed} removed"
+                        "{} · {} · {}",
+                        crate::metadata::METADATA.count(crate::metadata::Unit::Item, total as u64),
+                        dialogs::SELECTED.with(&selected.to_string()),
+                        dialogs::REMOVED.with(&removed.to_string())
                     )),
             )
             .child(
@@ -205,37 +208,42 @@ impl TrackEditor {
                     .gap_1()
                     .child(action(
                         "draft-up",
-                        "Up",
+                        dialogs::UP.text(),
                         Edit::Change(PlaylistChange::Up),
                         selected == 0,
                     ))
                     .child(action(
                         "draft-down",
-                        "Down",
+                        dialogs::DOWN.text(),
                         Edit::Change(PlaylistChange::Down),
                         selected == 0,
                     ))
                     .child(
                         action(
                             "draft-remove",
-                            "Remove",
+                            dialogs::REMOVE.text(),
                             Edit::Change(PlaylistChange::Remove),
                             selected == 0,
                         )
                         .destructive(true),
                     )
-                    .child(action("draft-undo", "Undo", Edit::Undo, !draft.can_undo())),
+                    .child(action(
+                        "draft-undo",
+                        crate::labels::UNDO.text(),
+                        Edit::Undo,
+                        !draft.can_undo(),
+                    )),
             );
         for (position, (index, entry)) in draft.rows().enumerate().skip(page * ROWS).take(ROWS) {
             let title = if entry.title.is_empty() {
-                "Unavailable item"
+                dialogs::UNAVAILABLE.text()
             } else {
                 &entry.title
             };
             let detail = if !entry.movable() {
-                "Unavailable for playback · Kept in place".to_owned()
+                dialogs::KEPT.text().to_owned()
             } else if entry.is_video() {
-                format!("Music video · {}", entry.artist)
+                dialogs::MUSIC_VIDEO.with(&entry.artist)
             } else {
                 entry.artist.clone()
             };
@@ -246,7 +254,7 @@ impl TrackEditor {
                 theme,
                 move |_, _, cx| owner.update(cx, |app, cx| app.edit_draft(Edit::Toggle(index), cx)),
             )
-            .aria_label(format!("Select item {} · {title}", position + 1))
+            .aria_label(dialogs::SELECT.with_pair(&(position + 1).to_string(), title))
             .disabled(!entry.movable());
             content = content.child(
                 div()
@@ -286,7 +294,7 @@ impl TrackEditor {
                     .justify_between()
                     .child(action(
                         "draft-prev",
-                        "Previous",
+                        dialogs::PREVIOUS.text(),
                         Edit::Page(page.saturating_sub(1)),
                         page == 0,
                     ))
@@ -297,7 +305,7 @@ impl TrackEditor {
                     )))
                     .child(action(
                         "draft-next",
-                        "Next",
+                        dialogs::NEXT.text(),
                         Edit::Page(page + 1),
                         (page + 1) * ROWS >= total,
                     )),

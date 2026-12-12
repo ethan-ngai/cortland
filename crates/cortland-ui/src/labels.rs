@@ -10,6 +10,12 @@ impl Label {
         self.0[METADATA.language_index()]
     }
 
+    pub(crate) fn with_pair(self, first: &str, second: &str) -> String {
+        // Interpolate only template slots. Playlist names can themselves contain braces.
+        let (before, after) = self.text().split_once("{}").expect("missing label slot");
+        format!("{before}{first}{}", after.replacen("{}", second, 1))
+    }
+
     pub(crate) fn with(self, value: &str) -> String {
         self.text().replace("{}", value)
     }
@@ -40,6 +46,7 @@ macro_rules! translations {
     };
 }
 
+pub(crate) mod dialogs;
 pub(crate) mod preferences;
 
 translations! {
@@ -300,4 +307,10 @@ fn navigation_uses_the_metadata_locale() {
             label
         );
     }
+}
+
+#[test]
+fn playlist_text_cannot_inject_translation_slots() {
+    let template = Label(["{} + {}"; 7]);
+    assert_eq!(template.with_pair("Mix {}", "3"), "Mix {} + 3");
 }

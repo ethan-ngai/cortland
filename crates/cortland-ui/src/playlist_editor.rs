@@ -1,3 +1,4 @@
+use crate::labels::dialogs;
 #[path = "playlist_editor/tracks.rs"]
 mod tracks;
 use super::item_actions::PendingAppend;
@@ -144,7 +145,7 @@ impl CortlandApp {
                     .collection_id()
                     .and_then(|id| self.library.collection(id))
                     .map_or_else(
-                        || "Selected item".into(),
+                        || dialogs::ITEM.text().into(),
                         |collection| collection.title.clone(),
                     ),
             );
@@ -217,7 +218,8 @@ impl CortlandApp {
             let mut input = InputState::new(window, cx).default_value(initial.name.clone());
             input.set_editor_style(style.clone());
             input.set_accessibility(
-                InputAccessibility::new(None).with_label(Some("Playlist name".into())),
+                InputAccessibility::new(None)
+                    .with_label(Some(dialogs::PLAYLIST_NAME.text().into())),
             );
             input
         });
@@ -227,7 +229,7 @@ impl CortlandApp {
                 .default_value(initial.description.clone());
             input.set_editor_style(style);
             input.set_accessibility(
-                InputAccessibility::new(None).with_label(Some("Description".into())),
+                InputAccessibility::new(None).with_label(Some(dialogs::DESCRIPTION.text().into())),
             );
             input
         });
@@ -330,7 +332,7 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         if self.playlist_editor.is_open() {
-            self.playback_error = Some("Finish the open playlist edit and try again.".into());
+            self.playback_error = Some(dialogs::BUSY.text().into());
             cx.notify();
             return;
         }
@@ -508,7 +510,7 @@ impl CortlandApp {
             }
             Err(error) => app.playlist_dialog_error(error, cx),
         }) {
-            self.playlist_dialog_error("A playlist edit is already in progress.", cx);
+            self.playlist_dialog_error(dialogs::BUSY.text(), cx);
         }
     }
 
@@ -578,11 +580,11 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
     let theme = app.theme;
     let (title, submit, destructive, valid, loading, fields) = match &dialog.mode {
         DialogMode::Tracks(editor) => (
-            "Edit Tracks",
+            crate::labels::EDIT_TRACKS.text().trim_end_matches('…'),
             if dialog.error.is_some() {
-                "Reload"
+                dialogs::RELOAD.text()
             } else {
-                "Save"
+                dialogs::SAVE.text()
             },
             false,
             dialog.error.is_some() || editor.changed(),
@@ -599,19 +601,27 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
             ..
         } => {
             let title = if id.is_some() {
-                "Edit Playlist"
+                crate::labels::EDIT_PLAYLIST.text().trim_end_matches('…')
             } else {
-                "New Playlist"
+                crate::labels::NEW_PLAYLIST.text()
             };
-            let submit = if id.is_some() { "Save" } else { "Create" };
+            let submit = if id.is_some() {
+                dialogs::SAVE.text()
+            } else {
+                dialogs::CREATE.text()
+            };
             let valid = !name.read(cx).value().trim().is_empty()
                 && (source.is_none() || !tracks.is_empty());
             let fields = div()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(field("Name", Input::new(name), theme))
-                .child(field("Description", Textarea::new(description), theme))
+                .child(field(dialogs::NAME.text(), Input::new(name), theme))
+                .child(field(
+                    dialogs::DESCRIPTION.text(),
+                    Textarea::new(description),
+                    theme,
+                ))
                 .children(source.as_ref().map(|source| {
                     div()
                         .text_sm()
@@ -627,7 +637,7 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                         })
                 }))
                 .children(public.map(|is_public| {
-                    const LABEL: &str = "Show in My Profile and in Search";
+                    let visibility_label = dialogs::PUBLIC.text();
                     let toggle = SettingsToggle::new("playlist-visibility", is_public, theme, {
                         let app = cx.weak_entity();
                         move |checked, _, cx| {
@@ -648,14 +658,14 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                         }
                     })
                     .disabled(dialog.busy)
-                    .aria_label(LABEL);
+                    .aria_label(visibility_label);
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap_2()
                         .text_sm()
-                        .child(LABEL)
+                        .child(visibility_label)
                         .child(toggle)
                 }))
                 .into_any_element();
@@ -664,9 +674,9 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
         }
         DialogMode::LinkedMedia { station, media } => (
             if *station {
-                "Play Station?"
+                dialogs::STATION.text()
             } else {
-                "Play Music Video?"
+                dialogs::VIDEO.text()
             },
             crate::labels::PLAY.text(),
             false,
@@ -678,9 +688,9 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                 .child(media.as_ref().map_or_else(
                     || {
                         if dialog.error.is_some() {
-                            "Couldn’t open this link.".to_owned()
+                            dialogs::OPEN_FAILED.text().to_owned()
                         } else {
-                            "Looking up Apple Music…".to_owned()
+                            dialogs::LOOKUP.text().to_owned()
                         }
                     },
                     |item| {
@@ -697,34 +707,25 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
             generation,
         } => {
             let (title, body) = match section {
-                QueueSection::History => (
-                    "Clear History?",
-                    "Remove listening history from this profile. Upcoming songs will stay in the queue.",
-                ),
-                QueueSection::Manual => (
-                    "Clear Queue?",
-                    "Remove your upcoming manual picks. The playback source will stay in the queue.",
-                ),
-                QueueSection::Source => (
-                    "Clear Playback Source?",
-                    "Remove the remaining songs from the playback source. Your manual picks will stay in the queue.",
-                ),
-                QueueSection::AfterSource => (
-                    "Clear Queued After?",
-                    "Remove songs queued after the playback source.",
-                ),
-                QueueSection::Last => (
-                    "Clear Queued Last?",
-                    "Remove songs queued at the end of playback.",
-                ),
+                QueueSection::History => {
+                    (crate::labels::CLEAR_HISTORY.text(), dialogs::HISTORY.text())
+                }
+                QueueSection::Manual => (crate::labels::CLEAR_QUEUE.text(), dialogs::QUEUE.text()),
+                QueueSection::Source => {
+                    (crate::labels::CLEAR_SOURCE.text(), dialogs::SOURCE.text())
+                }
+                QueueSection::AfterSource => {
+                    (crate::labels::CLEAR_AFTER.text(), dialogs::AFTER.text())
+                }
+                QueueSection::Last => (crate::labels::CLEAR_LAST.text(), dialogs::LAST.text()),
                 QueueSection::Autoplay => {
-                    ("Clear Autoplay?", "Remove the upcoming recommendations.")
+                    (crate::labels::CLEAR_AUTOPLAY.text(), dialogs::AUTO.text())
                 }
             };
             let current = *generation == app.queue_generation();
             (
                 title,
-                "Clear",
+                dialogs::CLEAR.text(),
                 true,
                 current && !app.playback_pending(),
                 false,
@@ -734,14 +735,14 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                     .child(if current {
                         body
                     } else {
-                        "The queue changed. Cancel and choose the section again."
+                        dialogs::CHANGED.text()
                     })
                     .into_any_element(),
             )
         }
         DialogMode::Duplicates { name, count, .. } => (
-            "Add Duplicate Items?",
-            "Add Anyway",
+            dialogs::DUPLICATES.text(),
+            dialogs::ANYWAY.text(),
             false,
             true,
             false,
@@ -749,24 +750,22 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                 .text_sm()
                 .text_color(theme.text_secondary)
                 .child(if *count == 1 {
-                    format!("Adding this selection to “{name}” will create one duplicate.")
+                    dialogs::SINGLE.with(name)
                 } else {
-                    format!("Adding this selection to “{name}” will create {count} duplicates.")
+                    dialogs::MANY.with_pair(name, &count.to_string())
                 })
                 .into_any_element(),
         ),
         DialogMode::Delete { name, .. } => (
-            "Delete Playlist?",
-            "Delete",
+            dialogs::DELETE_TITLE.text(),
+            dialogs::DELETE.text(),
             true,
             true,
             false,
             div()
                 .text_sm()
                 .text_color(theme.text_secondary)
-                .child(format!(
-                    "Delete “{name}” from your Apple Music library? Its songs stay in your library."
-                ))
+                .child(dialogs::DELETE_HELP.with(name))
                 .into_any_element(),
         ),
     };
@@ -805,7 +804,7 @@ pub(super) fn render(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Option
                 .child(
                     SettingsActionButton::new(
                         "playlist-cancel",
-                        "Cancel",
+                        dialogs::CANCEL.text(),
                         theme,
                         cx.listener(|app, _, window, cx| app.close_playlist_dialog(window, cx)),
                     )
