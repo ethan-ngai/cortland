@@ -129,7 +129,16 @@ fn fetch_lyrics_document(
     let mut backoffs = LYRICS_RETRY_DELAYS.into_iter();
     loop {
         let mut retry_after = None;
-        let result = send().and_then(|response| match response.status().as_u16() {
+        let response = match send() {
+            Ok(reply)
+                if reply.status().is_client_error()
+                    && !matches!(reply.status().as_u16(), 408 | 429) =>
+            {
+                return Err(crate::catalog::response_error(reply));
+            }
+            other => other,
+        };
+        let result = response.and_then(|response| match response.status().as_u16() {
             204 => Ok(None),
             200 => response
                 .into_body()

@@ -302,12 +302,14 @@ impl AppleCatalog {
         if let Some(timeout) = timeout {
             request = request.config().timeout_global(Some(timeout)).build();
         }
-        let response = request.call().map_err(map_http_error)?;
+        let response = request
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(map_http_error)?;
         if response.status() != 200 {
-            return Err(CoreError::Network(format!(
-                "Unexpected Apple Music status {}",
-                response.status()
-            )));
+            return Err(response_error(response));
         }
         Ok(response.into_body())
     }
@@ -357,6 +359,7 @@ impl AppleCatalog {
                 .header("Media-User-Token", &user_token)
                 .header("Cookie", format!("media-user-token={user_token}"));
         }
+        let request = request.config().http_status_as_error(false).build();
         let response = match body {
             Some(body) => request.send_json(body),
             None => request.send_empty(),
@@ -366,10 +369,7 @@ impl AppleCatalog {
         self.responses.invalidate_user();
         let response = response.map_err(map_http_error)?;
         if !response.status().is_success() {
-            return Err(CoreError::Network(format!(
-                "Unexpected Apple Music status {}",
-                response.status()
-            )));
+            return Err(response_error(response));
         }
         Ok(response.into_body())
     }
@@ -2202,16 +2202,21 @@ fn linked_page(
     }
     url.query_pairs_mut()
         .extend_pairs([("relate", "albums"), ("include", "artists")]);
-    match fetch(&url) {
-        Err(CoreError::NotFound(_)) => {}
-        Ok(Some(page)) if page.data.is_empty() => {}
+    let regional = match fetch(&url) {
+        Err(CoreError::RegionUnavailable) => true,
+        Err(CoreError::NotFound(_)) => false,
+        Ok(Some(page)) if page.data.is_empty() => false,
         other => return other,
-    }
+    };
     // Ask Apple for its best available match in the subscriber's storefront.
     // Cancellation, authentication and network failures never trigger substitution.
     url.path_segments_mut().expect("catalog URL").pop();
     url.query_pairs_mut().append_pair("filter[equivalents]", id);
-    fetch(&url)
+    match fetch(&url) {
+        Ok(Some(page)) if regional && page.data.is_empty() => Err(CoreError::RegionUnavailable),
+        Err(CoreError::NotFound(_)) if regional => Err(CoreError::RegionUnavailable),
+        other => other,
+    }
 }
 
 fn add_catalog_result(results: &mut CatalogResults, item: Resource) {
@@ -2252,6 +2257,65 @@ fn first(page: Page, id: &str) -> CoreResult<Resource> {
         .ok_or_else(|| CoreError::NotFound(id.into()))
 }
 
+pub(crate) fn response_error(response: ureq::http::Response<ureq::Body>) -> CoreError {
+    let status = response.status().as_u16();
+    if matches!(status, 400 | 403 | 404 | 410 | 422 | 451)
+        && let Ok(bytes) = response
+            .into_body()
+            .into_with_config()
+            .limit(32 * 1024)
+            .read_to_vec()
+        && let Some(reason) = restriction_reason(&bytes)
+    {
+        return reason;
+    }
+    map_http_error(ureq::Error::StatusCode(status))
+}
+
+// Never display the server's free-form text. It can include signed request URLs.
+fn restriction_reason(bytes: &[u8]) -> Option<CoreError> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    for error in body.get("errors")?.as_array()? {
+        for field in ["title", "detail"] {
+            let Some(message) = error.get(field).and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let message = message.to_ascii_lowercase();
+            if [
+                "explicit content is restricted",
+                "explicit content is not allowed",
+                "explicit content is disabled",
+                "explicit content is blocked",
+                "explicit content is not permitted",
+            ]
+            .iter()
+            .any(|phrase| message.contains(phrase))
+            {
+                return Some(CoreError::ExplicitRestricted);
+            }
+            let normalized = message.replace("not available in ", "unavailable in ");
+            let words: Vec<_> = normalized
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|word| !word.is_empty())
+                .collect();
+            if words.windows(4).any(|phrase| {
+                matches!(
+                    phrase,
+                    [
+                        "unavailable",
+                        "in",
+                        "your" | "this" | "the" | "that",
+                        "region" | "country" | "storefront"
+                    ]
+                )
+            }) {
+                return Some(CoreError::RegionUnavailable);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
     match error {
         ureq::Error::StatusCode(401 | 403) => {
@@ -2271,6 +2335,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restriction_errors_require_specific_evidence_and_redact_details() {
+        let classify = |detail: &str| {
+            let body =
+                serde_json::json!({"errors":[{"title":"Forbidden","detail":detail}]}).to_string();
+            let response = ureq::http::Response::builder()
+                .status(403)
+                .body(ureq::Body::builder().data(body))
+                .unwrap();
+            response_error(response)
+        };
+        assert!(matches!(
+            classify("Forbidden for this storefront"),
+            CoreError::AuthRequired(_)
+        ));
+        assert!(matches!(
+            classify("Explicit content settings missing"),
+            CoreError::AuthRequired(_)
+        ));
+        let restricted = classify("Explicit content is restricted. token=private");
+        assert!(matches!(restricted, CoreError::ExplicitRestricted));
+        assert!(!restricted.to_string().contains("private"));
+        assert!(!restricted.can_retry_read());
+        assert!(matches!(
+            classify("This item is not available in your country or region."),
+            CoreError::RegionUnavailable
+        ));
+    }
+
+    #[test]
     fn only_transient_http_failures_offer_another_read() {
         for status in [400, 401, 403, 404, 409, 410, 422, 451, 501] {
             assert!(!map_http_error(ureq::Error::StatusCode(status)).can_retry_read());
@@ -2285,6 +2378,7 @@ mod tests {
         let url = Url::parse("https://api.music.apple.com/v1/catalog/gb/songs/123").unwrap();
         for first in [
             Ok(None),
+            Err(CoreError::ExplicitRestricted),
             Err(CoreError::AuthRequired("expired".into())),
             Err(CoreError::Network("offline".into())),
         ] {

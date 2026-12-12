@@ -10,6 +10,10 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Error)]
 pub enum CoreError {
+    #[error("Apple Music restricts explicit content for this account.")]
+    ExplicitRestricted,
+    #[error("This item is unavailable in your Apple Music region.")]
+    RegionUnavailable,
     #[error("The playlist changed. Reload it before editing again.")]
     PlaylistChanged,
     #[error("authentication required: {0}")]
