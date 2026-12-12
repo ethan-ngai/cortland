@@ -210,6 +210,7 @@ pub struct CortlandTheme {
     accent_mode: AccentMode,
     pub(crate) favorite_icon: FavoriteIconStyle,
     ambient_backdrop: bool,
+    pub increase_contrast: bool,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub background: Hsla,
@@ -367,6 +368,7 @@ impl CortlandTheme {
             settings.favorite_icon,
         )
         .with_accessibility(settings.reduce_transparency, settings.reduce_motion)
+        .with_contrast(settings.increase_contrast)
     }
 
     fn from_palette_with_accent(
@@ -439,6 +441,7 @@ impl CortlandTheme {
             accent_mode,
             favorite_icon,
             ambient_backdrop,
+            increase_contrast: false,
             reduce_transparency: false,
             reduce_motion: false,
             background,
@@ -542,6 +545,38 @@ impl CortlandTheme {
         self
     }
 
+    // Apply to freshly built tokens so palette and appearance changes never compound contrast.
+    fn with_contrast(mut self, enabled: bool) -> Self {
+        if !enabled {
+            return self;
+        }
+        self.increase_contrast = true;
+        let dark = self.mode == AppearanceMode::Dark;
+        let ink = hsla(0., 0., if dark { 1. } else { 0. }, 1.);
+        self.text_primary = ink;
+        self.text_secondary = oklch(if dark { 0.89 } else { 0.27 }, 0.006, 260.);
+        self.text_muted = oklch(if dark { 0.78 } else { 0.38 }, 0.006, 260.);
+        self.dock_metadata = self.text_secondary;
+        self.lyrics_active = ink;
+        self.lyrics_active_unsung = ink.alpha(0.78);
+        self.lyrics_hover = ink.alpha(0.9);
+        self.lyrics_past = ink.alpha(0.64);
+        self.lyrics_upcoming = ink.alpha(0.7);
+        self.scrubber_fill = ink;
+        self.scrubber_track = ink.alpha(0.48);
+        self.row_divider = ink.alpha(0.28);
+        self.row_hover = ink.alpha(0.12);
+        self.row_active = ink.alpha(0.19);
+        self.sidebar_item_hover = self.row_hover;
+        self.sidebar_item_active = self.row_active;
+        self.sidebar_border = ink.alpha(0.4);
+        self.glass_border = self.sidebar_border;
+        self.glass_dock_border = self.sidebar_border;
+        self.settings_card_border = self.sidebar_border;
+        self.toggle_track_off = ink.alpha(0.52);
+        self
+    }
+
     pub(crate) fn favorite_icon_color(self, style: FavoriteIconStyle) -> Hsla {
         match (style, self.mode) {
             (FavoriteIconStyle::Heart, AppearanceMode::Dark) => oklch(0.72, 0.205, 24.),
@@ -560,6 +595,7 @@ impl CortlandTheme {
             self.favorite_icon,
         )
         .with_accessibility(self.reduce_transparency, self.reduce_motion)
+        .with_contrast(self.increase_contrast)
     }
 
     pub(crate) fn sheet_stops(self, artwork_tones: [Hsla; 2]) -> [Hsla; 2] {
@@ -587,6 +623,7 @@ impl CortlandTheme {
             self.favorite_icon,
         )
         .with_accessibility(self.reduce_transparency, self.reduce_motion)
+        .with_contrast(self.increase_contrast)
     }
 }
 
@@ -878,6 +915,26 @@ mod tests {
                     .all(|stop| contrast(credit, stop) >= 4.499)
             );
 
+            let settings = AppearanceSettings {
+                theme_mode: ThemePreference::System,
+                increase_contrast: true,
+                ..Default::default()
+            };
+            let high = CortlandTheme::from_settings(&settings, mode, palette);
+            for variant in [high, high.with_palette(palette), high.toggled_mode(palette)] {
+                assert!(variant.increase_contrast);
+                assert!(!variant.reduce_motion && !variant.reduce_transparency);
+                for bg in [
+                    variant.background,
+                    variant.settings_card_bg,
+                    variant.glass_tinted,
+                ] {
+                    assert!(contrast(variant.text_secondary, bg) >= 7.);
+                    assert!(contrast(variant.text_muted, bg) >= 4.5);
+                }
+                assert!(variant.lyrics_past.a > theme.lyrics_past.a);
+                assert!(variant.row_divider.a > theme.row_divider.a);
+            }
             let accessible = theme.with_accessibility(true, true);
             assert!(accessible.sidebar_surface.a >= 0.94);
             assert!(accessible.glass_pill.a >= 0.94);

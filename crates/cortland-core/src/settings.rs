@@ -124,6 +124,7 @@ pub struct AppearanceSettings {
     pub ambient_backdrop: bool,
     pub accent_mode: AccentMode,
     pub favorite_icon: FavoriteIconStyle,
+    pub increase_contrast: bool,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub sidebar_default: SidebarDefaultState,
@@ -139,6 +140,7 @@ impl Default for AppearanceSettings {
             ambient_backdrop: true,
             accent_mode: AccentMode::default(),
             favorite_icon: FavoriteIconStyle::default(),
+            increase_contrast: false,
             reduce_transparency: false,
             reduce_motion: false,
             sidebar_default: SidebarDefaultState::default(),
@@ -574,6 +576,7 @@ mod tests {
         assert!(settings.appearance.ambient_backdrop);
         assert_eq!(settings.appearance.accent_mode, AccentMode::CortlandCoral);
         assert_eq!(settings.appearance.favorite_icon, FavoriteIconStyle::Star);
+        assert!(!settings.appearance.increase_contrast);
         assert!(!settings.appearance.reduce_transparency);
         assert!(!settings.appearance.reduce_motion);
         assert_eq!(
@@ -692,6 +695,7 @@ mod tests {
     fn reset_section_preserves_other_settings() {
         let mut settings = AppSettings::default();
         settings.general.startup_behavior = StartupBehavior::OpenHome;
+        settings.appearance.increase_contrast = true;
         settings.appearance.reduce_motion = true;
         settings.appearance.favorite_icon = FavoriteIconStyle::Heart;
         settings.lyrics.show_translations = false;

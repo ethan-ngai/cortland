@@ -41,6 +41,12 @@ macro_rules! translations {
 }
 
 translations! {
+    INCREASE_CONTRAST: ["Increase Contrast", "Augmenter le contraste", "Kontrast erhöhen", "Aumentar contraste", "コントラストを上げる", "增强对比度", "增加對比"];
+    CONTRAST_DESCRIPTION: ["Make text, lyrics and control edges easier to distinguish.", "Renforcer la lisibilité du texte, des paroles et des contours.", "Text, Liedtexte und Bedienelemente deutlicher darstellen.", "Mejora la visibilidad del texto, las letras y los bordes de los controles.", "文字、歌詞、コントロールの境界を見やすくします。", "让文字、歌词和控件边缘更清晰。", "讓文字、歌詞和控制項邊緣更清晰。"];
+    REDUCE_TRANSPARENCY: ["Reduce Transparency", "Réduire la transparence", "Transparenz reduzieren", "Reducir transparencia", "透明度を下げる", "降低透明度", "減少透明度"];
+    TRANSPARENCY_DESCRIPTION: ["Use more opaque surfaces for Liquid Glass chrome and panels.", "Rendre les commandes et les panneaux Liquid Glass plus opaques.", "Liquid Glass für Bedienelemente und Bereiche undurchsichtiger machen.", "Aumenta la opacidad de los controles y paneles Liquid Glass.", "Liquid Glassのコントロールやパネルの透明度を下げます。", "降低 Liquid Glass 控件和面板的透明度。", "降低 Liquid Glass 控制項和面板的透明度。"];
+    REDUCE_MOTION: ["Reduce Motion", "Réduire les animations", "Bewegung reduzieren", "Reducir movimiento", "視差効果を減らす", "减弱动态效果", "減少動態效果"];
+    MOTION_DESCRIPTION: ["Replace spring transitions and crossfades with immediate updates.", "Remplacer les animations et les fondus par des changements immédiats.", "Animationen und Überblendungen durch direkte Wechsel ersetzen.", "Sustituye animaciones y fundidos por cambios inmediatos.", "アニメーションやフェードなしで即座に切り替えます。", "立即更新界面，不使用弹簧动画和淡入淡出。", "立即更新介面，不使用彈簧動畫和淡入淡出。"];
     HOME: ["Home", "Accueil", "Startseite", "Inicio", "ホーム", "主页", "首頁"];
     NEW_MUSIC: ["New", "Nouveautés", "Neu", "Novedades", "新着", "新发现", "最新"];
     RADIO: ["Radio", "Radio", "Radio", "Radio", "ラジオ", "广播", "廣播"];
