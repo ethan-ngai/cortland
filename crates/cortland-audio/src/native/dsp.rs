@@ -5,6 +5,7 @@ use std::f64::consts::TAU;
 #[derive(Default)]
 pub(super) struct StereoDsp {
     config: Option<OutputDspSettings>,
+    rate: u32,
     gain: [f64; 2],
     filters: Vec<Peak>,
 }
@@ -44,9 +45,10 @@ impl Peak {
 
 impl StereoDsp {
     pub(super) fn configure(&mut self, rate: u32, settings: &OutputDspSettings) {
-        if self.config.as_ref() == Some(settings) {
+        if self.rate == rate && self.config.as_ref() == Some(settings) {
             return;
         }
+        self.rate = rate;
         self.config = Some(settings.clone());
         self.filters.clear();
         let balance = f64::from(settings.balance.clamp(-100, 100)) / 100.;
@@ -124,6 +126,21 @@ mod tests {
         );
         dsp.process(&mut data);
         assert_eq!(data, [0.25, 0., 0.5, 0.]);
+    }
+
+    #[test]
+    fn sample_rate_changes_rebuild_the_filter_bank() {
+        let mut dsp = StereoDsp::default();
+        let settings = OutputDspSettings {
+            eq_enabled: true,
+            eq_preset: EqPreset::Custom,
+            eq_bands_db: [2; 10],
+            ..Default::default()
+        };
+        dsp.configure(48000, &settings);
+        assert_eq!(dsp.filters.len(), 10);
+        dsp.configure(32000, &settings);
+        assert_eq!(dsp.filters.len(), 9);
     }
 
     #[test]
