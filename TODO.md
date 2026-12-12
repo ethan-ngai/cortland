@@ -79,7 +79,8 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [ ] Verify live ratings and filtering across storefronts, especially missing labels and alternate recordings.
 - [x] Process mono, balance, preamp and ten-band EQ on the stereo PCM worker. Test bypass, isolation, block continuity and rate changes.
 - [x] Discover PCM outputs in the background and apply a selected device on stream open. Refuse missing and ambiguous routes.
-- [ ] Implement exclusive mode. Test output routing, stereo processing, spatial bypass and sample rate negotiation on physical devices.
+- [x] Add exclusive stereo playback on named devices. Release on pause and stop. Exclude spatial audio and prevent shared stream reuse when switching modes.
+- [ ] Test exclusive access, output routing, stereo processing, spatial bypass and sample rate negotiation on physical devices.
 - [x] Hold an idle sleep assertion during playback. Offer off, background and always modes for song banners. Suppress private listening and avoid duplicate banners on resume.
 - [x] Gate Discord Rich Presence and ListenBrainz submissions behind separate session-only opt-ins. Test private mode, pauses, seeks, repeat plays, file permissions and payload scope without contacting either service.
 - [ ] Verify OS delivery, focus changes, sleep assertions, confirmation dialogs, Discord updates and ListenBrainz receipts on each platform with test accounts.
@@ -108,15 +109,17 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 | [Remote output](https://developer.apple.com/documentation/avkit/avroutepickerview) | Follow the system output. No in-app remote device picker or remote playback session. |
 | [Explicit content](https://developer.apple.com/documentation/applemusicapi/managing-content-ratings-alternate-versions-and-equivalencies) | Skip explicit songs uses ratings supplied by Apple. Unrated audio, live broadcasts and videos remain outside the filter. |
 | Private listening | Pauses local persistence. It cannot promise suppression of server-side play reporting. |
-| Optional integrations | Discord needs an application ID and a running desktop client. ListenBrainz needs a private token file. Exclusive output and an offline audio cache remain unavailable. |
+| Optional integrations | Discord needs an application ID and a running desktop client. ListenBrainz needs a private token file. Offline audio caching remains unavailable. |
 
 ## Verification record
 
-The macOS checkout passed format, strict workspace Clippy and 358 tests. An isolated archive of the committed code passed the same checks with 353 tests. The standard runs excluded one benchmark. The 10,000-track decoding benchmark passed separately on the working checkout. The working checkout included five additional tests from concurrent work. Strict Clippy also passed with the baked-glass fallback.
+The macOS checkout passed format, strict workspace Clippy and 361 tests. An isolated archive of the committed code passed the same checks with 356 tests. The standard runs excluded one benchmark and one device test. The 10,000-track decoding benchmark passed separately on the working checkout. The working checkout included five additional tests from concurrent work. Strict Clippy also passed with the baked-glass fallback.
 
 On macOS, the offline demo passed menu and keyboard seek, mute and restore, text-input isolation, Play All, Shuffle, paused restart, recent search removal and clearing, and filtered playback. The combined filter “Peach Lizzy” returned Peach. Selecting two songs in reverse order and choosing Play Next saved them in display order. Undo removed both. Clicking a timed lyric changed the saved playhead.
 
 In the native demo, switching Skip explicit songs off and back on revealed and hid the marked result for “vampire” immediately. The preference was saved. Moving two selected songs up, removing them, undoing the removal and saving preserved their new order after reopening the playlist. A separate macOS power probe observed the idle sleep assertion appear, disappear on pause, return and disappear on worker shutdown. Banner policy was unit tested. Notification delivery remains unverified.
+
+The macOS ownership tests simulated contention, failed readback and repeated release. The only connected device was active. On an idle output, set `CORTLAND_EXCLUSIVE_DEVICE` to its exact name and `CORTLAND_EXCLUSIVE_RATE` to its current rate in Hz. Run `cargo test -p cortland-audio exclusive_silent_device_cycle -- --ignored` to check silent playback, pause, resume and teardown. The WASAPI code type-checked with the backend selected in a temporary macOS build. Native Windows and Linux checks remain pending.
 
 The saved account returned 22 passes and one valid empty personal search. The diagnostic read an editable playlist snapshot without changing it. Generated PCM tests verify the mixer independently of subscriber playback.
 
