@@ -146,7 +146,6 @@ impl CortlandApp {
         {
             self.playback_order = undo.before;
             self.prepare_autoplay(cx);
-            self.prefetch_upcoming_track();
             self.prepare_playback_boundary();
             cx.notify();
         }
