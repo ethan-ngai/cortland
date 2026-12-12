@@ -1859,7 +1859,10 @@ impl CortlandApp {
     pub(crate) fn can_play_collection_tracks(&self, collection: &Collection) -> bool {
         !collection.tracks.is_empty()
             && (self.collection_load_complete(&collection.id)
-                || (collection.kind == CollectionKind::Playlist && !self.playback.shuffle))
+                || (collection.kind == CollectionKind::Playlist
+                    && !self.playback.shuffle
+                    && (!self.skips_explicit()
+                        || collection.tracks.iter().any(|track| !track.explicit))))
     }
 
     pub(crate) fn can_play_collection_row(&self, collection: &Collection) -> bool {
@@ -1907,11 +1910,25 @@ impl CortlandApp {
             && source.kind == CollectionKind::Playlist
             && !self.collection_load_complete(&source.id);
         let loaded = queue.len();
+        let generation = self.queue_generation;
         self.play_queue(queue, Some(source), current, cx);
-        if progressive {
+        if progressive && generation != self.queue_generation {
             self.playlist_queue_loaded = loaded;
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
+    }
+
+    pub(crate) fn skips_explicit(&self) -> bool {
+        self.general_settings().explicit_content == cortland_core::ExplicitContentMode::Hide
+    }
+
+    fn skips_song(&self, id: &str) -> bool {
+        self.skips_explicit() && self.library_track(id).is_some_and(|song| song.explicit)
+    }
+
+    fn report_explicit(&mut self, cx: &mut Context<Self>) {
+        self.playback_error = Some("Explicit songs are skipped in General settings.".into());
+        cx.notify();
     }
 
     pub(super) fn can_play_queue(&self) -> bool {
@@ -1928,7 +1945,20 @@ impl CortlandApp {
         if queue.is_empty() || !self.can_play_queue() {
             return;
         }
-        let index = reorder_playback(&mut queue, self.playback.shuffle, current).unwrap_or(0);
+        let selected = reorder_playback(&mut queue, self.playback.shuffle, current);
+        let Some(index) = selected
+            .filter(|&i| !self.skips_song(&queue[i].id))
+            .or_else(|| {
+                if current.is_some() {
+                    None
+                } else {
+                    queue.iter().position(|entry| !self.skips_song(&entry.id))
+                }
+            })
+        else {
+            self.report_explicit(cx);
+            return;
+        };
         merge_manual_picks(&mut queue, index, self.take_upcoming_manual());
         self.stations.reset();
         self.replace_queue(queue, source);
@@ -2142,10 +2172,10 @@ impl CortlandApp {
     }
 
     fn next_queue_step(&self, repeat: RepeatMode) -> Option<queue::QueueStep> {
-        let history_next = self
-            .history_cursor
-            .map(|index| index + 1)
-            .filter(|&index| index < self.playback_history.len());
+        let history_next = self.history_cursor.and_then(|index| {
+            (index + 1..self.playback_history.len())
+                .find(|&i| !self.skips_explicit() || !self.playback_history[i].track.explicit)
+        });
         let repeat = if repeat == RepeatMode::All && self.stations.has_queue() {
             RepeatMode::Off
         } else {
@@ -2157,6 +2187,7 @@ impl CortlandApp {
             history_next,
             repeat,
             self.playlist_queue_progress.is_some(),
+            |entry| !self.skips_song(&entry.id),
         )
     }
 
@@ -2174,10 +2205,14 @@ impl CortlandApp {
             Some(queue::QueueStep::RepeatCurrent) => self.restart_repeating_track(cx),
             Some(queue::QueueStep::History(index)) => self.play_history_entry(index, cx),
             Some(queue::QueueStep::Entry(index)) => self.start_queued_track(index, cx),
-            Some(queue::QueueStep::Wrap(_)) => {
+            Some(queue::QueueStep::Wrap(index)) => {
+                let index = self.playback_order[..index]
+                    .iter()
+                    .filter(|entry| entry.placement.is_none())
+                    .count();
                 Arc::make_mut(&mut self.playback_order).retain(|entry| entry.placement.is_none());
                 self.queue_cursor = None;
-                self.start_queued_track(0, cx);
+                self.start_queued_track(index, cx);
             }
             None => return false,
         }
@@ -2211,7 +2246,11 @@ impl CortlandApp {
         } else if !self.app_settings().integrations.records_local_history()
             && self.history_cursor.is_none()
         {
-            if let Some(index) = self.queue_index().and_then(|index| index.checked_sub(1)) {
+            if let Some(index) = self.queue_index().and_then(|index| {
+                (0..index)
+                    .rev()
+                    .find(|&i| !self.skips_song(&self.playback_order[i].id))
+            }) {
                 self.start_queued_track(index, cx);
                 self.record_transport_slide(Ordering::Less);
             } else {
@@ -2224,7 +2263,11 @@ impl CortlandApp {
                     .len()
                     .checked_sub(usize::from(!self.history_pending))
             })
-            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| {
+                (0..index)
+                    .rev()
+                    .find(|&i| !self.skips_explicit() || !self.playback_history[i].track.explicit)
+            })
         {
             self.play_history_entry(index, cx);
             self.record_transport_slide(Ordering::Less);
@@ -2368,8 +2411,18 @@ impl CortlandApp {
         {
             self.reset_search_scope(cx);
         }
-        if previous.playback_behavior.autoplay_similar
-            != self.app_settings().playback_behavior.autoplay_similar
+        let filter_changed =
+            previous.general.explicit_content != self.general_settings().explicit_content;
+        if filter_changed
+            && self.skips_explicit()
+            && self.playback.is_playing
+            && self.current_track().is_some_and(|track| track.explicit)
+        {
+            self.stop_at_queue_end(cx);
+        }
+        if filter_changed
+            || previous.playback_behavior.autoplay_similar
+                != self.app_settings().playback_behavior.autoplay_similar
         {
             self.reset_autoplay(cx);
         }

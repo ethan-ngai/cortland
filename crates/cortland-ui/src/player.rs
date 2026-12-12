@@ -709,6 +709,14 @@ impl CortlandApp {
                     if matches!(command, PlayerCommand::Stop | PlayerCommand::ClearTrack) {
                         self.history_pending = true;
                     }
+                    if self.playback.is_playing
+                        && command.changes_track()
+                        && self.skips_explicit()
+                        && self.current_track().is_some_and(|song| song.explicit)
+                    {
+                        // The preference may have changed while the worker was opening this song.
+                        self.stop_at_queue_end(cx);
+                    }
                     self.record_playback_history();
                     if changed_track {
                         self.load_playing_artwork(cx);
@@ -883,6 +891,13 @@ impl CortlandApp {
             return;
         }
         if self.playback_pending() {
+            return;
+        }
+        if !self.playback.is_playing
+            && self.skips_explicit()
+            && self.current_track().is_some_and(|song| song.explicit)
+        {
+            self.report_explicit(cx);
             return;
         }
         self.queue_stopped = false;

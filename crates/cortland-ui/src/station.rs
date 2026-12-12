@@ -197,6 +197,14 @@ impl CortlandApp {
         tracks: Vec<Track>,
         cx: &mut Context<Self>,
     ) {
+        let mut tracks = tracks;
+        if self.skips_explicit() {
+            tracks.retain(|song| !song.explicit);
+            if tracks.is_empty() {
+                self.report_explicit(cx);
+                return;
+            }
+        }
         if tracks.is_empty() {
             return;
         }
@@ -249,6 +257,12 @@ impl CortlandApp {
                 if app.queue_generation != generation {
                     return;
                 }
+                let result = result.map(|mut tracks| {
+                    if app.skips_explicit() {
+                        tracks.retain(|song| !song.explicit);
+                    }
+                    tracks
+                });
                 let current = app.queue_index();
                 let Some(queue) = app.stations.queue.as_mut() else {
                     return;

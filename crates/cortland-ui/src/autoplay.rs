@@ -264,7 +264,8 @@ impl CortlandApp {
                 break;
             }
             let isrc = track.isrc.as_ref().filter(|isrc| !isrc.is_empty());
-            if self.autoplay.offered_ids.contains_key(&track.id)
+            if (self.skips_explicit() && track.explicit)
+                || self.autoplay.offered_ids.contains_key(&track.id)
                 || isrc.is_some_and(|code| self.autoplay.offered_isrcs.contains(code))
                 || self
                     .current_track()

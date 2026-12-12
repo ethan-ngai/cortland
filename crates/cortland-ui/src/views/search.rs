@@ -343,14 +343,23 @@ fn suggestion_positions<'a>(titles: impl Iterator<Item = &'a str>, query: &str) 
 
 fn preview_hits<'a>(app: &'a CortlandApp, query: &str) -> (Vec<SearchHit<'a>>, Vec<&'a str>) {
     match app.live_search(query) {
-        Some(Ok(results)) => results.preview(query),
+        Some(Ok(results)) if !app.skips_explicit() => results.preview(query),
         Some(Err(_)) => (Vec::new(), Vec::new()),
-        None => {
-            let hits = search(app.library(), query);
+        source => {
+            let mut hits = match source {
+                Some(Ok(results)) => results.hits(),
+                _ => search(app.library(), query),
+            };
+            if app.skips_explicit() {
+                hits.retain(|hit| !hit.is_explicit());
+            }
             let suggestions = suggestion_positions(hits.iter().map(|hit| hit.title()), query)
                 .into_iter()
                 .map(|position| hits[position].title())
                 .collect();
+            if source.is_some() {
+                hits.truncate(PREVIEW_HIT_LIMIT);
+            }
             (hits, suggestions)
         }
     }
@@ -965,12 +974,26 @@ pub fn render_search_results(
             }));
         }
         Some(Ok(results)) => {
-            hits = results.top_hits(query);
-            category_hits = catalog_hits(&results.results).collect::<Vec<_>>();
+            hits = if app.skips_explicit() {
+                results
+                    .hits()
+                    .into_iter()
+                    .filter(|hit| !hit.is_explicit())
+                    .take(TOP_RESULT_LIMIT)
+                    .collect()
+            } else {
+                results.top_hits(query)
+            };
+            category_hits = catalog_hits(&results.results)
+                .filter(|hit| !app.skips_explicit() || !hit.is_explicit())
+                .collect::<Vec<_>>();
             &category_hits
         }
         None => {
-            hits = search(app.library(), query);
+            hits = search(app.library(), query)
+                .into_iter()
+                .filter(|hit| !app.skips_explicit() || !hit.is_explicit())
+                .collect::<Vec<_>>();
             &hits
         }
     };

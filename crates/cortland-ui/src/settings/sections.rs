@@ -333,11 +333,22 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                     cx,
                     |s, v| s.general.track_notifications = v,
                 ),
-                SettingRowSpec::unavailable(
-                    "Explicit content",
-                    "Songs marked explicit can appear and play. Cortland cannot enforce a content restriction.",
+                toggle_row(
+                    "gen-explicit",
+                    "Skip explicit songs",
+                    "Hide marked songs and albums in search and discovery. Skip marked songs during playback. Unrated audio, live broadcasts and videos can still contain explicit content.",
                     "allow hide advisory clean parental filter",
+                    general.explicit_content == cortland_core::ExplicitContentMode::Hide,
+                    false,
                     theme,
+                    cx,
+                    |s, enabled| {
+                        s.general.explicit_content = if enabled {
+                            cortland_core::ExplicitContentMode::Hide
+                        } else {
+                            cortland_core::ExplicitContentMode::Allow
+                        }
+                    },
                 ),
             ],
         },

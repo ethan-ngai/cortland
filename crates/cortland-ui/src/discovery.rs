@@ -262,7 +262,12 @@ impl CortlandApp {
                     .flex_col()
                     .gap_7()
                     .opacity(reveal);
+                let mut any_visible = false;
                 for (index, section) in feed.sections.iter().enumerate() {
+                    if self.skips_explicit() && section.items.iter().all(explicit_item) {
+                        continue;
+                    }
+                    any_visible = true;
                     let id = format!("discovery-section:{title}:{index}:{}", section.id);
                     let shelf = self.render_discovery_section(id, section, stage, window, cx);
                     content = content.child(
@@ -277,7 +282,7 @@ impl CortlandApp {
                             .px(inset)
                             .opacity(append_reveal),
                     );
-                } else if feed.sections.is_empty() {
+                } else if !any_visible {
                     content = content.child(discovery_message(
                         match page {
                             DiscoveryPage::MadeForYou => {
@@ -376,6 +381,11 @@ impl CortlandApp {
         let inset = browse_page_inset(stage).to_pixels(window.rem_size());
         let gutter = f32::from(inset);
         let inner = stage - 2. * gutter;
+        let items = section
+            .items
+            .iter()
+            .filter(|item| !self.skips_explicit() || !explicit_item(item))
+            .collect::<Vec<_>>();
         let layout = match section.layout {
             DiscoveryLayout::Covers => {
                 ShelfLayout::scaled_cards(stage, gutter, inner < 600., BROWSE_COVER_TILE_SCALE)
@@ -391,18 +401,17 @@ impl CortlandApp {
             section.layout,
             DiscoveryLayout::Covers | DiscoveryLayout::Stations
         ) {
-            layout.with_column_aspects(section.items.iter().enumerate().map(|(index, item)| {
-                match item {
-                    DiscoveryItem::MusicVideo(_) => MUSIC_VIDEO_ASPECT,
-                    DiscoveryItem::Station { link, .. } if link.artwork_url.is_some() => self
-                        .station_card_aspect(
-                            &discovery_artwork_key(section, &link.id),
-                            format!("{section_key}:station-aspect:{index}"),
-                            window,
-                            cx,
-                        ),
-                    _ => 1.,
+            layout.with_column_aspects(items.iter().enumerate().map(|(index, item)| match item {
+                DiscoveryItem::MusicVideo(_) => MUSIC_VIDEO_ASPECT,
+                DiscoveryItem::Station { link, .. } if link.artwork_url.is_some() => {
+                    self.station_card_aspect(
+                        &discovery_artwork_key(section, &link.id),
+                        format!("{section_key}:station-aspect:{index}"),
+                        window,
+                        cx,
+                    )
                 }
+                _ => 1.,
             }))
         } else {
             layout
@@ -413,7 +422,7 @@ impl CortlandApp {
             1
         };
         let mut columns = Vec::new();
-        for (column_index, chunk) in section.items.chunks(rows).enumerate() {
+        for (column_index, chunk) in items.chunks(rows).enumerate() {
             let column = div()
                 .flex()
                 .flex_col()
@@ -753,11 +762,7 @@ impl CortlandApp {
         };
         let glyph_size =
             playback_glyph_size(image_size.width.min(image_size.height), window.rem_size());
-        let explicit = match item {
-            DiscoveryItem::Collection { collection, .. } => collection.is_explicit(),
-            DiscoveryItem::Song(track) => track.explicit,
-            _ => false,
-        };
+        let explicit = explicit_item(item);
         let compact_caption = discovery_layout == Some(DiscoveryLayout::Covers) && mix.is_none();
         let label = if matches!(item, DiscoveryItem::Song(_)) {
             SongRowText {
@@ -964,6 +969,14 @@ impl CortlandApp {
             },
         )
         .into_any_element()
+    }
+}
+
+fn explicit_item(item: &DiscoveryItem) -> bool {
+    match item {
+        DiscoveryItem::Collection { collection, .. } => collection.is_explicit(),
+        DiscoveryItem::Song(track) => track.explicit,
+        _ => false,
     }
 }
 

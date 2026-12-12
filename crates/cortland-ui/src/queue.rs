@@ -14,6 +14,7 @@ pub(super) fn plan_queue_step(
     history_next: Option<usize>,
     repeat: RepeatMode,
     loading_source: bool,
+    allowed: impl Fn(&QueuedTrack) -> bool,
 ) -> Option<QueueStep> {
     if repeat == RepeatMode::One {
         return Some(QueueStep::RepeatCurrent);
@@ -21,7 +22,12 @@ pub(super) fn plan_queue_step(
     if let Some(index) = history_next {
         return Some(QueueStep::History(index));
     }
-    if let Some(entry) = order.get(next) {
+    if let Some((next, entry)) = order
+        .iter()
+        .enumerate()
+        .skip(next)
+        .find(|(_, entry)| allowed(entry))
+    {
         let waits_for_source = loading_source
             && matches!(
                 entry.placement,
@@ -33,7 +39,7 @@ pub(super) fn plan_queue_step(
         // A new pass starts with the source, which excludes consumed manual picks.
         return order
             .iter()
-            .position(|entry| entry.placement.is_none())
+            .position(|entry| entry.placement.is_none() && allowed(entry))
             .map(QueueStep::Wrap);
     }
     None
@@ -345,7 +351,9 @@ impl CortlandApp {
     }
 
     pub(crate) fn has_upcoming_tracks(&self) -> bool {
-        self.upcoming_queue_start() < self.playback_order.len()
+        self.playback_order[self.upcoming_queue_start()..]
+            .iter()
+            .any(|entry| !self.skips_song(&entry.id))
     }
 
     pub(crate) fn has_manual_queue_before_source(&self) -> bool {
@@ -587,6 +595,10 @@ impl CortlandApp {
         location: QueuePlayback,
         cx: &mut Context<Self>,
     ) {
+        if self.skips_song(&id) {
+            self.report_explicit(cx);
+            return;
+        }
         if self.live.is_some() {
             self.send_player(
                 PlayerCommand::Play {
@@ -678,6 +690,10 @@ impl CortlandApp {
         let Some(entry) = self.playback_history.get(index) else {
             return;
         };
+        if self.skips_explicit() && entry.track.explicit {
+            self.report_explicit(cx);
+            return;
+        }
         let track = entry.track.clone();
         let (source, occurrence) = entry
             .collection
@@ -792,6 +808,38 @@ mod tests {
     use super::{QueuedTrack, move_upcoming_occurrence};
 
     #[test]
+    fn filtered_steps_preserve_indices_tail_waits_and_source_repeat() {
+        use super::{QueueStep, plan_queue_step};
+        use cortland_core::{QueuePlacement, RepeatMode};
+        let order = [
+            None,
+            Some(QueuePlacement::Next),
+            None,
+            Some(QueuePlacement::Last),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(source_index, placement)| QueuedTrack {
+            id: source_index.to_string(),
+            placement,
+            source_index,
+        })
+        .collect::<Vec<_>>();
+        let plan = |start, loading| {
+            plan_queue_step(&order, start, None, RepeatMode::All, loading, |e| {
+                e.source_index >= 2
+            })
+        };
+        assert_eq!(plan(0, false), Some(QueueStep::Entry(2)));
+        assert_eq!(plan(3, true), None);
+        assert_eq!(plan(4, false), Some(QueueStep::Wrap(2)));
+        assert_eq!(
+            plan_queue_step(&order, 0, None, RepeatMode::All, false, |_| false),
+            None
+        );
+    }
+
+    #[test]
     fn repeat_one_holds_at_eof_and_follows_manual_skip() {
         use super::{QueueStep, plan_queue_step};
         use cortland_core::{QueuePlacement, RepeatMode};
@@ -802,19 +850,19 @@ mod tests {
             placement,
         });
         assert_eq!(
-            plan_queue_step(&order, 1, None, RepeatMode::One, false),
+            plan_queue_step(&order, 1, None, RepeatMode::One, false, |_| true),
             Some(QueueStep::RepeatCurrent)
         );
         assert_eq!(
-            plan_queue_step(&order, 1, None, RepeatMode::Off, false),
+            plan_queue_step(&order, 1, None, RepeatMode::Off, false, |_| true),
             Some(QueueStep::Entry(1))
         );
         assert_eq!(
-            plan_queue_step(&order, 2, None, RepeatMode::One, false),
+            plan_queue_step(&order, 2, None, RepeatMode::One, false, |_| true),
             Some(QueueStep::RepeatCurrent)
         );
         assert_eq!(
-            plan_queue_step(&order, 2, None, RepeatMode::Off, false),
+            plan_queue_step(&order, 2, None, RepeatMode::Off, false, |_| true),
             Some(QueueStep::Entry(2))
         );
     }
@@ -836,7 +884,9 @@ mod tests {
             source_index: 0,
             placement,
         });
-        let next = |index, loading| plan_queue_step(&order, index, None, RepeatMode::All, loading);
+        let next = |index, loading| {
+            plan_queue_step(&order, index, None, RepeatMode::All, loading, |_| true)
+        };
         assert_eq!(next(2, false), Some(QueueStep::Entry(2)));
         assert_eq!(next(3, false), Some(QueueStep::Entry(3)));
         assert_eq!(next(4, true), None);
