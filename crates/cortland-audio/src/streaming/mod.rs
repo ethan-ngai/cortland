@@ -235,6 +235,15 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    #[cfg(test)]
+    pub(crate) fn test_stereo() -> Self {
+        Self {
+            rendition: RenditionChoice::Exact(PlaybackPreference::Stereo),
+            system_spatial: false,
+            custom_selected: false,
+        }
+    }
+
     #[cfg(any(test, target_os = "windows"))]
     pub(crate) fn binaural_fallback(self) -> Self {
         Self {
@@ -336,6 +345,8 @@ pub(crate) enum StreamStartMode {
 }
 
 pub(crate) struct StreamReader {
+    prefix: Vec<f32>,
+    prefix_end: bool,
     activation: Option<SyncSender<()>>,
     events: Receiver<CoreResult<StreamEvent>>,
     packets: Receiver<CoreResult<Packet>>,
@@ -352,6 +363,8 @@ impl StreamReader {
         (
             Self {
                 activation: None,
+                prefix: Vec::new(),
+                prefix_end: false,
                 events,
                 packets,
                 cancelled: Arc::default(),
@@ -372,7 +385,18 @@ impl StreamReader {
         poll(&self.events)
     }
 
-    pub(crate) fn read(&self) -> CoreResult<Packet> {
+    pub(crate) fn restore_prefix(&mut self, samples: Vec<f32>, end: bool) {
+        self.prefix = samples;
+        self.prefix_end = end;
+    }
+
+    pub(crate) fn read(&mut self) -> CoreResult<Packet> {
+        if !self.prefix.is_empty() {
+            return Ok(Packet::Audio(std::mem::take(&mut self.prefix)));
+        }
+        if self.prefix_end {
+            return Ok(Packet::End);
+        }
         Ok(poll(&self.packets)?.unwrap_or(Packet::Pending))
     }
 }
@@ -475,6 +499,8 @@ pub(crate) fn open(
         })
         .map_err(|_| failure("Couldn't start Apple Music stream worker"))?;
     Ok(StreamReader {
+        prefix: Vec::new(),
+        prefix_end: false,
         activation,
         events,
         packets,

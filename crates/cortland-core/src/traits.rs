@@ -495,6 +495,10 @@ pub trait PlaybackEngine: Send + Sync {
     fn play_track(&mut self, track_id: &str) -> CoreResult<()>;
     /// Decode the opening of the expected next track, or cancel that preparation.
     fn prepare_next_track(&mut self, _track_id: Option<&str>) {}
+
+    fn prepare_transition(&mut self, track_id: Option<&str>, _seconds: u8) {
+        self.prepare_next_track(track_id);
+    }
     /// Speculatively warms metadata and initial media for an upcoming track.
     fn prefetch_track(&mut self, _track_id: &str) {}
     fn play_broadcast(&mut self, _id: &str, _url: &str) -> CoreResult<()> {

@@ -55,6 +55,8 @@ pub(crate) fn open_broadcast(url: &str, wake: WorkerWake) -> CoreResult<StreamRe
         })
         .map_err(|_| failure("Could not start the broadcast worker"))?;
     Ok(StreamReader {
+        prefix: Vec::new(),
+        prefix_end: false,
         activation: None,
         events,
         packets,

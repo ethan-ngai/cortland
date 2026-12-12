@@ -9,6 +9,7 @@ mod registry;
 mod resample;
 #[cfg(test)]
 mod tests;
+mod transition;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows;
@@ -184,9 +185,14 @@ impl PlaybackEngine for NativePlaybackEngine {
     }
 
     fn prepare_next_track(&mut self, track_id: Option<&str>) {
-        let _ = self
-            .requests
-            .send(Wake::PrepareNext(track_id.map(str::to_owned)));
+        self.prepare_transition(track_id, 0);
+    }
+
+    fn prepare_transition(&mut self, track_id: Option<&str>, seconds: u8) {
+        let _ = self.requests.send(Wake::PrepareNext(
+            track_id.map(str::to_owned),
+            seconds.min(12),
+        ));
     }
 
     fn play_broadcast(&mut self, id: &str, url: &str) -> CoreResult<()> {
@@ -303,7 +309,7 @@ impl WorkerWake {
 
 enum Wake {
     Command(Command),
-    PrepareNext(Option<String>),
+    PrepareNext(Option<String>, u8),
     Subscribe(Box<dyn Fn() + Send>),
     OutputFailed,
     StreamOpened,
@@ -340,6 +346,7 @@ struct Worker {
 }
 
 struct PreparedNextTrack {
+    transition: transition::Transition,
     id: String,
     selection: streaming::Selection,
     reader: StreamReader,
@@ -397,8 +404,8 @@ impl Worker {
             };
             let command = match next {
                 Ok(Wake::Command(command)) => command,
-                Ok(Wake::PrepareNext(id)) => {
-                    self.prepare_next_track(id);
+                Ok(Wake::PrepareNext(id, seconds)) => {
+                    self.prepare_next_track(id, seconds);
                     continue;
                 }
                 Ok(Wake::Subscribe(callback)) => {
@@ -468,6 +475,14 @@ impl Worker {
             return Some(REFILL_INTERVAL);
         }
         if session.eof {
+            // Do not include already queued frames from the incoming song in the wait.
+            if self
+                .next_track
+                .as_ref()
+                .is_some_and(|next| next.transition.engaged())
+            {
+                return Some(REFILL_INTERVAL);
+            }
             return Some(if session.offset == session.pending.len() {
                 session.output.refill_interval(true)
             } else {
@@ -723,7 +738,7 @@ impl Worker {
         self.begin_stream_with_next(id, position, selection, playing, None)
     }
 
-    fn prepare_next_track(&mut self, id: Option<String>) {
+    fn prepare_next_track(&mut self, id: Option<String>, seconds: u8) {
         let (Some(id), Source::Streaming(config)) = (id, &self.source) else {
             self.next_track = None;
             return;
@@ -732,11 +747,11 @@ impl Worker {
             || config.exact(self.preference),
             |settings| config.preferred(settings),
         );
-        if self
-            .next_track
-            .as_ref()
-            .is_some_and(|next| next.id == id && next.selection == selection)
+        if let Some(next) = self.next_track.as_mut()
+            && next.id == id
+            && next.selection == selection
         {
+            next.transition.set_duration(seconds);
             return;
         }
         self.next_track = None;
@@ -750,6 +765,7 @@ impl Worker {
         ) {
             reader.activate();
             self.next_track = Some(PreparedNextTrack {
+                transition: transition::Transition::new(seconds),
                 id,
                 selection,
                 reader,
@@ -769,11 +785,21 @@ impl Worker {
             unreachable!("stream start requires a streaming source");
         };
         let same_track = self.state.current_track_id.as_deref() == Some(id.as_str());
-        if let Some(next) = next
-            && let Ok(event) = next.reader.event()
+        if let Some(mut next) = next
+            && next.poll_ready().is_ok()
         {
+            if self.state.finished
+                && playing
+                && next.transition.engaged()
+                && let Some(session) = self.session.take()
+            {
+                self.active_selection = Some(selection);
+                return self.install(id, next.continue_on(session), true);
+            }
+            let ready = next.transition.ready.take();
+            next.restore_prefix();
             self.install_opening(id, position, Some(selection), playing, next.reader);
-            if let Some(StreamEvent::Ready(ready)) = event {
+            if let Some(ready) = ready {
                 self.finish_stream_opening(ready)?;
             }
             return Ok(());
@@ -889,7 +915,7 @@ impl Worker {
         }
         let format = session.format;
         self.state.current_track_id = Some(id);
-        self.state.position = session.start;
+        self.state.position = session.position();
         self.state.duration = format.duration;
         self.state.active_quality = format.quality;
         self.state.pcm_rate = match &session.output {
@@ -905,6 +931,9 @@ impl Worker {
         self.state.is_playing = playing;
         self.state.is_buffering = playing && session.waiting_for_audio;
         self.fault = None;
+        if let Some(next) = &mut self.next_track {
+            next.transition.reset_progress();
+        }
         self.session = Some(session);
         if let (Source::Streaming(config), Some(selection)) = (&self.source, self.active_selection)
         {
@@ -1152,16 +1181,48 @@ impl Worker {
             self.state.is_buffering = true;
             return Ok(());
         }
-        session.refill_playing()?;
+        let joining = if self.switching.is_none()
+            && session
+                .output
+                .matches_route(self.output_settings.output_device.as_deref())
+            && let Some(next) = &mut self.next_track
+        {
+            match next.stage(session, self.settings.is_some_and(|s| s.sound_check)) {
+                Ok(Some(max)) => {
+                    next.transition.plan(session, max)?;
+                    true
+                }
+                Ok(None) => false,
+                Err(_) => {
+                    // Speculative failures must never interrupt the current song.
+                    self.next_track = None;
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        let mut transition = self
+            .next_track
+            .as_mut()
+            .filter(|_| joining)
+            .map(|next| &mut next.transition);
+        session.refill_transition(transition.as_deref_mut())?;
+        if let Some(t) = transition {
+            t.bridge(session)?;
+        }
         self.state.is_buffering = session.waiting_for_audio
             || session.drains_handoff() && session.output.queued_frames() == 0;
         self.state.position = session.position();
         if !session.in_handoff()
             && session.eof
             && session.offset == session.pending.len()
-            && session.output.queued_frames() == 0
+            && (session.output.queued_frames() == 0
+                || joining && session.output.played_frames() >= session.submitted_frames)
         {
-            session.output.pause()?;
+            if !joining || session.output.queued_frames() == 0 {
+                session.output.pause()?;
+            }
             self.state.is_playing = false;
             self.play_when_ready = false;
             self.state.finished = true;
@@ -1280,7 +1341,15 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(test)]
     fn refill_playing(&mut self) -> CoreResult<()> {
+        self.refill_transition(None)
+    }
+
+    fn refill_transition(
+        &mut self,
+        transition: Option<&mut transition::Transition>,
+    ) -> CoreResult<()> {
         if !self.waiting_for_audio
             && !self.eof
             && self.reader().is_some()
@@ -1289,7 +1358,7 @@ impl Session {
             self.output.pause()?;
             self.waiting_for_audio = true;
         }
-        self.fill()?;
+        self.fill_transition(transition)?;
         if self.waiting_for_audio && !self.in_handoff() {
             self.resume()?;
         }
@@ -1424,6 +1493,13 @@ impl Session {
     }
 
     fn fill(&mut self) -> CoreResult<()> {
+        self.fill_transition(None)
+    }
+
+    fn fill_transition(
+        &mut self,
+        mut transition: Option<&mut transition::Transition>,
+    ) -> CoreResult<()> {
         if self.in_handoff() {
             return Ok(());
         }
@@ -1485,6 +1561,12 @@ impl Session {
             let queue_room = target.saturating_sub(self.output.queued_frames()) * channels;
             let end = self.pending.len().min(self.offset + queue_room);
             if end > self.offset {
+                if self.eof
+                    && let Some(t) = &mut transition
+                {
+                    let left = (self.pending.len() - self.offset) / channels;
+                    t.mix(&mut self.pending[self.offset..end], left);
+                }
                 self.output.push(&mut self.pending[self.offset..end])?;
                 self.submitted_frames += ((end - self.offset) / channels) as u64;
                 self.offset = end;

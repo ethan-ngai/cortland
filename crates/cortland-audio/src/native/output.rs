@@ -91,6 +91,14 @@ impl Output {
         }
     }
 
+    pub(super) fn matches_route(&self, requested: Option<&str>) -> bool {
+        match self {
+            Self::Pcm(pcm) => pcm.matches_route(requested),
+            #[cfg(target_os = "macos")]
+            Self::System(_) => false,
+        }
+    }
+
     pub(super) fn supports_adaptive_refill(&self) -> bool {
         match self {
             Self::Pcm(output) => match output._stream {
@@ -159,6 +167,18 @@ impl Output {
             Self::Pcm(output) => output.played_frames(),
             #[cfg(target_os = "macos")]
             Self::System(output) => output.played_frames(),
+        }
+    }
+
+    // Subtract only already rendered frames. A callback racing this atomic
+    // update can advance the counter without losing any newly rendered frames.
+    pub(super) fn rebase_pcm(&self, frames: u64) {
+        match self {
+            Self::Pcm(output) => {
+                output.queue.played.fetch_sub(frames, Ordering::AcqRel);
+            }
+            #[cfg(target_os = "macos")]
+            Self::System(_) => unreachable!("only PCM can join tracks"),
         }
     }
 
@@ -404,8 +424,18 @@ impl PcmOutput {
         matches!(self._stream, PcmStream::Cpal { .. }) && self.check_error().is_ok()
     }
 
+    fn matches_route(&self, requested: Option<&str>) -> bool {
+        match &self._stream {
+            PcmStream::Cpal { route, .. } => route.as_deref() == requested,
+            #[cfg(test)]
+            PcmStream::Test => requested.is_none(),
+            #[cfg(target_os = "windows")]
+            PcmStream::Windows { .. } => false,
+        }
+    }
+
     pub(super) fn matches_format(&self, format: StreamFormat, requested: Option<&str>) -> bool {
-        matches!(&self._stream, PcmStream::Cpal { route, .. } if route.as_deref() == requested)
+        self.matches_route(requested)
             && self.is_reusable()
             && self.source_rate == format.sample_rate
             && self.queue.channels == usize::from(format.channels)
