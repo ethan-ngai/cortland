@@ -556,6 +556,11 @@ impl Resource {
         }
     }
 
+    /// Keep unmatched purchases and uploads visible without guessing their origin.
+    pub(crate) fn library_song(&self) -> Track {
+        self.playable_track().unwrap_or_else(|| self.track())
+    }
+
     pub fn playable_track(&self) -> Option<Track> {
         let (song, id) = self.playable_source()?;
         Some(song.track_with_id(id))
@@ -601,7 +606,7 @@ impl Resource {
                 {
                     return Some((song, &song.id));
                 }
-                Some((self, self.catalog_id_ref()?))
+                Some((self, self.catalog_id_ref().filter(|id| !id.is_empty())?))
             }
             _ => None,
         }

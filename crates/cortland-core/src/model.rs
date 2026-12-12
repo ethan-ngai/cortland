@@ -83,6 +83,11 @@ pub struct Track {
 }
 
 impl Track {
+    /// An unresolved Apple library identifier cannot address a catalog stream.
+    pub fn is_library_only(&self) -> bool {
+        self.id.starts_with("i.")
+    }
+
     pub fn merge_artist_credits(&mut self, credits: &[ArtistCredit]) {
         for credit in credits {
             if let Some(existing) = self

@@ -195,6 +195,10 @@ impl<'a> SearchHit<'a> {
         }
     }
 
+    fn library_only(self) -> bool {
+        matches!(self, Self::Song(track, _) if track.is_library_only())
+    }
+
     fn kind(self) -> &'static str {
         match self {
             Self::Artist(_) => "Artist",
@@ -246,7 +250,7 @@ impl<'a> SearchHit<'a> {
     pub(crate) fn playback_id(self) -> Option<&'a str> {
         match self {
             // Imported library tracks can appear in the library without a catalog stream.
-            Self::Song(track, _) if track.id.starts_with("i.") => None,
+            Self::Song(track, _) if track.is_library_only() => None,
             Self::Song(track, _) => Some(&track.id),
             Self::ArtistSong(_, song) => Some(song.playback_id()),
             _ => None,
@@ -1496,7 +1500,11 @@ pub(crate) fn library_song_rows(
         .flex_col()
         .children(hits.iter().copied().enumerate().map(|(index, hit)| {
             let show_divider = index + 1 < hits.len();
-            let selection = app.library_selected(hit.id());
+            let selection = if hit.library_only() {
+                None
+            } else {
+                app.library_selected(hit.id())
+            };
             let (link, hovered, id) = if let Some(checked) = selection {
                 let song = hit.id().to_owned();
                 let key = hit_key("selection", hit.kind(), &song);
@@ -1644,20 +1652,25 @@ fn hit_link(
         },
         cx,
     );
+    if hit.library_only() {
+        return (
+            link.accessibility_label(format!("{}, No catalog match", hit.title()))
+                .disabled(true),
+            false,
+            key,
+        );
+    }
     let target = match hit {
         SearchHit::Artist(artist) => MenuTarget::artist(artist.id),
         SearchHit::Collection(collection) => MenuTarget::collection(collection),
         SearchHit::Song(track, _) => MenuTarget::song(&track.id),
         SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),
     };
-    let available = hit.playback_id().is_some() || !matches!(hit, SearchHit::Song(..));
-    let link = link
-        .accessibility_label(if hit.is_explicit() {
-            format!("{}, Explicit", hit.title())
-        } else {
-            hit.title().to_owned()
-        })
-        .disabled(!available);
+    let link = link.accessibility_label(if hit.is_explicit() {
+        format!("{}, Explicit", hit.title())
+    } else {
+        hit.title().to_owned()
+    });
     (target.bind(link, cx.weak_entity()), hovered, key)
 }
 
@@ -1848,6 +1861,12 @@ fn is_single_line(text: &str) -> bool {
 }
 
 fn hit_subtitle(hit: SearchHit<'_>, show_kind: bool) -> Option<String> {
+    if hit.library_only() {
+        return Some(match hit.creator().filter(|name| !name.is_empty()) {
+            Some(artist) => format!("No catalog match · {artist}"),
+            None => "No catalog match".to_owned(),
+        });
+    }
     match (show_kind, hit.creator()) {
         (true, Some(creator)) => Some(format!("{} · {creator}", hit.kind())),
         (true, None) => Some(hit.kind().to_owned()),

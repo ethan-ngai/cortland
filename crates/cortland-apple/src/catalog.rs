@@ -667,6 +667,9 @@ fn route_library_pins(url: &mut Url) {
 }
 
 fn needs_catalog_links(track: &Track) -> bool {
+    if track.is_library_only() {
+        return false;
+    }
     track.web_url.is_none()
         || track.isrc.is_none()
         || track.artist_credits.is_empty()
@@ -1813,13 +1816,13 @@ impl CatalogProvider for AppleCatalog {
         .into_iter()
         .flat_map(|kind| results.remove(kind).unwrap_or_default().data)
         {
-            if let Some(catalog) = item.take_catalog() {
+            if item.kind == "library-songs" {
+                found.tracks.push(item.library_song());
+            } else if let Some(catalog) = item.take_catalog() {
                 add_catalog_result(&mut found, catalog);
             } else if item.kind == "library-playlists" {
                 found.library_playlist_ids.insert(item.id.clone());
                 found.collections.push(item.collection(Vec::new()));
-            } else if let Some(track) = item.playable_track() {
-                found.tracks.push(track);
             }
         }
         if !active() {
@@ -2361,6 +2364,15 @@ mod tests {
             classify("This item is not available in your country or region."),
             CoreError::RegionUnavailable
         ));
+    }
+
+    #[test]
+    fn library_only_songs_retain_metadata_without_catalog_enrichment() {
+        let item: Resource = serde_json::from_str(r#"{"type":"library-songs","id":"i.local","attributes":{"name":"Original mix","playParams":{"catalogId":""}}}"#).unwrap();
+        let song = item.library_song();
+        assert!(song.is_library_only());
+        assert_eq!(song.title, "Original mix");
+        assert!(!needs_catalog_links(&song));
     }
 
     #[test]

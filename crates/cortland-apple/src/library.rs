@@ -193,9 +193,7 @@ fn library_items(resources: Vec<Resource>) -> Vec<LibraryItem> {
             "library-artists" => Some(LibraryItem::Artist(
                 item.take_catalog().unwrap_or(item).artist(),
             )),
-            "library-songs" => Some(LibraryItem::Song(
-                item.playable_track().unwrap_or_else(|| item.track()),
-            )),
+            "library-songs" => Some(LibraryItem::Song(item.library_song())),
             _ => None,
         })
         .collect()
