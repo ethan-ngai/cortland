@@ -12,8 +12,14 @@ workspace = true
 [features]
 # For renderers without live framebuffer sampling.
 baked-glass = []
+renderer-tests = ["dep:gpui-wgpu"]
+
+[[test]]
+name = "live_glass"
+required-features = ["renderer-tests"]
 
 [dependencies]
+gpui-wgpu = { package = "gpui-fast-wgpu", version = "0.1.19", features = ["test-support"], optional = true }
 qoi = "0.4.1"
 async-channel = "2"
 chrono = { version = "0.4", default-features = false }
