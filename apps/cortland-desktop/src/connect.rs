@@ -83,6 +83,7 @@ struct HoverPress {
 }
 
 struct ConnectWindow {
+    saved: Option<Box<AppleSetup>>,
     setup: Option<AppleSetup>,
     reauth: bool,
     fixture: bool,
@@ -281,6 +282,7 @@ impl ConnectWindow {
         });
 
         Self {
+            saved: launch.saved,
             setup: launch.setup,
             reauth: launch.reauth,
             fixture: launch.fixture,
@@ -363,7 +365,7 @@ impl ConnectWindow {
             storefront: existing.and_then(|s| s.storefront.clone()),
             account_email: existing.and_then(|s| s.account_email.clone()),
         };
-        // Only services() commits a connection, after successful authentication.
+        // Validate the paths now. Commit only after authentication and player setup.
         if let Err(error) = next.sign_in() {
             self.error = Some(match error {
                 CoreError::AuthRequired(message) => message,
@@ -482,27 +484,21 @@ impl ConnectWindow {
         let canceled = Arc::new(AtomicBool::new(false));
         let cancel_worker = canceled.clone();
         let (send, updates) = async_channel::unbounded();
+        let saved = self.saved.clone();
         let started = thread::Builder::new()
             .name("cortland-sign-in".into())
             .spawn(move || {
                 let stage_sender = send.clone();
                 let attempt_counter = std::cell::Cell::new(0_u32);
-                let mut setup = if setup
-                    .account_email
-                    .as_ref()
-                    .is_some_and(|previous| !previous.eq_ignore_ascii_case(&email))
-                {
-                    if std::env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_some() {
-                        let _ = send.send_blocking(Update::Finished(Err(CoreError::Settings(
-                            "Use a different profile folder for another Apple Account.".into(),
-                        ))));
-                        return;
-                    }
-                    setup.fresh_account()
-                } else {
-                    setup
-                };
-                let result = setup.sign_in().and_then(|login| {
+                let result = (|| {
+                    let path = crate::preferences::connection_path()?;
+                    let edit = crate::connection::Edit::begin(&path, saved.as_deref())?;
+                    let mut setup = edit.login_target(
+                        setup,
+                        &email,
+                        env::var_os("CORTLAND_APPLE_PROFILE_DIR").is_some(),
+                    )?;
+                    let login = setup.sign_in()?;
                     setup.account_email = Some(email.to_string());
                     login.authenticate_with_progress(
                         email,
@@ -516,8 +512,13 @@ impl ConnectWindow {
                         || request_code(&send, attempt_counter.get().max(1), &cancel_worker),
                         &cancel_worker,
                     )?;
-                    setup.services()
-                });
+                    let services = setup.services()?;
+                    if cancel_worker.load(Ordering::Relaxed) {
+                        return Err(canceled_error());
+                    }
+                    edit.commit(&setup)?;
+                    Ok(services)
+                })();
                 let _ = send.send_blocking(Update::Finished(result));
             });
         if started.is_err() {
@@ -1572,13 +1573,16 @@ fn run_fixture_auth(
     ))
 }
 
+fn canceled_error() -> CoreError {
+    CoreError::AuthRequired("Apple Music sign-in canceled".into())
+}
+
 fn request_code(
     send: &async_channel::Sender<Update>,
     attempt: u32,
     canceled: &AtomicBool,
 ) -> CoreResult<Code> {
     let (to, from) = mpsc::channel();
-    let canceled_error = || CoreError::AuthRequired("Apple Music sign-in canceled".into());
     if canceled.load(Ordering::Relaxed) {
         return Err(canceled_error());
     }

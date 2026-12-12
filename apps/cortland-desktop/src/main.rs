@@ -1,5 +1,6 @@
 mod account_check;
 mod connect;
+mod connection;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod media_session;
 #[cfg(target_os = "macos")]
@@ -80,6 +81,7 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--connect" => configure_connect_only(),
         (Some(flag), None) if flag == "--switch-account" => configure_switch(),
         (Some(flag), None) if flag == "--connect-fixture" => Ok(Startup::Connect(ConnectLaunch {
+            saved: None,
             setup: None,
             notice: None,
             reauth: false,
@@ -223,6 +225,7 @@ enum Startup {
 
 #[derive(Clone)]
 pub(crate) struct ConnectLaunch {
+    saved: Option<Box<AppleSetup>>,
     pub(crate) setup: Option<AppleSetup>,
     pub(crate) notice: Option<String>,
     pub(crate) reauth: bool,
@@ -257,13 +260,9 @@ impl AppleSetup {
     }
 
     fn leave_saved_account(&self, action: AccountAction, path: &Path) -> CoreResult<()> {
-        if preferences::load::<Self>(path)?.as_ref() != Some(self) {
-            return Err(CoreError::Settings(
-                "The saved account changed in another window. Reopen Cortland.".into(),
-            ));
-        }
+        let edit = connection::Edit::begin(path, Some(self))?;
         match action {
-            AccountAction::Disconnect => preferences::save(path, &self.fresh_account()),
+            AccountAction::Disconnect => edit.commit(&self.fresh_account()),
             AccountAction::Switch => {
                 // Process isolation also closes video windows, native playback and media bridges.
                 std::process::Command::new(env::current_exe().map_err(setup_error)?)
@@ -293,7 +292,22 @@ impl AppleSetup {
         self.helper.is_file() && self.runtime.is_dir()
     }
 
-    pub(crate) fn services(&self) -> CoreResult<Services> {
+    fn open_existing(&self, saved: Option<&Self>) -> CoreResult<Services> {
+        let path = preferences::connection_path()?;
+        if saved == Some(self) {
+            // Reading an existing connection must never restore a disconnected account.
+            let services = self.services()?;
+            connection::verify(&path, saved)?;
+            return Ok(services);
+        }
+        // A valid profile supplied via the runtime environment becomes the saved connection.
+        let edit = connection::Edit::begin(&path, saved)?;
+        let services = self.services()?;
+        edit.commit(self)?;
+        Ok(services)
+    }
+
+    fn services(&self) -> CoreResult<Services> {
         let storefront = self.storefront()?;
         let config = StreamConfig::for_desktop(
             self.helper.clone(),
@@ -306,15 +320,6 @@ impl AppleSetup {
         let (settings, settings_path) = load_settings(legacy_playback_path)?;
         let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
         engine.set_output_settings(&settings.output)?;
-        let connection = preferences::connection_path()?;
-        if preferences::load::<Self>(&connection)
-            .ok()
-            .flatten()
-            .as_ref()
-            != Some(self)
-        {
-            preferences::save(&connection, self)?;
-        }
         Ok(Services {
             tokens: Some(tokens),
             engine: Some(Box::new(engine)),
@@ -329,7 +334,9 @@ impl AppleSetup {
 
 fn configure_switch() -> CoreResult<Startup> {
     let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
+    let expected = saved.clone().map(Box::new);
     Ok(Startup::Connect(ConnectLaunch {
+        saved: expected,
         setup: saved.map(|setup| setup.fresh_account()),
         notice: Some("Sign in to a different Apple Music account.".into()),
         reauth: false,
@@ -429,6 +436,7 @@ fn storefront_override() -> Option<String> {
 
 fn configure_connect_only() -> CoreResult<Startup> {
     let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
+    let expected = saved.clone().map(Box::new);
     let setup = match (
         env::var_os("CORTLAND_APPLE_RUNTIME_HELPER"),
         env::var_os("CORTLAND_APPLE_RUNTIME_DIR"),
@@ -453,6 +461,7 @@ fn configure_connect_only() -> CoreResult<Startup> {
         .as_ref()
         .is_some_and(|s| check_profile(&s.profile) != ProfileStatus::Missing);
     Ok(Startup::Connect(ConnectLaunch {
+        saved: expected,
         setup,
         notice: None,
         reauth,
@@ -468,6 +477,7 @@ fn configure_services() -> CoreResult<Startup> {
         env::var_os("CORTLAND_APPLE_PROFILE_DIR"),
     );
     let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
+    let expected = saved.clone().map(Box::new);
     let setup = match streaming {
         (Some(helper), Some(runtime), Some(profile)) if manifest.is_none() => {
             let cwd = env::current_dir().map_err(setup_error)?;
@@ -494,6 +504,7 @@ fn configure_services() -> CoreResult<Startup> {
     if let Some(setup) = setup {
         if !setup.runtime_available() {
             return Ok(Startup::Connect(ConnectLaunch {
+                saved: expected,
                 setup: Some(setup),
                 notice: Some(
                     "The configured Apple Music helper or runtime folder wasn't found. Update the paths below."
@@ -504,10 +515,11 @@ fn configure_services() -> CoreResult<Startup> {
             }));
         }
         match check_profile(&setup.profile) {
-            ProfileStatus::Valid => match setup.services() {
+            ProfileStatus::Valid => match setup.open_existing(expected.as_deref()) {
                 Ok(services) => return Ok(Startup::Player(services)),
                 Err(CoreError::AuthRequired(message)) => {
                     return Ok(Startup::Connect(ConnectLaunch {
+                        saved: expected,
                         setup: Some(setup),
                         notice: Some(message),
                         reauth: true,
@@ -518,6 +530,7 @@ fn configure_services() -> CoreResult<Startup> {
             },
             ProfileStatus::Expired => {
                 return Ok(Startup::Connect(ConnectLaunch {
+                    saved: expected,
                     setup: Some(setup),
                     notice: Some(
                         "Your Apple Music session expired. Sign in again to refresh it.".into(),
@@ -528,6 +541,7 @@ fn configure_services() -> CoreResult<Startup> {
             }
             ProfileStatus::Invalid => {
                 return Ok(Startup::Connect(ConnectLaunch {
+                    saved: expected,
                     setup: Some(setup),
                     notice: Some(
                         "Your saved Apple Music profile needs to be refreshed. Sign in again."
@@ -539,6 +553,7 @@ fn configure_services() -> CoreResult<Startup> {
             }
             ProfileStatus::Missing => {
                 return Ok(Startup::Connect(ConnectLaunch {
+                    saved: expected,
                     setup: Some(setup),
                     notice: None,
                     reauth: false,
@@ -561,6 +576,7 @@ fn configure_services() -> CoreResult<Startup> {
         });
     if tokens.is_none() && manifest.is_none() {
         return Ok(Startup::Connect(ConnectLaunch {
+            saved: expected,
             setup: None,
             notice: None,
             reauth: false,
