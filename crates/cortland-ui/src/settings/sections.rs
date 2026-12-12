@@ -10,6 +10,7 @@ use crate::{
             settings_section_header,
         },
     },
+    metadata::search_key,
     theme::{CortlandTheme, tabular_sans_font, ui_font},
 };
 use cortland_core::{
@@ -53,7 +54,7 @@ impl SettingRowSpec {
         theme: CortlandTheme,
     ) -> Self {
         Self {
-            search_text: format!("{title} {description} {keywords}").to_lowercase(),
+            search_text: format!("{title} {description} {keywords}"),
             element: settings_row(title, description, control, theme).into_any_element(),
         }
     }
@@ -72,7 +73,7 @@ impl SettingRowSpec {
                 .flex_none()
                 .text_sm()
                 .text_color(theme.text_secondary)
-                .child("Unavailable"),
+                .child(crate::labels::UNAVAILABLE.text()),
             theme,
         )
     }
@@ -85,18 +86,20 @@ impl SettingRowSpec {
         theme: CortlandTheme,
     ) -> Self {
         Self {
-            search_text: search_text.to_lowercase(),
+            search_text: search_text.to_owned(),
             element: settings_row_rich(title, description, control, theme).into_any_element(),
         }
     }
 
-    fn matches(&self, section_name: &str, group_heading: &str, terms: &[String]) -> bool {
+    fn matches(&self, section_name: &str, group_heading: &str, terms: &[&str]) -> bool {
         if terms.is_empty() {
             return true;
         }
-        let haystack =
-            format!("{} {} {}", section_name, group_heading, self.search_text).to_lowercase();
-        terms.iter().all(|term| haystack.contains(term.as_str()))
+        let haystack = search_key(&format!(
+            "{section_name} {group_heading} {}",
+            self.search_text
+        ));
+        terms.iter().all(|term| haystack.contains(*term))
     }
 }
 
@@ -118,10 +121,8 @@ pub(super) fn render_search_content(
     cx: &mut Context<CortlandApp>,
 ) -> Vec<AnyElement> {
     let theme = app.theme();
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .map(|term| term.to_lowercase())
-        .collect();
+    let normalized = search_key(query);
+    let terms: Vec<_> = normalized.split_whitespace().collect();
 
     let mut groups = Vec::new();
     for section in ALL_SECTIONS {
@@ -1359,7 +1360,7 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
 
     let sort_options = vec![
         SelectOption::new("recently_added", crate::labels::RECENT.text()),
-        SelectOption::new("title", "Title"),
+        SelectOption::new("title", crate::labels::LIB_TITLE.text()),
         SelectOption::new("artist", crate::labels::ARTIST.text()),
     ];
 
@@ -1369,8 +1370,8 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
         rows: vec![
             toggle_row(
                 "lib-auto-add-fav",
-                "Automatically add favorites to Library",
-                "Save songs to your library when you favorite them.",
+                crate::labels::AUTO_FAVORITES.text(),
+                crate::labels::AUTO_FAVORITES_HELP.text(),
                 "favorite star love save collection",
                 library.auto_add_favorites_to_library,
                 false,
@@ -1379,8 +1380,8 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 |s, v| s.library.auto_add_favorites_to_library = v,
             ),
             SettingRowSpec::new(
-                "Default library sort",
-                "Ordering applied when opening Albums, Artists, or Songs.",
+                crate::labels::SORT_DEFAULT.text(),
+                crate::labels::SORT_DEFAULT_HELP.text(),
                 "order alphabetical recent",
                 SettingsSelect::new(
                     "lib-default-sort",
@@ -1400,8 +1401,8 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             ),
             toggle_row(
                 "lib-compilations",
-                "Group compilations",
-                "When sorting albums by artist, file compilations together under Various Artists.",
+                crate::labels::COMPILATIONS.text(),
+                crate::labels::COMPILATIONS_HELP.text(),
                 "various artists soundtrack",
                 library.group_compilations,
                 false,
@@ -1411,8 +1412,8 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             ),
             toggle_row(
                 "lib-ignore-articles",
-                "Ignore leading \"The\" / \"A\" when sorting",
-                "Sort titles and artists without leading English articles.",
+                crate::labels::ARTICLES.text(),
+                crate::labels::ARTICLES_HELP.text(),
                 "alphabetical sort articles",
                 library.ignore_leading_articles,
                 false,
@@ -1422,13 +1423,13 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             ),
             segmented_row(
                 "lib-search-scope",
-                "Default search scope",
-                "Choose whether global search prioritizes Apple Music or your library.",
+                crate::labels::SEARCH_SCOPE.text(),
+                crate::labels::SEARCH_SCOPE_HELP.text(),
                 "catalog filter query search",
                 library.default_search_scope,
                 vec![
                     ("Apple Music", SearchScope::AppleMusic),
-                    ("Your Library", SearchScope::Library),
+                    (crate::labels::YOUR_LIBRARY.text(), SearchScope::Library),
                 ],
                 false,
                 theme,
@@ -1444,14 +1445,14 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
     let integrations = app.app_settings().integrations.clone();
 
     vec![SettingGroupSpec {
-        heading: "Integrations & Privacy".into(),
+        heading: crate::labels::PRIVACY_INTEGRATIONS.text().into(),
         badge: None,
         rows: vec![
             if app.preferences.discord_available {
                 toggle_row(
                     "int-discord",
                     "Discord Rich Presence",
-                    "Share your song and artist through the Discord desktop app for this session.",
+                    crate::labels::DISCORD_HELP.text(),
                     "presence status",
                     integrations.discord_rpc,
                     false,
@@ -1462,15 +1463,15 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
             } else {
                 SettingRowSpec::unavailable(
                     "Discord Rich Presence",
-                    "Set CORTLAND_DISCORD_APP_ID and launch with a connected player.",
+                    crate::labels::DISCORD_SETUP.text(),
                     "presence status",
                     theme,
                 )
             },
             toggle_row(
                 "int-discord-paused",
-                "Hide paused songs",
-                "Clear Discord status when playback pauses.",
+                crate::labels::HIDE_PAUSED.text(),
+                crate::labels::HIDE_PAUSED_HELP.text(),
                 "presence paused activity",
                 integrations.discord_hide_when_paused,
                 !integrations.discord_rpc,
@@ -1481,8 +1482,8 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
             if app.preferences.listenbrainz_available {
                 toggle_row(
                     "int-listens",
-                    "ListenBrainz scrobbling",
-                    "Send qualifying listens to ListenBrainz for this session. Your listens may be public.",
+                    crate::labels::LISTENS.text(),
+                    crate::labels::LISTENS_HELP.text(),
                     "history tracking",
                     integrations.scrobbling_enabled,
                     false,
@@ -1492,16 +1493,16 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
                 )
             } else {
                 SettingRowSpec::unavailable(
-                    "ListenBrainz scrobbling",
-                    "Set CORTLAND_LISTENBRAINZ_TOKEN_FILE to a private token file and launch with a connected player.",
+                    crate::labels::LISTENS.text(),
+                    crate::labels::LISTENS_SETUP.text(),
                     "tracking",
                     theme,
                 )
             },
             toggle_row(
                 "int-listening-history",
-                "Save listening history",
-                "Keep up to 200 recent plays in this profile. Turning this off stops new entries.",
+                crate::labels::SAVE_HISTORY.text(),
+                crate::labels::SAVE_HISTORY_HELP.text(),
                 "recommendations personal history privacy",
                 integrations.use_listening_history,
                 false,
@@ -1511,8 +1512,8 @@ fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<S
             ),
             toggle_row(
                 "int-private-session",
-                "Private listening session",
-                "Pause local history, session saves, banners and sharing. Apple Music may still record plays.",
+                crate::labels::PRIVATE_SESSION.text(),
+                crate::labels::PRIVATE_HELP.text(),
                 "incognito privacy anonymous",
                 integrations.private_session,
                 false,
@@ -1530,14 +1531,14 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
     let reset_entity = cx.entity();
 
     let (account_title, account_status) = if app.is_live_connected() {
-        ("Apple Music", "Connected")
+        ("Apple Music", crate::labels::CONNECTED.text())
     } else if app.is_demo_mode() {
-        (
-            crate::labels::DEMO.text(),
-            "Demo settings reset when you quit",
-        )
+        (crate::labels::DEMO.text(), crate::labels::DEMO_RESET.text())
     } else {
-        (crate::labels::LOCAL.text(), "Local catalog")
+        (
+            crate::labels::LOCAL.text(),
+            crate::labels::LOCAL_CATALOG.text(),
+        )
     };
 
     vec![SettingGroupSpec {
@@ -1545,18 +1546,18 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
         badge: None,
         rows: vec![
             SettingRowSpec::unavailable(
-                "Audio cache size",
-                "Streaming uses a playback buffer. There is no configurable offline audio cache.",
+                crate::labels::AUDIO_CACHE.text(),
+                crate::labels::AUDIO_CACHE_HELP.text(),
                 "disk storage offline cache mb gb",
                 theme,
             ),
             SettingRowSpec::new(
-                "Artwork cache",
-                "Clear cached album covers and artist portraits from memory.",
+                crate::labels::ART_CACHE.text(),
+                crate::labels::ART_CACHE_HELP.text(),
                 "images covers portraits clear memory",
                 SettingsActionButton::new(
                     "sto-clear-art",
-                    "Clear cache",
+                    crate::labels::CLEAR_CACHE.text(),
                     theme,
                     move |_, _, cx| {
                         clear_entity.update(cx, |app, cx| app.clear_artwork_cache(cx));
@@ -1585,28 +1586,33 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                         theme.text_secondary
                     })
                     .child(if app.is_live_connected() {
-                        "Connected"
+                        crate::labels::CONNECTED.text()
                     } else if app.is_demo_mode() {
-                        "Demo"
+                        crate::labels::SHORT_DEMO.text()
                     } else {
-                        "Local"
+                        crate::labels::SHORT_LOCAL.text()
                     }),
                 theme,
             ),
             SettingRowSpec::new(
-                "Reset all settings",
-                "Restore every Cortland preference across all categories to defaults.",
+                crate::labels::RESET_SETTINGS.text(),
+                crate::labels::RESET_HELP.text(),
                 "factory reset defaults restore",
-                SettingsActionButton::new("sto-reset-all", "Reset all", theme, move |_, _, cx| {
-                    reset_entity.update(cx, |app, cx| app.reset_all_settings(cx));
-                })
+                SettingsActionButton::new(
+                    "sto-reset-all",
+                    crate::labels::RESET_ALL.text(),
+                    theme,
+                    move |_, _, cx| {
+                        reset_entity.update(cx, |app, cx| app.reset_all_settings(cx));
+                    },
+                )
                 .icon(CortlandIcon::RotateCcw)
                 .destructive(true),
                 theme,
             ),
             SettingRowSpec::new(
-                "About Cortland",
-                "Atmospheric Liquid Glass Apple Music client.",
+                crate::labels::ABOUT_APP.text(),
+                crate::labels::ABOUT_HELP.text(),
                 "version build info about",
                 div()
                     .font(tabular_sans_font())
@@ -1617,4 +1623,22 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
             ),
         ],
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IntoElement, div};
+    use super::{SettingRowSpec, search_key};
+
+    #[test]
+    fn settings_match_localized_terms_across_headings_and_descriptions() {
+        let row = SettingRowSpec {
+            search_text: "Écoute Ｄｉｓｃｏｒｄ カタカナ".into(),
+            element: div().into_any_element(),
+        };
+        let query = search_key("PRIVÉE　écoute Discord ｶﾀｶﾅ");
+        let terms: Vec<_> = query.split_whitespace().collect();
+        assert!(row.matches("Session privée", "Intégrations", &terms));
+        assert!(!row.matches("Général", "Intégrations", &terms));
+    }
 }

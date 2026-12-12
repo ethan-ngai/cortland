@@ -359,7 +359,7 @@ impl CortlandApp {
         let count = self.cover_cache.len() + self.artist_portrait_cache.len();
         self.cover_cache.clear();
         self.artist_portrait_cache.clear();
-        self.preferences.status_notice = Some(format!("Cleared {count} cached artworks"));
+        self.preferences.status_notice = Some(crate::labels::ART_CLEARED.with(&count.to_string()));
         self.preferences.notice_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             let _ = this.update(cx, |app, cx| {
@@ -618,11 +618,14 @@ impl CortlandApp {
         }
 
         let (account_name, account_status) = if self.is_live_connected() {
-            ("Apple Music", "Connected")
+            ("Apple Music", crate::labels::CONNECTED.text())
         } else if self.is_demo_mode() {
-            (crate::labels::DEMO.text(), "Demo mode")
+            (crate::labels::DEMO.text(), crate::labels::DEMO_MODE.text())
         } else {
-            (crate::labels::LOCAL.text(), "Local catalog")
+            (
+                crate::labels::LOCAL.text(),
+                crate::labels::LOCAL_CATALOG.text(),
+            )
         };
 
         let account_footer = div()
