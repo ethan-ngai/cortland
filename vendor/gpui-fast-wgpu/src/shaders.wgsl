@@ -367,6 +367,7 @@ fn quad_sdf(point: vec2<f32>, bounds: Bounds, corner_radii: Corners) -> f32 {
     return quad_sdf_impl(corner_center_to_point, corner_radius, exponent);
 }
 
+// BEGIN GENERATED glass.slang corners
 // Cortland uses continuous corners across quads, sprites, clips, and glass.
 // Ease to circular arcs as opposing corners meet at a center axis.
 fn corner_exponent(radius: vec2<f32>, half_size: vec2<f32>) -> f32 {
@@ -392,6 +393,7 @@ fn quad_sdf_impl(point: vec2<f32>, radius: f32, exponent: f32) -> f32 {
     }
     return max(point.x, point.y) - radius;
 }
+// END GENERATED glass.slang corners
 
 // Abstract away the final color transformation based on the
 // target alpha compositing mode.
@@ -604,6 +606,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     return out;
 }
 
+// BEGIN GENERATED glass.slang snapshot
 // Snapshot coordinates are in device pixels. Clamp texel centers even on
 // renderers whose atlas sampler wraps at the edge of the window.
 fn glass_sample(p: vec2f) -> vec3f {
@@ -757,6 +760,7 @@ fn glass_color(quad: Quad, p: vec2f) -> vec4f {
     }
     return vec4f(color, coverage*tint.a);
 }
+// END GENERATED glass.slang snapshot
 
 @fragment
 fn fs_glass(input: QuadVarying) -> @location(0) vec4f {

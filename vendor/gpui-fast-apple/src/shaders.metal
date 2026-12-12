@@ -1165,6 +1165,7 @@ float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
     return quad_sdf_impl(corner_center_to_point, corner_radius, exponent);
 }
 
+// BEGIN GENERATED glass.slang corners
 // Cortland uses continuous corners across quads, sprites, clips, and glass.
 // Ease to circular arcs as opposing corners meet at a center axis.
 float corner_exponent(float2 radius, float2 half_size) {
@@ -1189,6 +1190,7 @@ float quad_sdf_impl(float2 point, float radius, float exponent) {
     }
     return max(point.x, point.y) - radius;
 }
+// END GENERATED glass.slang corners
 
 ClippedVertex clip_to_mask(float2 unit_vertex, Bounds_ScaledPixels bounds,
                            Bounds_ScaledPixels mask) {
@@ -1479,9 +1481,11 @@ fragment float4 lg_glass_fragment(
     float progress = horizontal ? local.x : local.y;
     float edge_t = leading ? 1.0 - progress : progress;
     // Resolve fine detail before fading broad color into the surface.
+    // BEGIN GENERATED glass.slang edge
     float softening = smoothstep(0.04, 0.56, edge_t);
     float falloff = smoothstep(0.46, 1.0, edge_t);
     float coverage = mix(softening, 1.0, falloff);
+    // END GENERATED glass.slang edge
 
     // Opaque surfaces supply their actual gradient. Glass popovers reserve a
     // clear gutter inside the glass so the effect never samples neighboring chrome.
@@ -1509,6 +1513,7 @@ fragment float4 lg_glass_fragment(
     // A binomial kernel widens the existing Gaussian without another render pass.
     // Match the 8-device-pixel limit in glass_sample_bounds.
     float span = horizontal ? q_size.x : q_size.y;
+    // BEGIN GENERATED glass.slang blur
     float radius = min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, edge_t);
     float2 dx = float2(radius * inv_vp.x, 0.0);
     float2 dy = float2(0.0, radius * inv_vp.y);
@@ -1523,6 +1528,7 @@ fragment float4 lg_glass_fragment(
         backdrop_blur.sample(linear_clamp, base_uv - dx - dy).rgb +
         backdrop_blur.sample(linear_clamp, base_uv + dx - dy).rgb +
         backdrop_blur.sample(linear_clamp, base_uv - dx + dy).rgb);
+    // END GENERATED glass.slang blur
 
     // Alpha blending supplies the remaining sharp content from the framebuffer.
     float3 blended = mix(blurred, clean, falloff / max(coverage, 0.0001));
@@ -1551,6 +1557,7 @@ fragment float4 lg_glass_fragment(
 
   // Convex squircle lens geometry in device pixels (calibrated for Apple Liquid Glass's
   // deeper curved bevel stretch and lush endcap wrapping).
+  // BEGIN GENERATED glass.slang bezel
   float bezel_w = clamp(min_dim * 0.38, 18.0, 50.0);
   if (frosted) {
     // Finish the optical bevel before the flat, unshifted body of the panel.
@@ -1569,12 +1576,14 @@ fragment float4 lg_glass_fragment(
   float dh_dt = (x * x * x) / max(h * h * h, 1e-4);
   float abs_slope = dh_dt * (bezel_h / bezel_w);
   float cos_theta = 1.0 / sqrt(1.0 + abs_slope * abs_slope);
+  // END GENERATED glass.slang bezel
   float sin_theta_t = min((abs_slope * cos_theta) / 1.50, 0.999);
   float cos_theta_t = sqrt(max(1.0 - sin_theta_t * sin_theta_t, 0.16));
   float remaining_h = (h * bezel_h + glass_thickness) * axis_fade;
 
   float disp_g = lg_snell_displacement(abs_slope, 1.50, remaining_h);
   if (tinted) {
+    // BEGIN GENERATED glass.slang tinted
     // The diffuse texture removes fine detail before refraction or tint.
     float device_scale = max(material_parameter, 1e-4);
     float warp = disp_g * 0.35;
@@ -1619,6 +1628,7 @@ fragment float4 lg_glass_fragment(
       float3 transmitted = clamp(float3(body_luma) + (base - float3(base_luma)) * sat_scale, 0.0, 1.0);
       color = mix(transmitted, tint_rgba.rgb, tint_strength);
     }
+    // END GENERATED glass.slang tinted
 
     float top = pow(max(-n.y, 0.0), 2.2);
     float quiet_bottom = 1.0 - 0.35 * max(n.y, 0.0);
@@ -1671,6 +1681,7 @@ fragment float4 lg_glass_fragment(
   float3 color = mix(blur_col, sharp_col, rim_crispness);
 
   // 2. Optical glass vibrancy: refracted colors retain richness instead of washing out
+  // BEGIN GENERATED glass.slang reflection
   float base_luma = dot(color, float3(0.2126, 0.7152, 0.0722));
   color = clamp(mix(float3(base_luma), color, 1.14), 0.0, 1.0);
 
@@ -1710,12 +1721,14 @@ fragment float4 lg_glass_fragment(
     adaptive_tint = float3(bright);
   }
   color = mix(color, adaptive_tint, frosted ? tint_strength : beer_tint);
+  // END GENERATED glass.slang reflection
 
   // 4b. Luminance-adaptive readability shoulder (matching native Apple Liquid Glass):
   //     Leaves dark backdrops crystal clear (zero dark smoked tint!) while smoothly
   //     compressing bright highlights underneath (e.g. white album art or studio walls)
   //     into a translucent mid-tone ceiling (~0.51 luma) so white foreground text and
   //     icons remain effortlessly readable everywhere with zero extra texture taps.
+  // BEGIN GENERATED glass.slang contrast
   float cur_luma = dot(color, float3(0.2126, 0.7152, 0.0722));
   if (dark && !active && cur_luma > 0.34) {
     float excess = cur_luma - 0.34;
@@ -1731,9 +1744,11 @@ fragment float4 lg_glass_fragment(
     color = clamp(color + float3(target_luma - cur_luma), 0.0, 1.0);
     luma = target_luma;
   }
+  // END GENERATED glass.slang contrast
 
   // 5. Caustic light concentration: convex rim subtly focuses bright backdrop energy
   //    along the inner shoulder of the bevel (zero extra texture taps)
+  // BEGIN GENERATED glass.slang lighting
   float caustic_band = smoothstep(0.02, 0.28, t) * smoothstep(0.88, 0.22, t) * axis_fade;
   float caustic_gain = caustic_band * (dark ? 0.065 : 0.09) * (0.45 + 0.85 * luma);
   color = clamp(color + color * caustic_gain + float3(caustic_gain * 0.35), 0.0, 1.0);
@@ -1747,6 +1762,7 @@ fragment float4 lg_glass_fragment(
   float key_lobe = pow(max(ndotl, 0.0), 5.0);
   float counter_lobe = pow(max(-ndotl, 0.0), 7.0) * 0.42;
   float edge_px = 1.0 - smoothstep(0.0, 2.2, depth);
+  // END GENERATED glass.slang lighting
   if (!frosted && dark && cur_luma > 0.48) {
     float outer_hair = (1.0 - smoothstep(0.0, 1.3, depth)) * smoothstep(0.48, 0.85, cur_luma) * 0.22;
     color *= (1.0 - outer_hair);
@@ -1761,10 +1777,12 @@ fragment float4 lg_glass_fragment(
   if (readable_body) {
     // Match the baked lens shoulder and keep the outer specular rim.
     float3 toward_foreground = dark ? color : 1.0 - color;
+    // BEGIN GENERATED glass.slang body
     float brightness = sqrt(dot(toward_foreground * toward_foreground, float3(0.2126, 0.7152, 0.0722)));
     float excess = max(brightness - 0.18, 0.0);
     float rolloff = 1.0 - 1.0 / (1.0 + excess / 0.08);
     float gain = 1.0 - smoothstep(0.0, 3.0, depth) * excess / max(brightness, 1e-4) * rolloff;
+    // END GENERATED glass.slang body
     color = dark ? toward_foreground * gain : 1.0 - toward_foreground * gain;
   }
 

@@ -284,6 +284,7 @@ float4 to_device_position_transformed(float2 unit_vertex, Bounds bounds,
     return float4(device_position, 0.0, 1.0);
 }
 
+// BEGIN GENERATED glass.slang corners
 // Cortland uses continuous corners across quads, sprites, clips, and glass.
 // Ease to circular arcs as opposing corners meet at a center axis.
 float corner_exponent(float2 radius, float2 half_size) {
@@ -308,6 +309,7 @@ float quad_sdf_impl(float2 local_point, float radius, float exponent) {
     }
     return max(local_point.x, local_point.y) - radius;
 }
+// END GENERATED glass.slang corners
 
 float quad_sdf(float2 pt, Bounds bounds, Corners corner_radii) {
     float2 half_size = bounds.size / 2.;
@@ -548,6 +550,7 @@ QuadFragmentInput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_
     return output;
 }
 
+// BEGIN GENERATED glass.slang snapshot
 // Snapshot coordinates are in device pixels. Clamp texel centers even on
 // renderers whose atlas sampler wraps at the edge of the window.
 float3 glass_sample(float2 p) {
@@ -701,6 +704,7 @@ float4 glass_color(Quad quad, float2 p) {
     }
     return float4(color, coverage*tint.a);
 }
+// END GENERATED glass.slang snapshot
 
 float4 quad_fragment(QuadFragmentInput input): SV_Target {
     if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
