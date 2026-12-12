@@ -987,14 +987,46 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
 fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
     let behavior = app.app_settings().playback_behavior.clone();
+    let owner = cx.entity();
+    let disabled = !app.supports_playback_settings();
+    let duration = SettingsSelect::new(
+        "crossfade-seconds",
+        behavior.crossfade_secs.to_string(),
+        (1..=12)
+            .map(|seconds| SelectOption::new(seconds.to_string(), format!("{seconds} s")))
+            .collect(),
+        theme,
+        move |value, _, cx| {
+            if let Ok(seconds @ 1..=12) = value.parse::<u8>() {
+                owner.update(cx, |app, cx| {
+                    let mut settings = app.app_settings().clone();
+                    settings.playback_behavior.crossfade_secs = seconds;
+                    app.update_app_settings(settings, cx);
+                });
+            }
+        },
+    )
+    .disabled(disabled || !behavior.crossfade_enabled);
     vec![SettingGroupSpec {
         heading: "Playback".into(),
         badge: None,
         rows: vec![
-            SettingRowSpec::unavailable(
+            toggle_row(
+                "crossfade-tracks",
                 "Crossfade between tracks",
-                "The player outputs one song at a time.",
-                "gapless duration transition blend overlap",
+                "Blend compatible stereo songs. Live radio and spatial audio play without overlap.",
+                "gapless transition blend overlap",
+                behavior.crossfade_enabled,
+                disabled,
+                theme,
+                cx,
+                |s, enabled| s.playback_behavior.crossfade_enabled = enabled,
+            ),
+            SettingRowSpec::new(
+                "Crossfade duration",
+                "Short songs and late arrivals may use a shorter fade.",
+                "transition seconds overlap",
+                duration,
                 theme,
             ),
             toggle_row(

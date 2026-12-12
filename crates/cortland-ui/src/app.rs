@@ -2352,6 +2352,12 @@ impl CortlandApp {
     }
 
     fn apply_app_settings(&mut self, previous: &AppSettings, cx: &mut Context<Self>) {
+        let behavior = &self.app_settings().playback_behavior;
+        if previous.playback_behavior.crossfade_enabled != behavior.crossfade_enabled
+            || previous.playback_behavior.crossfade_secs != behavior.crossfade_secs
+        {
+            self.prepare_playback_boundary();
+        }
         if previous.library.default_sort != self.app_settings().library.default_sort
             || previous.library.ignore_leading_articles
                 != self.app_settings().library.ignore_leading_articles

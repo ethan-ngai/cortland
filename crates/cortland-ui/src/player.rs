@@ -14,7 +14,10 @@ pub(super) enum PlayerCommand {
         collection: Option<PlaybackCollection>,
         location: QueuePlayback,
     },
-    PrepareNext(Option<String>),
+    PrepareNext {
+        id: Option<String>,
+        seconds: u8,
+    },
     Restore {
         id: String,
         position: Duration,
@@ -85,12 +88,12 @@ impl LivePlayer {
         let device_query = engine.output_device_query();
         std::thread::spawn(move || {
             while let Ok(command) = work.recv() {
-                if let PlayerCommand::PrepareNext(id) = &command {
-                    engine.prepare_next_track(id.as_deref());
+                if let PlayerCommand::PrepareNext { id, seconds } = &command {
+                    engine.prepare_transition(id.as_deref(), *seconds);
                     continue;
                 }
                 let result = match &command {
-                    PlayerCommand::PrepareNext(_) => unreachable!("handled above"),
+                    PlayerCommand::PrepareNext { .. } => unreachable!("handled above"),
                     PlayerCommand::Play { id, broadcast, .. } => match broadcast {
                         Some(url) => engine.play_broadcast(id, url),
                         None => engine.play_track(id),
@@ -844,8 +847,16 @@ impl CortlandApp {
         if let Some(player) = &self.live_player
             && player.play_pending == 0
         {
-            let next = self.next_boundary_track_id().map(str::to_owned);
-            let _ = player.commands.send(PlayerCommand::PrepareNext(next));
+            let id = self.next_boundary_track_id().map(str::to_owned);
+            let behavior = &self.app_settings().playback_behavior;
+            let seconds = if behavior.crossfade_enabled {
+                behavior.crossfade_secs
+            } else {
+                0
+            };
+            let _ = player
+                .commands
+                .send(PlayerCommand::PrepareNext { id, seconds });
         }
     }
 
