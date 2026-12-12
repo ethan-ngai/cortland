@@ -213,13 +213,12 @@ impl ByteRange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MediaResource {
     pub url: Arc<Url>,
     pub byte_range: Option<ByteRange>,
 }
 
-#[derive(Debug)]
 pub struct Segment {
     pub start_seconds: f64,
     pub duration_seconds: f64,
@@ -235,6 +234,26 @@ pub struct StreamPlaylist {
     /// Advertised source format. Confirm it against decoded media before displaying it.
     pub quality: AudioQuality,
     pub protected: bool,
+}
+
+// Debug formatting is recursive through StreamPlaylist. Only include
+// timing and range information, never signed locations or key identifiers.
+impl std::fmt::Debug for MediaResource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaResource")
+            .field("byte_range", &self.byte_range)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Segment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Segment")
+            .field("start_seconds", &self.start_seconds)
+            .field("duration_seconds", &self.duration_seconds)
+            .field("resource", &self.resource)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]
@@ -957,6 +976,29 @@ mod tests {
 
     fn base() -> Url {
         Url::parse("https://audio-ssl.itunes.apple.com/playlists/master.m3u8").unwrap()
+    }
+
+    #[test]
+    fn playlist_debug_omits_signed_resources_and_key_uris() {
+        let resource = MediaResource {
+            url: Arc::new(base().join("private-resource?sig=private-token").unwrap()),
+            byte_range: None,
+        };
+        let playlist = StreamPlaylist {
+            init: resource.clone(),
+            segments: vec![Segment {
+                start_seconds: 0.0,
+                duration_seconds: 2.0,
+                resource,
+                key_uri: "skd://private-key".into(),
+            }],
+            quality: AudioQuality::Aac256,
+            protected: true,
+        };
+        for output in [format!("{playlist:?}"), format!("{playlist:#?}")] {
+            assert!(!output.contains("private-"));
+            assert!(output.contains("duration_seconds"));
+        }
     }
 
     #[test]

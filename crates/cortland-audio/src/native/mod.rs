@@ -49,9 +49,10 @@ pub fn parse_preference(value: &str) -> CoreResult<PlaybackPreference> {
         "lossless" => Ok(PlaybackPreference::Lossless),
         "hires" => Ok(PlaybackPreference::HiResLossless),
         "atmos" => Ok(PlaybackPreference::DolbyAtmos),
-        _ => Err(CoreError::Playback(format!(
-            "Unknown audio quality {value:?}"
-        ))),
+        _ => Err(CoreError::Playback(
+            "Unknown audio quality. Choose automatic, aac, stereo, lossless, hires or atmos."
+                .into(),
+        )),
     }
 }
 
