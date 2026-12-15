@@ -1,7 +1,4 @@
-use crate::{
-    app::CortlandApp,
-    theme::{CortlandTheme, SIDEBAR_RAIL_WIDTH, TOOLTIP_RADIUS, TOOLTIP_TEXT_SIZE, ui_font},
-};
+use crate::theme::{CortlandTheme, SIDEBAR_RAIL_WIDTH, TOOLTIP_RADIUS, TOOLTIP_TEXT_SIZE, ui_font};
 use gpui_kit::{
     base::{
         ElementExt, Placement, Spring, Tooltip, TooltipOverlay, TooltipRequest, TooltipTransition,
@@ -24,7 +21,7 @@ const LINE_HEIGHT: Pixels = px(16.0);
 const VERTICAL_PADDING: f32 = 0.25;
 
 #[derive(Default)]
-struct TooltipHosts(HashMap<WindowId, WeakEntity<CortlandApp>>);
+struct TooltipHosts(HashMap<WindowId, std::rc::Weak<Tooltips>>);
 
 impl Global for TooltipHosts {}
 
@@ -57,7 +54,6 @@ fn preferred_placement(trigger: Bounds<Pixels>, viewport: Size<Pixels>) -> Place
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct Tooltips {
     pub(crate) overlay: Entity<TooltipOverlay>,
     owner: Rc<RefCell<Option<GlobalElementId>>>,
@@ -65,20 +61,16 @@ pub(crate) struct Tooltips {
 }
 
 impl Tooltips {
-    pub(crate) fn bind_window(window: &Window, cx: &mut Context<CortlandApp>) {
-        let app = cx.weak_entity();
+    pub(crate) fn bind_window(self: &Rc<Self>, window: &Window, cx: &mut App) {
         let id = window.window_handle().window_id();
-        if cx
-            .try_global::<TooltipHosts>()
-            .and_then(|hosts| hosts.0.get(&id))
-            == Some(&app)
-        {
-            return;
-        }
-        // The desktop host can wrap Cortland in a cached view beneath the window root.
         let hosts = &mut cx.default_global::<TooltipHosts>().0;
-        hosts.retain(|_, host| host.upgrade().is_some());
-        hosts.insert(id, app);
+        if hosts
+            .get(&id)
+            .is_none_or(|host| host.as_ptr() != Rc::as_ptr(self))
+        {
+            hosts.retain(|_, host| host.strong_count() > 0);
+            hosts.insert(id, Rc::downgrade(self));
+        }
     }
 
     pub(crate) fn new(cx: &mut App) -> Self {
@@ -134,10 +126,9 @@ impl Tooltips {
         });
     }
 
-    fn for_window(window: &Window, cx: &App) -> Option<Self> {
+    fn for_window(window: &Window, cx: &App) -> Option<Rc<Self>> {
         let id = window.window_handle().window_id();
-        let app = cx.try_global::<TooltipHosts>()?.0.get(&id)?.upgrade()?;
-        Some(app.read(cx).tooltips().clone())
+        cx.try_global::<TooltipHosts>()?.0.get(&id)?.upgrade()
     }
 
     pub(crate) fn dismiss(&self, cx: &mut App) {

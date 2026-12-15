@@ -1,12 +1,12 @@
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod activity;
 pub mod hevc;
+#[cfg(target_os = "macos")]
+pub mod macos_window;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod media_session;
 #[cfg(target_os = "macos")]
 pub mod music_video;
-#[cfg(target_os = "macos")]
-pub mod pointer_tracking;
 #[cfg(target_os = "macos")]
 #[path = "share/macos.rs"]
 pub mod share;

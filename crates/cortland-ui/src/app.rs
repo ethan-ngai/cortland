@@ -17,6 +17,8 @@ mod item_library;
 mod library_pages;
 #[path = "live_catalog.rs"]
 mod live_catalog;
+#[path = "mini_player.rs"]
+mod mini_player;
 #[path = "music_video.rs"]
 mod music_video;
 pub use music_video::{MusicVideoHost, MusicVideoPlayback, MusicVideoSource};
@@ -276,7 +278,8 @@ pub struct CortlandApp {
     pins_expanded: bool,
     sidebar_expanded: bool,
     sidebar_expansion: f32,
-    tooltips: Tooltips,
+    tooltips: Rc<Tooltips>,
+    mini_player: Option<mini_player::MiniPlayerHandle>,
     companion_open: bool,
     companion_expansion: f32,
     companion_tab: CompanionTab,
@@ -695,7 +698,8 @@ impl CortlandApp {
             pins_expanded: true,
             sidebar_expanded,
             sidebar_expansion: if sidebar_expanded { 1.0 } else { 0.0 },
-            tooltips: Tooltips::new(cx),
+            tooltips: Rc::new(Tooltips::new(cx)),
+            mini_player: None,
             companion_open: true,
             companion_expansion: 1.,
             companion_tab,
@@ -2870,6 +2874,15 @@ impl CortlandApp {
             return;
         }
 
+        self.handle_playback_key(event, window, cx);
+    }
+
+    fn handle_playback_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use cortland_core::Shortcut::*;
         let Some(key) = settings::shortcut_key(&event.keystroke) else {
             return;
@@ -2886,8 +2899,9 @@ impl CortlandApp {
             VolumeDown | VolumeUp => self.step_volume(action == VolumeUp, cx),
             PlayPause => self.toggle_play_pause(cx),
             Mute => self.toggle_mute(cx),
-            Lyrics => self.toggle_companion(CompanionTab::Lyrics, cx),
-            Queue => self.toggle_companion(CompanionTab::Queue, cx),
+            // Follow the same window-local actions as the View menu.
+            Lyrics => window.dispatch_action(Box::new(app_menu::Lyrics), cx),
+            Queue => window.dispatch_action(Box::new(app_menu::Queue), cx),
             Shuffle => self.toggle_shuffle(cx),
             Repeat => self.cycle_repeat(cx),
             Appearance => self.toggle_appearance(cx),
@@ -3004,7 +3018,7 @@ mod ambient_gradient_tests {
 
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        Tooltips::bind_window(window, cx);
+        self.tooltips.bind_window(window, cx);
         self.sync_fullscreen_player(window, cx);
         self.begin_stage_artwork_draw(window, cx);
         self.sync_sliders(window, cx);

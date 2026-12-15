@@ -865,7 +865,7 @@ impl CortlandApp {
     }
 
     pub(super) fn load_playing_lyrics(&mut self, retry: bool, cx: &mut Context<Self>) {
-        if self.visible_companion() != Some(CompanionTab::Lyrics) {
+        if self.visible_companion() != Some(CompanionTab::Lyrics) && !self.mini_lyrics_open() {
             return;
         }
         let (Some(live), Some(id)) = (&mut self.live, self.playback.current_track_id.clone())

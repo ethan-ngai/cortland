@@ -22,6 +22,12 @@ In **Settings → Library**, **Group compilations** places albums marked as comp
 
 In **Settings → Appearance**, enable **Increase Contrast** for stronger secondary text, lyrics, dividers and control outlines. You can independently enable **Reduce Motion** and **Reduce Transparency**.
 
+## Mini Player
+
+Choose **View → Mini Player** or press **⌘⇧M** on macOS or **Ctrl+Shift+M** on Windows and Linux. The compact window shares playback, volume and the queue with the main window. Use the lyrics button to expand synced lyrics. You can minimize the main window while listening.
+
+Press **Escape** in the Mini Player or choose **Show Main Window** to return. Closing just the Mini Player keeps playback running. Closing the main window also closes the Mini Player.
+
 ## Playback preferences
 
 In **Settings → General**, enable **Skip explicit songs** to filter marked songs and albums in search and discovery and skip marked songs during playback. Library and playlist entries stay visible. Unrated tracks, live broadcasts and videos can still contain explicit content.

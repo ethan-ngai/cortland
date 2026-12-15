@@ -172,6 +172,8 @@ translations! {
     SIDEBAR: ["Toggle Sidebar", "Afficher ou masquer la barre latérale", "Seitenleiste ein-/ausblenden", "Mostrar u ocultar barra lateral", "サイドバーの表示を切り替え", "切换边栏", "切換側邊欄"];
     CURRENT: ["Show Current Song", "Afficher le titre en cours", "Aktuellen Titel anzeigen", "Mostrar canción actual", "再生中の曲を表示", "显示当前歌曲", "顯示目前歌曲"];
     FULLSCREEN: ["Toggle Fullscreen Player", "Basculer le lecteur plein écran", "Vollbildplayer umschalten", "Alternar reproductor a pantalla completa", "フルスクリーン表示を切り替え", "切换全屏播放器", "切換全螢幕播放器"];
+    MINI_PLAYER: ["Mini Player", "Mini-lecteur", "Miniplayer", "Minirreproductor", "ミニプレーヤー", "迷你播放器", "迷你播放器"];
+    SHOW_MAIN_WINDOW: ["Show Main Window", "Afficher la fenêtre principale", "Hauptfenster zeigen", "Mostrar ventana principal", "メインウインドウを表示", "显示主窗口", "顯示主視窗"];
     TOGGLE_LYRICS: ["Toggle Lyrics", "Afficher ou masquer les paroles", "Liedtext ein-/ausblenden", "Mostrar u ocultar letra", "歌詞の表示を切り替え", "切换歌词", "切換歌詞"];
     TOGGLE_QUEUE: ["Toggle Queue", "Afficher ou masquer la file", "Warteliste ein-/ausblenden", "Mostrar u ocultar cola", "キューの表示を切り替え", "切换队列", "切換佇列"];
     CONTROLS: ["Controls", "Commandes", "Steuerung", "Controles", "コントロール", "控制", "控制"];
