@@ -3,7 +3,9 @@ mod account;
 #[path = "cortland-audio/radio.rs"]
 mod radio;
 use account::Account;
-use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preference};
+use cortland_audio::native::{
+    MediaLibrary, NativePlaybackEngine, OutputStats, SourceFormat, parse_preference,
+};
 use cortland_audio::streaming::{StreamConfig, sign_in};
 use cortland_core::{
     AudioQuality, CoreError, CoreResult, PcmRate, PlaybackEngine, PlaybackPreference, PlaybackState,
@@ -149,6 +151,12 @@ enum Payload {
     State {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         live: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        format: Option<SourceFormat>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_rate: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_stats: Option<OutputStats>,
         duration: u64,
         pcm_rate: Option<PcmRate>,
         position: u64,
@@ -343,7 +351,18 @@ impl Player {
             return Ok(ack());
         }
         let mut payload = state_payload(self.engine.state());
-        if let Payload::State { live, .. } = &mut payload {
+        if let Payload::State {
+            live,
+            format,
+            output_rate,
+            pcm_rate,
+            output_stats,
+            ..
+        } = &mut payload
+        {
+            *format = self.engine.source_format();
+            *output_rate = pcm_rate.map(|r| r.output_hz);
+            *output_stats = self.engine.output_stats();
             *live = self.live;
         }
         Ok(payload)
@@ -385,6 +404,9 @@ fn state_payload(state: PlaybackState) -> Payload {
 
     Payload::State {
         live: false,
+        format: None,
+        output_rate: None,
+        output_stats: None,
         duration: u64::try_from(state.duration.as_millis()).unwrap_or(u64::MAX),
         pcm_rate: state.pcm_rate,
         position: u64::try_from(state.position.as_millis()).unwrap_or(u64::MAX),

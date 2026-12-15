@@ -34,6 +34,26 @@ pub(super) enum Output {
 }
 
 impl Output {
+    pub(super) fn stats(&self) -> Option<super::OutputStats> {
+        match self {
+            Self::Pcm(out) => Some(super::OutputStats {
+                queued_frames: out.queued_frames(),
+                capacity_frames: out.queue.slots - 1,
+                underruns: out.queue.underruns.load(Ordering::Relaxed),
+            }),
+            #[cfg(target_os = "macos")]
+            Self::System(_) => None,
+        }
+    }
+
+    pub(super) fn set_draining(&self, draining: bool) {
+        match self {
+            Self::Pcm(out) => out.queue.draining.store(draining, Ordering::Release),
+            #[cfg(target_os = "macos")]
+            Self::System(_) => {}
+        }
+    }
+
     pub(super) fn open_stream(
         format: StreamFormat,
         output: StreamOutput,
@@ -569,6 +589,8 @@ pub(super) struct PcmQueue {
     read: AtomicUsize,
     write: AtomicUsize,
     played: AtomicU64,
+    underruns: AtomicU64,
+    draining: AtomicBool,
     max_callback_frames: AtomicUsize,
     gain: AtomicU32,
     paused: AtomicBool,
@@ -591,6 +613,8 @@ impl PcmQueue {
             read: AtomicUsize::new(0),
             write: AtomicUsize::new(0),
             played: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            draining: AtomicBool::new(false),
             max_callback_frames: AtomicUsize::new(0),
             gain: AtomicU32::new((f32::from(volume.min(100)) / 100.0).to_bits()),
             paused: AtomicBool::new(true),
@@ -608,6 +632,8 @@ impl PcmQueue {
         self.read.store(0, Ordering::Relaxed);
         self.write.store(0, Ordering::Relaxed);
         self.played.store(0, Ordering::Release);
+        self.underruns.store(0, Ordering::Relaxed);
+        self.draining.store(false, Ordering::Release);
         self.gain.store(
             (f32::from(volume.min(100)) / 100.0).to_bits(),
             Ordering::Relaxed,
@@ -728,6 +754,9 @@ impl PcmQueue {
                     index = 0;
                 }
             }
+        }
+        if frames == 0 && requested > 0 && !self.draining.load(Ordering::Acquire) {
+            self.underruns.fetch_add(1, Ordering::Relaxed);
         }
         underrun.fill(silence);
         self.played.fetch_add(frames as u64, Ordering::Release);
@@ -999,6 +1028,15 @@ mod tests {
         assert_eq!(output, [-0.5, 0.25, 0.125, -0.25, 0.0, 0.0]);
         assert_eq!(queue.played.load(Ordering::Acquire), 6);
         assert_eq!(queue.max_callback_frames.load(Ordering::Relaxed), 4);
+        assert_eq!(queue.underruns.load(Ordering::Relaxed), 0);
+        queue.render(&mut output, 2);
+        assert_eq!(queue.underruns.load(Ordering::Relaxed), 1);
+        queue.draining.store(true, Ordering::Release);
+        queue.render(&mut output, 2);
+        assert_eq!(queue.underruns.load(Ordering::Relaxed), 1);
+        queue.reset(100);
+        queue.render(&mut output, 2);
+        assert_eq!(queue.underruns.load(Ordering::Relaxed), 0);
     }
 
     #[test]

@@ -69,7 +69,44 @@ pub(crate) struct StreamFormat {
     pub(crate) quality: Option<AudioQuality>,
 }
 
+/// PCM callback health in output-device frames. Silence while paused or
+/// draining a completed decoder is excluded from the underrun count.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputStats {
+    pub queued_frames: usize,
+    pub capacity_frames: usize,
+    pub underruns: u64,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFormat {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bits: Option<u8>,
+}
+
+impl From<StreamFormat> for SourceFormat {
+    fn from(format: StreamFormat) -> Self {
+        let bits = match format.quality {
+            Some(
+                AudioQuality::Lossless { bit_depth, .. }
+                | AudioQuality::HiResLossless { bit_depth, .. },
+            ) => bit_depth,
+            _ => None,
+        };
+        Self {
+            sample_rate: format.sample_rate,
+            channels: format.channels,
+            bits,
+        }
+    }
+}
+
 pub struct NativePlaybackEngine {
+    format: Option<SourceFormat>,
+    stats: Option<OutputStats>,
     requests: Arc<Sender<Wake>>,
     // Commands borrow the engine mutably, so a single reply slot can serve every command.
     replies: Mutex<Receiver<Reply>>,
@@ -135,8 +172,17 @@ impl NativePlaybackEngine {
         Ok(Self {
             requests,
             replies: Mutex::new(replies),
+            format: None,
+            stats: None,
             state,
         })
+    }
+
+    pub fn source_format(&self) -> Option<SourceFormat> {
+        self.format
+    }
+    pub fn output_stats(&self) -> Option<OutputStats> {
+        self.stats
     }
 
     pub fn play_at(&mut self, track_id: &str, position: Duration) -> CoreResult<()> {
@@ -201,6 +247,8 @@ impl NativePlaybackEngine {
             .map_err(|_| disconnected())?
             .recv()
             .map_err(|_| disconnected())?;
+        self.format = reply.format;
+        self.stats = reply.stats;
         self.state = reply.state;
         reply.result
     }
@@ -357,6 +405,8 @@ enum Wake {
 }
 
 struct Reply {
+    format: Option<SourceFormat>,
+    stats: Option<OutputStats>,
     state: PlaybackState,
     result: CoreResult<()>,
 }
@@ -479,6 +529,8 @@ impl Worker {
             let result = self.handle(command);
             if reply
                 .send(Reply {
+                    format: self.session.as_ref().map(|s| s.format.into()),
+                    stats: self.session.as_ref().and_then(|s| s.output.stats()),
                     state: self.state.clone(),
                     result,
                 })
@@ -1625,6 +1677,7 @@ impl Session {
                 };
                 let Some(next) = next else {
                     self.eof = true;
+                    self.output.set_draining(true);
                     match &mut self.converter {
                         Some(converter) => converter.finish(&mut self.pending)?,
                         None => break,
