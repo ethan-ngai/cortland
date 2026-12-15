@@ -110,47 +110,48 @@ fn fetch_lyric_variants(
     fetch: impl Fn(&str) -> CoreResult<Vec<LyricLine>> + Sync,
     publish: &mut (dyn FnMut(&[LyricLine]) + Send),
 ) -> CoreResult<Vec<LyricLine>> {
-    let publisher = Mutex::new(Some(publish));
-    let (syllable, line) = std::thread::scope(|scope| {
-        let fallback = scope.spawn(|| {
-            let line = fetch("lyrics");
-            if let Ok(lines) = &line
-                && !lines.is_empty()
-                && let Some(publish) = publisher.lock().unwrap().as_mut()
-            {
-                publish(lines);
+    // Either Apple relationship can carry timed spans. Use the same winner
+    // for progressive publication and the final result, regardless of arrival order.
+    let best = Mutex::new((publish, (false, false, false), Vec::<LyricLine>::new()));
+    let load = |relationship| {
+        let lines = fetch(relationship)?;
+        if let Some(first) = lines.first() {
+            let rank = (
+                !first.untimed,
+                lines.iter().any(|line| !line.spans.is_empty()),
+                relationship == "syllable-lyrics",
+            );
+            let mut state = best.lock().unwrap();
+            let (publish, current, winner) = &mut *state;
+            if winner.is_empty() || rank > *current {
+                if lines != *winner {
+                    publish(&lines);
+                    *winner = lines;
+                }
+                *current = rank;
             }
-            line
-        });
-        let syllable = fetch("syllable-lyrics");
-        if let Ok(lines) = &syllable
-            && !lines.is_empty()
-            && !lines[0].untimed
-        {
-            // Close publication before the fallback can overwrite word timing.
-            let publish = publisher.lock().unwrap().take().unwrap();
-            publish(lines);
         }
+        Ok(())
+    };
+    let (syllable, line) = thread::scope(|scope| {
+        let fallback = scope.spawn(|| load("lyrics"));
+        let syllable = load("syllable-lyrics");
         let line = fallback
             .join()
             .unwrap_or_else(|_| Err(CoreError::Network("Lyrics worker failed".into())));
         (syllable, line)
     });
-
-    let mut untimed = None;
-    let mut failure = None;
-    for result in [syllable, line] {
-        match result {
-            Ok(lines) if lines.first().is_some_and(|line| line.untimed) => untimed = Some(lines),
-            Ok(lines) if !lines.is_empty() => return Ok(lines),
-            Ok(_) | Err(CoreError::NotFound(_)) => {}
-            Err(error) => failure = Some(error),
+    let (_, _, lines) = best.into_inner().unwrap();
+    if lines.is_empty() {
+        for result in [line, syllable] {
+            if let Err(error) = result
+                && !matches!(error, CoreError::NotFound(_))
+            {
+                return Err(error);
+            }
         }
     }
-    if let Some(lines) = untimed {
-        return Ok(lines);
-    }
-    failure.map_or_else(|| Ok(Vec::new()), Err)
+    Ok(lines)
 }
 
 fn fetch_lyrics_document(
@@ -723,6 +724,31 @@ mod tests {
         builder
             .body(ureq::Body::builder().data(Vec::new()))
             .unwrap()
+    }
+
+    #[test]
+    fn richer_timing_wins_even_when_the_syllable_endpoint_returns_only_lines() {
+        let mut published = Vec::new();
+        let result = fetch_lyric_variants(
+            |variant| {
+                if variant == "lyrics" {
+                    parse_ttml("<tt><body><p begin='1s'><span begin='1s' end='2s'>One</span></p></body></tt>")
+                } else {
+                    parse_ttml("<tt><body><p begin='1s'>One</p></body></tt>")
+                }
+            },
+            &mut |lines| published.push(lines[0].spans.len()),
+        ).unwrap();
+        assert_eq!(result[0].spans.len(), 1);
+        assert_eq!(published.last(), Some(&1));
+
+        let mut count = 0;
+        fetch_lyric_variants(
+            |_| parse_ttml("<tt><body><p begin='1s'>One</p></body></tt>"),
+            &mut |_| count += 1,
+        )
+        .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]
