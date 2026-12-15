@@ -408,6 +408,30 @@ pub(crate) struct StreamReader {
     track: Arc<TrackMedia>,
 }
 
+/// A live reader whose first PCM packet has already been decoded.
+/// Dropping the handle cancels its bounded producer.
+pub struct PreparedBroadcast(pub(crate) Box<StreamReader>);
+
+impl PreparedBroadcast {
+    pub fn open(url: &str) -> CoreResult<Self> {
+        let mut reader = open_broadcast(url, WorkerWake::default())?;
+        // Leave the format event queued for the output worker. The producer
+        // cannot run ahead by more than its bounded packet channel.
+        let first = reader
+            .packets
+            .recv_timeout(Duration::from_secs(15))
+            .map_err(|_| failure("Broadcast startup failed"))??;
+        let Packet::Audio(samples) = first else {
+            return Err(failure("Missing broadcast audio"));
+        };
+        if samples.is_empty() {
+            return Err(failure("Empty broadcast audio"));
+        }
+        reader.restore_prefix(samples, false);
+        Ok(Self(Box::new(reader)))
+    }
+}
+
 impl StreamReader {
     #[cfg(test)]
     pub(crate) fn test_packets() -> (Self, SyncSender<CoreResult<Packet>>) {

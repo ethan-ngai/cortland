@@ -9,6 +9,7 @@ use streaming::{Packet, Ready, StreamOutput};
 #[derive(Default)]
 pub(super) struct Transition {
     pub(super) ready: Option<Ready>,
+    pub(super) hint_only: bool,
     seconds: u8,
     head: Vec<f32>,
     end: bool,
@@ -40,7 +41,8 @@ impl PreparedNextTrack {
         normalize: bool,
     ) -> CoreResult<Option<usize>> {
         let format = current.format;
-        if !eligible(format)
+        if self.transition.hint_only
+            || !eligible(format)
             || current.reader().is_none()
             || current.converter.is_some()
             || current.output.sample_rate() != format.sample_rate
@@ -216,6 +218,11 @@ impl Transition {
         self.mixed = 0;
         self.appended = 0;
     }
+    pub(super) fn with_hint_only(mut self, value: bool) -> Self {
+        self.hint_only = value;
+        self
+    }
+
     pub(super) fn set_duration(&mut self, seconds: u8) {
         if self.seconds != seconds && !self.engaged() {
             self.seconds = seconds;

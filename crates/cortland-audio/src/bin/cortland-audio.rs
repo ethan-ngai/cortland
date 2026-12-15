@@ -1,8 +1,14 @@
+#[path = "cortland-audio/account.rs"]
+mod account;
+#[path = "cortland-audio/radio.rs"]
+mod radio;
+use account::Account;
 use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preference};
 use cortland_audio::streaming::{StreamConfig, sign_in};
 use cortland_core::{
     AudioQuality, CoreError, CoreResult, PcmRate, PlaybackEngine, PlaybackPreference, PlaybackState,
 };
+use radio::Radio;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +34,10 @@ struct Request {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Params {
+    #[serde(default, deserialize_with = "present")]
+    next_track_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    station_id: Option<String>,
     #[serde(default, deserialize_with = "present")]
     track_id: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -135,8 +145,10 @@ enum Reply {
 #[derive(Serialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 enum Payload {
-    Hello(Value),
+    Data(Value),
     State {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        live: bool,
         duration: u64,
         pcm_rate: Option<PcmRate>,
         position: u64,
@@ -168,55 +180,174 @@ enum Quality {
     },
 }
 
-fn execute(engine: &mut NativePlaybackEngine, request: Request) -> Result<Payload, Failure> {
-    let Params {
-        track_id,
-        position,
-        quality,
-        percent,
-    } = request.params;
-    match (
-        request.method.as_str(),
-        track_id,
-        position,
-        quality,
-        percent,
-    ) {
-        ("hello", None, None, None, None) => {
-            return Ok(Payload::Hello(json!({
-                "protocolVersion": 1,
-                "coreVersion": env!("CARGO_PKG_VERSION"),
-                "formats": engine.supported_preferences().iter().map(preference_name).collect::<Vec<_>>(),
-                "liveRadio": false
-            })));
+struct Player {
+    engine: NativePlaybackEngine,
+    account: Option<Account>,
+    preference: Option<PlaybackPreference>,
+    prepared: Option<Radio>,
+    live: bool,
+    closed: bool,
+}
+
+impl Player {
+    fn new(engine: NativePlaybackEngine, account: Option<Account>) -> Self {
+        Self {
+            engine,
+            account,
+            preference: None,
+            prepared: None,
+            live: false,
+            closed: false,
         }
-        ("state", None, None, None, None) => return Ok(state_payload(engine.refresh()?)),
-        ("play", Some(track_id), position, quality, None) if !track_id.trim().is_empty() => {
-            let preference = parse_preference(quality.as_deref().unwrap_or("automatic"))
-                .map_err(|_| Failure::INVALID)?;
-            engine.play_at_with_preference(
-                &track_id,
-                Duration::from_millis(position.unwrap_or(0)),
-                preference,
-            )?;
-        }
-        ("pause", None, None, None, None) => engine.pause()?,
-        ("resume", None, None, None, None) => engine.resume()?,
-        ("stop", None, None, None, None) => engine.stop()?,
-        ("seek", None, Some(position), None, None) => {
-            engine.seek(Duration::from_millis(position))?;
-        }
-        ("volume", None, None, None, Some(percent)) if (0.0..=100.0).contains(&percent) => {
-            engine.set_volume(percent.round() as u8)?;
-        }
-        ("hello" | "state" | "play" | "pause" | "resume" | "stop" | "seek" | "volume", ..) => {
-            return Err(Failure::INVALID);
-        }
-        _ => return Err(Failure::UNSUPPORTED),
     }
 
-    // Each command already updates the engine snapshot. State polls report asynchronous failures.
-    Ok(state_payload(engine.state()))
+    fn execute(&mut self, request: Request) -> Result<Payload, Failure> {
+        let Params {
+            track_id,
+            position,
+            quality,
+            percent,
+            station_id,
+            next_track_id,
+        } = request.params;
+        let method = request.method.as_str();
+        let quality = quality
+            .as_deref()
+            .map(parse_preference)
+            .transpose()
+            .map_err(|_| Failure::INVALID)?;
+        if next_track_id.is_some() && method != "play" {
+            return Err(Failure::INVALID);
+        }
+        let ack = || Payload::Data(json!(true));
+        match (method, track_id, position, quality, percent, station_id) {
+            ("hello", None, None, None, None, None) => {
+                let mut formats: Vec<_> = self
+                    .engine
+                    .supported_preferences()
+                    .iter()
+                    .map(preference_name)
+                    .collect();
+                formats.extend(["alac", "aac"]);
+                return Ok(Payload::Data(json!({
+                    "protocol":1,"version":env!("CARGO_PKG_VERSION"),
+                    "protocolVersion":1,"coreVersion":env!("CARGO_PKG_VERSION"),
+                    "formats":formats,"liveRadio":true,"devices":["default"]
+                })));
+            }
+            ("devices", None, None, None, None, None) => {
+                return Ok(Payload::Data(
+                    json!([{"id":"default","name":"System Audio Output","active":true}]),
+                ));
+            }
+            ("close", None, None, None, None, None) => {
+                self.closed = true;
+                return Ok(ack());
+            }
+            ("doctor" | "setup" | "session" | "logout" | "auth", None, None, None, None, None) => {
+                let account = self.account.as_ref().ok_or(Failure::UNSUPPORTED)?;
+                match method {
+                    "doctor" => return Ok(account.doctor()),
+                    "session" => return account.session(),
+                    "setup" => account.install()?,
+                    "auth" | "logout" => {
+                        let volume = self.engine.state().volume;
+                        self.engine.stop()?;
+                        self.engine = Account::idle()?;
+                        self.engine.set_volume(volume)?;
+                        self.live = false;
+                        self.prepared = None;
+                        if method == "logout" {
+                            account.logout()?;
+                        } else {
+                            let result = account.authenticate();
+                            self.engine = account.engine()?;
+                            self.engine.set_volume(volume)?;
+                            result?;
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                return Ok(ack());
+            }
+            ("state", None, None, None, None, None) => {
+                self.engine.refresh()?;
+            }
+            ("quality", None, None, Some(q), None, None) => {
+                self.preference = Some(q);
+                return Ok(ack());
+            }
+            ("play", Some(id), position, quality, None, None) if !id.trim().is_empty() => {
+                let preference = quality.or(self.preference).unwrap_or_default();
+                if next_track_id
+                    .as_ref()
+                    .is_some_and(|id| id.trim().is_empty())
+                {
+                    return Err(Failure::INVALID);
+                }
+                self.engine.play_at_with_preference(
+                    &id,
+                    Duration::from_millis(position.unwrap_or(0)),
+                    preference,
+                )?;
+                self.live = false;
+                if let Some(id) = next_track_id {
+                    self.engine.hint_next(id, preference);
+                }
+            }
+            ("prepareRadio" | "playRadio", None, None, None, None, Some(id))
+                if id.starts_with("ra.") =>
+            {
+                if !self.prepared.as_ref().is_some_and(|r| r.matches(&id)) {
+                    self.prepared = Some(Radio::prepare(&id)?);
+                }
+                if method == "prepareRadio" {
+                    return Ok(ack());
+                }
+                let radio = self.prepared.take().ok_or(Failure::INVALID)?;
+                self.engine.play_prepared_broadcast(id, radio.reader)?;
+                self.live = true;
+            }
+            ("pause", None, None, None, None, None) => self.engine.pause()?,
+            ("resume", None, None, None, None, None) => self.engine.resume()?,
+            ("stop", None, None, None, None, None) => {
+                self.engine.stop()?;
+                self.live = false;
+                self.prepared = None;
+            }
+            ("seek", None, Some(position), quality, None, None) => {
+                if self.live {
+                    return Err(Failure::UNSUPPORTED);
+                }
+                let position = Duration::from_millis(position);
+                if let Some(preference) = quality.or(self.preference) {
+                    self.engine.seek_with_preference(position, preference)?;
+                } else {
+                    self.engine.seek(position)?;
+                }
+            }
+            ("volume", None, None, None, Some(percent), None)
+                if (0.0..=100.0).contains(&percent) =>
+            {
+                self.engine.set_volume(percent.round() as u8)?
+            }
+            (
+                "hello" | "devices" | "close" | "doctor" | "setup" | "session" | "auth" | "logout"
+                | "state" | "quality" | "play" | "prepareRadio" | "playRadio" | "pause" | "resume"
+                | "stop" | "seek" | "volume",
+                ..,
+            ) => return Err(Failure::INVALID),
+            _ => return Err(Failure::UNSUPPORTED),
+        }
+        if self.account.is_some() && matches!(method, "pause" | "resume" | "stop" | "volume") {
+            return Ok(ack());
+        }
+        let mut payload = state_payload(self.engine.state());
+        if let Payload::State { live, .. } = &mut payload {
+            *live = self.live;
+        }
+        Ok(payload)
+    }
 }
 
 fn state_payload(state: PlaybackState) -> Payload {
@@ -253,6 +384,7 @@ fn state_payload(state: PlaybackState) -> Payload {
     });
 
     Payload::State {
+        live: false,
         duration: u64::try_from(state.duration.as_millis()).unwrap_or(u64::MAX),
         pcm_rate: state.pcm_rate,
         position: u64::try_from(state.position.as_millis()).unwrap_or(u64::MAX),
@@ -272,7 +404,15 @@ fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    mut engine: NativePlaybackEngine,
+    engine: NativePlaybackEngine,
+) -> io::Result<()> {
+    serve_player(&mut input, &mut output, Player::new(engine, None))
+}
+
+fn serve_player(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    mut player: Player,
 ) -> io::Result<()> {
     let mut line = Vec::new();
     let mut response = Vec::new();
@@ -289,7 +429,7 @@ fn serve(
             match parse_request(&line) {
                 Ok(request) => {
                     let id = request.id;
-                    match execute(&mut engine, request) {
+                    match player.execute(request) {
                         Ok(result) => Reply::Success {
                             id,
                             ok: true,
@@ -306,6 +446,9 @@ fn serve(
         response.push(b'\n');
         output.write_all(&response)?;
         output.flush()?;
+        if player.closed {
+            break;
+        }
     }
     Ok(())
 }
@@ -313,6 +456,11 @@ fn serve(
 fn run() -> CoreResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [mode, bundle, data] if mode == "core" => {
+            let account = Account::new(bundle.as_ref(), data.as_ref());
+            let player = Player::new(account.engine()?, Some(account));
+            serve_player(io::stdin().lock(), io::stdout().lock(), player)
+        }
         [mode, manifest] if mode == "serve" => {
             let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
             serve(io::stdin().lock(), io::stdout().lock(), engine)
@@ -342,7 +490,7 @@ fn run() -> CoreResult<()> {
         }
         _ => {
             return Err(CoreError::Playback(
-                "Usage: cortland-audio serve <manifest-path> | uploads <profile-dir> | <auth|stream> <native-helper> <runtime-dir> <profile-dir>".into(),
+                "Usage: cortland-audio core <bundle-dir> <data-dir> | serve <manifest-path> | uploads <profile-dir> | <auth|stream> <native-helper> <runtime-dir> <profile-dir>".into(),
             ));
         }
     };

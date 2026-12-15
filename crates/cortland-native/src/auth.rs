@@ -78,6 +78,12 @@ pub fn sign_in(helper: PathBuf, runtime: PathBuf, profile: PathBuf) -> CoreResul
     if !io::stdin().is_terminal() {
         return Err(auth_error("Run sign-in from an interactive terminal"));
     }
+    sign_in_on_tty(helper, runtime, profile)
+}
+
+/// Prompts read the controlling terminal directly, leaving stdin dedicated
+/// to the caller's protocol. Fail closed if there is no terminal.
+pub fn sign_in_on_tty(helper: PathBuf, runtime: PathBuf, profile: PathBuf) -> CoreResult<()> {
     let login = SignIn::new(helper, runtime, profile)?;
     eprintln!("Local sign-in via the installed Apple Music helper.");
     let username = prompt("Apple Account email: ")?;

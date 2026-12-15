@@ -157,6 +157,36 @@ impl NativePlaybackEngine {
         })
     }
 
+    /// Warm a matching play without appending any audio to the current song.
+    pub fn hint_next(&self, id: String, quality: PlaybackPreference) {
+        let _ = self.requests.send(Wake::HintNext(id, quality));
+    }
+
+    pub fn play_prepared_broadcast(
+        &mut self,
+        id: String,
+        prepared: streaming::PreparedBroadcast,
+    ) -> CoreResult<()> {
+        self.request(Command::PreparedBroadcast { id, prepared })
+    }
+
+    pub fn seek_with_preference(
+        &mut self,
+        position: Duration,
+        preference: PlaybackPreference,
+    ) -> CoreResult<()> {
+        let state = self.refresh()?;
+        let id = state
+            .current_track_id
+            .ok_or(CoreError::Unavailable("Current track"))?;
+        self.request(Command::Play {
+            id,
+            position,
+            preference: Some(preference),
+            playing: state.is_playing || state.is_buffering,
+        })
+    }
+
     pub fn stop(&mut self) -> CoreResult<()> {
         self.request(Command::Stop)
     }
@@ -271,6 +301,10 @@ impl PlaybackEngine for NativePlaybackEngine {
 }
 
 enum Command {
+    PreparedBroadcast {
+        id: String,
+        prepared: streaming::PreparedBroadcast,
+    },
     Broadcast {
         id: String,
         url: String,
@@ -315,6 +349,7 @@ impl WorkerWake {
 enum Wake {
     Command(Command),
     PrepareNext(Option<String>, u8),
+    HintNext(String, PlaybackPreference),
     Subscribe(Box<dyn Fn() + Send>),
     StartupAuthRequired(CoreError),
     OutputFailed,
@@ -411,7 +446,11 @@ impl Worker {
             let command = match next {
                 Ok(Wake::Command(command)) => command,
                 Ok(Wake::PrepareNext(id, seconds)) => {
-                    self.prepare_next_track(id, seconds);
+                    self.prepare_next_track(id, seconds, None);
+                    continue;
+                }
+                Ok(Wake::HintNext(id, preference)) => {
+                    self.prepare_next_track(Some(id), 0, Some(preference));
                     continue;
                 }
                 Ok(Wake::StartupAuthRequired(error)) => {
@@ -520,7 +559,14 @@ impl Worker {
     fn handle(&mut self, command: Command) -> CoreResult<()> {
         match command {
             Command::Broadcast { id, url } => {
-                let opening = streaming::open_broadcast(&url, self.wake.clone())?;
+                let reader = streaming::open_broadcast(&url, self.wake.clone())?;
+                return self.handle(Command::PreparedBroadcast {
+                    id,
+                    prepared: streaming::PreparedBroadcast(Box::new(reader)),
+                });
+            }
+            Command::PreparedBroadcast { id, prepared } => {
+                let opening = *prepared.0;
                 self.local_path = None;
                 self.next_track = None;
                 self.install_opening(id, Duration::ZERO, None, true, opening);
@@ -768,19 +814,26 @@ impl Worker {
         self.begin_stream_with_next(id, position, selection, playing, None)
     }
 
-    fn prepare_next_track(&mut self, id: Option<String>, seconds: u8) {
+    fn prepare_next_track(
+        &mut self,
+        id: Option<String>,
+        seconds: u8,
+        hint: Option<PlaybackPreference>,
+    ) {
         let (Some(id), Source::Streaming(config)) = (id, &self.source) else {
             self.next_track = None;
             return;
         };
-        let selection = self.settings.map_or_else(
-            || config.exact(self.preference),
-            |settings| config.preferred(settings),
-        );
+        let selection = match (hint, self.settings) {
+            (Some(preference), _) => config.exact(preference),
+            (None, Some(settings)) => config.preferred(settings),
+            (None, None) => config.exact(self.preference),
+        };
         if let Some(next) = self.next_track.as_mut()
             && next.id == id
             && next.selection == selection
         {
+            next.transition.hint_only = hint.is_some();
             next.transition.set_duration(seconds);
             return;
         }
@@ -795,7 +848,7 @@ impl Worker {
         ) {
             reader.activate();
             self.next_track = Some(PreparedNextTrack {
-                transition: transition::Transition::new(seconds),
+                transition: transition::Transition::new(seconds).with_hint_only(hint.is_some()),
                 id,
                 selection,
                 reader,

@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 cortland-core.workspace = true
+cortland-apple = { path = "../cortland-apple" }
 cpal = "0.16"
 m3u8-rs = "6.0.1"
 openjoc-api = "=0.21.1"
@@ -43,3 +44,6 @@ cc = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 coreaudio-rs = { version = "0.13", default-features = false, features = ["core_audio", "audio_toolbox"] }
+
+[dev-dependencies]
+tempfile = "3"

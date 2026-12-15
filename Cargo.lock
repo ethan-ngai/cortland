@@ -1374,6 +1374,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "coreaudio-rs",
+ "cortland-apple",
  "cortland-core",
  "cortland-native",
  "cpal",
@@ -1387,6 +1388,7 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia",
+ "tempfile",
  "ureq",
  "url",
  "windows 0.61.3",
