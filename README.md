@@ -121,6 +121,32 @@ Shared PCM output uses the source sample rate when the device supports it and re
 
 The quality tooltip shows the source and output rates when PCM is resampled. The standalone player reports these as `pcmRate.sourceHz` and `pcmRate.outputHz`. Matching rates, unity app volume, and Sound Check off preserve the app's PCM when the channel layout and output precision also match. End-to-end bit-perfect playback additionally requires a transparent system and device path.
 
+### Managed Rust player
+
+Run `cargo run -p cortland-audio -- core <native-bundle-dir> <private-data-dir>`. The native bundle contains the trusted platform helper. Use a dedicated private data directory. Managed mode installs checksum-pinned dependencies under `runtime/` and owns the account it creates under `session/`. Existing desktop profiles can use the separate `stream` and `uploads` modes below.
+
+The Rust player accepts the [Native Core v0.2.0 method set](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/docs/PROTOCOL.md) over private stdin and stdout. Use positive integer request IDs and one JSON object per line, up to 64 KiB. Match replies by ID and await dependent operations. Account and radio preparation may complete out of order. The command line and terminal prompts are specific to Cortland.
+
+| Methods | Behavior |
+| --- | --- |
+| `hello`, `devices`, `doctor` | Capabilities, system output, helper and account presence |
+| `setup`, `auth` | Verify or install runtime files. Sign-in prompts on the controlling terminal, including verification codes. |
+| `session` | **Returns private developer and subscriber tokens.** Use only over a trusted private pipe. Never log responses or forward this command to a network client. |
+| `play`, `quality`, `seek` | Use `trackId`, optional `nextTrackId`, `position` in milliseconds and `quality` as applicable. Quality choices include `aac`, `stereo`, `lossless`, `hires`, `atmos` and `automatic`. A hint never advances the queue. |
+| `prepareRadio`, `playRadio` | Use `stationId` for one of Apple's six public broadcasts. Preparation verifies decoded audio and stays reusable for 20 seconds. Live seeking is unsupported. |
+| `pause`, `resume`, `volume`, `state`, `stop` | Volume accepts `percent` from 0 to 100. State reports available source format, output rate and PCM queue health. Queue counts are in output frames. |
+| `logout`, `close` | Logout removes only the managed session directory. Close exits without deleting it. |
+
+For a public radio check, send each line after receiving the preceding reply.
+
+```jsonl
+{"id":1,"method":"hello"}
+{"id":2,"method":"prepareRadio","params":{"stationId":"ra.978194965"}}
+{"id":3,"method":"playRadio","params":{"stationId":"ra.978194965"}}
+{"id":4,"method":"state"}
+{"id":5,"method":"close"}
+```
+
 ### Headless Apple Music services
 
 With an existing authenticated profile, run `cargo run -p cortland-services -- <profile-dir> [music-dir]`. This read-only Rust process opens no audio device and starts no native helper. Send one JSON object per line on stdin, up to 64 KiB per request. Each response on stdout includes the request ID, `ok`, and either `result` or `error.code`. Treat the results as private library data.
@@ -146,7 +172,7 @@ The optional Music folder enables embedded lyrics and original tags for matching
 
 The lyrics reader supports plain text, TTML, LRC, enhanced LRC, and LRCLIB's LyricsFile YAML format. Lyrics lookup can send title, artist, album and duration to LRCLIB for missing timing or text. Apple's catalog lyrics flag does not describe custom upload attachments.
 
-The Rust API in `cortland-native` also exposes `daap::LibrarySync` for hosts that supply an authenticated Store session. This client has fixture coverage only. The packaged helper does not expose signed Store requests, so desktop and stdio cannot currently read custom lyrics directly from Apple's sync service.
+A Rust host with a Store authorizer can call `daap::Store::discover(authorize)`, then `daap::LibrarySync::connect(store)` and `cloud_library.attach_sync(sync)` for that same subscriber. The authorizer supplies headers for each exact GET URL. Store discovery accepts nested and flat library routes. The attachment fetch uses a separate client without Store headers. Missing local lyrics trigger the attachment lookup only when sync is attached. The packaged helper currently lacks this Store authorizer, so desktop and stdio use embedded tags and LRCLIB for uploads. Direct sync has fixture coverage only.
 
 ### Apple Music streaming
 
