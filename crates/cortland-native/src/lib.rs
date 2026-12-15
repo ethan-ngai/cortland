@@ -3,8 +3,11 @@
 mod auth;
 pub mod cloud;
 mod profile;
+pub mod protocol;
 mod runtime;
+mod upload;
 
 pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
 pub use profile::ProfileTokens;
 pub use runtime::{PlaybackRuntime, Runtime, StreamLicense};
+pub use upload::{upload_metadata, upload_reader};

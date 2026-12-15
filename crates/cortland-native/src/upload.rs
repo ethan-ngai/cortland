@@ -106,3 +106,20 @@ fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
         copyright: value(Key::Copyright),
     })
 }
+
+/// A matching original can supply embedded lyrics and a full release date.
+/// Browsing a library must never start a playback request for every row.
+pub fn upload_reader(
+    music: Option<std::path::PathBuf>,
+    cloud: Option<std::sync::Arc<crate::cloud::CloudLibrary>>,
+) -> impl Fn(&Track) -> Option<UploadMetadata> + Send + Sync {
+    move |track| {
+        let local = music
+            .as_deref()
+            .and_then(|path| upload_metadata(path, track));
+        match cloud.as_ref().and_then(|library| library.cached(&track.id)) {
+            Some(recording) => Some(recording.supplement(local.unwrap_or_default())),
+            None => local,
+        }
+    }
+}

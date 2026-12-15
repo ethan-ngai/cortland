@@ -712,15 +712,7 @@ fn session_catalog(
     Arc::new(
         AppleCatalog::new(tokens, storefront)
             .with_artwork_cache(cache)
-            .with_upload_metadata(move |track| {
-                let local = music
-                    .as_deref()
-                    .and_then(|path| cortland_audio::upload_metadata(path, track));
-                match cloud.as_ref().and_then(|library| library.cached(&track.id)) {
-                    Some(recording) => Some(recording.supplement(local.unwrap_or_default())),
-                    None => local,
-                }
-            }),
+            .with_upload_metadata(cortland_audio::upload_reader(music, cloud)),
     )
 }
 

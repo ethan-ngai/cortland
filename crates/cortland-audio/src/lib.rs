@@ -1,5 +1,4 @@
-mod upload;
-pub use upload::upload_metadata;
+pub use cortland_native::{upload_metadata, upload_reader};
 pub mod native;
 pub mod streaming;
 

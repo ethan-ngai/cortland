@@ -12,7 +12,9 @@ use std::{
     time::Duration,
 };
 
-const MAX_REQUEST_BYTES: usize = 64 * 1024;
+#[cfg(test)]
+use cortland_native::protocol::MAX_REQUEST_BYTES;
+use cortland_native::protocol::read_request;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,30 +94,6 @@ impl From<CoreError> for Failure {
                 CoreError::Unavailable(_) => "Requested playback capability is unavailable",
                 _ => "Playback operation failed",
             },
-        }
-    }
-}
-
-fn read_request(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<bool>> {
-    line.clear();
-    let mut oversized = false;
-    loop {
-        let chunk = input.fill_buf()?;
-        if chunk.is_empty() {
-            return Ok((oversized || !line.is_empty()).then_some(oversized));
-        }
-
-        let newline = chunk.iter().position(|byte| *byte == b'\n');
-        let end = newline.unwrap_or(chunk.len());
-        if !oversized {
-            oversized = line.len() + end > MAX_REQUEST_BYTES;
-            if !oversized {
-                line.extend_from_slice(&chunk[..end]);
-            }
-        }
-        input.consume(end + usize::from(newline.is_some()));
-        if newline.is_some() {
-            return Ok(Some(oversized));
         }
     }
 }

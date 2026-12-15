@@ -1,0 +1,260 @@
+//! Read-only Apple Music JSON-lines service. No sound device or runtime process.
+use cortland_apple::AppleCatalog;
+use cortland_core::{
+    Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, LibraryItem, LibrarySection,
+};
+use cortland_native::{ProfileTokens, cloud::CloudLibrary, protocol::read_request};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, Write},
+    path::Path,
+    sync::Arc,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    id: u64,
+    method: String,
+    #[serde(default = "empty")]
+    params: Value,
+}
+
+fn empty() -> Value {
+    json!({})
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "method",
+    content = "params",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+enum Query {
+    Hello {},
+    Library {
+        section: LibrarySection,
+        cursor: Option<String>,
+    },
+    Search {
+        query: String,
+    },
+    SearchLibrary {
+        query: String,
+    },
+    Album {
+        id: String,
+    },
+    Artist {
+        id: String,
+    },
+    Playlist {
+        id: String,
+    },
+    PersonalPlaylist {
+        id: String,
+    },
+    PlaylistFolder {
+        id: Option<String>,
+    },
+    PinnedPlaylists {},
+    StationTracks {
+        id: String,
+    },
+    RecordingAlbum {
+        isrc: String,
+    },
+    CloudMetadata {
+        id: String,
+    },
+    Lyrics {
+        id: String,
+    },
+}
+
+fn artist(a: &Artist) -> Value {
+    json!({"id":a.id,"name":a.name,"genre":a.genre,"origin":a.origin,"bio":a.bio})
+}
+
+fn search_results(results: cortland_core::CatalogResults) -> Value {
+    let artists = results.artists.iter().map(artist).collect::<Vec<_>>();
+    json!({"artists":artists,"collections":results.collections,"tracks":results.tracks})
+}
+
+struct Services {
+    catalog: AppleCatalog,
+    cloud: Arc<CloudLibrary>,
+}
+
+impl Services {
+    fn open(profile: &Path, music: Option<std::path::PathBuf>) -> CoreResult<Self> {
+        let tokens = Arc::new(ProfileTokens::load(profile)?);
+        let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
+        let catalog = AppleCatalog::new(tokens, None)
+            .with_upload_metadata(cortland_native::upload_reader(music, Some(cloud.clone())));
+        Ok(Self { catalog, cloud })
+    }
+
+    fn execute(&self, query: Query) -> CoreResult<Value> {
+        let catalog = &self.catalog;
+        Ok(match query {
+            Query::Hello {} => {
+                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","lyrics"]})
+            }
+            Query::Library { section, cursor } => {
+                let page = catalog.fetch_library_page(section, cursor.as_deref())?;
+                let items = page
+                    .items
+                    .into_iter()
+                    .map(|item| match item {
+                        LibraryItem::Song(track) => json!({"song":track}),
+                        LibraryItem::Artist {
+                            artist: a,
+                            favorite,
+                        } => json!({"artist":artist(&a),"favorite":favorite}),
+                        LibraryItem::Collection(c) => json!({"collection":c}),
+                    })
+                    .collect::<Vec<_>>();
+                json!({"items":items,"next":page.next})
+            }
+            Query::Search { query } => search_results(catalog.search(&query)?),
+            Query::SearchLibrary { query } => search_results(catalog.search_library(&query)?),
+            Query::Album { id } => json!(catalog.fetch_collection(&id)?),
+            Query::Artist { id } => {
+                let page = catalog.fetch_artist(&id)?;
+                json!({"artist":artist(&page.artist),"collections":page.collections,"tracks":page.tracks,"topSongsComplete":page.top_songs_complete})
+            }
+            Query::Playlist { id } => {
+                json!(catalog.fetch_collection_of_kind(&id, CollectionKind::Playlist)?)
+            }
+            Query::PersonalPlaylist { id } => json!(catalog.fetch_personal_playlist(&id)?),
+            Query::PlaylistFolder { id } => {
+                let page = catalog.playlist_folder(id.as_deref())?;
+                let folders = page
+                    .folders
+                    .iter()
+                    .map(|f| json!({"id":f.id,"title":f.title}))
+                    .collect::<Vec<_>>();
+                json!({"folders":folders, "title":page.folder_title, "playlists":page.playlists, "favoriteSongsId":page.favorite_songs_id})
+            }
+            Query::PinnedPlaylists {} => json!(catalog.pinned_playlists()?),
+            Query::StationTracks { id } => json!(catalog.station_tracks(&id)?),
+            Query::RecordingAlbum { isrc } => json!(catalog.recording_album(&isrc)?),
+            Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
+            Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
+        })
+    }
+}
+
+fn error_code(error: CoreError) -> &'static str {
+    match error {
+        CoreError::AuthRequired(_) => "authRequired",
+        CoreError::NotFound(_) => "notFound",
+        CoreError::LibraryChanged => "libraryChanged",
+        CoreError::Network(_) => "network",
+        CoreError::RequestRejected(_) => "rejected",
+        CoreError::RegionUnavailable => "regionUnavailable",
+        CoreError::ExplicitRestricted => "explicitRestricted",
+        _ => "unavailable",
+    }
+}
+
+fn serve(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    execute: impl Fn(Query) -> CoreResult<Value>,
+) -> io::Result<()> {
+    let mut line = Vec::new();
+    while let Some(oversized) = read_request(&mut input, &mut line)? {
+        let request = (!oversized && line.trim_ascii_start().starts_with(b"{"))
+            .then(|| serde_json::from_slice::<Request>(&line).ok())
+            .flatten();
+        let id = request.as_ref().map(|r| r.id);
+        let query = request.filter(|r| r.params.is_object()).and_then(|r| {
+            serde_json::from_value(json!({"method":r.method,"params":r.params})).ok()
+        });
+        let response = match query
+            .ok_or("invalid")
+            .and_then(|q| execute(q).map_err(error_code))
+        {
+            Ok(result) => json!({"id":id,"ok":true,"result":result}),
+            Err(code) => json!({"id":id,"ok":false,"error":{"code":code}}),
+        };
+        serde_json::to_writer(&mut output, &response)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (profile, music) = match args.as_slice() {
+        [profile] => (profile, None),
+        [profile, music] => (profile, Some(music.into())),
+        _ => {
+            return Err(io::Error::other(
+                "Usage: cortland-services <profile-dir> [music-dir]",
+            ));
+        }
+    };
+    let services =
+        Services::open(Path::new(profile), music).map_err(|e| io::Error::other(error_code(e)))?;
+    serve(io::stdin().lock(), io::stdout().lock(), |q| {
+        services.execute(q)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unexpected_fields_and_recovers_after_oversized_input() {
+        let mut input = vec![b'a'; cortland_native::protocol::MAX_REQUEST_BYTES + 1];
+        input.extend_from_slice(
+            br#"
+{"id":1,"method":"lyrics","params":{"id":"45","token":"private"}}
+{"id":2,"method":"hello","params":[]}
+{"id":3,"method":"library","params":{"section":"recently_added"}}"#,
+        );
+        let mut output = Vec::new();
+        serve(input.as_slice(), &mut output, |query| {
+            assert!(matches!(
+                query,
+                Query::Library {
+                    section: LibrarySection::RecentlyAdded,
+                    cursor: None
+                }
+            ));
+            Ok(json!(true))
+        })
+        .unwrap();
+        let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(replies.len(), 4);
+        assert!(
+            replies[..3]
+                .iter()
+                .all(|reply| reply["error"]["code"] == "invalid")
+        );
+        assert_eq!(replies[3], json!({"id":3,"ok":true,"result":true}));
+    }
+
+    #[test]
+    fn provider_failures_are_redacted() {
+        let mut output = Vec::new();
+        serve(&br#"{"id":7,"method":"hello"}"#[..], &mut output, |_| {
+            Err(CoreError::Network("secret".into()))
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap(),
+            json!({"id":7,"ok":false,"error":{"code":"network"}})
+        );
+    }
+}
