@@ -11,6 +11,7 @@ const SONG_OPTIONS: &[(&str, &str)] = &[
 const RECENT_OPTIONS: &[(&str, &str)] = &[
     ("include[library-albums]", "catalog"),
     ("include[library-artists]", "catalog"),
+    ("extend[library-artists]", "inFavorites"),
     ("include[library-songs]", "catalog"),
     ("relate[songs]", "albums"),
     ("include[songs]", "artists"),
@@ -131,7 +132,14 @@ impl AppleCatalog {
     ) -> (&'static str, &'static [(&'static str, &'static str)]) {
         match section {
             LibrarySection::RecentlyAdded => ("recently-added", RECENT_OPTIONS),
-            LibrarySection::Artists => ("artists", CATALOG_OPTIONS),
+            LibrarySection::Artists => (
+                "artists",
+                &[
+                    ("include", "catalog"),
+                    ("extend", "inFavorites"),
+                    ("limit", "100"),
+                ],
+            ),
             LibrarySection::Albums => ("albums", CATALOG_OPTIONS),
             LibrarySection::Songs => ("songs", SONG_OPTIONS),
         }
@@ -288,15 +296,16 @@ impl AppleCatalog {
 fn library_items(resources: Vec<Resource>) -> Vec<LibraryItem> {
     resources
         .into_iter()
-        .filter_map(|mut item| match item.kind.as_str() {
+        .filter_map(|item| match item.kind.as_str() {
             "library-albums" => Some(LibraryItem::Collection(library_album_summary(
                 &item,
                 Vec::new(),
             ))),
             "library-playlists" => Some(LibraryItem::Collection(item.collection(Vec::new()))),
-            "library-artists" => Some(LibraryItem::Artist(
-                item.take_catalog().unwrap_or(item).artist(),
-            )),
+            "library-artists" => {
+                let (artist, favorite) = item.library_artist();
+                Some(LibraryItem::Artist { artist, favorite })
+            }
             "library-songs" => Some(LibraryItem::Song(item.library_song())),
             _ => None,
         })

@@ -573,7 +573,10 @@ impl CortlandApp {
                     cache.collections.push(collection);
                     id
                 }
-                LibraryItem::Artist(artist) => {
+                LibraryItem::Artist { artist, favorite } => {
+                    if favorite {
+                        self.favorite_artists.insert(artist.id.clone());
+                    }
                     let id = SearchResultId::Artist(artist.id.clone());
                     cache.artists.push(artist);
                     id

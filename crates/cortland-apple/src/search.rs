@@ -156,6 +156,7 @@ impl AppleCatalog {
             ),
             ("limit", &LIBRARY_LIMIT.to_string()),
             ("include[library-artists]", "catalog"),
+            ("extend[library-artists]", "inFavorites"),
             ("include[library-albums]", "catalog"),
             ("include[library-playlists]", "catalog"),
             ("include[library-songs]", "catalog"),
@@ -209,11 +210,16 @@ impl AppleCatalog {
 fn add_library_result(found: &mut CatalogResults, mut item: Resource) {
     if item.kind == "library-songs" {
         found.tracks.push(item.library_song());
+    } else if item.kind == "library-artists" {
+        let (artist, favorite) = item.library_artist();
+        if favorite {
+            found.favorite_artist_ids.insert(artist.id.clone());
+        }
+        found.artists.push(artist);
     } else if let Some(catalog) = item.take_catalog() {
         add_catalog_result(found, catalog);
     } else {
         match item.kind.as_str() {
-            "library-artists" => found.artists.push(item.artist()),
             "library-albums" => found.collections.push(item.collection(Vec::new())),
             "library-playlists" => {
                 found.library_playlist_ids.insert(item.id.clone());
@@ -228,6 +234,20 @@ fn add_library_result(found: &mut CatalogResults, mut item: Resource) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn artist_favorite_follows_catalog_identity() {
+        let item = serde_json::from_value(json!({
+            "type":"library-artists", "id":"r.a", "attributes":{"name":"A","inFavorites":true},
+            "relationships":{"catalog":{"data":[{"id":"42","type":"artists","attributes":{"name":"A"}}]}}
+        })).unwrap();
+        let mut found = CatalogResults::default();
+        add_library_result(&mut found, item);
+        assert_eq!(found.artists[0].id, "42");
+        let mut catalog = CatalogResults::default();
+        catalog.apply_library_prior(found);
+        assert!(catalog.favorite_artist_ids.contains("42"));
+    }
 
     #[test]
     fn cloud_upload_search_keeps_unmatched_artist_and_album() {

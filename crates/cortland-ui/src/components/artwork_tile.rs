@@ -100,6 +100,14 @@ pub(crate) struct TileCaption<'a> {
 
 impl TileCaption<'_> {
     pub(crate) fn render(self, theme: &CortlandTheme) -> Div {
+        self.render_with_accessory(theme, None)
+    }
+
+    pub(crate) fn render_with_accessory(
+        self,
+        theme: &CortlandTheme,
+        accessory: Option<Div>,
+    ) -> Div {
         div()
             .flex()
             .flex_col()
@@ -113,18 +121,21 @@ impl TileCaption<'_> {
                     .truncate()
                     .child(heading.to_owned())
             }))
-            .child(title_with_explicit_badge(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .truncate()
-                    .child(self.title.to_owned())
-                    .when_some(self.style.title_size(), |title, size| title.text_size(size))
-                    .when(matches!(self.style, TileCaptionStyle::Feature), |title| {
-                        title.font(display_font())
-                    }),
-                self.explicit,
-                *theme,
-            ))
+            .child(
+                title_with_explicit_badge(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(self.title.to_owned())
+                        .when_some(self.style.title_size(), |title, size| title.text_size(size))
+                        .when(matches!(self.style, TileCaptionStyle::Feature), |title| {
+                            title.font(display_font())
+                        }),
+                    self.explicit,
+                    *theme,
+                )
+                .children(accessory),
+            )
             .children(self.subtitle)
             .children(self.description.map(|description| {
                 Self::plain_subtitle(description.to_owned(), rems(0.875), theme)

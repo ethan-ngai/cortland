@@ -40,7 +40,7 @@ impl LibrarySection {
 #[derive(Debug, Clone)]
 pub enum LibraryItem {
     Collection(Collection),
-    Artist(Artist),
+    Artist { artist: Artist, favorite: bool },
     Song(Track),
 }
 

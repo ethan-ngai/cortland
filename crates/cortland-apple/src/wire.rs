@@ -75,6 +75,7 @@ pub(crate) struct Attributes {
     pub(crate) kind: String,
     pub(crate) title: Option<LocalizedText>,
     pub(crate) reason: Option<LocalizedText>,
+    in_favorites: bool,
     pub(crate) can_edit: Option<bool>,
     is_public: Option<bool>,
     tags: Option<Vec<String>>,
@@ -497,6 +498,15 @@ impl Resource {
             }),
             additional_genres: a.genre_names.iter().skip(1).cloned().collect(),
         }
+    }
+
+    pub(crate) fn library_artist(mut self) -> (Artist, bool) {
+        let favorite = self.attributes.in_favorites;
+        let resource = self.take_catalog().unwrap_or(self);
+        (
+            resource.artist(),
+            favorite || resource.attributes.in_favorites,
+        )
     }
 
     pub fn artist(&self) -> Artist {

@@ -108,6 +108,7 @@ fn append_page(rows: &mut CatalogResults, cursor: SearchCursor, page: CatalogRes
         }
         seen.insert(id)
     };
+    rows.favorite_artist_ids.extend(page.favorite_artist_ids);
     rows.artists.extend(
         page.artists
             .into_iter()

@@ -10,6 +10,7 @@ use crate::{
             album_subtitle_action, album_subtitle_destination, artwork_subtitle,
         },
         collection_play::CollectionPlay,
+        favorite_glyph::favorite_glyph,
         glass::{ArtworkReveal, ArtworkShape, SpringIconButton, icon},
         item_menu::MenuTarget,
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
@@ -237,6 +238,29 @@ impl<'a> SearchHit<'a> {
             Self::Song(_, artwork_id) => artwork_id,
             Self::ArtistSong(_, song) => &song.album_id,
         }
+    }
+
+    fn favorite_badge(
+        self,
+        app: &CortlandApp,
+        key: &SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Div> {
+        let Self::Artist(artist) = self else {
+            return None;
+        };
+        app.is_artist_favorited(artist.id).then(|| {
+            favorite_glyph(
+                (ElementId::from(key.clone()), "favorite"),
+                true,
+                false,
+                rems(0.8125).to_pixels(window.rem_size()),
+                app.theme(),
+                window,
+                cx,
+            )
+        })
     }
 
     fn demand_release_covers(
@@ -873,7 +897,7 @@ pub(crate) fn render_search_preview(
                             app,
                             hit,
                             id.clone(),
-                            hit_row(app, hit, px(34.), false, hovered, id, true)
+                            hit_row(app, hit, px(34.), false, (hovered, id), true, (window, cx))
                                 .h(PREVIEW_HIT_HEIGHT)
                                 .py_0()
                                 .children(hit.demand_release_covers(app, cx)),
@@ -1196,10 +1220,25 @@ fn search_result_item(
     );
     let link = link.w_full();
     let row = match group {
-        SearchSection::TopResults => {
-            hit_row(app, hit, px(45.), false, hovered, id.clone(), true).py_3()
-        }
-        SearchSection::Songs => hit_row(app, hit, px(38.), show_divider, hovered, id.clone(), true),
+        SearchSection::TopResults => hit_row(
+            app,
+            hit,
+            px(45.),
+            false,
+            (hovered, id.clone()),
+            true,
+            (window, cx),
+        )
+        .py_3(),
+        SearchSection::Songs => hit_row(
+            app,
+            hit,
+            px(38.),
+            show_divider,
+            (hovered, id.clone()),
+            false,
+            (window, cx),
+        ),
         _ => {
             let play = collection_play(hit, &id, hovered, app, cx);
             return link.child(
@@ -1321,6 +1360,7 @@ fn artwork_card(
     } else {
         None
     };
+    let favorite = hit.favorite_badge(app, &id, window, cx);
     let plain = move |text| TileCaption::plain_subtitle(text, style.subtitle_size(), &theme);
     // Prepaint-only captions cannot register a tab stop during layout.
     let (artwork, caption) = if let Some(height) = layout
@@ -1335,8 +1375,15 @@ fn artwork_card(
             move |bounds, window, _| {
                 let nearby = window.content_mask().bounds.dilate(size);
                 [nearby.intersects(&bounds).then(|| {
-                    catalog_item_text(&title, subtitle.map(plain), explicit, &theme, style)
-                        .into_any_element()
+                    catalog_item_text(
+                        &title,
+                        subtitle.map(plain),
+                        explicit,
+                        &theme,
+                        style,
+                        favorite,
+                    )
+                    .into_any_element()
                 })]
             },
         )
@@ -1352,6 +1399,7 @@ fn artwork_card(
                 hit.is_explicit(),
                 &theme,
                 style,
+                favorite,
             )
         };
         (artwork, caption.into_any_element())
@@ -1710,29 +1758,37 @@ fn library_song_row(
         )
         .clamp(0., 1.)
     });
-    let content = hit_row(app, hit, side, show_divider, hovered, id, true)
-        .when_some(check, |row, alpha| {
-            row.child(
-                div()
-                    .flex_none()
-                    .size_5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.row_divider)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        icon(
-                            CortlandIcon::Check,
-                            rems(0.875).to_pixels(window.rem_size()),
-                            theme.accent_text,
-                        )
-                        .opacity(alpha),
-                    ),
-            )
-        })
-        .children(hit.demand_release_covers(app, cx));
+    let content = hit_row(
+        app,
+        hit,
+        side,
+        show_divider,
+        (hovered, id),
+        false,
+        (window, cx),
+    )
+    .when_some(check, |row, alpha| {
+        row.child(
+            div()
+                .flex_none()
+                .size_5()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.row_divider)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    icon(
+                        CortlandIcon::Check,
+                        rems(0.875).to_pixels(window.rem_size()),
+                        theme.accent_text,
+                    )
+                    .opacity(alpha),
+                ),
+        )
+    })
+    .children(hit.demand_release_covers(app, cx));
     div()
         .relative()
         .w_full()
@@ -1913,12 +1969,13 @@ fn hit_row(
     hit: SearchHit<'_>,
     size: Pixels,
     show_divider: bool,
-    hovered: bool,
-    id: SharedString,
+    (hovered, id): (bool, SharedString),
     show_kind: bool,
+    (window, cx): (&mut Window, &mut App),
 ) -> Div {
     let theme = app.theme();
     let placeholder = app.placeholder_cover();
+    let favorite = hit.favorite_badge(app, &id, window, cx);
     let artwork = if let Some(playback_id) = hit.playback_id() {
         SongArtwork {
             id,
@@ -1952,7 +2009,7 @@ fn hit_row(
         .items_center()
         .gap_2p5()
         .child(artwork)
-        .child(hit_text(hit, &theme, show_kind))
+        .child(hit_text(hit, &theme, show_kind, favorite))
         .when(show_divider, |row| {
             row.child(
                 div()
@@ -1981,7 +2038,7 @@ pub(crate) fn compact_song_result(
     let (link, hovered, id) = hit_link(group, hit, false, app.theme(), window, cx);
     let size = px(38.);
     link.w_full().child(
-        hit_row(app, hit, size, false, hovered, id, false)
+        hit_row(app, hit, size, false, (hovered, id), false, (window, cx))
             .children(app.demand_track_cover(track, size, cx.weak_entity()))
             .child(
                 div()
@@ -2012,7 +2069,12 @@ fn hit_subtitle(hit: SearchHit<'_>, show_kind: bool) -> Option<String> {
     }
 }
 
-fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
+fn hit_text(
+    hit: SearchHit<'_>,
+    theme: &CortlandTheme,
+    show_kind: bool,
+    favorite: Option<Div>,
+) -> Div {
     let subtitle = hit_subtitle(hit, show_kind);
     if !matches!(hit, SearchHit::Song(..) | SearchHit::ArtistSong(..)) {
         return catalog_item_text(
@@ -2021,6 +2083,7 @@ fn hit_text(hit: SearchHit<'_>, theme: &CortlandTheme, show_kind: bool) -> Div {
             hit.is_explicit(),
             theme,
             TileCaptionStyle::Catalog,
+            favorite,
         );
     }
     song_hit_text(hit, subtitle, theme)
@@ -2044,6 +2107,7 @@ fn catalog_item_text(
     explicit: bool,
     theme: &CortlandTheme,
     style: TileCaptionStyle,
+    favorite: Option<Div>,
 ) -> Div {
     TileCaption {
         title,
@@ -2053,7 +2117,7 @@ fn catalog_item_text(
         subtitle,
         description: None,
     }
-    .render(theme)
+    .render_with_accessory(theme, favorite)
 }
 
 #[cfg(test)]

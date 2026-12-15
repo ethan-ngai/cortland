@@ -2537,6 +2537,8 @@ impl CortlandApp {
             .and_then(|result| result.as_ref().ok());
         if let Some(results) = results {
             let results = &results.results;
+            self.favorite_artists
+                .extend(results.favorite_artist_ids.iter().cloned());
             live.known_personal_playlists
                 .extend(results.library_playlist_ids.iter().cloned());
             live.known_library_items

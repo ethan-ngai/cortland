@@ -546,6 +546,7 @@ pub struct CatalogResults {
     pub tracks: Vec<Track>,
     pub top_results: Vec<SearchResultId>,
     pub library_matches: HashSet<SearchResultId>,
+    pub favorite_artist_ids: HashSet<String>,
     pub library_playlist_ids: HashSet<String>,
 }
 
@@ -560,6 +561,7 @@ pub enum SearchResultId {
 
 impl CatalogResults {
     pub fn apply_library_prior(&mut self, library: Self) {
+        self.favorite_artist_ids.extend(library.favorite_artist_ids);
         for artist in library.artists {
             self.library_matches
                 .insert(SearchResultId::Artist(artist.id.clone()));
