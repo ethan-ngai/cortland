@@ -1,13 +1,8 @@
-use super::{
-    ArtworkCaption, ArtworkTileSlot, SearchHit, artwork_grid_cell, artwork_tile_with_layout,
-    hit_key, result_hover,
-};
+use super::{SearchHit, hit_key, result_hover};
 use crate::{
     app::CortlandApp,
     components::{
-        artwork_tile::{
-            ARTWORK_TILE_GAP, ARTWORK_TILE_PADDING, artwork_subtitle_id, has_album_artist_subtitle,
-        },
+        artwork_tile::{artwork_subtitle_id, has_album_artist_subtitle},
         collection_play::CollectionPlay,
         viewport_visual::{OffscreenGap, viewport_elements},
     },
@@ -17,14 +12,14 @@ use gpui_kit::{base::Link, *};
 use std::{any::type_name, cell::RefCell, collections::HashSet, rc::Rc};
 
 #[derive(Default)]
-struct GridFocus {
-    mounted: Vec<MountedTile>,
+struct LibraryFocus {
+    mounted: Vec<MountedItem>,
     accessibility: bool,
     eager_items: HashSet<SearchResultId>,
 }
 
 #[derive(Clone)]
-struct MountedTile {
+struct MountedItem {
     id: SearchResultId,
     tile: FocusHandle,
     play: Option<FocusHandle>,
@@ -32,23 +27,21 @@ struct MountedTile {
     hover: Option<Entity<bool>>,
 }
 
-pub(super) struct ArtworkGridViewport {
+pub(super) struct LibraryViewport {
     app: WeakEntity<CortlandApp>,
     group: &'static str,
-    show_kind: bool,
     items: Vec<Option<SearchResultId>>,
     artist_subtitles: Vec<bool>,
-    focus: Rc<RefCell<GridFocus>>,
+    focus: Rc<RefCell<LibraryFocus>>,
     focused: Option<SearchResultId>,
     hovered: Vec<SearchResultId>,
     eager_focus: Option<(FocusHandle, HashSet<SearchResultId>)>,
     gap: RefCell<OffscreenGap>,
 }
 
-impl ArtworkGridViewport {
+impl LibraryViewport {
     pub(super) fn prepare(
         group: &'static str,
-        show_kind: bool,
         hits: &[SearchHit<'_>],
         defer: bool,
         window: &mut Window,
@@ -56,9 +49,9 @@ impl ArtworkGridViewport {
     ) -> Option<Self> {
         let focus = window
             .use_keyed_state(
-                (ElementId::from("artwork-grid-focus"), group),
+                (ElementId::from("library-result-focus"), group),
                 cx,
-                |_, _| Rc::new(RefCell::new(GridFocus::default())),
+                |_, _| Rc::new(RefCell::new(LibraryFocus::default())),
             )
             .read(cx)
             .clone();
@@ -93,7 +86,7 @@ impl ArtworkGridViewport {
             .filter(|item| item.hover.as_ref().is_some_and(|hover| *hover.read(cx)))
             .map(|item| item.id.clone())
             .collect();
-        // A continuation can turn a small eager grid into a sparse grid while a tile is focused.
+        // A continuation can turn a small eager list into a sparse list while an item is focused.
         let eager_items = std::mem::take(&mut state.eager_items);
         let eager_focus = current
             .filter(|_| !eager_items.is_empty())
@@ -103,7 +96,6 @@ impl ArtworkGridViewport {
         Some(Self {
             app: cx.weak_entity(),
             group,
-            show_kind,
             items: hits.iter().copied().map(item_id).collect(),
             artist_subtitles: hits
                 .iter()
@@ -127,14 +119,15 @@ impl ArtworkGridViewport {
         mounted: bool,
         window: &mut Window,
         cx: &mut App,
-    ) -> MountedTile {
+    ) -> MountedItem {
         let item = self.items[index]
             .as_ref()
-            .expect("clipped tile has a catalog id");
+            .expect("clipped result has a catalog id");
         let (kind, id, has_play) = match item {
-            SearchResultId::Artist(id) => ("Artist", id, false),
-            SearchResultId::Album(id) => ("Album", id, true),
-            SearchResultId::Playlist(id) => ("Playlist", id, true),
+            SearchResultId::Artist(id) => (crate::labels::ARTIST.text(), id, false),
+            SearchResultId::Album(id) => (crate::labels::ALBUM.text(), id, true),
+            SearchResultId::Playlist(id) => (crate::labels::PLAYLIST.text(), id, true),
+            SearchResultId::Song(id) => (crate::labels::SONG.text(), id, false),
             _ => unreachable!(),
         };
         let key = hit_key(self.group, kind, id);
@@ -166,7 +159,7 @@ impl ArtworkGridViewport {
             });
             (tile, play, subtitle)
         });
-        let mounted = MountedTile {
+        let mounted = MountedItem {
             id: item.clone(),
             tile,
             play,
@@ -220,82 +213,63 @@ impl ArtworkGridViewport {
     pub(super) fn reserve(
         self: Rc<Self>,
         index: usize,
-        width: Pixels,
-        side: Pixels,
-        caption: Pixels,
-        rem: Pixels,
-        opacity: f32,
+        extent: Size<Length>,
+        nearby: Pixels,
+        build: impl FnOnce(
+            &CortlandApp,
+            SearchHit<'_>,
+            &mut Window,
+            &mut Context<CortlandApp>,
+        ) -> AnyElement
+        + 'static,
     ) -> AnyElement {
-        let height = side + caption + (ARTWORK_TILE_PADDING * 2. + ARTWORK_TILE_GAP).to_pixels(rem);
-        // Keep flex-wrap geometry without laying out an outer cell for clipped tiles.
-        // Materialized cells retain the original opacity wrapper.
-        viewport_elements(
-            gpui_kit::size(width.into(), height.into()),
-            move |bounds, window, cx| {
-                let item = self.items[index]
-                    .as_ref()
-                    .expect("clipped tile has a catalog id");
-                let retained_focus =
-                    self.eager_focus
-                        .as_ref()
-                        .is_some_and(|(focused, eager_items)| {
-                            if !eager_items.contains(item) {
-                                return false;
-                            }
-                            let tile = self.handles(index, false, window, cx);
-                            &tile.tile == focused
-                                || tile.play.as_ref() == Some(focused)
-                                || tile.subtitle.as_ref() == Some(focused)
-                        });
-                if retained_focus
-                    || self.focused.as_ref() == Some(item)
-                    || self.hovered.contains(item)
-                    || window
-                        .content_mask()
-                        .bounds
-                        .dilate(side)
-                        .intersects(&bounds)
-                {
-                    let [first, last] = self.close_gap(window, cx);
-                    self.handles(index, true, window, cx);
-                    let body = self
-                        .app
-                        .update(cx, |app, cx| {
-                            let hit = app.library_hit(item)?;
-                            let caption = if self.show_kind {
-                                ArtworkCaption::KindAndCreator
-                            } else {
-                                ArtworkCaption::Creator
-                            };
-                            Some(artwork_grid_cell(
-                                width,
-                                opacity,
-                                artwork_tile_with_layout(
-                                    app,
-                                    self.group,
-                                    hit,
-                                    ArtworkTileSlot::eager(width),
-                                    caption,
-                                    window,
-                                    cx,
-                                )
-                                .into_any_element(),
-                            ))
-                        })
-                        .ok()
-                        .flatten();
-                    [first, last, body]
+        // Preserve layout and tab order without mounting controls for clipped results.
+        viewport_elements(extent, move |bounds, window, cx| {
+            let item = self.items[index]
+                .as_ref()
+                .expect("clipped result has a catalog id");
+            let retained_focus = self
+                .eager_focus
+                .as_ref()
+                .is_some_and(|(focused, eager_items)| {
+                    if !eager_items.contains(item) {
+                        return false;
+                    }
+                    let tile = self.handles(index, false, window, cx);
+                    &tile.tile == focused
+                        || tile.play.as_ref() == Some(focused)
+                        || tile.subtitle.as_ref() == Some(focused)
+                });
+            if retained_focus
+                || self.focused.as_ref() == Some(item)
+                || self.hovered.contains(item)
+                || window
+                    .content_mask()
+                    .bounds
+                    .dilate(nearby)
+                    .intersects(&bounds)
+            {
+                let [first, last] = self.close_gap(window, cx);
+                self.handles(index, true, window, cx);
+                let body = self
+                    .app
+                    .update(cx, |app, cx| {
+                        let hit = app.library_hit(item)?;
+                        Some(build(app, hit, window, cx))
+                    })
+                    .ok()
+                    .flatten();
+                [first, last, body]
+            } else {
+                self.gap.borrow_mut().visit(index);
+                let [first, last] = if index + 1 == self.items.len() {
+                    self.close_gap(window, cx)
                 } else {
-                    self.gap.borrow_mut().visit(index);
-                    let [first, last] = if index + 1 == self.items.len() {
-                        self.close_gap(window, cx)
-                    } else {
-                        [None, None]
-                    };
-                    [first, last, None]
-                }
-            },
-        )
+                    [None, None]
+                };
+                [first, last, None]
+            }
+        })
         .into_any_element()
     }
 }
@@ -304,6 +278,26 @@ fn item_id(hit: SearchHit<'_>) -> Option<SearchResultId> {
     match hit {
         SearchHit::Artist(artist) => Some(SearchResultId::Artist(artist.id.to_owned())),
         SearchHit::Collection(collection) => Some(SearchResultId::collection(collection)),
+        SearchHit::Song(track, _) if track.is_playable() => {
+            Some(SearchResultId::Song(track.id.clone()))
+        }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SearchHit, SearchResultId, item_id};
+
+    #[test]
+    fn only_playable_songs_get_keyboard_proxies() {
+        let mut track = cortland_core::sample_library().default_collection().tracks[0].clone();
+        let id = |song: &cortland_core::Track| item_id(SearchHit::Song(song, "different-cover"));
+        assert_eq!(id(&track), Some(SearchResultId::Song(track.id.clone())));
+        track.unavailable = true;
+        assert_eq!(id(&track), None);
+        track.unavailable = false;
+        track.id = "i.imported".into();
+        assert_eq!(id(&track), None);
     }
 }

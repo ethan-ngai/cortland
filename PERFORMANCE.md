@@ -292,3 +292,5 @@ The production stage uses the existing scroll `Div`, exact-height row slots driv
 ## December 15 efficiency checks
 
 Stereo EQ processes both channels together and dispatches once per block by active filter count. In 31 alternating release pairs on Apple Silicon, one second of generated PCM in 1,024-frame blocks took 346 to 159 µs with Bass Booster at 48 kHz, 589 to 278 µs with ten bands at 48 kHz, and 2,407 to 1,188 µs with ten bands and mono mixing at 192 kHz. The samples matched bit for bit. These timings isolate DSP and exclude decoding and output.
+
+Library Songs now shares the artwork grid’s focus handling and mounts eligible links near the viewport. For 1,000 synthetic songs in a hidden 1,200 × 780 macOS release window, median warm CPU draw time fell from 7.17 ms to 0.91 ms. The median of the p95 measurements fell from 9.12 ms to 1.23 ms. Each version ran three times in alternating order, with 30 draws at each of four scroll positions including the return to the top. With a fixed pointer outside the window, all four paired captures matched pixel for pixel. The fixture excluded network transfers and display presentation.

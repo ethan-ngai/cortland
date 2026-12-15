@@ -5,9 +5,9 @@ use crate::{
     components::{
         artwork_intent::ArtworkIntentTarget,
         artwork_tile::{
-            ArtworkTileLayout, CATALOG_CAPTION_GAP, CATALOG_SUBTITLE_SIZE, CATALOG_TITLE_SIZE,
-            TileCaption, TileCaptionStyle, album_subtitle_action, album_subtitle_destination,
-            artwork_subtitle,
+            ARTWORK_TILE_GAP, ARTWORK_TILE_PADDING, ArtworkTileLayout, CATALOG_CAPTION_GAP,
+            CATALOG_SUBTITLE_SIZE, CATALOG_TITLE_SIZE, TileCaption, TileCaptionStyle,
+            album_subtitle_action, album_subtitle_destination, artwork_subtitle,
         },
         collection_play::CollectionPlay,
         glass::{ArtworkReveal, ArtworkShape, SpringIconButton, icon},
@@ -42,8 +42,8 @@ use gpui_kit::{
 };
 use std::{collections::HashMap, rc::Rc, sync::OnceLock, time::Duration};
 
-mod grid_viewport;
-use grid_viewport::ArtworkGridViewport;
+mod library_viewport;
+use library_viewport::LibraryViewport;
 
 const SONG_RESULT_ROW_PADDING: Rems = rems(0.375);
 const SEARCH_HEIGHT: Rems = rems(2.);
@@ -1462,7 +1462,7 @@ pub(crate) fn artwork_grid<'a>(
         && width > rems(1.).to_pixels(rem)
         && !window.is_a11y_active();
     let grid = if live_library {
-        ArtworkGridViewport::prepare(id, show_kind, &hits, defer, window, cx).map(Rc::new)
+        LibraryViewport::prepare(id, &hits, defer, window, cx).map(Rc::new)
     } else {
         None
     };
@@ -1496,9 +1496,29 @@ pub(crate) fn artwork_grid<'a>(
                 && let Some(height) = clipped_caption_height
                 && grid.has_item(index)
             {
-                return grid
-                    .clone()
-                    .reserve(index, width, side, height, rem, opacity);
+                let height =
+                    side + height + (ARTWORK_TILE_PADDING * 2. + ARTWORK_TILE_GAP).to_pixels(rem);
+                return grid.clone().reserve(
+                    index,
+                    size(width.into(), height.into()),
+                    side,
+                    move |app, hit, window, cx| {
+                        artwork_grid_cell(
+                            width,
+                            opacity,
+                            artwork_tile_with_layout(
+                                app,
+                                id,
+                                hit,
+                                ArtworkTileSlot::eager(width),
+                                caption,
+                                window,
+                                cx,
+                            )
+                            .into_any_element(),
+                        )
+                    },
+                );
             }
             let layout = ArtworkTileSlot {
                 width,
@@ -1575,8 +1595,11 @@ fn render_artwork_tile_grid(
     div().flex().flex_wrap().gap(gap).children(tiles)
 }
 
+const LIBRARY_SONG_COVER: Pixels = px(38.);
+
 pub(crate) fn library_song_rows(
     app: &CortlandApp,
+    selecting: bool,
     hits: &[SearchHit<'_>],
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
@@ -1589,7 +1612,7 @@ pub(crate) fn library_song_rows(
         window,
         cx,
     );
-    let side = px(38.);
+    let side = LIBRARY_SONG_COVER;
     let rem = window.rem_size();
     let row_height = side + SONG_RESULT_ROW_PADDING.to_pixels(rem) * 2.;
     let nearby = rems(4.).to_pixels(rem);
@@ -1598,113 +1621,125 @@ pub(crate) fn library_song_rows(
         // The unwrapped text fits within the artwork, so the padding fixes the row height.
         && SongRowText::two_line_height(window) <= side
         && row_height * hits.len() as f32 > window.viewport_size().height + 2. * nearby;
+    let group = if selecting {
+        "selection"
+    } else {
+        SearchSection::Songs.title()
+    };
+    let viewport = if app.is_live() {
+        LibraryViewport::prepare(group, hits, defer, window, cx).map(Rc::new)
+    } else {
+        None
+    };
     div()
         .flex()
         .flex_col()
         .children(hits.iter().copied().enumerate().map(|(index, hit)| {
             let show_divider = index + 1 < hits.len();
-            let selection = if hit.library_only() {
-                None
-            } else {
-                app.library_selected(hit.id())
+            let opacity = reveal.read(cx).opacity(index);
+            let build = move |app: &CortlandApp,
+                              hit: SearchHit<'_>,
+                              window: &mut Window,
+                              cx: &mut Context<CortlandApp>| {
+                library_song_row(app, group, hit, show_divider, opacity, window, cx)
             };
-            let (link, hovered, id) = if let Some(checked) = selection {
-                let song = hit.id().to_owned();
-                let key = hit_key("selection", hit.kind(), &song);
-                let (link, _) = result_link(
-                    key.clone(),
-                    theme,
-                    false,
-                    None,
-                    window,
-                    move |app, _, cx| app.toggle_library_selection(&song, cx),
-                    cx,
-                );
-                let state = if checked { "Selected" } else { "Select" };
-                (
-                    link.accessibility_label(format!("{state} {}", hit.title()))
-                        .disabled(hit.playback_id().is_none()),
-                    false,
-                    key,
-                )
-            } else {
-                hit_link(SearchSection::Songs.title(), hit, false, theme, window, cx)
+            let Some(viewport) = &viewport else {
+                return build(app, hit, window, cx);
             };
-            let check = selection.map(|checked| {
-                spring(
-                    (id.clone(), "checked"),
-                    f32::from(checked),
-                    SEARCH_SPRING.with_travel(!theme.reduce_motion),
-                    window,
-                    cx,
-                )
-                .clamp(0., 1.)
-            });
-            let build =
-                move |app: &CortlandApp, hit: SearchHit<'_>, cx: &mut Context<CortlandApp>| {
-                    hit_row(app, hit, side, show_divider, hovered, id, true)
-                        .when_some(check, |row, alpha| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .size_5()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(theme.row_divider)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        icon(
-                                            CortlandIcon::Check,
-                                            rems(0.875).to_pixels(rem),
-                                            theme.accent_text,
-                                        )
-                                        .opacity(alpha),
-                                    ),
-                            )
-                        })
-                        .children(hit.demand_release_covers(app, cx))
-                };
-            let content = if defer
-                && hit.playback_id().is_some()
-                && [hit.title(), hit.creator().unwrap_or_default()]
-                    .iter()
-                    .all(|text| is_single_line(text))
+            if viewport.has_item(index)
+                && is_single_line(hit.title())
+                && hit.creator().is_none_or(is_single_line)
             {
-                let entity = cx.weak_entity();
-                let track_id = SearchResultId::Song(hit.id().to_owned());
-                viewport_elements(
+                viewport.clone().reserve(
+                    index,
                     size(relative(1.).into(), row_height.into()),
-                    move |bounds, window, cx| {
-                        if !window
-                            .content_mask()
-                            .bounds
-                            .dilate(nearby)
-                            .intersects(&bounds)
-                        {
-                            return [None];
-                        }
-                        [entity
-                            .update(cx, |app, cx| {
-                                let hit = app.library_hit(&track_id)?;
-                                // The detached layout root needs the full width for the divider.
-                                Some(build(app, hit, cx).size_full().into_any_element())
-                            })
-                            .ok()
-                            .flatten()]
-                    },
+                    nearby,
+                    build,
                 )
-                .into_any_element()
             } else {
-                build(app, hit, cx).into_any_element()
-            };
-            div()
-                .relative()
-                .opacity(reveal.read(cx).opacity(index))
-                .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), side, cx))
-                .child(link.w_full().child(content))
+                viewport.clone().retain(index, build(app, hit, window, cx))
+            }
         }))
+}
+
+fn library_song_row(
+    app: &CortlandApp,
+    group: &'static str,
+    hit: SearchHit<'_>,
+    show_divider: bool,
+    opacity: f32,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> AnyElement {
+    let theme = app.theme();
+    let side = LIBRARY_SONG_COVER;
+    let selection = if hit.library_only() {
+        None
+    } else {
+        app.library_selected(hit.id())
+    };
+    let (link, hovered, id) = if let Some(checked) = selection {
+        let song = hit.id().to_owned();
+        let key = hit_key(group, hit.kind(), &song);
+        let (link, _) = result_link(
+            key.clone(),
+            theme,
+            false,
+            None,
+            window,
+            move |app, _, cx| app.toggle_library_selection(&song, cx),
+            cx,
+        );
+        let state = if checked { "Selected" } else { "Select" };
+        (
+            link.accessibility_label(format!("{state} {}", hit.title()))
+                .disabled(hit.playback_id().is_none()),
+            false,
+            key,
+        )
+    } else {
+        hit_link(SearchSection::Songs.title(), hit, false, theme, window, cx)
+    };
+    let check = selection.map(|checked| {
+        spring(
+            (id.clone(), "checked"),
+            f32::from(checked),
+            SEARCH_SPRING.with_travel(!theme.reduce_motion),
+            window,
+            cx,
+        )
+        .clamp(0., 1.)
+    });
+    let content = hit_row(app, hit, side, show_divider, hovered, id, true)
+        .when_some(check, |row, alpha| {
+            row.child(
+                div()
+                    .flex_none()
+                    .size_5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.row_divider)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        icon(
+                            CortlandIcon::Check,
+                            rems(0.875).to_pixels(window.rem_size()),
+                            theme.accent_text,
+                        )
+                        .opacity(alpha),
+                    ),
+            )
+        })
+        .children(hit.demand_release_covers(app, cx));
+    div()
+        .relative()
+        .w_full()
+        .opacity(opacity)
+        .children(app.demand_cover(hit.artwork_id(), hit.artwork_url(), side, cx))
+        .child(link.w_full().child(content))
+        .into_any_element()
 }
 
 enum SearchAction {

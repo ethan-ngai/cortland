@@ -821,7 +821,13 @@ pub(super) fn render(
     }
     if !empty {
         content = content.child(if section == LibrarySection::Songs {
-            library_song_rows(app, &hits, window, cx)
+            library_song_rows(
+                app,
+                app.library_pages.selection.is_some(),
+                &hits,
+                window,
+                cx,
+            )
         } else {
             artwork_grid(
                 app,
