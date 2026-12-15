@@ -15,35 +15,66 @@ const MAX_RECORDINGS: usize = 64;
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Recording {
-    #[serde(alias = "cloud-id")]
+    #[serde(alias = "cloud-id", deserialize_with = "optional")]
     pub cloud_id: Option<u64>,
+    /// The playback item ID may be negative. DAAP requires cloud_id instead.
+    #[serde(deserialize_with = "optional")]
+    pub item_id: Option<i64>,
+    #[serde(deserialize_with = "optional")]
     pub item_name: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub artist_name: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub playlist_name: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub composer_name: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub playlist_artist_name: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub kind: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub explicit: Option<i32>,
-    #[serde(alias = "sort-album")]
+    #[serde(alias = "sort-album", deserialize_with = "optional")]
     pub sort_album: Option<String>,
-    #[serde(alias = "sort-artist")]
+    #[serde(alias = "sort-artist", deserialize_with = "optional")]
     pub sort_artist: Option<String>,
-    #[serde(alias = "sort-name")]
+    #[serde(alias = "sort-name", deserialize_with = "optional")]
     pub sort_name: Option<String>,
-    #[serde(alias = "sort-composer")]
+    #[serde(alias = "sort-composer", deserialize_with = "optional")]
     pub sort_composer: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub genre: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub year: Option<u16>,
+    #[serde(deserialize_with = "optional")]
     pub duration: Option<u64>,
+    #[serde(deserialize_with = "optional")]
     pub bit_rate: Option<u32>,
+    #[serde(deserialize_with = "optional")]
     pub sample_rate: Option<u32>,
+    #[serde(deserialize_with = "optional")]
     pub file_extension: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub track_number: Option<u32>,
+    #[serde(deserialize_with = "optional")]
     pub track_count: Option<u32>,
+    #[serde(deserialize_with = "optional")]
     pub disc_number: Option<u32>,
+    #[serde(deserialize_with = "optional")]
     pub disc_count: Option<u32>,
+    #[serde(deserialize_with = "optional")]
     pub date_added: Option<String>,
+    #[serde(deserialize_with = "optional")]
     pub gapless: Option<bool>,
+}
+
+// Apple sometimes changes an individual tag's wire type. An unsupported
+// value must not discard other tags, especially the separate cloud ID.
+fn optional<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 impl Recording {
@@ -73,8 +104,8 @@ struct Asset {
     #[serde(rename = "URL")]
     url: Option<String>,
     // Unexpected optional fields must never prevent audio playback.
-    #[serde(default)]
-    metadata: serde_json::Value,
+    #[serde(default, deserialize_with = "optional")]
+    metadata: Option<Recording>,
 }
 
 fn select(response: Response) -> CoreResult<(Url, Recording)> {
@@ -89,7 +120,7 @@ fn select(response: Response) -> CoreResult<(Url, Recording)> {
         if !is_apple_media_url(&url) {
             continue;
         }
-        let recording = serde_json::from_value(asset.metadata).unwrap_or_default();
+        let recording = asset.metadata.unwrap_or_default();
         return Ok((url, recording));
     }
     Err(CoreError::Unavailable("A stream for this library song"))
@@ -234,6 +265,24 @@ mod tests {
         );
         assert!(!serde_json::to_string(&info).unwrap().contains("private"));
     }
+    #[test]
+    fn unexpected_tag_types_do_not_erase_the_cloud_id() {
+        let recording: Recording = serde_json::from_value(serde_json::json!({
+            "cloud-id":99,"itemId":-1234,"year":"unknown","composerName":"Name",
+            "duration":1000,"bitRate":{"value":256}
+        }))
+        .unwrap();
+        assert_eq!(recording.cloud_id, Some(99));
+        assert_eq!(recording.item_id, Some(-1234));
+        assert_eq!(recording.year, None);
+        assert_eq!(recording.bit_rate, None);
+        let tags = recording.supplement(UploadMetadata {
+            composer: Some("Original".into()),
+            ..Default::default()
+        });
+        assert_eq!(tags.composer.as_deref(), Some("Original"));
+    }
+
     #[test]
     fn rejects_ambiguous_responses_and_non_apple_destinations() {
         for raw in [
