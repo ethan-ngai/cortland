@@ -26,7 +26,6 @@ const MAX_WIDTH: Pixels = px(520.);
 const MAX_COMPACT: Pixels = px(180.);
 
 const MIN_PANEL: Pixels = px(192.);
-const MAX_PANEL: Pixels = px(540.);
 
 // Remember user dimensions only at rest. Intermediate native resize events
 // must never become the destination of a reversed transition.
@@ -53,9 +52,9 @@ impl Default for PanelLayout {
 impl PanelLayout {
     fn height_limits(&self) -> (Pixels, Pixels) {
         if self.moving {
-            (self.compact, self.compact + MAX_PANEL)
+            (self.compact, Pixels::MAX)
         } else if self.open {
-            (self.compact + MIN_PANEL, self.compact + MAX_PANEL)
+            (self.compact + MIN_PANEL, Pixels::MAX)
         } else {
             (HEIGHT, MAX_COMPACT)
         }
@@ -69,7 +68,7 @@ impl PanelLayout {
     ) -> Option<Pixels> {
         if !self.moving {
             if self.open {
-                self.panel_height = (height - self.compact).clamp(MIN_PANEL, MAX_PANEL);
+                self.panel_height = (height - self.compact).max(MIN_PANEL);
             } else {
                 self.compact = height.clamp(HEIGHT, MAX_COMPACT);
             }
@@ -534,7 +533,7 @@ impl Render for MiniPlayer {
                 .child(
                     div()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .pr_2()
                         .child(self.draggable(details(
                             app,
@@ -543,8 +542,7 @@ impl Render for MiniPlayer {
                             window,
                             cx,
                         )))
-                        .child(pin)
-                        .child(close),
+                        .child(div().flex().flex_none().pt_2().child(pin).child(close)),
                 )
                 .child(
                     div()
@@ -775,7 +773,7 @@ fn timeline(
 
 #[cfg(test)]
 mod tests {
-    use super::{CompanionTab, PanelLayout, metadata_scale, px, toggle_panel};
+    use super::{CompanionTab, PanelLayout, Pixels, metadata_scale, px, toggle_panel};
 
     #[test]
     fn metadata_grows_with_both_dimensions_but_stays_bounded() {
@@ -793,9 +791,9 @@ mod tests {
         for tab in [CompanionTab::Queue, CompanionTab::Lyrics] {
             layout.update(Some(tab), px(180.), 1.);
             layout.update(Some(tab), px(132.), 1.);
-            assert_eq!(layout.height_limits(), (px(372.), px(720.)));
+            assert_eq!(layout.height_limits(), (px(372.), Pixels::MAX));
             assert_eq!(layout.update(None, px(372.), 0.5), Some(px(276.)));
-            assert_eq!(layout.height_limits().0, px(180.));
+            assert_eq!(layout.height_limits(), (px(180.), Pixels::MAX));
             layout.update(None, px(276.), 0.);
             assert_eq!(layout.height_limits(), (px(132.), px(180.)));
         }
@@ -829,10 +827,10 @@ mod tests {
         let queue = Some(CompanionTab::Queue);
         layout.update(queue, px(132.), 1.);
         assert_eq!(
-            layout.update(Some(CompanionTab::Lyrics), px(545.), 1.),
+            layout.update(Some(CompanionTab::Lyrics), px(960.), 1.),
             None
         );
-        assert_eq!(layout.update(None, px(545.), 0.), Some(px(132.)));
-        assert_eq!(layout.update(queue, px(132.), 1.), Some(px(545.)));
+        assert_eq!(layout.update(None, px(960.), 0.), Some(px(132.)));
+        assert_eq!(layout.update(queue, px(132.), 1.), Some(px(960.)));
     }
 }
