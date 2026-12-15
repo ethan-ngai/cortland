@@ -1,6 +1,13 @@
 use super::Label;
 
 translations! {
+    EDIT_SIDEBAR: ["Drag to reorder within a group. Click an item to show or hide it.", "Faites glisser dans un groupe pour réorganiser. Cliquez pour afficher ou masquer.", "Zum Sortieren in der Gruppe ziehen. Zum Ein- oder Ausblenden klicken.", "Arrastra para ordenar en cada grupo. Haz clic para mostrar u ocultar.", "グループ内でドラッグして並べ替え、クリックで表示を切り替えます。", "拖动以调整组内顺序，点击显示或隐藏项目。", "拖移以調整群組內順序，點按顯示或隱藏項目。"];
+    RECORD: ["Press a key","Appuyez sur une touche","Taste drücken","Pulsa una tecla","キーを押す","按下按键","按下按鍵"];
+    CONFLICT: ["Used by {}","Utilisé par {}","Belegt durch {}","En uso por {}","{} で使用中","已用于{}","已用於{}"];
+    RESERVED: ["Reserved key","Touche réservée","Reservierte Taste","Tecla reservada","予約済みのキー","保留按键","保留按鍵"];
+    FIXED: ["System and navigation","Système et navigation","System und Navigation","Sistema y navegación","システムとナビゲーション","系统与导航","系統與導覽"];
+    ACCESS: ["Accessibility","Accessibilité","Bedienungshilfen","Accesibilidad","アクセシビリティ","辅助功能","輔助使用"];
+    TRACKS: ["Track lists","Listes de titres","Titellisten","Listas de canciones","曲リスト","歌曲列表","歌曲列表"];
     START: ["On launch", "Au démarrage", "Beim Start", "Al iniciar", "起動時", "启动时", "啟動時"];
     START_HELP: ["Choose where Cortland opens when you start the app.", "Choisissez ce que Cortland affiche au démarrage.", "Wähle die Startansicht von Cortland.", "Elige qué muestra Cortland al iniciarse.", "起動時に開く画面を選択します。", "选择 Cortland 启动时打开的页面。", "選擇 Cortland 啟動時開啟的頁面。"];
     RESTORE: ["Restore session", "Reprendre", "Wiederherstellen", "Restaurar sesión", "前回の状態に戻す", "恢复会话", "回復工作階段"];
@@ -20,7 +27,6 @@ translations! {
     DELETE: ["Playlist deletion", "Suppression de playlists", "Playlist löschen", "Eliminar playlists", "プレイリストの削除", "删除播放列表", "刪除播放列表"];
     DELETE_HELP: ["Cortland always asks before deleting a playlist.", "Cortland demande toujours confirmation avant la suppression.", "Cortland fragt vor dem Löschen einer Playlist immer nach.", "Cortland siempre pide confirmación antes de eliminar una playlist.", "プレイリストを削除する前に必ず確認します。", "删除播放列表前始终询问。", "刪除播放列表前一律詢問。"];
     ASK: ["Always ask", "Toujours demander", "Immer fragen", "Preguntar siempre", "常に確認", "始终询问", "一律詢問"];
-    COUNT: ["{} on", "{} activés", "{} aktiv", "{} activos", "{} オン", "已开启 {}", "已開啟 {}"];
     MODE: ["Theme mode", "Apparence", "Erscheinungsbild", "Aspecto", "外観モード", "外观模式", "外觀模式"];
     MODE_HELP: ["Match system appearance or lock Cortland to dark or light.", "Suivre le système ou choisir un thème sombre ou clair.", "Systemeinstellung übernehmen oder Hell bzw. Dunkel festlegen.", "Usa el aspecto del sistema o elige el modo oscuro o claro.", "システムに合わせるか、ダークまたはライトに固定します。", "跟随系统或固定使用深色或浅色。", "跟隨系統或固定使用深色或淺色。"];
     DARK: ["Dark", "Sombre", "Dunkel", "Oscuro", "ダーク", "深色", "深色"];
@@ -45,7 +51,6 @@ translations! {
     REMEMBER: ["Remember last", "Mémoriser", "Merken", "Recordar", "前回と同じ", "记住上次", "記住上次"];
     EXPAND: ["Expanded", "Dépliée", "Offen", "Expandida", "展開", "展开", "展開"];
     COLLAPSE: ["Collapsed", "Repliée", "Zu", "Contraída", "折りたたむ", "折叠", "收合"];
-    SHOW: ["Show {} in the sidebar.", "Afficher « {} » dans la barre latérale.", "„{}“ in der Seitenleiste anzeigen.", "Mostrar «{}» en la barra lateral.", "サイドバーに「{}」を表示します。", "在侧边栏显示“{}”。", "在側邊欄顯示「{}」。"];
     HIGHLIGHT: ["Highlighting style", "Surlignage", "Hervorhebung", "Resaltado", "ハイライト", "高亮方式", "醒目顯示方式"];
     HIGHLIGHT_HELP: ["Sweep through letters using Apple Music’s word and syllable timing.", "Suivre les mots et syllabes synchronisés par Apple Music.", "Buchstaben im Wort- und Silbentakt von Apple Music hervorheben.", "Resalta las letras según los tiempos de palabras y sílabas de Apple Music.", "Apple Music の単語と音節のタイミングで文字を強調します。", "按 Apple Music 的单词和音节时间逐字高亮。", "依 Apple Music 的單字和音節時間逐字標示。"];
     LETTER: ["Letter-by-letter", "Par lettre", "Zeichen", "Por letra", "文字ごと", "逐字", "逐字"];
@@ -64,9 +69,7 @@ translations! {
     TAB: ["Default companion tab", "Onglet par défaut", "Standardtab", "Pestaña inicial", "既定のタブ", "默认标签页", "預設標籤頁"];
     TAB_HELP: ["Choose whether the right panel opens to Lyrics or Playing Next.", "Ouvrir le panneau droit sur les paroles ou la file d’attente.", "Rechts den Liedtext oder die Warteschlange öffnen.", "Abre la letra o la cola en el panel derecho.", "右パネルに歌詞と再生待ちのどちらを開くか選びます。", "选择右侧面板默认显示歌词或待播队列。", "選擇右側面板預設顯示歌詞或待播佇列。"];
     SEEK: ["Seek step", "Pas de navigation", "Sprungweite", "Intervalo de salto", "スキップ幅", "快进后退步长", "快轉倒轉間隔"];
-    SEEK_HELP: ["Amount of time skipped when pressing Left or Right arrow keys.", "Durée du saut avec les flèches gauche et droite.", "Zeit pro Druck auf die linke oder rechte Pfeiltaste.", "Tiempo que se salta con las flechas izquierda y derecha.", "左右の矢印キーで移動する秒数です。", "每次按左右方向键跳转的时长。", "每次按左右方向鍵跳轉的時間。"];
     VOLUME: ["Volume step", "Pas de volume", "Lautstärkeschritt", "Paso de volumen", "音量の変更幅", "音量步长", "音量調整幅度"];
-    VOLUME_HELP: ["Volume change per press of the - or = keys.", "Variation du volume avec les touches - et =.", "Lautstärkeänderung pro Druck auf - oder =.", "Cambio de volumen al pulsar - o =.", "- または = キーで変更する音量です。", "每次按 - 或 = 键调整的音量。", "每次按 - 或 = 鍵調整的音量。"];
     PLAY_HELP: ["Toggle playback for the active track.", "Lire ou mettre en pause le titre en cours.", "Aktuellen Titel abspielen oder pausieren.", "Reproduce o pausa la canción actual.", "現在の曲を再生または一時停止します。", "播放或暂停当前歌曲。", "播放或暫停目前歌曲。"];
     SPACE: ["Space", "Espace", "Leertaste", "Espacio", "スペース", "空格", "空白鍵"];
     SKIP: ["Seek Back / Forward", "Reculer / Avancer", "Zurück / Vor", "Retroceder / Avanzar", "戻る / 進む", "后退 / 快进", "倒轉 / 快轉"];

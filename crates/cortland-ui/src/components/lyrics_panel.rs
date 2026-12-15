@@ -3006,18 +3006,6 @@ impl QueueRowVisual {
     }
 }
 
-fn queue_drag_grip(theme: CortlandTheme) -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .h_full()
-        .w(rems(1.25))
-        .text_color(theme.text_secondary)
-        .child("≡")
-}
-
 struct QueueDragPreview {
     visual: QueueRowVisual,
     width: Pixels,
@@ -3033,7 +3021,7 @@ impl Render for QueueDragPreview {
                 BoxShadow::new(Pixels::ZERO, px(6.), theme.dock_shadow_color.alpha(0.4))
                     .blur_radius(px(18.)),
             ])
-            .child(queue_drag_grip(theme))
+            .child(crate::components::glass::drag_grip(theme))
     }
 }
 
@@ -3247,7 +3235,7 @@ impl RenderOnce for SpringQueueRow {
                     .inset_0(),
                 )
                 .child(
-                    queue_drag_grip(theme)
+                    crate::components::glass::drag_grip(theme)
                         .id("queue-drag-handle")
                         .aria_label(crate::labels::DRAG_REORDER.text())
                         .cursor(CursorStyle::OpenHand)

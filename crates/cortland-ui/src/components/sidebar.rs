@@ -15,7 +15,7 @@ use crate::{
     theme::{CortlandTheme, RADIUS_FULL, STAGE_SCROLL_EDGE_LENGTHS},
     views::search::render_search_box,
 };
-use cortland_core::Collection;
+use cortland_core::{Collection, SidebarItem};
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
@@ -58,7 +58,6 @@ pub fn render_sidebar(
 ) -> impl IntoElement {
     let theme = app.theme();
     let expansion = app.sidebar_expansion();
-    let active_nav = app.active_nav();
     let visibility = &app.app_settings().appearance.sidebar_entries;
     let active_collection_id = app
         .active_collection()
@@ -141,39 +140,7 @@ pub fn render_sidebar(
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-home",
-                                crate::labels::HOME.text(),
-                                CortlandIcon::Home,
-                                SidebarNav::Home,
-                                app,
-                                cx,
-                            )
-                            .visible(visibility.home, window, cx),
-                        )
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-new",
-                                crate::labels::NEW_MUSIC.text(),
-                                CortlandIcon::NewGrid,
-                                SidebarNav::New,
-                                app,
-                                cx,
-                            )
-                            .visible(visibility.new, window, cx),
-                        )
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-radio",
-                                crate::labels::RADIO.text(),
-                                CortlandIcon::Radio,
-                                SidebarNav::Radio,
-                                app,
-                                cx,
-                            )
-                            .visible(visibility.radio, window, cx),
-                        ),
+                        .children(navigation_rows(0,app,window,cx)),
                 )
                 .child(
                     div()
@@ -222,69 +189,7 @@ pub fn render_sidebar(
                                     })),
                             )
                         })
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-recent",
-                                crate::labels::RECENT.text(),
-                                CortlandIcon::Clock,
-                                SidebarNav::RecentlyAdded,
-                                app,
-                                cx,
-                            )
-                            .visible(
-                                visibility.recently_added,
-                                window,
-                                cx,
-                            ),
-                        )
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-artists",
-                                crate::labels::ARTISTS.text(),
-                                CortlandIcon::Artists,
-                                SidebarNav::Artists,
-                                app,
-                                cx,
-                            )
-                            .visible(visibility.artists, window, cx),
-                        )
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-albums",
-                                crate::labels::ALBUMS.text(),
-                                CortlandIcon::Albums,
-                                SidebarNav::Albums,
-                                app,
-                                cx,
-                            )
-                            .visible(visibility.albums, window, cx),
-                        )
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-songs",
-                                crate::labels::SONGS.text(),
-                                CortlandIcon::Songs,
-                                SidebarNav::Songs,
-                                app,
-                                cx,
-                            )
-                            .visible(visibility.songs, window, cx),
-                        )
-                        .children(
-                            SpringNavRow::navigation(
-                                "nav-made-for-you",
-                                crate::labels::MADE_FOR_YOU.text(),
-                                CortlandIcon::MadeForYou,
-                                SidebarNav::MadeForYou,
-                                app,
-                                cx,
-                            )
-                            .visible(
-                                visibility.made_for_you,
-                                window,
-                                cx,
-                            ),
-                        ),
+                        .children(navigation_rows(1,app,window,cx)),
                 )
                 .child(
                     div()
@@ -323,42 +228,7 @@ pub fn render_sidebar(
                                         .child(div().flex_basis(px(0.)).flex_grow(1. - expansion))
                                 }),
                         )
-                        .children(
-                            SpringNavRow::new(
-                                "nav-all-playlists",
-                                crate::labels::ALL_PLAYLISTS.text(),
-                                CortlandIcon::AllPlaylists,
-                                active_nav == SidebarNav::AllPlaylists,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::AllPlaylists, cx)
-                                }),
-                            )
-                            .visible(
-                                visibility.all_playlists,
-                                window,
-                                cx,
-                            ),
-                        )
-                        .children(
-                            SpringNavRow::new(
-                                "nav-favorites",
-                                crate::labels::FAVORITES.text(),
-                                NavGlyph::Favorite,
-                                active_nav == SidebarNav::FavoriteSongs,
-                                theme,
-                                expansion,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_nav(SidebarNav::FavoriteSongs, cx)
-                                }),
-                            )
-                            .visible(
-                                visibility.favorite_songs,
-                                window,
-                                cx,
-                            ),
-                        )
+                        .children(navigation_rows(2,app,window,cx))
                         .children(app.personal_playlists().into_iter().filter(|playlist| {
                             !visibility.favorite_songs || app.favorite_playlist_id() != Some(playlist.id.as_str())
                         }).map(|playlist| {
@@ -389,6 +259,134 @@ pub fn render_sidebar(
                 .pb_2()
                 .child(render_search_box(app, window, cx)),
         )
+}
+
+pub(crate) fn sidebar_item(
+    item: SidebarItem,
+) -> (&'static str, &'static str, CortlandIcon, SidebarNav) {
+    match item {
+        SidebarItem::Home => (
+            "nav-home",
+            crate::labels::HOME.text(),
+            CortlandIcon::Home,
+            SidebarNav::Home,
+        ),
+        SidebarItem::New => (
+            "nav-new",
+            crate::labels::NEW_MUSIC.text(),
+            CortlandIcon::NewGrid,
+            SidebarNav::New,
+        ),
+        SidebarItem::Radio => (
+            "nav-radio",
+            crate::labels::RADIO.text(),
+            CortlandIcon::Radio,
+            SidebarNav::Radio,
+        ),
+        SidebarItem::RecentlyAdded => (
+            "nav-recent",
+            crate::labels::RECENT.text(),
+            CortlandIcon::Clock,
+            SidebarNav::RecentlyAdded,
+        ),
+        SidebarItem::Artists => (
+            "nav-artists",
+            crate::labels::ARTISTS.text(),
+            CortlandIcon::Artists,
+            SidebarNav::Artists,
+        ),
+        SidebarItem::Albums => (
+            "nav-albums",
+            crate::labels::ALBUMS.text(),
+            CortlandIcon::Albums,
+            SidebarNav::Albums,
+        ),
+        SidebarItem::Songs => (
+            "nav-songs",
+            crate::labels::SONGS.text(),
+            CortlandIcon::Songs,
+            SidebarNav::Songs,
+        ),
+        SidebarItem::MadeForYou => (
+            "nav-made-for-you",
+            crate::labels::MADE_FOR_YOU.text(),
+            CortlandIcon::MadeForYou,
+            SidebarNav::MadeForYou,
+        ),
+        SidebarItem::AllPlaylists => (
+            "nav-all-playlists",
+            crate::labels::ALL_PLAYLISTS.text(),
+            CortlandIcon::AllPlaylists,
+            SidebarNav::AllPlaylists,
+        ),
+        SidebarItem::FavoriteSongs => (
+            "nav-favorites",
+            crate::labels::FAVORITES.text(),
+            CortlandIcon::StarOutline,
+            SidebarNav::FavoriteSongs,
+        ),
+    }
+}
+fn navigation_rows(
+    group: usize,
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Vec<Div> {
+    let appearance = &app.app_settings().appearance;
+    appearance
+        .ordered_items(SidebarItem::GROUPS[group])
+        .into_iter()
+        .filter_map(|item| {
+            let (id, label, icon, nav) = sidebar_item(item);
+            let glyph = if item == SidebarItem::FavoriteSongs {
+                NavGlyph::Favorite
+            } else {
+                NavGlyph::Icon(icon)
+            };
+            SpringNavRow::navigation(id, label, glyph, nav, app, cx).visible(
+                item.visible(&appearance.sidebar_entries),
+                window,
+                cx,
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn account_avatar(
+    id: &'static str,
+    image: Option<crate::artwork::ArtworkWithBleed>,
+    avatar_size: Pixels,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let avatar = image_replacement(
+        id,
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(
+                CortlandIcon::User,
+                rems(0.8125).to_pixels(window.rem_size()),
+                theme.text_secondary,
+            )),
+        image,
+        size(avatar_size, avatar_size),
+        theme.reduce_motion,
+        window,
+        cx,
+    );
+
+    div()
+        .size(avatar_size)
+        .flex_none()
+        .rounded(RADIUS_FULL)
+        .overflow_hidden()
+        .bg(theme.sidebar_item_active)
+        .child(avatar.size_full())
 }
 
 fn render_account_footer(
@@ -429,24 +427,6 @@ fn render_account_footer(
     let trigger_bounds = bounds.clone();
     let keyboard_bounds = bounds.clone();
     let avatar_size = rems(1.5).to_pixels(window.rem_size());
-    let avatar = image_replacement(
-        "sidebar-account-avatar",
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(
-                CortlandIcon::User,
-                rems(0.8125).to_pixels(window.rem_size()),
-                theme.text_secondary,
-            )),
-        app.account_avatar(),
-        size(avatar_size, avatar_size),
-        reduce_motion,
-        window,
-        cx,
-    );
 
     div()
         .flex_none()
@@ -499,15 +479,14 @@ fn render_account_footer(
                         }
                     }
                 }))
-                .child(
-                    div()
-                        .size(avatar_size)
-                        .flex_none()
-                        .rounded(RADIUS_FULL)
-                        .overflow_hidden()
-                        .bg(theme.sidebar_item_active)
-                        .child(avatar.size_full()),
-                )
+                .child(account_avatar(
+                    "sidebar-account-avatar",
+                    app.account_avatar(),
+                    avatar_size,
+                    theme,
+                    window,
+                    cx,
+                ))
                 .child(
                     div()
                         .relative()
@@ -680,7 +659,7 @@ impl SpringNavRow {
     fn navigation(
         id: &'static str,
         label: &'static str,
-        glyph: CortlandIcon,
+        glyph: NavGlyph,
         nav: SidebarNav,
         app: &CortlandApp,
         cx: &Context<CortlandApp>,

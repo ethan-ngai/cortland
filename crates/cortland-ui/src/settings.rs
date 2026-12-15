@@ -1,5 +1,7 @@
 #[path = "settings/sections.rs"]
 mod sections;
+#[path = "settings/sidebar_editor.rs"]
+mod sidebar_editor;
 
 use super::*;
 use crate::{
@@ -11,9 +13,9 @@ use crate::{
             SettingsActionButton, SettingsKeycap, SettingsNavItem, flat_opaque_fill,
         },
     },
-    theme::{COMPACT_SCROLL_EDGE_LENGTHS, RADIUS_FULL, display_font},
+    theme::{COMPACT_SCROLL_EDGE_LENGTHS, display_font},
 };
-use cortland_core::{CoreError, SettingsSection};
+use cortland_core::{CoreError, SettingsSection, Shortcut};
 use gpui_kit::base::Input;
 use sections::{render_search_content, render_section_content};
 
@@ -35,6 +37,7 @@ pub(super) struct SettingsState {
     pub(super) status_notice: Option<String>,
     pub(super) focus: FocusHandle,
     pub(super) previous_focus: Option<FocusHandle>,
+    recording: Option<(Shortcut, Option<String>)>,
     committed: AppSettings,
     save: Option<SettingsWriter>,
     pending_playback: Option<AppSettings>,
@@ -45,6 +48,59 @@ pub(super) struct SettingsState {
     listenbrainz_available: bool,
 }
 
+pub(super) fn shortcut_key(stroke: &Keystroke) -> Option<String> {
+    let mods = stroke.modifiers;
+    if mods.platform || mods.control || mods.alt || mods.function {
+        return None;
+    }
+    let key = stroke.key.as_str();
+    if !matches!(key, "space" | "left" | "right" | "up" | "down") && key.chars().count() != 1 {
+        return None;
+    }
+    // Keyboard layouts may report Shift+= as either "+" or "=".
+    if key == "+" || (mods.shift && key == "=") {
+        return Some("=".into());
+    }
+    Some(if mods.shift {
+        format!("shift-{key}")
+    } else {
+        key.to_owned()
+    })
+}
+
+impl CortlandApp {
+    pub(super) fn record_shortcut(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some((action, _)) = self.preferences.recording else {
+            return false;
+        };
+        cx.stop_propagation();
+        if event.is_held {
+            return true;
+        }
+        self.preferences.recording = None;
+        if event.keystroke.key != "escape" {
+            let mut next = self.app_settings().clone();
+            let error = match shortcut_key(&event.keystroke) {
+                None => Some(crate::labels::preferences::RESERVED.text().to_owned()),
+                Some(key) => match next.keybindings.bind(action, &key) {
+                    Ok(()) => {
+                        self.update_app_settings(next, cx);
+                        None
+                    }
+                    Err(other) => Some(
+                        crate::labels::preferences::CONFLICT.with(sections::shortcut_title(other)),
+                    ),
+                },
+            };
+            if error.is_some() {
+                self.preferences.recording = Some((action, error));
+            }
+        }
+        cx.notify();
+        true
+    }
+}
+
 impl SettingsState {
     pub(super) fn new(
         settings: AppSettings,
@@ -53,6 +109,7 @@ impl SettingsState {
         cx: &mut App,
     ) -> Self {
         Self {
+            recording: None,
             committed: settings.clone(),
             value: settings,
             active_section: SettingsSection::General,
@@ -187,6 +244,7 @@ impl CortlandApp {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = &mut self.preferences;
         if state.open {
+            state.recording = None;
             state.open = false;
             state
                 .previous_focus
@@ -251,6 +309,7 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.preferences.recording = None;
         self.preferences.active_section = section;
         if !self.preferences.search_query.is_empty() {
             self.clear_settings_search(window, cx);
@@ -347,6 +406,7 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) {
         let mut next = self.app_settings().clone();
+        self.preferences.recording = None;
         next.reset_section(section);
         self.update_app_settings(next, cx);
     }
@@ -634,10 +694,14 @@ impl CortlandApp {
             .border_color(theme.row_divider)
             .p(rems(0.625))
             .child(SettingsAccountFooter {
-                title: account_name.into(),
+                title: self
+                    .account_name()
+                    .unwrap_or(account_name)
+                    .to_owned()
+                    .into(),
                 subtitle: account_status.into(),
                 active: !is_searching && active_section == SettingsSection::Storage,
-                connected: self.is_live_connected(),
+                avatar: self.account_avatar(),
                 theme,
                 on_click: Box::new(cx.listener(|this, _, window, cx| {
                     this.select_settings_section(SettingsSection::Storage, window, cx);
@@ -732,24 +796,27 @@ impl CortlandApp {
                     .flex()
                     .items_center()
                     .gap(rems(0.25))
-                    .when(!is_searching, |actions| {
-                        actions.child(
-                            SpringIconButton::new(
-                                "settings-restore-defaults",
-                                CortlandIcon::RotateCcw,
-                                28.,
-                                14.,
-                                false,
-                                theme.text_secondary,
-                                theme.row_active,
-                                theme.settings_control_hover,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.reset_settings_section(active_section, cx);
-                                }),
+                    .when(
+                        !is_searching && active_section != SettingsSection::Storage,
+                        |actions| {
+                            actions.child(
+                                SpringIconButton::new(
+                                    "settings-restore-defaults",
+                                    CortlandIcon::RotateCcw,
+                                    28.,
+                                    14.,
+                                    false,
+                                    theme.text_secondary,
+                                    theme.row_active,
+                                    theme.settings_control_hover,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.reset_settings_section(active_section, cx);
+                                    }),
+                                )
+                                .tooltip(crate::labels::RESTORE_DEFAULTS.text(), theme),
                             )
-                            .tooltip(crate::labels::RESTORE_DEFAULTS.text(), theme),
-                        )
-                    })
+                        },
+                    )
                     .child(
                         SpringIconButton::new(
                             "close-playback-settings",
@@ -893,7 +960,7 @@ struct SettingsAccountFooter {
     title: SharedString,
     subtitle: SharedString,
     active: bool,
-    connected: bool,
+    avatar: Option<crate::artwork::ArtworkWithBleed>,
     theme: CortlandTheme,
     on_click: FooterClick,
 }
@@ -986,27 +1053,14 @@ impl RenderOnce for SettingsAccountFooter {
                 });
             })
             .on_click(self.on_click)
-            .child(
-                div()
-                    .size(rems(1.75))
-                    .flex_none()
-                    .rounded(RADIUS_FULL)
-                    .bg(self.theme.settings_control_bg)
-                    .border_1()
-                    .border_color(self.theme.settings_card_border)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(
-                        CortlandIcon::User,
-                        px(13.),
-                        if self.connected || self.active {
-                            self.theme.text_primary
-                        } else {
-                            self.theme.text_secondary
-                        },
-                    )),
-            )
+            .child(crate::components::sidebar::account_avatar(
+                "settings-avatar",
+                self.avatar,
+                rems(1.75).to_pixels(window.rem_size()),
+                self.theme,
+                window,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1033,5 +1087,25 @@ impl RenderOnce for SettingsAccountFooter {
                             .child(self.subtitle),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::{Keystroke, shortcut_key};
+    #[test]
+    fn recorder_and_playback_use_the_same_key_names() {
+        for (raw, expected) in [
+            ("shift-p", Some("shift-p")),
+            ("shift-=", Some("=")),
+            ("left", Some("left")),
+            ("space", Some("space")),
+            ("escape", None),
+            ("ctrl-f", None),
+            ("tab", None),
+        ] {
+            let stroke = Keystroke::parse(raw).unwrap();
+            assert_eq!(shortcut_key(&stroke).as_deref(), expected);
+        }
     }
 }

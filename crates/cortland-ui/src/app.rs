@@ -2870,28 +2870,27 @@ impl CortlandApp {
             return;
         }
 
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.platform || modifiers.control || modifiers.alt {
+        use cortland_core::Shortcut::*;
+        let Some(key) = settings::shortcut_key(&event.keystroke) else {
+            return;
+        };
+        let Some(action) = self.app_settings().keybindings.action(&key) else {
+            return;
+        };
+        cx.stop_propagation();
+        if event.is_held && !matches!(action, SeekBack | SeekForward | VolumeDown | VolumeUp) {
             return;
         }
-        match key {
-            "left" => self.step_seek(false, cx),
-            "right" => self.step_seek(true, cx),
-            "m" if !event.is_held => self.toggle_mute(cx),
-            "=" | "+" => self.step_volume(true, cx),
-            "-" => self.step_volume(false, cx),
-            "space" => {
-                cx.stop_propagation();
-                if !event.is_held {
-                    self.toggle_play_pause(cx);
-                }
-            }
-            "l" => self.toggle_companion(CompanionTab::Lyrics, cx),
-            "q" => self.toggle_companion(CompanionTab::Queue, cx),
-            "s" => self.toggle_shuffle(cx),
-            "r" => self.cycle_repeat(cx),
-            "t" => self.toggle_appearance(cx),
-            _ => {}
+        match action {
+            SeekBack | SeekForward => self.step_seek(action == SeekForward, cx),
+            VolumeDown | VolumeUp => self.step_volume(action == VolumeUp, cx),
+            PlayPause => self.toggle_play_pause(cx),
+            Mute => self.toggle_mute(cx),
+            Lyrics => self.toggle_companion(CompanionTab::Lyrics, cx),
+            Queue => self.toggle_companion(CompanionTab::Queue, cx),
+            Shuffle => self.toggle_shuffle(cx),
+            Repeat => self.cycle_repeat(cx),
+            Appearance => self.toggle_appearance(cx),
         }
     }
 }
@@ -3105,6 +3104,10 @@ impl Render for CortlandApp {
             .track_focus(&self.focus_handle)
             // Focused buttons arm on key-down and click on key-up.
             .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if app.record_shortcut(event, cx) {
+                    window.prevent_default();
+                    return;
+                }
                 if event.keystroke.key == "space"
                     && !app_menu::menu_has_focus(window)
                     && !gpui_kit::base::GlobalState::is_in_deferred_context(cx)

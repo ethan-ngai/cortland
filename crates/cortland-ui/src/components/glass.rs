@@ -143,6 +143,18 @@ pub fn format_duration(secs: u64) -> String {
     format!("{mins}:{rem:02}")
 }
 
+pub(crate) fn drag_grip(theme: CortlandTheme) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h_full()
+        .w(rems(1.25))
+        .text_color(theme.text_secondary)
+        .child("≡")
+}
+
 #[derive(Default, Clone, Copy)]
 struct PressState {
     hovered: bool,

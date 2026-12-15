@@ -7,7 +7,7 @@ use crate::{
         glass::icon_wh,
         settings_controls::{
             SelectOption, SettingsActionButton, SettingsKeycap, SettingsSegmented, SettingsSelect,
-            SettingsToggle, settings_card, settings_row, settings_row_rich,
+            SettingsToggle, ShortcutButton, settings_card, settings_row, settings_row_rich,
             settings_section_header,
         },
     },
@@ -17,10 +17,10 @@ use crate::{
 use cortland_core::{
     AccentMode, AppSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab, FavoriteIconStyle,
     LibrarySortOrder, LyricAlignment, LyricHighlightMode, LyricTextSize, NotificationMode,
-    SearchScope, SettingsSection, SidebarDefaultState, SidebarVisibility, StartupBehavior,
+    SearchScope, SettingsSection, Shortcut, SidebarDefaultState, SidebarItem, StartupBehavior,
     StereoQuality, ThemePreference, TrackClickBehavior,
 };
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::*;
 
 pub(super) const ALL_SECTIONS: [SettingsSection; 10] = [
     SettingsSection::General,
@@ -42,7 +42,6 @@ struct SettingRowSpec {
 
 struct SettingGroupSpec {
     heading: SharedString,
-    badge: Option<SharedString>,
     rows: Vec<SettingRowSpec>,
 }
 
@@ -93,6 +92,39 @@ impl SettingRowSpec {
         }
     }
 
+    /// Search and display dependent controls together with their parent.
+    fn with_children(
+        mut self,
+        children: impl IntoIterator<Item = Self>,
+        theme: CortlandTheme,
+    ) -> Self {
+        let rows = children
+            .into_iter()
+            .map(|row| {
+                self.search_text.push(' ');
+                self.search_text.push_str(&row.search_text);
+                row.element
+            })
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            self.element = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.element)
+                .child(
+                    div()
+                        .ml_3()
+                        .pl_4()
+                        .border_l_1()
+                        .border_color(theme.row_divider)
+                        .child(settings_card(theme, rows)),
+                )
+                .into_any_element();
+        }
+        self
+    }
+
     fn matches(&self, section_name: &str, group_heading: &str, terms: &[&str]) -> bool {
         if terms.is_empty() {
             return true;
@@ -113,7 +145,7 @@ pub(super) fn render_section_content(
     let theme = app.theme();
     build_section_groups(app, section, cx)
         .into_iter()
-        .map(|group| render_group(group.heading, group.badge, group.rows, theme))
+        .map(|group| render_group(group.heading, group.rows, theme))
         .collect()
 }
 
@@ -142,7 +174,7 @@ pub(super) fn render_search_content(
                 } else {
                     SharedString::from(format!("{section_name} · {}", group.heading))
                 };
-                groups.push(render_group(combined_heading, None, matching_rows, theme));
+                groups.push(render_group(combined_heading, matching_rows, theme));
             }
         }
     }
@@ -151,7 +183,6 @@ pub(super) fn render_search_content(
 
 fn render_group(
     heading: SharedString,
-    badge: Option<SharedString>,
     rows: Vec<SettingRowSpec>,
     theme: CortlandTheme,
 ) -> AnyElement {
@@ -161,25 +192,7 @@ fn render_group(
         .flex()
         .flex_col()
         .gap(rems(0.5))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(rems(0.5))
-                .child(settings_section_header(heading, theme))
-                .when_some(badge, |row, badge| {
-                    row.child(
-                        div()
-                            .font(tabular_sans_font())
-                            .text_size(rems(0.75))
-                            .text_color(theme.text_muted)
-                            .px(rems(0.25))
-                            .child(badge),
-                    )
-                }),
-        )
+        .child(settings_section_header(heading, theme))
         .child(settings_card(theme, elements))
         .into_any_element()
 }
@@ -275,23 +288,134 @@ fn segmented_row<T: Clone + PartialEq + 'static>(
     )
 }
 
-fn keycap_group(keys: &[&'static str], theme: CortlandTheme) -> Div {
-    let mut row = div().flex().items_center().gap(rems(0.25));
-    for key in keys {
-        if *key == "/" && keys.len() > 1 {
-            row = row.child(
-                div()
-                    .font(ui_font())
-                    .text_size(rems(0.75))
-                    .text_color(theme.text_muted)
-                    .px(px(1.))
-                    .child("/"),
-            );
-        } else {
-            row = row.child(SettingsKeycap::new(*key, theme));
-        }
+fn keycap_group(keys: &[&str], theme: CortlandTheme) -> Div {
+    div().flex().items_center().gap_1().children(
+        keys.iter()
+            .map(|key| SettingsKeycap::new((*key).to_owned(), theme)),
+    )
+}
+
+pub(super) fn shortcut_title(action: Shortcut) -> &'static str {
+    use Shortcut::*;
+    match action {
+        PlayPause => crate::labels::PLAY_PAUSE,
+        SeekBack => crate::labels::SEEK_BACK,
+        SeekForward => crate::labels::SEEK_FORWARD,
+        VolumeDown => crate::labels::VOLUME_DOWN,
+        VolumeUp => crate::labels::VOLUME_UP,
+        Mute => crate::labels::TOGGLE_MUTE,
+        Shuffle => crate::labels::SHUFFLE,
+        Repeat => prefs::REPEAT,
+        Lyrics => crate::labels::TOGGLE_LYRICS,
+        Queue => crate::labels::TOGGLE_QUEUE,
+        Appearance => prefs::SWITCH,
     }
-    row
+    .text()
+}
+
+fn shortcut_row(
+    app: &CortlandApp,
+    action: Shortcut,
+    cx: &mut Context<CortlandApp>,
+) -> SettingRowSpec {
+    let theme = app.theme();
+    let title = shortcut_title(action);
+    let key = app.app_settings().keybindings.key(action);
+    let mut keys = Vec::new();
+    let base = if let Some(key) = key.strip_prefix("shift-") {
+        keys.push(if cfg!(target_os = "macos") {
+            "⇧"
+        } else {
+            "Shift"
+        });
+        key
+    } else {
+        key
+    };
+    let upper = base.to_uppercase();
+    keys.push(match base {
+        "space" => prefs::SPACE.text(),
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        _ => &upper,
+    });
+    let recording = app
+        .preferences
+        .recording
+        .as_ref()
+        .filter(|(target, _)| *target == action);
+    let owner = cx.entity();
+    let id = SharedString::from(format!("shortcut-{action:?}"));
+    let mut control = div()
+        .id(id.clone())
+        .role(Role::Button)
+        .aria_label(format!("{title}, {}", keys.join(" ")))
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .rounded_md()
+        .p_1()
+        .focus_visible(|el| el.bg(theme.row_active))
+        .on_click(move |_, window, cx| {
+            owner.update(cx, |app, cx| {
+                app.preferences.focus.focus(window, cx);
+                app.preferences.recording = if app
+                    .preferences
+                    .recording
+                    .as_ref()
+                    .is_some_and(|(target, _)| *target == action)
+                {
+                    None
+                } else {
+                    Some((action, None))
+                };
+                cx.notify();
+            })
+        });
+    if let Some((_, error)) = recording {
+        control = control
+            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                app.preferences.recording = None;
+                cx.notify();
+            }))
+            .child(SettingsKeycap::new(prefs::RECORD.text(), theme));
+        if let Some(message) = error {
+            control = control.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.accent_text)
+                    .child(message.clone()),
+            );
+        }
+    } else {
+        control = control.child(keycap_group(&keys, theme));
+    }
+    use Shortcut::*;
+    let help = match action {
+        PlayPause => prefs::PLAY_HELP,
+        SeekBack | SeekForward => prefs::SKIP_HELP,
+        VolumeDown | VolumeUp => prefs::LEVEL_HELP,
+        Mute => prefs::MUTE_HELP,
+        Shuffle => prefs::SHUFFLE_HELP,
+        Repeat => prefs::REPEAT_HELP,
+        Lyrics => prefs::LYRICS_HELP,
+        Queue => prefs::QUEUE_HELP,
+        Appearance => prefs::SWITCH_HELP,
+    };
+    SettingRowSpec::new(
+        title,
+        "",
+        format!("shortcut hotkey {key} {}", help.text()),
+        ShortcutButton {
+            id,
+            control,
+            recording: recording.is_some(),
+            theme,
+        },
+        theme,
+    )
 }
 
 fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
@@ -300,7 +424,6 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
     vec![
         SettingGroupSpec {
             heading: crate::labels::GENERAL.text().into(),
-            badge: None,
             rows: vec![
                 segmented_row(
                     "gen-startup",
@@ -365,7 +488,6 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
         },
         SettingGroupSpec {
             heading: prefs::CONFIRM.text().into(),
-            badge: None,
             rows: vec![
                 toggle_row(
                     "gen-confirm-queue",
@@ -396,17 +518,9 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
 fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
     let appearance = app.app_settings().appearance.clone();
-    let entries = &appearance.sidebar_entries;
-    let enabled_badge = SharedString::from(prefs::COUNT.with(&format!(
-        "{}/{}",
-        entries.enabled_count(),
-        SidebarVisibility::total_count()
-    )));
-
     vec![
         SettingGroupSpec {
             heading: crate::labels::APPEARANCE.text().into(),
-            badge: None,
             rows: vec![
                 segmented_row(
                     "app-theme-mode",
@@ -465,6 +579,11 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                     cx,
                     |s, v| s.appearance.favorite_icon = v,
                 ),
+            ],
+        },
+        SettingGroupSpec {
+            heading: prefs::ACCESS.text().into(),
+            rows: vec![
                 toggle_row(
                     "app-increase-contrast",
                     crate::labels::INCREASE_CONTRAST.text(),
@@ -498,6 +617,11 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                     cx,
                     |s, v| s.appearance.reduce_motion = v,
                 ),
+            ],
+        },
+        SettingGroupSpec {
+            heading: prefs::TRACKS.text().into(),
+            rows: vec![
                 toggle_row(
                     "app-popularity-dots",
                     prefs::DOTS.text(),
@@ -524,7 +648,6 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
         },
         SettingGroupSpec {
             heading: prefs::SIDEBAR.text().into(),
-            badge: Some(enabled_badge),
             rows: vec![
                 segmented_row(
                     "app-sidebar-default",
@@ -542,116 +665,25 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                     cx,
                     |s, v| s.appearance.sidebar_default = v,
                 ),
-                toggle_row(
-                    "app-sb-home",
-                    crate::labels::HOME.text(),
-                    prefs::SHOW.with(crate::labels::HOME.text()),
-                    "sidebar navigation menu",
-                    entries.home,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.home = v,
-                ),
-                toggle_row(
-                    "app-sb-new",
-                    crate::labels::NEW_MUSIC.text(),
-                    prefs::SHOW.with(crate::labels::NEW_MUSIC.text()),
-                    "sidebar navigation browse",
-                    entries.new,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.new = v,
-                ),
-                toggle_row(
-                    "app-sb-radio",
-                    crate::labels::RADIO.text(),
-                    prefs::SHOW.with(crate::labels::RADIO.text()),
-                    "sidebar navigation",
-                    entries.radio,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.radio = v,
-                ),
-                toggle_row(
-                    "app-sb-recent",
-                    crate::labels::RECENT.text(),
-                    prefs::SHOW.with(crate::labels::RECENT.text()),
-                    "sidebar navigation library",
-                    entries.recently_added,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.recently_added = v,
-                ),
-                toggle_row(
-                    "app-sb-artists",
-                    crate::labels::ARTISTS.text(),
-                    prefs::SHOW.with(crate::labels::ARTISTS.text()),
-                    "sidebar navigation library",
-                    entries.artists,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.artists = v,
-                ),
-                toggle_row(
-                    "app-sb-albums",
-                    crate::labels::ALBUMS.text(),
-                    prefs::SHOW.with(crate::labels::ALBUMS.text()),
-                    "sidebar navigation library",
-                    entries.albums,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.albums = v,
-                ),
-                toggle_row(
-                    "app-sb-songs",
-                    crate::labels::SONGS.text(),
-                    prefs::SHOW.with(crate::labels::SONGS.text()),
-                    "sidebar navigation library",
-                    entries.songs,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.songs = v,
-                ),
-                toggle_row(
-                    "app-sb-made-for-you",
-                    crate::labels::MADE_FOR_YOU.text(),
-                    prefs::SHOW.with(crate::labels::MADE_FOR_YOU.text()),
-                    "sidebar navigation library",
-                    entries.made_for_you,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.made_for_you = v,
-                ),
-                toggle_row(
-                    "app-sb-playlists",
-                    crate::labels::ALL_PLAYLISTS.text(),
-                    prefs::SHOW.with(crate::labels::ALL_PLAYLISTS.text()),
-                    "sidebar navigation playlists",
-                    entries.all_playlists,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.all_playlists = v,
-                ),
-                toggle_row(
-                    "app-sb-favorites",
-                    crate::labels::FAVORITES.text(),
-                    prefs::SHOW.with(crate::labels::FAVORITES.text()),
-                    "sidebar navigation playlists hearts",
-                    entries.favorite_songs,
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.sidebar_entries.favorite_songs = v,
-                ),
+                SettingRowSpec {
+                    search_text: format!(
+                        "{} {} sidebar navigation show hide reorder {}",
+                        prefs::NAV.text(),
+                        prefs::EDIT_SIDEBAR.text(),
+                        SidebarItem::GROUPS
+                            .into_iter()
+                            .flatten()
+                            .map(|item| crate::components::sidebar::sidebar_item(*item).1)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                    element: super::sidebar_editor::SidebarEditor {
+                        owner: cx.weak_entity(),
+                        appearance,
+                        theme,
+                    }
+                    .into_any_element(),
+                },
             ],
         },
     ]
@@ -661,68 +693,72 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
     let theme = app.theme();
     let lyrics = app.app_settings().lyrics.clone();
 
-    vec![SettingGroupSpec {
-        heading: crate::labels::LYRICS_QUEUE.text().into(),
-        badge: None,
-        rows: vec![
-            segmented_row(
-                "lyr-highlight",
-                prefs::HIGHLIGHT.text(),
-                prefs::HIGHLIGHT_HELP.text(),
-                "lyrics karaoke syllable sync ttml",
-                lyrics.highlight_mode,
-                vec![
-                    (prefs::LETTER.text(), LyricHighlightMode::WordByWord),
-                    (prefs::LINE.text(), LyricHighlightMode::LineByLine),
-                ],
-                false,
-                theme,
-                cx,
-                |s, v| s.lyrics.highlight_mode = v,
-            ),
-            segmented_row(
-                "lyr-text-size",
-                prefs::SIZE.text(),
-                prefs::SIZE_HELP.text(),
-                "lyrics font scale typography",
-                lyrics.text_size,
-                vec![
-                    (prefs::SMALL.text(), LyricTextSize::Small),
-                    (prefs::DEFAULT.text(), LyricTextSize::Default),
-                    (prefs::LARGE.text(), LyricTextSize::Large),
-                ],
-                false,
-                theme,
-                cx,
-                |s, v| s.lyrics.text_size = v,
-            ),
-            segmented_row(
-                "lyr-alignment",
-                prefs::ALIGN.text(),
-                prefs::ALIGN_HELP.text(),
-                "lyrics layout left center",
-                lyrics.alignment,
-                vec![
-                    (prefs::LEFT.text(), LyricAlignment::Left),
-                    (prefs::CENTERED.text(), LyricAlignment::Centered),
-                ],
-                false,
-                theme,
-                cx,
-                |s, v| s.lyrics.alignment = v,
-            ),
-            toggle_row(
-                "lyr-translations",
-                prefs::TRANSLATE.text(),
-                prefs::TRANSLATE_HELP.text(),
-                "lyrics language subtitles",
-                lyrics.show_translations,
-                false,
-                theme,
-                cx,
-                |s, v| s.lyrics.show_translations = v,
-            ),
-            segmented_row(
+    vec![
+        SettingGroupSpec {
+            heading: crate::labels::LYRICS.text().into(),
+            rows: vec![
+                segmented_row(
+                    "lyr-highlight",
+                    prefs::HIGHLIGHT.text(),
+                    prefs::HIGHLIGHT_HELP.text(),
+                    "lyrics karaoke syllable sync ttml",
+                    lyrics.highlight_mode,
+                    vec![
+                        (prefs::LETTER.text(), LyricHighlightMode::WordByWord),
+                        (prefs::LINE.text(), LyricHighlightMode::LineByLine),
+                    ],
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.lyrics.highlight_mode = v,
+                ),
+                segmented_row(
+                    "lyr-text-size",
+                    prefs::SIZE.text(),
+                    prefs::SIZE_HELP.text(),
+                    "lyrics font scale typography",
+                    lyrics.text_size,
+                    vec![
+                        (prefs::SMALL.text(), LyricTextSize::Small),
+                        (prefs::DEFAULT.text(), LyricTextSize::Default),
+                        (prefs::LARGE.text(), LyricTextSize::Large),
+                    ],
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.lyrics.text_size = v,
+                ),
+                segmented_row(
+                    "lyr-alignment",
+                    prefs::ALIGN.text(),
+                    prefs::ALIGN_HELP.text(),
+                    "lyrics layout left center",
+                    lyrics.alignment,
+                    vec![
+                        (prefs::LEFT.text(), LyricAlignment::Left),
+                        (prefs::CENTERED.text(), LyricAlignment::Centered),
+                    ],
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.lyrics.alignment = v,
+                ),
+                toggle_row(
+                    "lyr-translations",
+                    prefs::TRANSLATE.text(),
+                    prefs::TRANSLATE_HELP.text(),
+                    "lyrics language subtitles",
+                    lyrics.show_translations,
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.lyrics.show_translations = v,
+                ),
+            ],
+        },
+        SettingGroupSpec {
+            heading: crate::labels::QUEUE.text().into(),
+            rows: vec![segmented_row(
                 "lyr-companion-tab",
                 prefs::TAB.text(),
                 prefs::TAB_HELP.text(),
@@ -737,24 +773,43 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
                 theme,
                 cx,
                 |s, v| s.lyrics.default_companion_tab = v,
-            ),
-        ],
-    }]
+            )],
+        },
+    ]
 }
 
 fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
-    let keys = app.app_settings().keybindings.clone();
+    let keys = &app.app_settings().keybindings;
 
+    let primary = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
+    let shift = if cfg!(target_os = "macos") {
+        "⇧"
+    } else {
+        "Shift"
+    };
+    use Shortcut::*;
     vec![
         SettingGroupSpec {
-            heading: crate::labels::CONTROLS.text().into(),
-            badge: None,
+            heading: crate::labels::SHORTCUTS.text().into(),
+            rows: [PlayPause, Mute, Shuffle, Repeat, Lyrics, Queue, Appearance]
+                .into_iter()
+                .map(|action| shortcut_row(app, action, cx))
+                .collect(),
+        },
+        SettingGroupSpec {
+            heading: prefs::SKIP.text().into(),
             rows: vec![
+                shortcut_row(app, SeekBack, cx),
+                shortcut_row(app, SeekForward, cx),
                 segmented_row(
                     "kb-seek-step",
                     prefs::SEEK.text(),
-                    prefs::SEEK_HELP.text(),
+                    "",
                     "keyboard scrub jump seconds",
                     keys.seek_step_secs,
                     vec![("5s", 5), ("10s", 10), ("15s", 15), ("30s", 30)],
@@ -763,10 +818,17 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
                     cx,
                     |s, v| s.keybindings.seek_step_secs = v,
                 ),
+            ],
+        },
+        SettingGroupSpec {
+            heading: prefs::LEVEL.text().into(),
+            rows: vec![
+                shortcut_row(app, VolumeDown, cx),
+                shortcut_row(app, VolumeUp, cx),
                 segmented_row(
                     "kb-vol-step",
                     prefs::VOLUME.text(),
-                    prefs::VOLUME_HELP.text(),
+                    "",
                     "keyboard volume percentage",
                     keys.volume_step_pct,
                     vec![("2%", 2), ("5%", 5), ("10%", 10)],
@@ -778,118 +840,40 @@ fn build_keybindings(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Se
             ],
         },
         SettingGroupSpec {
-            heading: crate::labels::SHORTCUTS.text().into(),
-            badge: None,
+            heading: prefs::FIXED.text().into(),
             rows: vec![
-                SettingRowSpec::new(
-                    crate::labels::PLAY_PAUSE.text(),
-                    prefs::PLAY_HELP.text(),
-                    "shortcut hotkey space transport playback",
-                    keycap_group(&[prefs::SPACE.text()], theme),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    prefs::SKIP.text(),
-                    prefs::SKIP_HELP.text(),
-                    "shortcut hotkey arrows scrub playback",
-                    keycap_group(&["←", "/", "→"], theme),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    prefs::LEVEL.text(),
-                    prefs::LEVEL_HELP.text(),
-                    "shortcut hotkey minus plus sound playback",
-                    keycap_group(&["-", "/", "="], theme),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    crate::labels::TOGGLE_MUTE.text(),
-                    prefs::MUTE_HELP.text(),
-                    "shortcut hotkey mute sound volume",
-                    keycap_group(&["M"], theme),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    crate::labels::SHUFFLE.text(),
-                    prefs::SHUFFLE_HELP.text(),
-                    "shortcut hotkey random playback",
-                    keycap_group(&["S"], theme),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    prefs::REPEAT.text(),
-                    prefs::REPEAT_HELP.text(),
-                    "shortcut hotkey loop playback",
-                    keycap_group(&["R"], theme),
-                    theme,
-                ),
                 SettingRowSpec::new(
                     prefs::SEARCH.text(),
                     prefs::SEARCH_HELP.text(),
-                    "shortcut hotkey find navigation",
-                    keycap_group(
-                        &[if cfg!(target_os = "macos") {
-                            "⌘F"
-                        } else {
-                            "Ctrl+F"
-                        }],
-                        theme,
-                    ),
+                    "shortcut navigation",
+                    keycap_group(&[primary, "F"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
                     prefs::FULL.text(),
                     prefs::FULL_HELP.text(),
-                    "shortcut hotkey fullscreen now playing",
-                    keycap_group(
-                        &[if cx.platform_info().is_mac() {
-                            "⌘⇧F"
-                        } else {
-                            "Ctrl+Shift+F"
-                        }],
-                        theme,
-                    ),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    crate::labels::TOGGLE_LYRICS.text(),
-                    prefs::LYRICS_HELP.text(),
-                    "shortcut hotkey panel navigation",
-                    keycap_group(&["L"], theme),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    crate::labels::TOGGLE_QUEUE.text(),
-                    prefs::QUEUE_HELP.text(),
-                    "shortcut hotkey up next navigation",
-                    keycap_group(&["Q"], theme),
-                    theme,
-                ),
-                SettingRowSpec::new(
-                    prefs::SWITCH.text(),
-                    prefs::SWITCH_HELP.text(),
-                    "shortcut hotkey theme navigation",
-                    keycap_group(&["T"], theme),
+                    "shortcut navigation",
+                    keycap_group(&[primary, shift, "F"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
                     prefs::SETTINGS.text(),
                     prefs::SETTINGS_HELP.text(),
-                    "shortcut hotkey preferences navigation",
-                    keycap_group(&["⌘,"], theme),
+                    "shortcut navigation",
+                    keycap_group(&[primary, ","], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
                     prefs::FIND.text(),
                     prefs::FIND_HELP.text(),
-                    "shortcut hotkey filter slash navigation",
+                    "shortcut navigation",
                     keycap_group(&["/"], theme),
                     theme,
                 ),
                 SettingRowSpec::new(
                     prefs::BACK.text(),
                     prefs::BACK_HELP.text(),
-                    "shortcut hotkey escape dismiss navigation",
+                    "shortcut navigation",
                     keycap_group(&["Esc"], theme),
                     theme,
                 ),
@@ -991,7 +975,6 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
 
     vec![SettingGroupSpec {
         heading: crate::labels::QUALITY.text().into(),
-        badge: None,
         rows: vec![
             SettingRowSpec::new(
                 prefs::QUALITY.text(),
@@ -1017,21 +1000,24 @@ fn build_audio(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingG
                 ),
                 atmos_control,
                 theme,
-            ),
-            segmented_row(
-                "aud-renderer",
-                prefs::RENDER.text(),
-                prefs::RENDER_HELP.text(),
-                "spatial decoder native custom",
-                playback.renderer,
-                vec![
-                    (prefs::NATIVE.text(), AtmosRenderer::Native),
-                    (prefs::CUSTOM.text(), AtmosRenderer::Custom),
-                ],
-                false,
+            )
+            .with_children(
+                [segmented_row(
+                    "aud-renderer",
+                    prefs::RENDER.text(),
+                    prefs::RENDER_HELP.text(),
+                    "spatial decoder native custom",
+                    playback.renderer,
+                    vec![
+                        (prefs::NATIVE.text(), AtmosRenderer::Native),
+                        (prefs::CUSTOM.text(), AtmosRenderer::Custom),
+                    ],
+                    playback.atmos == AtmosMode::Off,
+                    theme,
+                    cx,
+                    |s, v| s.playback.renderer = v,
+                )],
                 theme,
-                cx,
-                |s, v| s.playback.renderer = v,
             ),
             toggle_row(
                 "aud-sound-check",
@@ -1079,7 +1065,6 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
     .disabled(disabled || !behavior.crossfade_enabled);
     vec![SettingGroupSpec {
         heading: crate::labels::PLAYBACK.text().into(),
-        badge: None,
         rows: vec![
             toggle_row(
                 "crossfade-tracks",
@@ -1091,12 +1076,15 @@ fn build_playback(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setti
                 theme,
                 cx,
                 |s, enabled| s.playback_behavior.crossfade_enabled = enabled,
-            ),
-            SettingRowSpec::new(
-                prefs::LENGTH.text(),
-                prefs::LENGTH_HELP.text(),
-                "transition seconds overlap",
-                duration,
+            )
+            .with_children(
+                [SettingRowSpec::new(
+                    prefs::LENGTH.text(),
+                    prefs::LENGTH_HELP.text(),
+                    "transition seconds overlap",
+                    duration,
+                    theme,
+                )],
                 theme,
             ),
             toggle_row(
@@ -1178,13 +1166,30 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
     .disabled(disabled || (app.preferences.devices.is_empty() && route.is_empty()));
     let mut groups = vec![SettingGroupSpec {
         heading: prefs::OUTPUT.text().into(),
-        badge: None,
         rows: vec![
             SettingRowSpec::new(
                 prefs::DEVICE.text(),
                 prefs::DEVICE_HELP.text(),
                 "speaker headphones dac",
                 device,
+                theme,
+            )
+            .with_children(
+                [toggle_row(
+                    "pcm-exclusive",
+                    prefs::EXCLUSIVE.text(),
+                    if available {
+                        prefs::EXCLUSIVE_HELP.text()
+                    } else {
+                        prefs::CONNECT.text()
+                    },
+                    "hog mixer wasapi alsa",
+                    output.exclusive_mode,
+                    disabled || (!available && !output.exclusive_mode),
+                    theme,
+                    cx,
+                    |settings, enabled| settings.output.exclusive_mode = enabled,
+                )],
                 theme,
             ),
             SettingRowSpec::new(
@@ -1197,27 +1202,11 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
                     .child(prefs::AUTO.text()),
                 theme,
             ),
-            toggle_row(
-                "pcm-exclusive",
-                prefs::EXCLUSIVE.text(),
-                if available {
-                    prefs::EXCLUSIVE_HELP.text()
-                } else {
-                    prefs::CONNECT.text()
-                },
-                "hog mixer wasapi alsa",
-                output.exclusive_mode,
-                disabled || (!available && !output.exclusive_mode),
-                theme,
-                cx,
-                |settings, enabled| settings.output.exclusive_mode = enabled,
-            ),
         ],
     }];
     if disabled {
         groups.push(SettingGroupSpec {
             heading: prefs::STEREO.text().into(),
-            badge: None,
             rows: vec![SettingRowSpec::unavailable(
                 prefs::MIX.text(),
                 prefs::PLAYER.text(),
@@ -1325,17 +1314,19 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
             cx,
             |s, v| s.output.balance = v,
         ),
-        toggle_row(
-            "stereo-eq",
-            prefs::EQ.text(),
-            prefs::EQ_HELP.text(),
-            "eq stereo bands",
-            output.eq_enabled,
-            false,
-            theme,
-            cx,
-            |s, v| s.output.eq_enabled = v,
-        ),
+    ];
+    let equalizer = toggle_row(
+        "stereo-eq",
+        prefs::EQ.text(),
+        prefs::EQ_HELP.text(),
+        "eq stereo bands",
+        output.eq_enabled,
+        false,
+        theme,
+        cx,
+        |s, v| s.output.eq_enabled = v,
+    );
+    let mut eq_rows = vec![
         SettingRowSpec::new(
             prefs::PRESET.text(),
             prefs::PRESET_HELP.text(),
@@ -1366,18 +1357,18 @@ fn build_output(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
         .into_iter()
         .enumerate()
         {
-            rows.push(SettingRowSpec::new(
+            eq_rows.push(SettingRowSpec::new(
                 label,
-                prefs::BAND.text(),
-                "custom equalizer",
+                "",
+                format!("custom equalizer {}", prefs::BAND.text()),
                 level(label, output.eq_bands_db[i], Some(i), cx),
                 theme,
             ));
         }
     }
+    rows.push(equalizer.with_children(eq_rows, theme));
     groups.push(SettingGroupSpec {
         heading: prefs::STEREO.text().into(),
-        badge: None,
         rows,
     });
     groups
@@ -1410,65 +1401,69 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
         SelectOption::new("artist", crate::labels::ARTIST.text()),
     ];
 
-    vec![SettingGroupSpec {
-        heading: crate::labels::LIBRARY.text().into(),
-        badge: None,
-        rows: vec![
-            toggle_row(
-                "lib-auto-add-fav",
-                crate::labels::AUTO_FAVORITES.text(),
-                crate::labels::AUTO_FAVORITES_HELP.text(),
-                "favorite star love save collection",
-                library.auto_add_favorites_to_library,
-                false,
-                theme,
-                cx,
-                |s, v| s.library.auto_add_favorites_to_library = v,
-            ),
-            SettingRowSpec::new(
-                crate::labels::SORT_DEFAULT.text(),
-                crate::labels::SORT_DEFAULT_HELP.text(),
-                "order alphabetical recent",
-                SettingsSelect::new(
-                    "lib-default-sort",
-                    sort_order_value(library.default_sort),
-                    sort_options,
+    vec![
+        SettingGroupSpec {
+            heading: crate::labels::LIBRARY.text().into(),
+            rows: vec![
+                toggle_row(
+                    "lib-auto-add-fav",
+                    crate::labels::AUTO_FAVORITES.text(),
+                    crate::labels::AUTO_FAVORITES_HELP.text(),
+                    "favorite star love save collection",
+                    library.auto_add_favorites_to_library,
+                    false,
                     theme,
-                    move |value, _, cx| {
-                        sort_entity.update(cx, |app, cx| {
-                            let mut settings = app.app_settings().clone();
-                            settings.library.default_sort = parse_sort_order(value.as_ref());
-                            app.update_app_settings(settings, cx);
-                        });
-                    },
-                )
-                .aria_label(crate::labels::SORT_DEFAULT.text())
-                .min_width(px(156.)),
-                theme,
-            ),
-            toggle_row(
-                "lib-compilations",
-                crate::labels::COMPILATIONS.text(),
-                crate::labels::COMPILATIONS_HELP.text(),
-                "various artists soundtrack",
-                library.group_compilations,
-                false,
-                theme,
-                cx,
-                |s, v| s.library.group_compilations = v,
-            ),
-            toggle_row(
-                "lib-ignore-articles",
-                crate::labels::ARTICLES.text(),
-                crate::labels::ARTICLES_HELP.text(),
-                "alphabetical sort articles",
-                library.ignore_leading_articles,
-                false,
-                theme,
-                cx,
-                |s, v| s.library.ignore_leading_articles = v,
-            ),
-            segmented_row(
+                    cx,
+                    |s, v| s.library.auto_add_favorites_to_library = v,
+                ),
+                SettingRowSpec::new(
+                    crate::labels::SORT_DEFAULT.text(),
+                    crate::labels::SORT_DEFAULT_HELP.text(),
+                    "order alphabetical recent",
+                    SettingsSelect::new(
+                        "lib-default-sort",
+                        sort_order_value(library.default_sort),
+                        sort_options,
+                        theme,
+                        move |value, _, cx| {
+                            sort_entity.update(cx, |app, cx| {
+                                let mut settings = app.app_settings().clone();
+                                settings.library.default_sort = parse_sort_order(value.as_ref());
+                                app.update_app_settings(settings, cx);
+                            });
+                        },
+                    )
+                    .aria_label(crate::labels::SORT_DEFAULT.text())
+                    .min_width(px(156.)),
+                    theme,
+                ),
+                toggle_row(
+                    "lib-compilations",
+                    crate::labels::COMPILATIONS.text(),
+                    crate::labels::COMPILATIONS_HELP.text(),
+                    "various artists soundtrack",
+                    library.group_compilations,
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.library.group_compilations = v,
+                ),
+                toggle_row(
+                    "lib-ignore-articles",
+                    crate::labels::ARTICLES.text(),
+                    crate::labels::ARTICLES_HELP.text(),
+                    "alphabetical sort articles",
+                    library.ignore_leading_articles,
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.library.ignore_leading_articles = v,
+                ),
+            ],
+        },
+        SettingGroupSpec {
+            heading: crate::labels::SEARCH.text().into(),
+            rows: vec![segmented_row(
                 "lib-search-scope",
                 crate::labels::SEARCH_SCOPE.text(),
                 crate::labels::SEARCH_SCOPE_HELP.text(),
@@ -1482,94 +1477,103 @@ fn build_library(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                 theme,
                 cx,
                 |s, v| s.library.default_search_scope = v,
-            ),
-        ],
-    }]
+            )],
+        },
+    ]
 }
 
 fn build_integrations(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
     let integrations = app.app_settings().integrations.clone();
 
-    vec![SettingGroupSpec {
-        heading: crate::labels::PRIVACY_INTEGRATIONS.text().into(),
-        badge: None,
-        rows: vec![
-            if app.preferences.discord_available {
+    vec![
+        SettingGroupSpec {
+            heading: crate::labels::PRIVACY_INTEGRATIONS.text().into(),
+            rows: vec![
                 toggle_row(
-                    "int-discord",
-                    "Discord Rich Presence",
-                    crate::labels::DISCORD_HELP.text(),
-                    "presence status",
-                    integrations.discord_rpc,
+                    "int-private-session",
+                    crate::labels::PRIVATE_SESSION.text(),
+                    crate::labels::PRIVATE_HELP.text(),
+                    "incognito privacy anonymous",
+                    integrations.private_session,
                     false,
                     theme,
                     cx,
-                    |s, v| s.integrations.discord_rpc = v,
-                )
-            } else {
-                SettingRowSpec::unavailable(
-                    "Discord Rich Presence",
-                    crate::labels::DISCORD_SETUP.text(),
-                    "presence status",
-                    theme,
-                )
-            },
-            toggle_row(
-                "int-discord-paused",
-                crate::labels::HIDE_PAUSED.text(),
-                crate::labels::HIDE_PAUSED_HELP.text(),
-                "presence paused activity",
-                integrations.discord_hide_when_paused,
-                !integrations.discord_rpc,
-                theme,
-                cx,
-                |s, v| s.integrations.discord_hide_when_paused = v,
-            ),
-            if app.preferences.listenbrainz_available {
+                    |s, v| s.integrations.private_session = v,
+                ),
                 toggle_row(
-                    "int-listens",
-                    crate::labels::LISTENS.text(),
-                    crate::labels::LISTENS_HELP.text(),
-                    "history tracking",
-                    integrations.scrobbling_enabled,
-                    false,
+                    "int-listening-history",
+                    crate::labels::SAVE_HISTORY.text(),
+                    crate::labels::SAVE_HISTORY_HELP.text(),
+                    "recommendations personal history privacy",
+                    integrations.use_listening_history,
+                    integrations.private_session,
                     theme,
                     cx,
-                    |s, v| s.integrations.scrobbling_enabled = v,
-                )
-            } else {
-                SettingRowSpec::unavailable(
-                    crate::labels::LISTENS.text(),
-                    crate::labels::LISTENS_SETUP.text(),
-                    "tracking",
-                    theme,
-                )
-            },
-            toggle_row(
-                "int-listening-history",
-                crate::labels::SAVE_HISTORY.text(),
-                crate::labels::SAVE_HISTORY_HELP.text(),
-                "recommendations personal history privacy",
-                integrations.use_listening_history,
-                false,
-                theme,
-                cx,
-                |s, v| s.integrations.use_listening_history = v,
-            ),
-            toggle_row(
-                "int-private-session",
-                crate::labels::PRIVATE_SESSION.text(),
-                crate::labels::PRIVATE_HELP.text(),
-                "incognito privacy anonymous",
-                integrations.private_session,
-                false,
-                theme,
-                cx,
-                |s, v| s.integrations.private_session = v,
-            ),
-        ],
-    }]
+                    |s, v| s.integrations.use_listening_history = v,
+                ),
+            ],
+        },
+        SettingGroupSpec {
+            heading: crate::labels::INTEGRATIONS.text().into(),
+            rows: vec![
+                if app.preferences.discord_available {
+                    toggle_row(
+                        "int-discord",
+                        "Discord Rich Presence",
+                        crate::labels::DISCORD_HELP.text(),
+                        "presence status",
+                        integrations.discord_rpc,
+                        integrations.private_session,
+                        theme,
+                        cx,
+                        |s, v| s.integrations.discord_rpc = v,
+                    )
+                    .with_children(
+                        [toggle_row(
+                            "int-discord-paused",
+                            crate::labels::HIDE_PAUSED.text(),
+                            crate::labels::HIDE_PAUSED_HELP.text(),
+                            "presence paused activity",
+                            integrations.discord_hide_when_paused,
+                            integrations.private_session || !integrations.discord_rpc,
+                            theme,
+                            cx,
+                            |s, v| s.integrations.discord_hide_when_paused = v,
+                        )],
+                        theme,
+                    )
+                } else {
+                    SettingRowSpec::unavailable(
+                        "Discord Rich Presence",
+                        crate::labels::DISCORD_SETUP.text(),
+                        "presence status",
+                        theme,
+                    )
+                },
+                if app.preferences.listenbrainz_available {
+                    toggle_row(
+                        "int-listens",
+                        crate::labels::LISTENS.text(),
+                        crate::labels::LISTENS_HELP.text(),
+                        "history tracking",
+                        integrations.scrobbling_enabled,
+                        integrations.private_session,
+                        theme,
+                        cx,
+                        |s, v| s.integrations.scrobbling_enabled = v,
+                    )
+                } else {
+                    SettingRowSpec::unavailable(
+                        crate::labels::LISTENS.text(),
+                        crate::labels::LISTENS_SETUP.text(),
+                        "tracking",
+                        theme,
+                    )
+                },
+            ],
+        },
+    ]
 }
 
 fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
@@ -1579,7 +1583,11 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
 
     let connect_entity = cx.entity();
     let (account_title, account_status) = if app.is_live_connected() {
-        ("Apple Music", crate::labels::CONNECTED.text())
+        (
+            "Apple Music",
+            app.account_name()
+                .unwrap_or(crate::labels::CONNECTED.text()),
+        )
     } else if app.is_demo_mode() {
         (crate::labels::DEMO.text(), crate::labels::DEMO_RESET.text())
     } else {
@@ -1589,34 +1597,38 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
         )
     };
 
-    vec![SettingGroupSpec {
-        heading: crate::labels::STORAGE.text().into(),
-        badge: None,
-        rows: vec![
-            SettingRowSpec::unavailable(
-                crate::labels::AUDIO_CACHE.text(),
-                crate::labels::AUDIO_CACHE_HELP.text(),
-                "disk storage offline cache mb gb",
-                theme,
-            ),
-            SettingRowSpec::new(
-                crate::labels::ART_CACHE.text(),
-                crate::labels::ART_CACHE_HELP.text(),
-                "images covers portraits clear memory",
-                SettingsActionButton::new(
-                    "sto-clear-art",
-                    crate::labels::CLEAR_CACHE.text(),
+    vec![
+        SettingGroupSpec {
+            heading: crate::labels::STORAGE.text().into(),
+            rows: vec![
+                SettingRowSpec::unavailable(
+                    crate::labels::AUDIO_CACHE.text(),
+                    crate::labels::AUDIO_CACHE_HELP.text(),
+                    "disk storage offline cache mb gb",
                     theme,
-                    move |_, _, cx| {
-                        clear_entity.update(cx, |app, cx| app.clear_artwork_cache(cx));
-                    },
-                )
-                .icon(CortlandIcon::Trash),
-                theme,
-            ),
-            SettingRowSpec::new(
+                ),
+                SettingRowSpec::new(
+                    crate::labels::ART_CACHE.text(),
+                    crate::labels::ART_CACHE_HELP.text(),
+                    "images covers portraits clear memory",
+                    SettingsActionButton::new(
+                        "sto-clear-art",
+                        crate::labels::CLEAR_CACHE.text(),
+                        theme,
+                        move |_, _, cx| {
+                            clear_entity.update(cx, |app, cx| app.clear_artwork_cache(cx));
+                        },
+                    )
+                    .icon(CortlandIcon::Trash),
+                    theme,
+                ),
+            ],
+        },
+        SettingGroupSpec {
+            heading: crate::labels::ACCOUNT.text().into(),
+            rows: vec![SettingRowSpec::new(
                 account_title,
-                account_status,
+                account_status.to_owned(),
                 "account connection apple music sign in status",
                 if app.is_demo_mode() {
                     SettingsActionButton::new(
@@ -1633,8 +1645,6 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                         .py(rems(0.25))
                         .rounded(rems(0.4375))
                         .bg(theme.settings_control_bg)
-                        .border_1()
-                        .border_color(theme.settings_card_border)
                         .font(ui_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(rems(0.75))
@@ -1651,36 +1661,41 @@ fn build_storage(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
                         .into_any_element()
                 },
                 theme,
-            ),
-            SettingRowSpec::new(
-                crate::labels::RESET_SETTINGS.text(),
-                crate::labels::RESET_HELP.text(),
-                "factory reset defaults restore",
-                SettingsActionButton::new(
-                    "sto-reset-all",
-                    crate::labels::RESET_ALL.text(),
+            )],
+        },
+        SettingGroupSpec {
+            heading: crate::labels::SETTINGS.text().into(),
+            rows: vec![
+                SettingRowSpec::new(
+                    crate::labels::RESET_SETTINGS.text(),
+                    crate::labels::RESET_HELP.text(),
+                    "factory reset defaults restore",
+                    SettingsActionButton::new(
+                        "sto-reset-all",
+                        crate::labels::RESET_ALL.text(),
+                        theme,
+                        move |_, _, cx| {
+                            reset_entity.update(cx, |app, cx| app.reset_all_settings(cx));
+                        },
+                    )
+                    .icon(CortlandIcon::RotateCcw)
+                    .destructive(true),
                     theme,
-                    move |_, _, cx| {
-                        reset_entity.update(cx, |app, cx| app.reset_all_settings(cx));
-                    },
-                )
-                .icon(CortlandIcon::RotateCcw)
-                .destructive(true),
-                theme,
-            ),
-            SettingRowSpec::new(
-                crate::labels::ABOUT_APP.text(),
-                crate::labels::ABOUT_HELP.text(),
-                "version build info about",
-                div()
-                    .font(tabular_sans_font())
-                    .text_size(rems(0.8125))
-                    .text_color(theme.text_secondary)
-                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                theme,
-            ),
-        ],
-    }]
+                ),
+                SettingRowSpec::new(
+                    crate::labels::ABOUT_APP.text(),
+                    crate::labels::ABOUT_HELP.text(),
+                    "version build info about",
+                    div()
+                        .font(tabular_sans_font())
+                        .text_size(rems(0.8125))
+                        .text_color(theme.text_secondary)
+                        .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                    theme,
+                ),
+            ],
+        },
+    ]
 }
 
 #[cfg(test)]
