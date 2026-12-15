@@ -279,6 +279,31 @@ struct ConcertLockup {
     subtitle: String,
 }
 
+fn concert_schedule(
+    item: &serde_json::Value,
+    subtitle: &str,
+) -> Option<cortland_core::ConcertSchedule> {
+    let artwork = &item["artwork"];
+    let start = chrono::DateTime::parse_from_rfc3339(artwork["date"].as_str()?).ok()?;
+    let zone = artwork["timeZone"]
+        .as_str()?
+        .parse::<chrono_tz::Tz>()
+        .ok()?;
+    // Split from the end so punctuation inside venue names survives.
+    let mut parts = subtitle.rsplitn(3, '·').map(str::trim);
+    let local_time = parts.next()?;
+    let date = parts.next()?;
+    let venue = parts.next()?;
+    if venue.is_empty() || date.is_empty() || local_time.is_empty() {
+        return None;
+    }
+    Some(cortland_core::ConcertSchedule {
+        local_date: start.with_timezone(&zone).date_naive().to_string(),
+        venue: venue.to_owned(),
+        local_time: local_time.to_owned(),
+    })
+}
+
 fn artist_concerts(sections: Vec<Section<'_>>) -> Vec<ArtistConcert> {
     let mut seen = HashSet::new();
     sections
@@ -300,6 +325,7 @@ fn artist_concerts(sections: Vec<Section<'_>>) -> Vec<ArtistConcert> {
             seen.insert(id.to_owned()).then_some(ArtistConcert {
                 id: id.to_owned(),
                 city: event.title,
+                schedule: concert_schedule(&item, &event.subtitle),
                 details: event.subtitle,
             })
         })
@@ -384,6 +410,7 @@ mod tests {
         let event = json!({
             "id": "ce.show",
             "title": "Iztacalco",
+            "artwork": {"date":"2026-12-08T03:00:00Z", "timeZone":"America/Mexico_City"},
             "subtitle": "Puerta 9 Estadio GNP Seguros · Mon, Dec 7 · 9 PM",
         });
         let data = json!({ "data": [
@@ -414,6 +441,11 @@ mod tests {
             [ArtistConcert {
                 id: "ce.show".into(),
                 city: "Iztacalco".into(),
+                schedule: Some(cortland_core::ConcertSchedule {
+                    local_date: "2026-12-07".into(),
+                    venue: "Puerta 9 Estadio GNP Seguros".into(),
+                    local_time: "9 PM".into(),
+                }),
                 details: "Puerta 9 Estadio GNP Seguros · Mon, Dec 7 · 9 PM".into(),
             }]
         );

@@ -608,4 +608,13 @@ pub struct ArtistConcert {
     pub id: String,
     pub city: String,
     pub details: String,
+    pub schedule: Option<ConcertSchedule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConcertSchedule {
+    /// ISO calendar date at the venue, independent of the listener's time zone.
+    pub local_date: String,
+    pub venue: String,
+    pub local_time: String,
 }

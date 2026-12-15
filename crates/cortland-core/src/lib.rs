@@ -19,9 +19,9 @@ pub use discovery::{
 pub use model::{
     AlbumDetails, AlbumPresentation, Artist, ArtistConcert, ArtistCredit, ArtistPage,
     ArtistPresentation, ArtistRelated, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
-    ArtworkPalette, AudioQuality, CatalogResults, Collection, CollectionKind, LyricLine, LyricSpan,
-    LyricSubLine, LyricVocalist, PcmRate, PlaybackCollection, PlaybackSession, PlaybackState,
-    QueuePlacement, QueuedTrack, RepeatMode, SearchResultId, Track,
+    ArtworkPalette, AudioQuality, CatalogResults, Collection, CollectionKind, ConcertSchedule,
+    LyricLine, LyricSpan, LyricSubLine, LyricVocalist, PcmRate, PlaybackCollection,
+    PlaybackSession, PlaybackState, QueuePlacement, QueuedTrack, RepeatMode, SearchResultId, Track,
 };
 pub use music_link::MusicLink;
 pub use playlist::{PlaylistChange, PlaylistDraft, PlaylistEntry};
