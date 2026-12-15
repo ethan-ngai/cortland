@@ -246,7 +246,20 @@ impl Record {
                 .spans(&target.text)
                 .ok_or("invalid word timing or text")?;
             target.start = start;
-            target.end = Some(Duration::from_millis(line.end_ms));
+            // LRCLIB can extend a phrase to the next lyric, including an entire
+            // instrumental. Bound only the inferred tail by Apple's vocal end.
+            let mut end = Duration::from_millis(line.end_ms);
+            if line.words.last().is_some_and(|word| word.end_ms.is_none())
+                && let Some(last) = target.spans.last_mut()
+                && let Some(cutoff) = target.end
+                && !target.untimed
+                && last.start < cutoff
+                && cutoff < end
+            {
+                last.end = cutoff;
+                end = cutoff;
+            }
+            target.end = Some(end);
             target.untimed = false;
             result.push(target);
         }
@@ -379,6 +392,41 @@ mod tests {
         assert!(record.upgrade(&track, &[]).is_err());
         record.lyricsfile = "[".into();
         assert!(record.upgrade(&track, &[]).is_err());
+    }
+
+    #[test]
+    fn apple_vocal_end_bounds_inferred_words_before_instrumentals() {
+        let track = track();
+        let mut record = Record {
+            track_name: track.title.clone(),
+            artist_name: track.artist.clone(),
+            album_name: track.album.clone(),
+            duration: 242.,
+            has_word_sync: true,
+            lyricsfile: r#"lines:
+- text: Last word
+  start_ms: 17390
+  end_ms: 48330
+  words:
+  - { text: Last, start_ms: 17390 }
+  - { text: word, start_ms: 22703 }
+"#
+            .into(),
+        };
+        let mut apple = record.upgrade(&track, &[]).unwrap();
+        apple[0].spans.clear();
+        let cutoff = Duration::from_millis(27051);
+        apple[0].end = Some(cutoff);
+        let result = record.upgrade(&track, &apple).unwrap();
+        assert_eq!(result[0].end, Some(cutoff));
+        assert_eq!(result[0].spans[1].end, cutoff);
+        assert_eq!(result[0].spans[0].end, Duration::from_millis(22703));
+
+        record.lyricsfile = record
+            .lyricsfile
+            .replace("22703 }", "22703, end_ms: 27100 }");
+        let explicit = record.upgrade(&track, &apple).unwrap();
+        assert_eq!(explicit[0].spans[1].end, Duration::from_millis(27100));
     }
 
     #[test]
