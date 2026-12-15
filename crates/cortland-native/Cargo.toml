@@ -16,6 +16,8 @@ rpassword = "7.5"
 serde.workspace = true
 serde_json = "1"
 zeroize = "1"
+ureq = { version = "3", features = ["json"] }
+url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

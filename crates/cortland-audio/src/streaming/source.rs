@@ -81,6 +81,7 @@ impl std::fmt::Debug for Segment {
 
 #[derive(Clone)]
 pub struct StreamSource {
+    pub(super) cloud: Arc<cortland_native::cloud::CloudLibrary>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
     storefront_override: Option<String>,
@@ -159,6 +160,7 @@ impl StreamSource {
             .into();
         Self {
             agent,
+            cloud: Arc::new(cortland_native::cloud::CloudLibrary::new(tokens.clone())),
             tokens,
             storefront_override: storefront,
             user_storefront: Arc::default(),
@@ -372,15 +374,7 @@ fn validate_storefront(value: &str) -> CoreResult<String> {
 }
 
 fn check_media_url(url: &Url) -> CoreResult<()> {
-    // Only accept Apple-controlled HTTPS media origins, including through redirects.
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || !url
-            .host_str()
-            .is_some_and(|host| host.ends_with(".apple.com") || host.ends_with(".mzstatic.com"))
-    {
+    if !cortland_native::cloud::is_apple_media_url(url) {
         return Err(bad_url());
     }
     Ok(())

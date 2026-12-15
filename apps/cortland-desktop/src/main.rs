@@ -316,7 +316,13 @@ impl AppleSetup {
         let tokens = config.tokens();
         let session_path: Arc<Path> = self.profile.join("cortland-session.json").into();
         let identity = catalog_identity(tokens.as_ref())?;
-        let catalog = session_catalog(tokens, storefront, &session_path, &identity);
+        let catalog = session_catalog(
+            tokens,
+            storefront,
+            &session_path,
+            &identity,
+            Some(config.cloud_library()),
+        );
         let legacy_playback_path = Some(self.profile.join("cortland-playback.json"));
         let (settings, settings_path) = load_settings(legacy_playback_path)?;
         let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
@@ -665,6 +671,7 @@ fn configure_services() -> CoreResult<Startup> {
             normalized_storefront(storefront_override())?,
             &session_path,
             &identity,
+            None,
         )),
         engine,
         settings,
@@ -694,6 +701,7 @@ fn session_catalog(
     storefront: Option<String>,
     session: &Path,
     identity: &str,
+    cloud: Option<Arc<cortland_audio::streaming::CloudLibrary>>,
 ) -> Arc<AppleCatalog> {
     let cache = dirs::cache_dir().map(|root| {
         root.join("Cortland")
@@ -705,7 +713,13 @@ fn session_catalog(
         AppleCatalog::new(tokens, storefront)
             .with_artwork_cache(cache)
             .with_upload_metadata(move |track| {
-                cortland_audio::upload_metadata(music.as_deref()?, track)
+                let local = music
+                    .as_deref()
+                    .and_then(|path| cortland_audio::upload_metadata(path, track));
+                match cloud.as_ref().and_then(|library| library.cached(&track.id)) {
+                    Some(recording) => Some(recording.supplement(local.unwrap_or_default())),
+                    None => local,
+                }
             }),
     )
 }

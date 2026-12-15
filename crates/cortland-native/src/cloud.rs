@@ -1,0 +1,225 @@
+//! Subscriber-scoped library playback. Only metadata is cached. A fresh
+//! signed URL is acquired for each playback and is never part of a DTO.
+use cortland_core::{CoreError, CoreResult, TokenProvider, Track, UploadMetadata};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use url::Url;
+
+const PLAYBACK: &str = "https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback";
+const MAX_RECORDINGS: usize = 64;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Recording {
+    #[serde(alias = "cloud-id")]
+    pub cloud_id: Option<u64>,
+    pub item_name: Option<String>,
+    pub artist_name: Option<String>,
+    pub playlist_name: Option<String>,
+    pub composer_name: Option<String>,
+    pub playlist_artist_name: Option<String>,
+    pub kind: Option<String>,
+    pub explicit: Option<i32>,
+    #[serde(alias = "sort-album")]
+    pub sort_album: Option<String>,
+    #[serde(alias = "sort-artist")]
+    pub sort_artist: Option<String>,
+    #[serde(alias = "sort-name")]
+    pub sort_name: Option<String>,
+    #[serde(alias = "sort-composer")]
+    pub sort_composer: Option<String>,
+    pub genre: Option<String>,
+    pub year: Option<u16>,
+    pub duration: Option<u64>,
+    pub bit_rate: Option<u32>,
+    pub sample_rate: Option<u32>,
+    pub file_extension: Option<String>,
+    pub track_number: Option<u32>,
+    pub track_count: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub disc_count: Option<u32>,
+    pub date_added: Option<String>,
+    pub gapless: Option<bool>,
+}
+
+impl Recording {
+    pub fn supplement(&self, mut tags: UploadMetadata) -> UploadMetadata {
+        tags.composer = tags
+            .composer
+            .or_else(|| self.composer_name.clone().filter(|s| !s.trim().is_empty()));
+        tags.release_date = tags
+            .release_date
+            .or_else(|| self.year.filter(|y| *y > 0).map(|y| y.to_string()));
+        tags
+    }
+}
+
+#[derive(Deserialize)]
+struct Response {
+    #[serde(rename = "songList", default)]
+    songs: Vec<Song>,
+}
+#[derive(Deserialize)]
+struct Song {
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+#[derive(Deserialize)]
+struct Asset {
+    #[serde(rename = "URL")]
+    url: Option<String>,
+    // Unexpected optional fields must never prevent audio playback.
+    #[serde(default)]
+    metadata: serde_json::Value,
+}
+
+fn select(response: Response) -> CoreResult<(Url, Recording)> {
+    let [song]: [Song; 1] = response
+        .songs
+        .try_into()
+        .map_err(|_| CoreError::Unavailable("A unique library song"))?;
+    for asset in song.assets {
+        let Some(url) = asset.url.and_then(|s| Url::parse(&s).ok()) else {
+            continue;
+        };
+        if !is_apple_media_url(&url) {
+            continue;
+        }
+        let recording = serde_json::from_value(asset.metadata).unwrap_or_default();
+        return Ok((url, recording));
+    }
+    Err(CoreError::Unavailable("A stream for this library song"))
+}
+
+/// Shared by HLS, uploads and custom lyrics. Check every redirect as well.
+pub fn is_apple_media_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| host.ends_with(".apple.com") || host.ends_with(".mzstatic.com"))
+}
+
+pub struct CloudLibrary {
+    agent: ureq::Agent,
+    tokens: Arc<dyn TokenProvider>,
+    recent: Mutex<VecDeque<(String, Recording)>>,
+}
+
+impl CloudLibrary {
+    pub fn new(tokens: Arc<dyn TokenProvider>) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .https_only(true)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Self {
+            agent,
+            tokens,
+            recent: Mutex::default(),
+        }
+    }
+
+    /// Does not initiate playback requests while browsing large libraries.
+    pub fn cached(&self, id: &str) -> Option<Recording> {
+        self.recent
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, metadata)| metadata.clone())
+    }
+
+    pub fn recording(&self, id: &str) -> CoreResult<Recording> {
+        if let Some(metadata) = self.cached(id) {
+            return Ok(metadata);
+        }
+        self.resolve(id).map(|(_, metadata)| metadata)
+    }
+
+    pub fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
+        if !Track::is_cloud_id(id) {
+            return Err(CoreError::Unavailable("Apple library song ID"));
+        }
+        let auth = || CoreError::AuthRequired("Connect Apple Music to play library songs".into());
+        let developer = self.tokens.developer_or_web_token()?;
+        let user = self.tokens.media_user_token()?.ok_or_else(auth)?;
+        let mut response = self
+            .agent
+            .post(PLAYBACK)
+            .header("Authorization", format!("Bearer {developer}"))
+            .header("X-Apple-Music-User-Token", user)
+            .header("Origin", "https://music.apple.com")
+            .header("Accept", "application/json")
+            .send_json(serde_json::json!({"universalLibraryId":id}))
+            .map_err(|_| {
+                CoreError::Network("Apple Music library playback request failed".into())
+            })?;
+        match response.status().as_u16() {
+            200 => {}
+            401 | 403 => return Err(auth()),
+            status @ (408 | 500 | 502 | 503 | 504)
+                if !response.headers().contains_key("retry-after") =>
+            {
+                return Err(CoreError::Network(format!(
+                    "Apple Music returned HTTP {status}"
+                )));
+            }
+            status => return Err(CoreError::RequestRejected(status)),
+        }
+        let result = response
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024)
+            .read_json()
+            .map_err(|_| {
+                CoreError::Network("Invalid Apple Music library playback response".into())
+            })?;
+        let (url, metadata) = select(result)?;
+        if let Ok(mut recent) = self.recent.lock() {
+            recent.retain(|(key, _)| key != id);
+            recent.push_front((id.to_owned(), metadata.clone()));
+            recent.truncate(MAX_RECORDINGS);
+        }
+        Ok((url, metadata))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_returns_the_selected_assets_metadata() {
+        let response = serde_json::from_str(
+            r#"{"songList":[{"assets":[
+            {"URL":"https://fake.apple.com.example.com/file","metadata":{"cloud-id":4}},
+            {"URL":"https://store-001.blobstore.apple.com/song?sig=private","metadata":{"cloud-id":99,"composerName":"Name","year":2026,"duration":123}}
+        ]}]}"#,
+        ).unwrap();
+        let (_, info) = select(response).unwrap();
+        assert_eq!(info.cloud_id, Some(99));
+        assert_eq!(
+            info.supplement(Default::default()).composer.as_deref(),
+            Some("Name")
+        );
+        assert!(!serde_json::to_string(&info).unwrap().contains("private"));
+    }
+    #[test]
+    fn rejects_ambiguous_responses_and_non_apple_destinations() {
+        for raw in [
+            r#"{"songList":[{},{}]}"#,
+            r#"{"songList":[{"assets":[{"URL":"http://store.apple.com/file"}]}]}"#,
+            r#"{"songList":[{"assets":[{"URL":"https://private@store.apple.com/file"}]}]}"#,
+        ] {
+            assert!(select(serde_json::from_str(raw).unwrap()).is_err());
+        }
+    }
+}

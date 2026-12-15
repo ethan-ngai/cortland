@@ -1436,6 +1436,8 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
+ "ureq",
+ "url",
  "zeroize",
 ]
 

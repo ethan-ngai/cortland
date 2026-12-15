@@ -1,6 +1,7 @@
 //! Headless Apple Music subscriber services. No sound device or UI is required.
 //! Licensed operations stay in the independently installed Apple runtime.
 mod auth;
+pub mod cloud;
 mod profile;
 mod runtime;
 

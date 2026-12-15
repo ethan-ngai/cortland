@@ -24,7 +24,9 @@ use openjoc_api::OpenJocSession;
 
 use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub(crate) use broadcast::open_broadcast;
-pub use cortland_native::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
+pub use cortland_native::{
+    AuthStage, ProfileStatus, SignIn, check_profile, cloud::CloudLibrary, sign_in,
+};
 use cortland_native::{PlaybackRuntime, ProfileTokens, Runtime, StreamLicense};
 use decoder::PacketDecoder;
 use fragment::{Codec, FragmentSamples, Init, Sample};
@@ -129,6 +131,10 @@ impl StreamConfig {
                 Ok("off")
             ),
         })
+    }
+
+    pub fn cloud_library(&self) -> Arc<CloudLibrary> {
+        self.source.cloud.clone()
     }
 
     pub fn tokens(&self) -> Arc<dyn TokenProvider> {

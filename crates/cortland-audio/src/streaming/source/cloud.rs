@@ -1,13 +1,11 @@
 use super::{
-    ByteRange, MediaResource, StreamSource, header, limited_body, media_bytes, playback,
-    response_error, sign_in,
+    ByteRange, MediaResource, StreamSource, header, media_bytes, playback, response_error,
 };
 use crate::{
     native::decode::Decoder,
     streaming::{Emission, Producer},
 };
-use cortland_core::{CoreError, CoreResult};
-use serde::Deserialize;
+use cortland_core::CoreResult;
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{
@@ -22,59 +20,7 @@ use symphonia::core::{
 };
 use url::Url;
 
-const PLAYBACK: &str = "https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback";
 const BLOCK: u64 = 512 * 1024;
-
-#[derive(Deserialize)]
-struct Response {
-    #[serde(rename = "songList", default)]
-    songs: Vec<Song>,
-}
-#[derive(Deserialize)]
-struct Song {
-    #[serde(default)]
-    assets: Vec<Asset>,
-}
-#[derive(Deserialize)]
-struct Asset {
-    #[serde(rename = "URL")]
-    url: Option<String>,
-}
-
-impl StreamSource {
-    fn cloud_url(&self, id: &str) -> CoreResult<Url> {
-        let developer = self.tokens.developer_or_web_token()?;
-        let user = self.tokens.media_user_token()?.ok_or_else(sign_in)?;
-        let mut response = self
-            .agent
-            .post(PLAYBACK)
-            .header(header::AUTHORIZATION, format!("Bearer {developer}"))
-            .header("X-Apple-Music-User-Token", user)
-            .header(header::ORIGIN, "https://music.apple.com")
-            .header(header::ACCEPT, "application/json")
-            .send_json(serde_json::json!({"universalLibraryId":id}))
-            .map_err(|_| {
-                CoreError::Network("Apple Music library playback request failed".into())
-            })?;
-        match response.status().as_u16() {
-            200 => {}
-            401 | 403 => return Err(sign_in()),
-            _ => return Err(response_error(&response)),
-        }
-        let result: Response = serde_json::from_slice(&limited_body(&mut response, 256 * 1024)?)
-            .map_err(|_| playback("Invalid Apple Music library playback response"))?;
-        result
-            .songs
-            .into_iter()
-            .next()
-            .and_then(|song| {
-                song.assets
-                    .into_iter()
-                    .find_map(|asset| Url::parse(&asset.url?).ok())
-            })
-            .ok_or(CoreError::Unavailable("A stream for this library song"))
-    }
-}
 
 // Keep only one range in memory, including for long uploads and seeks near EOF.
 struct CloudFile {
@@ -89,7 +35,7 @@ struct CloudFile {
 
 impl CloudFile {
     fn open(source: &Arc<StreamSource>, id: &str, cancelled: Arc<AtomicBool>) -> CoreResult<Self> {
-        let url = source.cloud_url(id)?;
+        let (url, _) = source.cloud.resolve(id)?;
         let (url, response) = source.cdn_request(
             url,
             Some(ByteRange {
