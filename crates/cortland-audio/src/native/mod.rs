@@ -82,13 +82,19 @@ pub struct OutputStats {
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceFormat {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codec: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames_per_packet: Option<u32>,
     pub sample_rate: u32,
     pub channels: u16,
     pub bits: Option<u8>,
 }
 
-impl From<StreamFormat> for SourceFormat {
-    fn from(format: StreamFormat) -> Self {
+impl From<&Session> for SourceFormat {
+    fn from(session: &Session) -> Self {
+        let format = session.format;
+        let packet = session.reader().and_then(StreamReader::packet_format);
         let bits = match format.quality {
             Some(
                 AudioQuality::Lossless { bit_depth, .. }
@@ -97,6 +103,8 @@ impl From<StreamFormat> for SourceFormat {
             _ => None,
         };
         Self {
+            codec: packet.map(|(codec, _)| codec),
+            frames_per_packet: packet.and_then(|(_, frames)| frames),
             sample_rate: format.sample_rate,
             channels: format.channels,
             bits,
@@ -529,7 +537,7 @@ impl Worker {
             let result = self.handle(command);
             if reply
                 .send(Reply {
-                    format: self.session.as_ref().map(|s| s.format.into()),
+                    format: self.session.as_ref().map(SourceFormat::from),
                     stats: self.session.as_ref().and_then(|s| s.output.stats()),
                     state: self.state.clone(),
                     result,

@@ -164,6 +164,8 @@ enum Payload {
         position: u64,
         quality: Option<Quality>,
         status: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'static str>,
         track_id: Option<String>,
         volume: u8,
     },
@@ -197,6 +199,7 @@ struct Player {
     prepared: Option<Radio>,
     live: bool,
     closed: bool,
+    fault: Option<&'static str>,
 }
 
 impl Player {
@@ -208,6 +211,7 @@ impl Player {
             prepared: None,
             live: false,
             closed: false,
+            fault: None,
         }
     }
 
@@ -217,6 +221,7 @@ impl Player {
         self.engine = Account::idle()?;
         self.engine.set_volume(volume)?;
         self.live = false;
+        self.fault = None;
         self.prepared = None;
         Ok(())
     }
@@ -291,7 +296,13 @@ impl Player {
                 return Ok(ack());
             }
             ("state", None, None, None, None, None) => {
-                self.engine.refresh()?;
+                if let Err(error) = self.engine.refresh() {
+                    let failure = Failure::from(error);
+                    if self.account.is_none() {
+                        return Err(failure);
+                    }
+                    self.fault = Some(failure.code);
+                }
             }
             ("quality", None, None, Some(q), None, None) => {
                 self.preference = Some(q);
@@ -311,7 +322,7 @@ impl Player {
                     preference,
                 )?;
                 self.live = false;
-                if let Some(id) = next_track_id {
+                if let Some(id) = next_track_id.filter(|next| next != &id) {
                     self.engine.hint_next(id, preference);
                 }
             }
@@ -340,6 +351,14 @@ impl Player {
                     return Err(Failure::UNSUPPORTED);
                 }
                 let position = Duration::from_millis(position);
+                let state = self.engine.state();
+                if self.account.is_some() && !state.duration.is_zero() && position >= state.duration
+                {
+                    return Err(Failure::INVALID);
+                }
+                if state.current_track_id.is_none() {
+                    return Ok(state_payload(state));
+                }
                 if let Some(preference) = quality.or(self.preference) {
                     self.engine.seek_with_preference(position, preference)?;
                 } else {
@@ -359,6 +378,9 @@ impl Player {
             ) => return Err(Failure::INVALID),
             _ => return Err(Failure::UNSUPPORTED),
         }
+        if matches!(method, "play" | "playRadio" | "stop" | "seek") {
+            self.fault = None;
+        }
         if self.account.is_some() && matches!(method, "pause" | "resume" | "stop" | "volume") {
             return Ok(ack());
         }
@@ -369,9 +391,15 @@ impl Player {
             output_rate,
             pcm_rate,
             output_stats,
+            status,
+            error,
             ..
         } = &mut payload
         {
+            if let Some(code) = self.fault {
+                *status = "error";
+                *error = Some(code);
+            }
             *format = self.engine.source_format();
             *output_rate = pcm_rate.map(|r| r.output_hz);
             *output_stats = self.engine.output_stats();
@@ -424,6 +452,7 @@ fn state_payload(state: PlaybackState) -> Payload {
         position: u64::try_from(state.position.as_millis()).unwrap_or(u64::MAX),
         quality,
         status,
+        error: None,
         track_id: state.current_track_id,
         volume: state.volume,
     }

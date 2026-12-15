@@ -433,6 +433,27 @@ impl PreparedBroadcast {
 }
 
 impl StreamReader {
+    pub(crate) fn packet_format(&self) -> Option<(&'static str, Option<u32>)> {
+        let init = &self.prepared.get()?.init;
+        Some(match init.codec() {
+            Codec::Alac => (
+                "alac",
+                Some(u32::from_be_bytes(init.config().get(..4)?.try_into().ok()?)),
+            ),
+            Codec::Aac => {
+                // For AAC-LC with a table-indexed sample rate, the 14th bit
+                // of AudioSpecificConfig is GASpecificConfig.frameLengthFlag.
+                let config = u16::from_be_bytes(init.config().get(..2)?.try_into().ok()?);
+                let lc = config >> 11 == 2 && (config >> 7) & 15 != 15;
+                (
+                    "aac",
+                    lc.then_some(if config & 4 == 0 { 1024 } else { 960 }),
+                )
+            }
+            Codec::Eac3 => ("ec-3", None),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn test_packets() -> (Self, SyncSender<CoreResult<Packet>>) {
         let (send, packets) = mpsc::sync_channel(8);
