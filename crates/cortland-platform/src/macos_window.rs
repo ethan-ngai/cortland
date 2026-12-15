@@ -4,7 +4,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindow};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-fn with_window(window: &impl HasWindowHandle, apply: impl FnOnce(&NSWindow)) -> bool {
+fn with_view(window: &impl HasWindowHandle, apply: impl FnOnce(&NSView) -> bool) -> bool {
     let (Some(_), Ok(handle)) = (MainThreadMarker::new(), window.window_handle()) else {
         return false;
     };
@@ -13,12 +13,26 @@ fn with_window(window: &impl HasWindowHandle, apply: impl FnOnce(&NSWindow)) -> 
     };
     // SAFETY: The borrowed AppKit handle keeps the NSView valid on the main thread.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    if let Some(window) = view.window() {
+    apply(view)
+}
+
+fn with_window(window: &impl HasWindowHandle, apply: impl FnOnce(&NSWindow)) -> bool {
+    with_view(window, |view| {
+        let Some(window) = view.window() else {
+            return false;
+        };
         apply(&window);
         true
-    } else {
-        false
-    }
+    })
+}
+
+/// Keep the last drawable at its original scale while AppKit waits for the
+/// next Metal frame during a resize. Only the bottom edge should move.
+pub fn anchor_resize_to_top_left(window: &impl HasWindowHandle) {
+    with_view(window, |view| {
+        view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
+        true
+    });
 }
 
 pub fn enable_mouse_move_events(window: &impl HasWindowHandle) {

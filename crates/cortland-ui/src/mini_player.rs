@@ -166,6 +166,7 @@ impl CortlandApp {
                 #[cfg(target_os = "macos")]
                 {
                     window.set_native_titlebar_visibility(false);
+                    cortland_platform::macos_window::anchor_resize_to_top_left(window);
                     cortland_platform::macos_window::set_window_alpha(window, 0.);
                 }
                 let pinned =
@@ -600,6 +601,21 @@ impl Render for MiniPlayer {
                 .flex_col()
                 .child(header);
             root.when_some(self.layout.content, |root, tab| {
+                // Reveal a fixed viewport so resizing doesn't retarget lyric auto-follow.
+                let content = render_companion_content(
+                    app,
+                    tab,
+                    window.viewport_size().width.into(),
+                    background.into(),
+                    Some(FullscreenCompanion {
+                        padding: rems(0.875).to_pixels(window.rem_size()),
+                        text_scale: 1.,
+                        follow_anchor: None,
+                        viewport_extension: px(0.),
+                    }),
+                    window,
+                    cx,
+                );
                 root.child(
                     div()
                         .flex_1()
@@ -607,20 +623,7 @@ impl Render for MiniPlayer {
                         .overflow_hidden()
                         .opacity(progress)
                         .when(panel.is_none(), |panel| panel.block_mouse_except_scroll())
-                        .child(render_companion_content(
-                            app,
-                            tab,
-                            window.viewport_size().width.into(),
-                            background.into(),
-                            Some(FullscreenCompanion {
-                                padding: rems(0.875).to_pixels(window.rem_size()),
-                                text_scale: 1.,
-                                follow_anchor: None,
-                                viewport_extension: px(0.),
-                            }),
-                            window,
-                            cx,
-                        )),
+                        .child(content.h(self.layout.panel_height)),
                 )
             })
             .child(self.tooltips.overlay.clone())

@@ -1114,16 +1114,17 @@ fn render_lyrics_body(
                 st.applied_scroll = Some(actual_scroll);
                 st.follow_stagger = Default::default();
             });
+        } else if viewport <= 0.0 {
+            // Wait for layout before seeding auto-follow. A zero-height viewport
+            // would start the spring at the beginning of the song.
+            window.request_animation_frame();
         } else {
-            if viewport <= 0.0 {
-                window.request_animation_frame();
-            }
             // Keep following the animated row geometry as instrumental space collapses.
             let target = follow_target.map_or(0.0, |_| (follow_top - follow_anchor).max(0.0));
             let scroll = spring(
                 "lyrics-follow",
                 target.min(max_scroll),
-                LYRIC_SCROLL_SPRING.with_travel(!reduce_motion),
+                LYRIC_SCROLL_SPRING.with_travel(!reduce_motion && snap.applied_scroll.is_some()),
                 window,
                 cx,
             )
