@@ -20,6 +20,7 @@ use platform::Transport;
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(40);
 const CANCEL_INTERVAL: Duration = Duration::from_millis(50);
+const HELPER_CONNECTION: &str = "Native Apple Music helper connection";
 const MAX_SAMPLE_SIZE: usize = 4 << 20;
 const MAX_MESSAGE_SIZE: u64 = 8 << 20;
 
@@ -75,6 +76,7 @@ impl Runtime {
         let (child, mut transport) = Transport::launch(command, self)?;
         let (send, operations) = mpsc::channel::<Operation>();
         let session = Session {
+            runtime: self.clone(),
             child,
             operations: Some(send),
             canceled: Arc::default(),
@@ -156,6 +158,7 @@ impl PendingSession {
 }
 
 pub struct Session {
+    runtime: Runtime,
     child: Child,
     operations: Option<Sender<Operation>>,
     canceled: Arc<AtomicBool>,
@@ -165,6 +168,7 @@ pub struct Session {
 pub(super) struct StreamLicense {
     session: Option<Session>,
     key: String,
+    content_id: String,
 }
 
 impl StreamLicense {
@@ -185,15 +189,16 @@ impl StreamLicense {
         id: &str,
         key: &str,
     ) -> CoreResult<()> {
-        if self.key != key {
+        let content_id = if key.contains("P000000000") { "0" } else { id };
+        if self.key != key || self.content_id != content_id {
             if self.session.is_none() {
                 self.session = Some(runtime.start(canceled.clone())?);
             }
-            let content_id = if key.contains("P000000000") { "0" } else { id };
             self.session
                 .as_mut()
                 .expect("native runtime was started")
-                .open_key(content_id, key)?;
+                .retry_disconnect(None, |session| session.open_key(content_id, key))?;
+            content_id.clone_into(&mut self.content_id);
             key.clone_into(&mut self.key);
         }
         Ok(())
@@ -203,11 +208,36 @@ impl StreamLicense {
         self.session
             .as_mut()
             .ok_or_else(|| playback_error("Missing licensed runtime"))?
-            .decrypt(data)
+            .retry_disconnect(Some((&self.content_id, &self.key)), |session| {
+                session.decrypt(data)
+            })
     }
 }
 
 impl Session {
+    // Sample data is copied back only after a complete reply, so a disconnect
+    // can replay the original ciphertext without repeating any decoded audio.
+    fn retry_disconnect(
+        &mut self,
+        active_key: Option<(&str, &str)>,
+        mut operation: impl FnMut(&mut Self) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        match operation(self) {
+            Err(CoreError::Unavailable(HELPER_CONNECTION)) => {
+                check_canceled(&self.canceled)?;
+                *self = self
+                    .runtime
+                    .launch(WorkerWake::default())?
+                    .wait(self.canceled.clone())?;
+                if let Some((id, key)) = active_key {
+                    self.open_key(id, key)?;
+                }
+                operation(self)
+            }
+            result => result,
+        }
+    }
+
     pub fn open_key(&mut self, id: &str, uri: &str) -> CoreResult<()> {
         if id.is_empty()
             || id.len() > 20
@@ -270,7 +300,7 @@ impl Session {
             .send(Box::new(move |transport| {
                 let _ = reply.send(operation(transport));
             }))
-            .map_err(|_| playback_error("Native helper terminated"))?;
+            .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
         wait(
             receive,
             &self.canceled,
@@ -330,7 +360,7 @@ fn wait<T>(
                 return result;
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(playback_error("Native helper terminated"));
+                return Err(CoreError::Unavailable(HELPER_CONNECTION));
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -371,6 +401,56 @@ exec /bin/sleep 60
         let result = runtime.start(Arc::default());
         std::fs::remove_dir_all(dir).unwrap();
         assert!(result.is_ok(), "failed prewarm should allow a cold start");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn interrupted_sample_reopens_key_and_retries_only_once() {
+        let dir = std::env::temp_dir().join(format!("cortland-sample-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("helper.sh");
+        let key = "skd://itunes.apple.com/test";
+        // Consume the key frame and sample length. Only the second helper
+        // returns a full sample. Its next request and the retry both fail.
+        std::fs::write(
+            &script,
+            format!(
+                r#"
+echo x >> "$3/starts"
+printf '%s\n' '{{"event":"decryptPipeReady","authenticated":true}}'
+dd bs=1 count={} <&3 >/dev/null
+if [ "$(wc -l < "$3/starts")" -eq 2 ]; then
+    dd bs=1 count=16 <&3 >&3
+    dd bs=1 count=4 <&3 >/dev/null
+fi
+printf short >&3
+"#,
+                key.len() + 3 + size_of::<u32>()
+            ),
+        )
+        .unwrap();
+        let mut runtime = PlaybackRuntime::new(Runtime {
+            helper: "/bin/sh".into(),
+            runtime: script,
+            profile: dir.clone(),
+        });
+        let mut license = StreamLicense::default();
+        license
+            .open_key(&mut runtime, &Arc::default(), "1", key)
+            .unwrap();
+        let mut sample = [42; 19];
+        license.decrypt(&mut sample).unwrap();
+        assert_eq!(sample, [42; 19]);
+        assert!(license.decrypt(&mut sample).is_err());
+        assert_eq!(sample, [42; 19]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -419,9 +499,9 @@ pub(super) fn read_event<T: serde::de::DeserializeOwned>(
         let count = reader
             .take(limit)
             .read_until(b'\n', &mut line)
-            .map_err(|_| playback_error("Native helper command pipe closed"))?;
+            .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
         if count == 0 {
-            return Err(playback_error("Native helper terminated"));
+            return Err(CoreError::Unavailable(HELPER_CONNECTION));
         }
         if line.len() as u64 == limit && line.last() != Some(&b'\n') {
             return Err(playback_error("Native helper response exceeds size limit"));
@@ -553,13 +633,13 @@ mod platform {
             self.write(data)?;
             self.socket
                 .read_exact(data)
-                .map_err(|_| playback_error("Native helper sample response missing"))
+                .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))
         }
 
         fn write(&mut self, data: &[u8]) -> CoreResult<()> {
             self.socket
                 .write_all(data)
-                .map_err(|_| playback_error("Native helper command socket closed"))
+                .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))
         }
     }
 }
@@ -634,10 +714,10 @@ mod platform {
             fields["id"] = self.request_id.into();
             fields["method"] = method.into();
             serde_json::to_writer(&mut self.input, &fields)
-                .map_err(|_| playback_error("Native helper command pipe closed"))?;
+                .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
             self.input
                 .write_all(b"\n")
-                .map_err(|_| playback_error("Native helper command pipe closed"))?;
+                .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
             loop {
                 let reply = read_reply(&mut self.output)?;
                 if reply.id == 0 {
