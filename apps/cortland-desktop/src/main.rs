@@ -145,7 +145,7 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
         window_background: WindowBackgroundAppearance::Blurred,
         window_min_size: Some(size(px(960.), px(620.))),
         app_owns_titlebar_drag: !cfg!(target_os = "macos"),
-        ..app_window_defaults()
+        ..cortland_ui::player_window_options(app_window_defaults())
     };
     open_window(options, cx, |_window, cx| {
         let session_path = services.session_path.clone();

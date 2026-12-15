@@ -15,9 +15,33 @@ pub use assets::{CortlandAssets, register_fonts};
 pub use components::loading_indicator::loading_indicator;
 pub use theme::{AppearanceMode, CortlandTheme};
 
+/// A visible player can share the screen with a focused app. GPUI pauses
+/// frame delivery for hidden windows independently of its focus throttle.
+pub fn player_window_options(defaults: gpui_kit::WindowOptions) -> gpui_kit::WindowOptions {
+    gpui_kit::WindowOptions {
+        inactive_frame_interval: None,
+        ..defaults
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, path::Path};
+
+    #[test]
+    fn player_frame_policy_preserves_power_and_thermal_limits() {
+        let defaults = gpui_kit::WindowOptions::default();
+        let options = super::player_window_options(Default::default());
+        assert_eq!(options.inactive_frame_interval, None);
+        assert_eq!(
+            options.low_power_frame_interval,
+            defaults.low_power_frame_interval
+        );
+        assert_eq!(
+            options.thermal_frame_interval,
+            defaults.thermal_frame_interval
+        );
+    }
 
     fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {

@@ -142,9 +142,6 @@ impl CortlandApp {
             }
             let options = WindowOptions {
                 kind: WindowKind::Normal,
-                // The mini player stays visible while another app has focus.
-                // Let requested lyric frames follow the display in either state.
-                inactive_frame_interval: None,
                 is_movable: true,
                 window_bounds: Some(WindowBounds::centered(display, size(WIDTH, HEIGHT), cx)),
                 display_id: display,
@@ -159,7 +156,7 @@ impl CortlandApp {
                 is_resizable: true,
                 window_min_size: Some(size(MIN_WIDTH, HEIGHT)),
                 is_minimizable: false,
-                ..Default::default()
+                ..crate::player_window_options(Default::default())
             };
             let result = open_window(options, cx, |window, cx| {
                 window.set_window_title(labels::MINI_PLAYER.text());
