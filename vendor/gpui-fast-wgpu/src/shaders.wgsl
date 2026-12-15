@@ -645,9 +645,9 @@ fn glass_color(quad: Quad, p: vec2f) -> vec4f {
         let span: f32 = max(dot(size, axis), 1.0);
         let progress: f32 = dot(local, axis) / span;
         let edge: f32 = select(progress, 1.0-progress, leading);
-        let fade: f32 = smoothstep(0.46, 1.0, edge);
-        let coverage: f32 = mix(smoothstep(0.04, 0.56, edge), 1.0, fade);
-        let radius: f32 = min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, edge);
+        let fade: f32 = smoothstep(0.14, 1.0, edge);
+        let coverage: f32 = mix(smoothstep(0.04, 0.82, edge), 1.0, fade);
+        let radius: f32 = min(span * 0.065, 5.0) * smoothstep(0.12, 0.82, edge);
         var clean: vec3f = tint.rgb;
         if (param < 0.25) {
             let offset: f32 = select((1.0-progress)*span + 2.0, -progress*span - 2.0, leading);

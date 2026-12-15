@@ -99,9 +99,11 @@ END(corners)
 #define MENU_LUMA(y) 0.127 + 0.448 * y
 #define SHEEN_FADE(y) smoothstep(0.35, 0.85, y)
 #define ACTIVE_TINT(y) 0.86 + 0.24 * y
-#define SOFTEN(t) smoothstep(0.04, 0.56, t)
-#define FADE(t) smoothstep(0.46, 1.0, t)
-#define SPAN_RADIUS(t) min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, t)
+// Overlap loss of detail with loss of contrast. A bright, fully blurred
+// middle band turns adjacent glyphs into isolated pools of light.
+#define SOFTEN(t) smoothstep(0.04, 0.82, t)
+#define FADE(t) smoothstep(0.14, 1.0, t)
+#define SPAN_RADIUS(t) min(span * 0.065, 5.0) * smoothstep(0.12, 0.82, t)
 #define PROFILE(t) clamp(1.0 - t, 0.0, 0.9995)
 #define COSINE(slope) 1.0 / sqrt(1.0 + slope * slope)
 #define VIBRANCY 1.14

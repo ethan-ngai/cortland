@@ -1482,8 +1482,8 @@ fragment float4 lg_glass_fragment(
     float edge_t = leading ? 1.0 - progress : progress;
     // Resolve fine detail before fading broad color into the surface.
     // BEGIN GENERATED glass.slang edge
-    float softening = smoothstep(0.04, 0.56, edge_t);
-    float falloff = smoothstep(0.46, 1.0, edge_t);
+    float softening = smoothstep(0.04, 0.82, edge_t);
+    float falloff = smoothstep(0.14, 1.0, edge_t);
     float coverage = mix(softening, 1.0, falloff);
     // END GENERATED glass.slang edge
 
@@ -1511,10 +1511,10 @@ fragment float4 lg_glass_fragment(
       clean = background_color(prepare_background(surface), surface, surface_bounds, input.position.xy).rgb;
     }
     // A binomial kernel widens the existing Gaussian without another render pass.
-    // Match the 8-device-pixel limit in glass_sample_bounds.
+    // Keep the widening taps within the padding in glass_sample_bounds.
     float span = horizontal ? q_size.x : q_size.y;
     // BEGIN GENERATED glass.slang blur
-    float radius = min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, edge_t);
+    float radius = min(span * 0.065, 5.0) * smoothstep(0.12, 0.82, edge_t);
     float2 dx = float2(radius * inv_vp.x, 0.0);
     float2 dy = float2(0.0, radius * inv_vp.y);
     float3 blurred = backdrop_blur.sample(linear_clamp, base_uv).rgb * 0.25;

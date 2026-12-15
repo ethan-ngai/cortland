@@ -589,9 +589,9 @@ float4 glass_color(Quad quad, float2 p) {
         float span = max(dot(size, axis), 1.0);
         float progress = dot(local, axis) / span;
         float edge = (leading ? 1.0-progress : progress);
-        float fade = smoothstep(0.46, 1.0, edge);
-        float coverage = lerp(smoothstep(0.04, 0.56, edge), 1.0, fade);
-        float radius = min(span * 0.10, 8.0) * smoothstep(0.12, 0.82, edge);
+        float fade = smoothstep(0.14, 1.0, edge);
+        float coverage = lerp(smoothstep(0.04, 0.82, edge), 1.0, fade);
+        float radius = min(span * 0.065, 5.0) * smoothstep(0.12, 0.82, edge);
         float3 clean = tint.rgb;
         if (param < 0.25) {
             float offset = (leading ? -progress*span - 2.0 : (1.0-progress)*span + 2.0);

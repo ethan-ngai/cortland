@@ -100,3 +100,48 @@ fn glass_blurs_a_live_boundary_and_preserves_clipped_pixels() {
     let [red, _, blue, _] = image.get_pixel(31, 32).0;
     assert!(red > blue && blue > 25, "boundary {red} {blue}");
 }
+
+#[test]
+fn scroll_fade_softens_strokes_without_a_bright_blurred_band() {
+    let mut renderer = WgpuHeadlessRenderer::new().expect("glass regression requires a GPU");
+    let mut scene = Scene::default();
+    let surface = 0x202020ff;
+    scene.insert_primitive(rectangle_quad(surface));
+    // Repeated stems keep source brightness constant along the fade. A wide,
+    // high-contrast blur would fill the spaces before the text disappears.
+    for x in (0..64).step_by(8) {
+        let mut stem = rectangle_quad(0xf0f0f0ff);
+        stem.bounds.origin.x = ScaledPixels(x as f32);
+        stem.bounds.size.width = ScaledPixels(4.);
+        stem.bounds.origin.y = ScaledPixels(20.);
+        stem.bounds.size.height = ScaledPixels(24.);
+        scene.insert_primitive(stem);
+    }
+    let mut edge = rectangle_quad(surface);
+    edge.background = linear_gradient(
+        -7338.,
+        linear_color_stop(color(surface), 0.5),
+        linear_color_stop(color(surface), 0.5),
+    );
+    scene.insert_primitive(edge);
+    scene.finish();
+    let image = renderer
+        .render_scene_to_image(&scene, size(DevicePixels(64), DevicePixels(64)))
+        .unwrap();
+    let brightness = |x| image.get_pixel(x, 32).0[0];
+    let means = (0..8)
+        .map(|i| {
+            (0..8)
+                .map(|j| u32::from(brightness(i * 8 + j)))
+                .sum::<u32>()
+                / 8
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        means.windows(2).all(|pair| pair[1] <= pair[0] + 2),
+        "{means:?}"
+    );
+    assert!(means[4] < 100 && means[4] > 60, "{means:?}");
+    assert!(brightness(29) > brightness(5));
+    assert!(brightness(34) > brightness(37));
+}
