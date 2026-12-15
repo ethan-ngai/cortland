@@ -1,7 +1,7 @@
 use super::{
     destination_link::{DestinationLinkAction, destination_link_with_hover},
     glass::{ArtworkReveal, ArtworkShape, SpringIconButton, icon},
-    scroll_edge_blur::scroll_edge_blur,
+    scroll_edge_blur::{CanvasGradient, scroll_edge_blur},
     scroll_gesture::{SCROLL_GESTURE_GAP, dominant_axis},
 };
 use crate::{
@@ -330,7 +330,7 @@ impl Shelf {
     pub(crate) fn render(
         self,
         theme: CortlandTheme,
-        surface: [Hsla; 2],
+        surface: CanvasGradient,
         open_section: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<CortlandApp>,
@@ -341,7 +341,7 @@ impl Shelf {
     pub(crate) fn render_optional(
         self,
         theme: CortlandTheme,
-        surface: [Hsla; 2],
+        surface: CanvasGradient,
         open_section: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
         window: &mut Window,
         cx: &mut Context<CortlandApp>,

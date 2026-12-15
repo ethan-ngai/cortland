@@ -46,14 +46,12 @@ use crate::{
         item_menu::{ItemMenu, render_item_menu},
         lyrics_panel::{CompanionTab, render_companion_with_bounds},
         now_playing_dock::{ScrubSample, render_now_playing_dock_with_bounds},
+        scroll_edge_blur::CanvasGradient,
         sidebar::{SidebarNav, render_sidebar},
         toolbar::render_toolbar,
         tooltip::Tooltips,
     },
-    theme::{
-        AMBIENT_GRADIENT_ANGLE, AppearanceMode, CortlandTheme, SEARCH_PALETTE, ViewportMetrics,
-        ui_font,
-    },
+    theme::{AppearanceMode, CortlandTheme, SEARCH_PALETTE, ViewportMetrics, ui_font},
     views::{
         artist::{
             hero::ArtistScene, render_artist_bio_sheet, render_artist_section, render_artist_stage,
@@ -1409,11 +1407,14 @@ impl CortlandApp {
             .flatten()
     }
 
-    pub(crate) fn displayed_ambient_stops(&self) -> [Hsla; 2] {
-        self.ambient_gradient
-            .as_ref()
-            .map_or([self.theme.background; 2], |gradient| gradient.displayed)
-            .map(|stop| self.theme.background.blend(stop))
+    pub(crate) fn displayed_ambient_stops(&self) -> CanvasGradient {
+        let gradient = self.ambient_gradient.as_ref();
+        CanvasGradient {
+            stops: gradient
+                .map_or([self.theme.background; 2], |gradient| gradient.displayed)
+                .map(|stop| self.theme.background.blend(stop)),
+            artwork_field: gradient.is_some_and(|gradient| gradient.artwork_field),
+        }
     }
 
     fn ambient_stops(&mut self, enabled: bool) -> (Hsla, Hsla) {
@@ -2932,6 +2933,7 @@ fn stable_backdrop_id(collection_id: &str, mode: AppearanceMode, field_id: u64) 
 }
 
 struct AmbientGradient {
+    artwork_field: bool,
     from: [Hsla; 2],
     target: [Hsla; 2],
     displayed: [Hsla; 2],
@@ -2943,6 +2945,7 @@ struct AmbientGradient {
 impl AmbientGradient {
     fn new(stops: [Hsla; 2]) -> Self {
         Self {
+            artwork_field: false,
             from: stops,
             target: stops,
             displayed: stops,
@@ -3083,20 +3086,14 @@ impl Render for CortlandApp {
         if let Some(scene) = &artist_scene {
             gradient.displayed = scene.blend_motion(stops, theme);
         }
-        let [backdrop_top, backdrop_bottom] = gradient.displayed;
+        gradient.artwork_field = artist_scene.is_some();
 
         let scene_opacity = self.fullscreen_scene_opacity(window, cx);
         let (scene, protected_bounds) = if fullscreen {
             let (scene, companion) = self.render_fullscreen_player(window, cx);
             (scene, [companion, None])
         } else {
-            self.render_browsing_scene(
-                [backdrop_top, backdrop_bottom],
-                artist_scene,
-                stage_opacity,
-                window,
-                cx,
-            )
+            self.render_browsing_scene(artist_scene, stage_opacity, window, cx)
         };
         let root = div()
             .id("cortland-root")
@@ -3151,7 +3148,6 @@ impl Render for CortlandApp {
 impl CortlandApp {
     fn render_browsing_scene(
         &mut self,
-        [backdrop_top, backdrop_bottom]: [Hsla; 2],
         artist_scene: Option<ArtistScene>,
         stage_opacity: f32,
         window: &mut Window,
@@ -3164,11 +3160,7 @@ impl CortlandApp {
         let (dock, dock_bounds) =
             render_now_playing_dock_with_bounds(self, stage_right, window, cx);
         let scene = div().relative().size_full()
-            .child(div().absolute().inset_0().size_full().bg(if artist_scene.is_some() { crate::components::fullscreen_backdrop::field_gradient([backdrop_top,backdrop_bottom]) } else { linear_gradient(
-                AMBIENT_GRADIENT_ANGLE,
-                linear_color_stop(backdrop_top, 0.),
-                linear_color_stop(backdrop_bottom, 1.),
-            ) }))
+            .child(div().absolute().inset_0().size_full().bg(self.displayed_ambient_stops().background()))
             // Flush sidebar + center stage + spring-animated lyrics companion
             .child(
                 div()

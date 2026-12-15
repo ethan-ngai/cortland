@@ -67,6 +67,29 @@ pub(crate) fn backdrop_field(
         .child(artwork_spill(field, artwork, theme))
 }
 
+pub(crate) fn field_color([top, bottom]: [Hsla; 2], y: f32) -> Hsla {
+    let t = ((y - SURFACE_TOP) / (SURFACE_BOTTOM - SURFACE_TOP)).clamp(0., 1.);
+    top.blend(bottom.alpha(t))
+}
+
+pub(crate) fn field_bands(
+    edge: Bounds<Pixels>,
+    height: Pixels,
+) -> impl Iterator<Item = Bounds<Pixels>> {
+    let mut top = edge.top();
+    [height * SURFACE_TOP, height * SURFACE_BOTTOM, edge.bottom()]
+        .into_iter()
+        .filter_map(move |end| {
+            let bottom = end.min(edge.bottom());
+            if bottom <= top {
+                return None;
+            }
+            let band = Bounds::new(point(edge.left(), top), size(edge.size.width, bottom - top));
+            top = bottom;
+            Some(band)
+        })
+}
+
 pub(crate) fn field_gradient([top, bottom]: [Hsla; 2]) -> Background {
     linear_gradient(
         180.,
@@ -117,10 +140,8 @@ impl FullscreenEdgeColors {
     pub(crate) fn at(&self, viewport: Size<Pixels>, point: Point<Pixels>) -> Hsla {
         let spill = spill_bounds(self.artwork);
         let y = point.y / viewport.height.max(px(1.));
-        let t = ((y - SURFACE_TOP) / (SURFACE_BOTTOM - SURFACE_TOP)).clamp(0., 1.);
         let sample = |field: &FullscreenField| {
-            let [top, bottom] = self.theme.fullscreen_ambient(field.tones);
-            let base = top.blend(bottom.alpha(t));
+            let base = field_color(self.theme.fullscreen_ambient(field.tones), y);
             if spill.is_empty() || !spill.contains(&point) {
                 return base;
             }

@@ -1204,7 +1204,9 @@ fn render_lyrics_body(
                     .line_height(relative(1.45))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(match surface {
-                        ScrollEdgeSurface::Ambient(stops) => theme.lyrics_credit_color(*stops),
+                        ScrollEdgeSurface::Ambient(canvas) => {
+                            theme.lyrics_credit_color(canvas.stops)
+                        }
                         ScrollEdgeSurface::Fullscreen(..) => theme.fullscreen_credit_color(),
                         _ => theme.lyrics_credit_color([theme.background; 2]),
                     })

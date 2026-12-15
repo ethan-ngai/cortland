@@ -1,4 +1,4 @@
-use super::fullscreen_backdrop::FullscreenEdgeColors;
+use super::fullscreen_backdrop::{FullscreenEdgeColors, field_bands, field_color, field_gradient};
 use crate::theme::AMBIENT_GRADIENT_ANGLE;
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
@@ -6,9 +6,49 @@ use std::{cell::Cell, rc::Rc};
 // Fine detail has fully softened in this outer fraction of the fade.
 const INACTIVE_EDGE_FRACTION: f32 = 0.44;
 
+#[derive(Clone, Copy)]
+pub(crate) struct CanvasGradient {
+    pub stops: [Hsla; 2],
+    pub artwork_field: bool,
+}
+
+impl CanvasGradient {
+    pub fn map(self, f: impl FnMut(Hsla) -> Hsla) -> Self {
+        Self {
+            stops: self.stops.map(f),
+            ..self
+        }
+    }
+
+    fn edge_stops(self, edge: Bounds<Pixels>, height: Pixels) -> ([Hsla; 2], f32) {
+        if self.artwork_field {
+            let height = height.max(px(1.));
+            (
+                [edge.top(), edge.bottom()].map(|y| field_color(self.stops, y / height)),
+                0.5,
+            )
+        } else {
+            (self.stops, 1.)
+        }
+    }
+
+    pub fn background(self) -> Background {
+        if self.artwork_field {
+            field_gradient(self.stops)
+        } else {
+            let [top, bottom] = self.stops;
+            linear_gradient(
+                AMBIENT_GRADIENT_ANGLE,
+                linear_color_stop(top, 0.),
+                linear_color_stop(bottom, 1.),
+            )
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ScrollEdgeSurface {
-    Ambient([Hsla; 2]),
+    Ambient(CanvasGradient),
     Fullscreen(Rc<FullscreenEdgeColors>),
     Solid(Hsla),
     Sheet {
@@ -21,8 +61,8 @@ pub(crate) enum ScrollEdgeSurface {
     },
 }
 
-impl From<[Hsla; 2]> for ScrollEdgeSurface {
-    fn from(stops: [Hsla; 2]) -> Self {
+impl From<CanvasGradient> for ScrollEdgeSurface {
+    fn from(stops: CanvasGradient) -> Self {
         Self::Ambient(stops)
     }
 }
@@ -153,9 +193,23 @@ fn edge_blur(
                     paint_fullscreen_window_edge(edge, leading, surface, window);
                     continue;
                 }
+                // A horizontal fade can cross either end of the vertical artwork
+                // gradient. Split only along Y so its blur radius stays continuous.
+                if axis == Axis::Horizontal
+                    && matches!(&surface, ScrollEdgeSurface::Ambient(canvas) if canvas.artwork_field)
+                {
+                    let height = window.viewport_size().height;
+                    for band in field_bands(edge, height) {
+                        window.paint_quad(fill(
+                            band,
+                            edge_background(axis, leading, &surface, band, window.viewport_size()),
+                        ));
+                    }
+                    continue;
+                }
                 window.paint_quad(fill(
                     edge,
-                    edge_background(axis, leading, &surface, edge, window),
+                    edge_background(axis, leading, &surface, edge, window.viewport_size()),
                 ));
             }
         },
@@ -225,7 +279,7 @@ fn edge_background(
     leading: bool,
     surface: &ScrollEdgeSurface,
     edge: Bounds<Pixels>,
-    _window: &Window,
+    viewport: Size<Pixels>,
 ) -> Background {
     #[cfg(not(feature = "baked-glass"))]
     let sentinel = match (axis, leading) {
@@ -235,7 +289,7 @@ fn edge_background(
         (Axis::Horizontal, false) => -7338.,
     };
     let (stops, placement) = match surface {
-        ScrollEdgeSurface::Ambient(stops) => (*stops, 1.),
+        ScrollEdgeSurface::Ambient(canvas) => canvas.edge_stops(edge, viewport.height),
         #[cfg(not(feature = "baked-glass"))]
         ScrollEdgeSurface::Fullscreen(_) => ([hsla(0., 0., 1., 1.); 2], 0.),
         #[cfg(feature = "baked-glass")]
@@ -247,7 +301,7 @@ fn edge_background(
                 (Axis::Horizontal, true) => point(edge.left(), center.y),
                 (Axis::Horizontal, false) => point(edge.right(), center.y),
             };
-            return edge_fade(axis, leading, surface.at(_window.viewport_size(), sample));
+            return edge_fade(axis, leading, surface.at(viewport, sample));
         }
         // Rounded settings clips use an offscreen pass without framebuffer blur.
         ScrollEdgeSurface::Solid(color) => return edge_fade(axis, leading, color.alpha(1.)),
@@ -276,7 +330,6 @@ fn edge_background(
     }
     #[cfg(feature = "baked-glass")]
     {
-        let viewport = _window.viewport_size();
         let midpoint = edge.center();
         let sample = match (axis, leading) {
             (Axis::Vertical, true) => point(midpoint.x, edge.origin.y),
@@ -323,4 +376,97 @@ fn edge_fade(axis: Axis, leading: bool, color: Hsla) -> Background {
         linear_color_stop(color.alpha(0.), 0.28),
         linear_color_stop(color, 1.),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CanvasGradient, field_bands, field_color};
+    use gpui_kit::{Bounds, hsla, point, px, size};
+
+    #[test]
+    fn shelf_fade_tracks_the_canvas_across_both_artwork_stops() {
+        let stops = [hsla(0., 0., 0.8, 1.), hsla(0., 0., 0.2, 1.)];
+        let canvas = CanvasGradient {
+            stops,
+            artwork_field: true,
+        };
+        let height = px(1000.);
+        let edge = Bounds::new(point(px(200.), px(24.)), size(px(48.), px(920.)));
+        let bands = field_bands(edge, height).collect::<Vec<_>>();
+        assert_eq!(bands.len(), 3);
+        let mut cursor = edge.top();
+        for band in bands {
+            assert_eq!(band.top(), cursor);
+            assert_eq!(band.size.width, edge.size.width);
+            let ([top, bottom], placement) = canvas.edge_stops(band, height);
+            assert_eq!(placement, 0.5);
+            for t in [0., 0.25, 0.5, 0.75, 1.] {
+                let y = (band.top() + band.size.height * t) / height;
+                let expected = field_color(stops, y);
+                let actual = top.blend(bottom.alpha(t));
+                assert!((actual.l - expected.l).abs() < 1e-5);
+            }
+            cursor = band.bottom();
+        }
+        assert_eq!(cursor, edge.bottom());
+        let ordinary = CanvasGradient {
+            stops,
+            artwork_field: false,
+        };
+        assert_eq!(ordinary.edge_stops(edge, height), (stops, 1.));
+    }
+
+    #[cfg(all(feature = "renderer-tests", not(feature = "baked-glass")))]
+    #[test]
+    fn rendered_shelf_edge_matches_adjacent_artwork_canvas() {
+        use gpui_kit::{
+            Axis, ContentMask, DevicePixels, PlatformHeadlessRenderer as _, Quad, ScaledPixels,
+            Scene,
+        };
+        use gpui_wgpu::WgpuHeadlessRenderer;
+        let mut renderer = WgpuHeadlessRenderer::new().unwrap();
+        let canvas = CanvasGradient {
+            stops: [hsla(0., 0., 0.36, 1.), hsla(0., 0., 0.08, 1.)],
+            artwork_field: true,
+        };
+        let viewport = size(px(160.), px(400.));
+        let bounds = Bounds::new(
+            point(ScaledPixels(0.), ScaledPixels(0.)),
+            size(ScaledPixels(160.), ScaledPixels(400.)),
+        );
+        let mut scene = Scene::default();
+        scene.insert_primitive(Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            background: canvas.background(),
+            ..Default::default()
+        });
+        let edge = Bounds::new(point(px(32.), px(24.)), size(px(96.), px(348.)));
+        for band in field_bands(edge, viewport.height) {
+            scene.insert_primitive(Quad {
+                bounds: Bounds::new(
+                    point(ScaledPixels(32.), ScaledPixels(band.top().into())),
+                    size(ScaledPixels(96.), ScaledPixels(band.size.height.into())),
+                ),
+                content_mask: ContentMask { bounds },
+                background: super::edge_background(
+                    Axis::Horizontal,
+                    false,
+                    &canvas.into(),
+                    band,
+                    viewport,
+                ),
+                ..Default::default()
+            });
+        }
+        scene.finish();
+        let image = renderer
+            .render_scene_to_image(&scene, size(DevicePixels(160), DevicePixels(400)))
+            .unwrap();
+        for y in 24..372 {
+            let edge = image.get_pixel(127, y).0[0];
+            let outside = image.get_pixel(128, y).0[0];
+            assert!(edge.abs_diff(outside) <= 2, "row {y}: {edge} vs {outside}");
+        }
+    }
 }
