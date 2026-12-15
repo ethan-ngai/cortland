@@ -12,30 +12,30 @@ workspace = true
 [dependencies]
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+raw-window-handle = "0.6"
 cortland-core.workspace = true
 keepawake = "0.6.1"
 playwire = "2.1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
 rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 url = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-raw-window-handle = "0.6"
 winreg = "0.56"
-windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell_PropertiesSystem"] }
+windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSSharingService", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "NSSharingService", "NSView", "NSWindow"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVContentKeySession", "AVPlayer", "AVPlayerItem", "block2", "dispatch2", "objc2-core-media"] }
 objc2-av-kit = { version = "0.3.2", default-features = false, features = ["std", "AVPlayerView", "objc2-app-kit", "objc2-av-foundation"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMTime"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL"] }
-raw-window-handle = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

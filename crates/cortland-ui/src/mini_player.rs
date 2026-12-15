@@ -5,7 +5,7 @@ use crate::{
     components::{
         explicit_badge::title_with_explicit_badge,
         glass::{SpringIconButton, cover_image, format_duration},
-        lyrics_panel::render_companion_content,
+        lyrics_panel::{FullscreenCompanion, render_companion_content},
         now_playing_dock::{
             TransportSize, fade_detail, scrub_slider, transport_controls, volume_controls,
         },
@@ -18,15 +18,15 @@ use crate::{
 };
 
 const WIDTH: Pixels = px(376.);
-const HEIGHT: Pixels = px(120.);
-const LYRICS_HEIGHT: Pixels = px(316.);
-const COVER: Pixels = px(58.);
+const HEIGHT: Pixels = px(132.);
+const PANEL_HEIGHT: Pixels = px(316.);
+const COVER: Pixels = px(48.);
 
-fn size_for(lyrics: bool) -> Size<Pixels> {
+fn size_for(panel: Option<CompanionTab>) -> Size<Pixels> {
     size(
         WIDTH,
-        if lyrics {
-            HEIGHT + LYRICS_HEIGHT
+        if panel.is_some() {
+            HEIGHT + PANEL_HEIGHT
         } else {
             HEIGHT
         },
@@ -35,7 +35,11 @@ fn size_for(lyrics: bool) -> Size<Pixels> {
 
 pub(super) struct MiniPlayerHandle {
     window: AnyWindowHandle,
-    lyrics: bool,
+    panel: Option<CompanionTab>,
+}
+
+fn toggle_panel(current: Option<CompanionTab>, tab: CompanionTab) -> Option<CompanionTab> {
+    (current != Some(tab)).then_some(tab)
 }
 
 struct MiniPlayer {
@@ -44,11 +48,14 @@ struct MiniPlayer {
     focus: FocusHandle,
     tooltips: Rc<Tooltips>,
     gradient: Option<AmbientGradient>,
+    pinned: Option<bool>,
+    #[cfg(target_os = "macos")]
+    grab: Rc<Cell<Option<Point<Pixels>>>>,
 }
 
 impl CortlandApp {
     pub(super) fn mini_lyrics_open(&self) -> bool {
-        self.mini_player.as_ref().is_some_and(|mini| mini.lyrics)
+        self.mini_player.as_ref().and_then(|mini| mini.panel) == Some(CompanionTab::Lyrics)
     }
 
     pub(super) fn open_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -67,15 +74,9 @@ impl CortlandApp {
                 return;
             }
             let options = WindowOptions {
-                kind: if cfg!(target_os = "macos") {
-                    WindowKind::Normal
-                } else if cfg!(target_os = "windows") {
-                    // GPUI's WS_EX_TOOLWINDOW | WS_EX_TOPMOST window.
-                    WindowKind::PopUp
-                } else {
-                    WindowKind::Floating
-                },
-                window_bounds: Some(WindowBounds::centered(display, size_for(false), cx)),
+                kind: WindowKind::Normal,
+                is_movable: true,
+                window_bounds: Some(WindowBounds::centered(display, size_for(None), cx)),
                 display_id: display,
                 titlebar: None,
                 app_owns_titlebar_drag: true,
@@ -85,8 +86,8 @@ impl CortlandApp {
             };
             let result = open_window(options, cx, |window, cx| {
                 window.set_window_title(labels::MINI_PLAYER.text());
-                #[cfg(target_os = "macos")]
-                cortland_platform::macos_window::float_window(window);
+                let pinned =
+                    cortland_platform::window_level::set_pinned(window, true).then_some(true);
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     let initial = focus.clone();
@@ -113,6 +114,9 @@ impl CortlandApp {
                         focus,
                         tooltips: Rc::new(Tooltips::new(cx)),
                         gradient: None,
+                        pinned,
+                        #[cfg(target_os = "macos")]
+                        grab: Rc::default(),
                     }
                 })
             });
@@ -120,7 +124,7 @@ impl CortlandApp {
                 Ok((window, _)) => {
                     app.mini_player = Some(MiniPlayerHandle {
                         window,
-                        lyrics: false,
+                        panel: None,
                     })
                 }
                 Err(_) => {
@@ -132,13 +136,29 @@ impl CortlandApp {
         });
     }
 
-    fn toggle_mini_lyrics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_mini_panel(
+        &mut self,
+        tab: CompanionTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mini) = &mut self.mini_player else {
             return;
         };
-        mini.lyrics = !mini.lyrics;
-        window.resize(size_for(mini.lyrics));
-        if mini.lyrics {
+        let old_size = size_for(mini.panel);
+        mini.panel = toggle_panel(mini.panel, tab);
+        let new_size = size_for(mini.panel);
+        if old_size != new_size {
+            #[cfg(target_os = "macos")]
+            if new_size.height > old_size.height {
+                cortland_platform::macos_window::make_room_below(
+                    window,
+                    f32::from(new_size.height - old_size.height) as f64,
+                );
+            }
+            window.resize(new_size);
+        }
+        if mini.panel == Some(CompanionTab::Lyrics) {
             self.load_playing_lyrics(true, cx);
         }
         window.refresh();
@@ -146,6 +166,60 @@ impl CortlandApp {
 }
 
 impl MiniPlayer {
+    #[cfg(not(target_os = "macos"))]
+    fn draggable(&self, header: Div) -> Div {
+        header
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_move();
+            })
+    }
+
+    // AppKit's performWindowDragWithEvent can stop accepting moves after
+    // rapid resizes. Keep the grab local to this window and reset on release.
+    #[cfg(target_os = "macos")]
+    fn draggable(&self, header: Div) -> Div {
+        let down = self.grab.clone();
+        let drag = down.clone();
+        let up = down.clone();
+        header
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                down.set(Some(event.position));
+                cx.stop_propagation();
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if !phase.capture() {
+                                return;
+                            }
+                            let Some(point) = drag.get() else { return };
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                drag.set(None);
+                                return;
+                            }
+                            cortland_platform::macos_window::move_under_pointer(
+                                window,
+                                f32::from(point.x).into(),
+                                f32::from(point.y).into(),
+                            );
+                            cx.stop_propagation();
+                        });
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                            if phase.capture() && event.button == MouseButton::Left {
+                                up.set(None);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
     fn return_to_main(
         &self,
         window: &mut Window,
@@ -195,6 +269,36 @@ impl Render for MiniPlayer {
         };
         self.tooltips.bind_window(window, cx);
         let theme = owner.read(cx).theme();
+        let pinned = self.pinned == Some(true);
+        let pin = SpringIconButton::new(
+            "mini-pin",
+            CortlandIcon::Pin,
+            28.,
+            15.,
+            pinned,
+            theme.text_secondary,
+            theme.accent_soft,
+            theme.row_hover,
+            cx.listener(|this, _, window, cx| {
+                if let Some(old) = this.pinned
+                    && cortland_platform::window_level::set_pinned(window, !old)
+                {
+                    this.pinned = Some(!old);
+                    cx.notify();
+                }
+            }),
+        )
+        .active_glyph(CortlandIcon::Pin, theme.accent_text)
+        .disabled(self.pinned.is_none())
+        .tooltip(
+            match self.pinned {
+                Some(true) => labels::UNPIN_WINDOW,
+                Some(false) => labels::PIN_WINDOW,
+                None => labels::PIN_UNAVAILABLE,
+            }
+            .text(),
+            theme,
+        );
         let back = SpringIconButton::new(
             "mini-return",
             CortlandIcon::Maximize,
@@ -227,16 +331,6 @@ impl Render for MiniPlayer {
             .on_action(cx.listener(|this, _: &app_menu::MiniPlayer, window, cx| {
                 this.return_to_main(window, cx, None)
             }))
-            .on_action(cx.listener(|this, _: &app_menu::Queue, window, cx| {
-                let visible = this.owner.upgrade().is_some_and(|app| {
-                    app.read(cx).visible_companion() == Some(CompanionTab::Queue)
-                });
-                this.return_to_main(
-                    window,
-                    cx,
-                    (!visible).then(|| Box::new(app_menu::Queue) as Box<dyn Action>),
-                )
-            }))
             .on_action(
                 cx.listener(|this, _: &app_menu::FullscreenPlayer, window, cx| {
                     let visible = this
@@ -262,58 +356,97 @@ impl Render for MiniPlayer {
         owner.update(cx, |app, cx| {
             app.sync_sliders(window, cx);
             let background = self.backdrop(app, window, cx);
-            let lyrics = app.mini_lyrics_open();
+            let panel = app.mini_player.as_ref().and_then(|mini| mini.panel);
             let controls = transport_controls(app, &theme, TransportSize::Dock, window, cx);
-            let toggle = SpringIconButton::new(
+            let button = |tab, id: &'static str, glyph, active, label: &'static str| {
+                SpringIconButton::new(
+                    id,
+                    glyph,
+                    30.,
+                    17.,
+                    panel == Some(tab),
+                    theme.text_secondary,
+                    theme.accent_soft,
+                    theme.row_hover,
+                    cx.listener(move |app, _, window, cx| app.toggle_mini_panel(tab, window, cx)),
+                )
+                .active_glyph(active, theme.accent_text)
+                .tooltip(label, theme)
+            };
+            let lyrics = button(
+                CompanionTab::Lyrics,
                 "mini-lyrics",
                 CortlandIcon::LyricsOutline,
-                30.,
-                18.,
-                lyrics,
-                theme.text_secondary,
-                theme.accent_soft,
-                theme.row_hover,
-                cx.listener(|app, _, window, cx| app.toggle_mini_lyrics(window, cx)),
-            )
-            .active_glyph(CortlandIcon::LyricsFilled, theme.accent_text)
-            .tooltip(labels::TOGGLE_LYRICS.text(), theme);
+                CortlandIcon::LyricsFilled,
+                labels::TOGGLE_LYRICS.text(),
+            );
+            let queue = button(
+                CompanionTab::Queue,
+                "mini-queue",
+                CortlandIcon::QueueList,
+                CortlandIcon::QueueList,
+                labels::TOGGLE_QUEUE.text(),
+            );
             let header = div()
                 .flex_none()
                 .h(HEIGHT)
-                .px_3()
                 .flex()
                 .flex_col()
-                .justify_center()
-                .gap_1p5()
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .child(details(app, theme, window, cx))
-                        .child(div().flex().items_center().child(back).child(close)),
+                        .pr_2()
+                        .child(self.draggable(details(app, theme, window, cx)))
+                        .child(pin)
+                        .child(back)
+                        .child(close),
                 )
                 .child(
                     div()
+                        .flex_1()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(controls)
+                        .flex_col()
+                        .justify_center()
+                        .px_3()
+                        .pb_1()
+                        .gap_1()
+                        .when(app.can_seek(), |row| {
+                            row.child(timeline(app, theme, window, cx))
+                        })
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .child(toggle)
-                                .when(app.can_adjust_volume(), |row| {
-                                    row.child(volume_controls(app, &theme, px(64.), cx))
-                                }),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .when(app.can_adjust_volume(), |row| {
+                                            row.child(volume_controls(app, &theme, px(54.), cx))
+                                        }),
+                                )
+                                .child(controls.flex_none())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .justify_end()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(lyrics)
+                                        .child(queue),
+                                ),
                         ),
                 );
             let root = app
                 .transport_actions(root, cx)
                 .on_action(cx.listener(|app, _: &app_menu::Lyrics, window, cx| {
-                    app.toggle_mini_lyrics(window, cx)
+                    app.toggle_mini_panel(CompanionTab::Lyrics, window, cx)
+                }))
+                .on_action(cx.listener(|app, _: &app_menu::Queue, window, cx| {
+                    app.toggle_mini_panel(CompanionTab::Queue, window, cx)
                 }))
                 .font(ui_font())
                 .text_color(theme.text_primary)
@@ -322,14 +455,14 @@ impl Render for MiniPlayer {
                 .flex_col()
                 .child(header);
             let opacity = spring(
-                "mini-lyrics-opacity",
-                f32::from(lyrics),
+                "mini-panel-opacity",
+                f32::from(panel.is_some()),
                 Spring::new(Duration::from_millis(200))
                     .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
                 window,
                 cx,
             );
-            root.when(lyrics, |root| {
+            root.when_some(panel, |root, tab| {
                 root.child(
                     div()
                         .flex_1()
@@ -338,10 +471,15 @@ impl Render for MiniPlayer {
                         .opacity(opacity.clamp(0., 1.))
                         .child(render_companion_content(
                             app,
-                            CompanionTab::Lyrics,
+                            tab,
                             window.viewport_size().width.into(),
                             background.into(),
-                            None,
+                            Some(FullscreenCompanion {
+                                padding: rems(0.875).to_pixels(window.rem_size()),
+                                text_scale: 1.,
+                                follow_anchor: None,
+                                viewport_extension: px(0.),
+                            }),
                             window,
                             cx,
                         )),
@@ -407,57 +545,69 @@ fn details(
                 .child(artist.clone())
         },
     );
+    // One continuous drag surface, including the margins and space between
+    // artwork and text. Buttons and sliders live outside this hit region.
     div()
         .flex_1()
         .min_w_0()
+        .h(px(66.))
+        .pl_3()
+        .pr_2()
         .flex()
         .items_center()
         .gap_3()
-        .child(
-            cover
-                .flex_none()
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
-        )
+        .child(cover.flex_none())
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .justify_center()
                 .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                        .child(title)
-                        .child(artist),
-                )
-                .when(app.can_seek(), |row| {
-                    row.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child(scrub_slider(
-                                "mini-scrub",
-                                px(14.),
-                                window,
-                                cx,
-                            )))
-                            .child(
-                                div()
-                                    .font(tabular_sans_font())
-                                    .text_size(rems(0.6875))
-                                    .line_height(px(14.))
-                                    .text_color(theme.dock_metadata)
-                                    .child(format_duration(
-                                        app.playback_state().position.as_secs(),
-                                    )),
-                            ),
-                    )
-                }),
+                .child(title)
+                .child(artist),
         )
+}
+
+fn timeline(
+    app: &CortlandApp,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let state = app.playback_state();
+    let elapsed = state.position.as_secs();
+    let remaining = state.duration.as_secs().saturating_sub(elapsed);
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .font(tabular_sans_font())
+        .text_size(rems(0.6875))
+        .line_height(px(14.))
+        .text_color(theme.dock_metadata)
+        .child(format_duration(elapsed))
+        .child(
+            div()
+                .flex_1()
+                .child(scrub_slider("mini-scrub", px(16.), window, cx)),
+        )
+        .child(format!("−{}", format_duration(remaining)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CompanionTab, size_for, toggle_panel};
+
+    #[test]
+    fn switching_panels_keeps_the_window_expanded_until_the_active_tab_is_toggled() {
+        let queue = toggle_panel(None, CompanionTab::Queue);
+        assert_eq!(queue, Some(CompanionTab::Queue));
+        assert!(size_for(queue).height > size_for(None).height);
+        let lyrics = toggle_panel(queue, CompanionTab::Lyrics);
+        assert_eq!(lyrics, Some(CompanionTab::Lyrics));
+        assert_eq!(size_for(lyrics), size_for(queue));
+        assert_eq!(toggle_panel(lyrics, CompanionTab::Lyrics), None);
+        assert_eq!(toggle_panel(queue, CompanionTab::Queue), None);
+    }
 }

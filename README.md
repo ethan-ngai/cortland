@@ -24,7 +24,9 @@ In **Settings → Appearance**, enable **Increase Contrast** for stronger second
 
 ## Mini Player
 
-Choose **View → Mini Player** or press **⌘⇧M** on macOS or **Ctrl+Shift+M** on Windows and Linux. The compact window shares playback, volume and the queue with the main window. Use the lyrics button to expand synced lyrics. You can minimize the main window while listening.
+Choose **View → Mini Player** or press **⌘⇧M** on macOS or **Ctrl+Shift+M** on Windows and Linux. The compact window shares playback, volume and the queue with the main window. Drag the artwork, track info or empty header space to move it. You can minimize the main window while listening.
+
+Use **Pin** to toggle always-on-top. It starts on where supported (macOS, Windows and compatible X11 window managers). On Wayland, use your compositor’s window controls. Select **Queue** or **Lyrics** to expand the window, then select the active button again to collapse it.
 
 Press **Escape** in the Mini Player or choose **Show Main Window** to return. Closing just the Mini Player keeps playback running. Closing the main window also closes the Mini Player.
 

@@ -172,6 +172,9 @@ translations! {
     SIDEBAR: ["Toggle Sidebar", "Afficher ou masquer la barre latérale", "Seitenleiste ein-/ausblenden", "Mostrar u ocultar barra lateral", "サイドバーの表示を切り替え", "切换边栏", "切換側邊欄"];
     CURRENT: ["Show Current Song", "Afficher le titre en cours", "Aktuellen Titel anzeigen", "Mostrar canción actual", "再生中の曲を表示", "显示当前歌曲", "顯示目前歌曲"];
     FULLSCREEN: ["Toggle Fullscreen Player", "Basculer le lecteur plein écran", "Vollbildplayer umschalten", "Alternar reproductor a pantalla completa", "フルスクリーン表示を切り替え", "切换全屏播放器", "切換全螢幕播放器"];
+    PIN_WINDOW: ["Pin Window on Top", "Garder au premier plan", "Im Vordergrund halten", "Mantener encima", "常に手前に表示", "窗口置顶", "視窗置頂"];
+    UNPIN_WINDOW: ["Unpin Window", "Ne plus garder au premier plan", "Nicht mehr im Vordergrund halten", "Dejar de mantener encima", "常に手前に表示を解除", "取消窗口置顶", "取消視窗置頂"];
+    PIN_UNAVAILABLE: ["Pinning unavailable on this desktop", "Épinglage indisponible", "Anheften nicht verfügbar", "Fijación no disponible", "固定できません", "当前桌面不支持置顶", "目前桌面不支援置頂"];
     MINI_PLAYER: ["Mini Player", "Mini-lecteur", "Miniplayer", "Minirreproductor", "ミニプレーヤー", "迷你播放器", "迷你播放器"];
     SHOW_MAIN_WINDOW: ["Show Main Window", "Afficher la fenêtre principale", "Hauptfenster zeigen", "Mostrar ventana principal", "メインウインドウを表示", "显示主窗口", "顯示主視窗"];
     TOGGLE_LYRICS: ["Toggle Lyrics", "Afficher ou masquer les paroles", "Liedtext ein-/ausblenden", "Mostrar u ocultar letra", "歌詞の表示を切り替え", "切换歌词", "切換歌詞"];

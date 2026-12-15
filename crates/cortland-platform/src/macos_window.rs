@@ -1,20 +1,23 @@
 #![allow(unsafe_code)]
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSFloatingWindowLevel, NSView, NSWindow};
+use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindow};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-fn with_window(window: &impl HasWindowHandle, apply: impl FnOnce(&NSWindow)) {
+fn with_window(window: &impl HasWindowHandle, apply: impl FnOnce(&NSWindow)) -> bool {
     let (Some(_), Ok(handle)) = (MainThreadMarker::new(), window.window_handle()) else {
-        return;
+        return false;
     };
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
+        return false;
     };
     // SAFETY: The borrowed AppKit handle keeps the NSView valid on the main thread.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     if let Some(window) = view.window() {
         apply(&window);
+        true
+    } else {
+        false
     }
 }
 
@@ -24,6 +27,42 @@ pub fn enable_mouse_move_events(window: &impl HasWindowHandle) {
 
 /// GPUI's floating NSPanel hides on app deactivation and is excluded from its
 /// active-window lookup. Keep a normal key window at the floating level instead.
-pub fn float_window(window: &impl HasWindowHandle) {
-    with_window(window, |window| window.setLevel(NSFloatingWindowLevel));
+pub fn set_pinned(window: &impl HasWindowHandle, pinned: bool) -> bool {
+    with_window(window, |window| {
+        window.setLevel(if pinned {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        })
+    })
+}
+
+/// AppKit grows a window down from its top edge. Keep the expanded content
+/// above the Dock, including on displays with a nonzero screen origin.
+pub fn make_room_below(window: &impl HasWindowHandle, extra_height: f64) {
+    with_window(window, |window| {
+        let Some(screen) = window.screen() else {
+            return;
+        };
+        let visible = screen.visibleFrame();
+        let frame = window.frame();
+        let mut origin = frame.origin;
+        let minimum = visible.origin.y + extra_height.min(visible.size.height - frame.size.height);
+        if origin.y < minimum {
+            origin.y = minimum;
+            window.setFrameOrigin(origin);
+        }
+    });
+}
+
+/// Track the original grab point in screen coordinates, even when a quick
+/// drag takes the cursor outside the window between consecutive events.
+pub fn move_under_pointer(window: &impl HasWindowHandle, x: f64, y: f64) {
+    with_window(window, |window| {
+        let pointer = objc2_app_kit::NSEvent::mouseLocation();
+        let mut frame = window.frame();
+        frame.origin.x = pointer.x - x;
+        frame.origin.y = pointer.y + y - frame.size.height;
+        window.setFrameOrigin(frame.origin);
+    });
 }
