@@ -1369,17 +1369,16 @@ dependencies = [
 name = "cortland-audio"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "cc",
  "coreaudio-rs",
  "cortland-core",
+ "cortland-native",
  "cpal",
  "libc",
  "m3u8-rs",
  "om-fork-miniaudio",
  "openjoc-api",
  "openjoc-eac3",
- "rpassword",
  "rubato",
  "rusty_aac",
  "serde",
@@ -1388,7 +1387,6 @@ dependencies = [
  "ureq",
  "url",
  "windows 0.61.3",
- "zeroize",
 ]
 
 [[package]]
@@ -1425,6 +1423,19 @@ dependencies = [
  "tempfile",
  "ureq",
  "uuid 1.29.3",
+ "zeroize",
+]
+
+[[package]]
+name = "cortland-native"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "cortland-core",
+ "libc",
+ "rpassword",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 

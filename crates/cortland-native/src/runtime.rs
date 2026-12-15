@@ -15,7 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::WorkerWake;
 use platform::Transport;
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(40);
@@ -53,7 +52,7 @@ impl Runtime {
         &self.profile
     }
 
-    pub fn auth_command_for(&self, profile: &Path) -> Command {
+    pub(crate) fn auth_command_for(&self, profile: &Path) -> Command {
         let mut command = Command::new(&self.helper);
         #[cfg(target_os = "macos")]
         command
@@ -70,7 +69,10 @@ impl Runtime {
         command
     }
 
-    fn launch(&self, wake: WorkerWake) -> CoreResult<PendingSession> {
+    fn launch(
+        &self,
+        on_auth_required: impl FnOnce(CoreError) + Send + 'static,
+    ) -> CoreResult<PendingSession> {
         let mut command = Command::new(&self.helper);
         command.stdout(Stdio::piped()).stderr(Stdio::null());
         let (child, mut transport) = Transport::launch(command, self)?;
@@ -89,7 +91,7 @@ impl Runtime {
             .spawn(move || {
                 let start = transport.wait_ready();
                 if let Err(error @ CoreError::AuthRequired(_)) = &start {
-                    wake.startup_auth_required(error.clone());
+                    on_auth_required(error.clone());
                 }
                 let started = start.is_ok();
                 if ready.send(start).is_ok() && started {
@@ -105,21 +107,21 @@ impl Runtime {
     }
 }
 
-pub(super) struct PlaybackRuntime {
+pub struct PlaybackRuntime {
     config: Runtime,
     pending: Option<PendingSession>,
 }
 
 impl PlaybackRuntime {
-    pub(super) fn new(config: Runtime) -> Self {
+    pub fn new(config: Runtime) -> Self {
         Self {
             config,
             pending: None,
         }
     }
 
-    pub(super) fn prewarm(&mut self, wake: WorkerWake) {
-        self.pending = self.config.launch(wake).ok();
+    pub fn prewarm(&mut self, on_auth_required: impl FnOnce(CoreError) + Send + 'static) {
+        self.pending = self.config.launch(on_auth_required).ok();
     }
 
     fn start(&mut self, canceled: Arc<AtomicBool>) -> CoreResult<Session> {
@@ -135,7 +137,7 @@ impl PlaybackRuntime {
         }
         // Speculative startup can fail before playback asks for the helper.
         check_canceled(&canceled)?;
-        self.config.launch(WorkerWake::default())?.wait(canceled)
+        self.config.launch(|_| {})?.wait(canceled)
     }
 }
 
@@ -157,7 +159,7 @@ impl PendingSession {
     }
 }
 
-pub struct Session {
+struct Session {
     runtime: Runtime,
     child: Child,
     operations: Option<Sender<Operation>>,
@@ -165,14 +167,14 @@ pub struct Session {
 }
 
 #[derive(Default)]
-pub(super) struct StreamLicense {
+pub struct StreamLicense {
     session: Option<Session>,
     key: String,
     content_id: String,
 }
 
 impl StreamLicense {
-    pub(super) fn rebind(&mut self, canceled: Arc<AtomicBool>) {
+    pub fn rebind(&mut self, canceled: Arc<AtomicBool>) {
         if let Some(session) = &mut self.session {
             if session.operations.is_some() && matches!(session.child.try_wait(), Ok(None)) {
                 session.canceled = canceled;
@@ -182,7 +184,7 @@ impl StreamLicense {
         }
     }
 
-    pub(super) fn open_key(
+    pub fn open_key(
         &mut self,
         runtime: &mut PlaybackRuntime,
         canceled: &Arc<AtomicBool>,
@@ -204,7 +206,7 @@ impl StreamLicense {
         Ok(())
     }
 
-    pub(super) fn decrypt(&mut self, data: &mut [u8]) -> CoreResult<()> {
+    pub fn decrypt(&mut self, data: &mut [u8]) -> CoreResult<()> {
         self.session
             .as_mut()
             .ok_or_else(|| playback_error("Missing licensed runtime"))?
@@ -225,10 +227,7 @@ impl Session {
         match operation(self) {
             Err(CoreError::Unavailable(HELPER_CONNECTION)) => {
                 check_canceled(&self.canceled)?;
-                *self = self
-                    .runtime
-                    .launch(WorkerWake::default())?
-                    .wait(self.canceled.clone())?;
+                *self = self.runtime.launch(|_| {})?.wait(self.canceled.clone())?;
                 if let Some((id, key)) = active_key {
                     self.open_key(id, key)?;
                 }
@@ -396,7 +395,7 @@ exec /bin/sleep 60
             profile: dir.clone(),
         });
 
-        runtime.prewarm(WorkerWake::default());
+        runtime.prewarm(|_| {});
         assert!(runtime.pending.is_some());
         let result = runtime.start(Arc::default());
         std::fs::remove_dir_all(dir).unwrap();

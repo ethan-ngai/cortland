@@ -16,8 +16,8 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::{
+    profile::ProfileTokens,
     runtime::{Runtime, read_event},
-    source::ProfileTokens,
 };
 
 const EVENT_LIMIT: u64 = 64 * 1024;

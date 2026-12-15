@@ -1,9 +1,7 @@
-mod auth;
 mod broadcast;
 mod decoder;
 mod fragment;
 mod lookahead;
-mod runtime;
 mod source;
 
 use std::{
@@ -25,15 +23,14 @@ use cortland_core::{
 use openjoc_api::OpenJocSession;
 
 use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
-pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
 pub(crate) use broadcast::open_broadcast;
+pub use cortland_native::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
+use cortland_native::{PlaybackRuntime, ProfileTokens, Runtime, StreamLicense};
 use decoder::PacketDecoder;
 use fragment::{Codec, FragmentSamples, Init, Sample};
 use lookahead::SegmentLookahead;
-use runtime::{PlaybackRuntime, Runtime, StreamLicense};
 use source::{
-    MasterPlaylist, ProfileTokens, Rendition, RenditionChoice, StreamPlaylist, StreamSource,
-    read_for_playback,
+    MasterPlaylist, Rendition, RenditionChoice, StreamPlaylist, StreamSource, read_for_playback,
 };
 
 // Warm the software renderer's overlap and headphone filters before exposing PCM.
@@ -140,7 +137,7 @@ impl StreamConfig {
 
     pub(crate) fn prewarm_runtime(&self, wake: WorkerWake) {
         if let Ok(mut runtime) = self.runtime.lock() {
-            runtime.prewarm(wake);
+            runtime.prewarm(move |error| wake.startup_auth_required(error));
         }
     }
 

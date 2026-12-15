@@ -16,7 +16,7 @@ cpal = "0.16"
 m3u8-rs = "6.0.1"
 openjoc-api = "=0.21.1"
 openjoc-eac3 = "=0.21.1"
-rpassword = "7.5"
+cortland-native = { path = "../cortland-native" }
 rubato = { version = "0.16.2", default-features = false }
 rusty_aac = "2.3.0"
 serde.workspace = true
@@ -24,13 +24,9 @@ serde_json = "1"
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "pcm", "wav"] }
 ureq = { version = "3", features = ["json"] }
 url = "2"
-zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-base64 = "0.22"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 miniaudio = { package = "om-fork-miniaudio", version = "0.12.2" }
