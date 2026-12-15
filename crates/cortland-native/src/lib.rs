@@ -6,6 +6,7 @@ pub mod daap;
 mod profile;
 pub mod protocol;
 mod runtime;
+pub mod setup;
 mod upload;
 
 pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
