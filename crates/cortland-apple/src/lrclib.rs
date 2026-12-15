@@ -1,11 +1,13 @@
 //! Optional word timing for the playing track. Apple remains authoritative.
 use cortland_core::{LyricLine, LyricSpan, Track};
+use icu_normalizer::ComposingNormalizer;
 use serde::Deserialize;
 use std::{
     collections::VecDeque,
     sync::Mutex,
     time::{Duration, Instant},
 };
+use unicode_segmentation::UnicodeSegmentation;
 use ureq::http::header::RETRY_AFTER;
 
 const WINDOW: Duration = Duration::from_secs(60);
@@ -81,25 +83,17 @@ struct Word {
     end_ms: Option<u64>,
 }
 
-pub(super) fn supplement(
-    agent: &ureq::Agent,
-    track: &Track,
-    apple: &[LyricLine],
-) -> Option<Vec<LyricLine>> {
+pub(super) fn supplement(agent: &ureq::Agent, track: &Track, apple: &mut Vec<LyricLine>) {
     if apple.iter().any(|line| !line.spans.is_empty())
         || track.duration.is_zero()
         || [&track.title, &track.artist, &track.album]
             .iter()
             .any(|s| s.trim().is_empty())
     {
-        return None;
+        return;
     }
-    match lookup(agent, track).and_then(|record| record.upgrade(track, apple)) {
-        Ok(lines) => Some(lines),
-        Err(reason) => {
-            eprintln!("LRCLIB: {reason}, keeping Apple Music lyrics");
-            None
-        }
+    if let Err(reason) = lookup(agent, track).and_then(|record| record.merge(track, apple)) {
+        eprintln!("LRCLIB: {reason}, keeping Apple Music lyrics");
     }
 }
 
@@ -162,177 +156,318 @@ fn lookup(agent: &ureq::Agent, track: &Track) -> Result<Record, String> {
 }
 
 fn normalized(text: &str) -> String {
-    text.chars()
+    if text.is_ascii() {
+        let mut key = String::with_capacity(text.len());
+        key.extend(
+            text.bytes()
+                .filter(u8::is_ascii_alphanumeric)
+                .map(|b| char::from(b.to_ascii_lowercase())),
+        );
+        return key;
+    }
+    ComposingNormalizer::new_nfc()
+        .normalize(text)
+        .chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
 
+fn same_text(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let nfc = ComposingNormalizer::new_nfc();
+    nfc.normalize(a)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .eq(nfc.normalize(b).chars().flat_map(char::to_lowercase))
+}
+
 impl Record {
+    #[cfg(test)]
     fn upgrade(&self, track: &Track, apple: &[LyricLine]) -> Result<Vec<LyricLine>, String> {
+        let mut result = apple.to_vec();
+        self.merge(track, &mut result)?;
+        Ok(result)
+    }
+
+    fn merge(&self, track: &Track, apple: &mut Vec<LyricLine>) -> Result<(), String> {
         if !self.has_word_sync {
             return Err("no word timing".into());
         }
-        if self.track_name.to_lowercase() != track.title.to_lowercase()
-            || self.artist_name.to_lowercase() != track.artist.to_lowercase()
-            || self.album_name.to_lowercase() != track.album.to_lowercase()
+        if !same_text(&self.track_name, &track.title)
+            || !same_text(&self.artist_name, &track.artist)
+            || !same_text(&self.album_name, &track.album)
             || (self.duration - track.duration.as_secs_f64()).abs() > 2.0
         {
             return Err("recording mismatch".into());
         }
         let file: LyricsFile =
             serde_saphyr::from_str(&self.lyricsfile).map_err(|_| "invalid Lyricsfile")?;
-        let mut result = apple.to_vec();
-        let mut cursor = 0;
+        if apple.is_empty() {
+            *apple = file.standalone(track.duration)?;
+            return Ok(());
+        }
+
+        // Stage only timings. Don't copy translations or backing vocals.
+        // Leave the original document intact if validation fails.
+        let mut updates = Vec::with_capacity(apple.len());
         let keys: Vec<_> = apple.iter().map(|line| normalized(&line.text)).collect();
         let mut source = file.lines.as_slice();
+        let mut cursor = 0;
         let mut rejected = 0;
-        while let Some((line, rest)) = source.split_first() {
+        while let Some((_, rest)) = source.split_first() {
             let available = source;
             source = rest;
-            let start = Duration::from_millis(line.start_ms);
-            if apple.is_empty() {
-                let mut target = LyricLine {
-                    text: line.text.clone(),
-                    start,
-                    end: None,
-                    untimed: false,
-                    spans: vec![],
-                    vocalist: Default::default(),
-                    background: vec![],
-                    romanization: None,
-                    translation: None,
-                };
-                if line.words.is_empty()
-                    && line.start_ms < line.end_ms
-                    && Duration::from_millis(line.end_ms) <= track.duration
-                {
-                    target.end = Some(Duration::from_millis(line.end_ms));
-                } else {
-                    apply_timing(std::slice::from_ref(line), &mut target, track.duration)
-                        .ok_or("invalid LRCLIB timing")?;
-                }
-                result.push(target);
-                continue;
-            }
-
             // A repeated phrase can occur twice inside the tolerance window.
             // Match the closest occurrence, without consuming any failed match.
             if cursor == apple.len() {
                 break;
             }
-            let Some((offset, count)) = match_phrases(available, &apple[cursor..], &keys[cursor..])
-            else {
+            let Some(matched) = match_phrases(available, &apple[cursor..], &keys[cursor..]) else {
                 continue;
             };
-            let index = cursor + offset;
-            let phrases = &available[..count];
-            if (index > 0 && result[index - 1].start > start)
-                || result
-                    .get(index + 1)
-                    .is_some_and(|next| !next.untimed && next.start < start)
-                || apply_timing(phrases, &mut result[index], track.duration).is_none()
-            {
+            let index = cursor + matched.offset;
+            let after = index + matched.rows;
+            let phrases = &available[..matched.phrases];
+            let before = updates.len();
+            let start = Duration::from_millis(phrases[0].start_ms);
+            let previous = if index == cursor {
+                updates.last().map(|t: &Timing| t.start)
+            } else {
+                Some(apple[index - 1].start)
+            };
+            let next = apple.get(after).filter(|line| !line.untimed);
+            let valid = previous.is_none_or(|prev| prev <= start)
+                && collect_timing(phrases, apple, index..after, track.duration, &mut updates)
+                    .is_some()
+                && next.is_none_or(|next| updates.last().is_some_and(|t| t.start <= next.start));
+            if !valid {
+                updates.truncate(before);
                 rejected += 1;
                 continue;
             }
-            cursor = index + 1;
-            source = &available[count..];
+            cursor = after;
+            source = &available[matched.phrases..];
         }
         if rejected > 0 {
             eprintln!("LRCLIB: kept Apple timing for {rejected} invalid matches");
         }
-        if result.is_empty()
-            || result.iter().any(|l| l.untimed)
-            || result.windows(2).any(|pair| pair[0].start > pair[1].start)
-            || result.iter().filter(|l| !l.spans.is_empty()).count() * 2 <= result.len()
+        if updates.len() * 2 <= apple.len()
+            || (updates.len() != apple.len() && apple.iter().any(|line| line.untimed))
         {
             return Err("insufficient matching lines".into());
         }
-        Ok(result)
+        for update in updates {
+            update.apply(apple);
+        }
+        Ok(())
     }
 }
 
-fn match_phrases(
-    available: &[Line],
-    apple: &[LyricLine],
-    keys: &[String],
-) -> Option<(usize, usize)> {
+struct Timing {
+    index: usize,
+    start: Duration,
+    end: Duration,
+    spans: Vec<LyricSpan>,
+}
+
+impl Timing {
+    fn apply(self, lines: &mut [LyricLine]) {
+        let line = &mut lines[self.index];
+        line.start = self.start;
+        line.end = Some(self.end);
+        line.spans = self.spans;
+        line.untimed = false;
+    }
+}
+
+impl LyricsFile {
+    fn standalone(self, duration: Duration) -> Result<Vec<LyricLine>, String> {
+        let mut lines = Vec::with_capacity(self.lines.len());
+        let mut updates = Vec::with_capacity(self.lines.len());
+        for (index, mut source) in self.lines.into_iter().enumerate() {
+            let start = Duration::from_millis(source.start_ms);
+            let end = Duration::from_millis(source.end_ms);
+            if start >= end
+                || end > duration
+                || lines
+                    .last()
+                    .is_some_and(|prev: &LyricLine| prev.start > start)
+            {
+                return Err("invalid LRCLIB timing".into());
+            }
+            lines.push(LyricLine {
+                text: std::mem::take(&mut source.text),
+                start,
+                end: Some(end),
+                untimed: false,
+                spans: vec![],
+                vocalist: Default::default(),
+                background: vec![],
+                romanization: None,
+                translation: None,
+            });
+            if !source.words.is_empty() {
+                collect_timing(&[source], &lines, index..index + 1, duration, &mut updates)
+                    .ok_or("invalid LRCLIB timing")?;
+            }
+        }
+        if updates.len() * 2 <= lines.len() {
+            return Err("insufficient word timing".into());
+        }
+        for update in updates {
+            update.apply(&mut lines);
+        }
+        Ok(lines)
+    }
+}
+
+struct Match {
+    offset: usize,
+    rows: usize,
+    phrases: usize,
+}
+
+const TOLERANCE: Duration = Duration::from_secs(2);
+
+fn match_phrases(available: &[Line], apple: &[LyricLine], keys: &[String]) -> Option<Match> {
     let line = &available[0];
     let start = Duration::from_millis(line.start_ms);
     let key = normalized(&line.text);
     if key.is_empty() || line.words.is_empty() {
         return None;
     }
-    let tolerance = Duration::from_secs(2);
     let mut best = None;
-    let lower = start.saturating_sub(tolerance);
+    let lower = start.saturating_sub(TOLERANCE);
     let from = apple.partition_point(|line| !line.untimed && line.start < lower);
     for index in from..apple.len() {
         let other = &apple[index];
         let distance = if other.untimed {
             Duration::ZERO
         } else {
-            if other.start > start + tolerance {
+            if other.start > start + TOLERANCE {
                 break;
             }
             other.start.abs_diff(start)
         };
 
-        let Some(mut suffix) = keys[index].strip_prefix(&key) else {
+        // Preserve Apple row boundaries whichever service grouped the phrases.
+        let (rows, phrases) = if key == keys[index] {
+            (1, 1)
+        } else if let Some(mut suffix) = key.strip_prefix(&keys[index]) {
+            if keys[index].is_empty() {
+                continue;
+            }
+            let mut rows = 1;
+            for next in &keys[index + 1..] {
+                if suffix.is_empty() || next.is_empty() {
+                    break;
+                }
+                let Some(rest) = suffix.strip_prefix(next) else {
+                    break;
+                };
+                suffix = rest;
+                rows += 1;
+            }
+            if !suffix.is_empty() {
+                continue;
+            }
+            (rows, 1)
+        } else if let Some(mut suffix) = keys[index].strip_prefix(&key) {
+            let mut count = 1;
+            while !suffix.is_empty() && count < available.len() {
+                let next = &available[count];
+                if available[count - 1].end_ms > next.start_ms || next.words.is_empty() {
+                    break;
+                }
+                let part = normalized(&next.text);
+                if part.is_empty() {
+                    break;
+                }
+                let Some(rest) = suffix.strip_prefix(&part) else {
+                    break;
+                };
+                suffix = rest;
+                count += 1;
+            }
+            if !suffix.is_empty() {
+                continue;
+            }
+            (1, count)
+        } else {
             continue;
         };
-        // Match grouped phrases only when the first is a proper prefix.
-        // No concatenation or lookahead for ordinary single-line matches.
-        let mut count = 1;
-        while !suffix.is_empty() && count < available.len() {
-            let next = &available[count];
-            if available[count - 1].end_ms > next.start_ms || next.words.is_empty() {
-                break;
-            }
-            let part = normalized(&next.text);
-            let Some(rest) = suffix.strip_prefix(&part) else {
-                break;
-            };
-            if part.is_empty() {
-                break;
-            }
-            suffix = rest;
-            count += 1;
+        let candidate = (distance, index, rows, phrases);
+        if best.is_none_or(|old| candidate < old) {
+            best = Some(candidate);
         }
-        if suffix.is_empty() {
-            let candidate = (distance, index, count);
-            if best.is_none_or(|old| candidate < old) {
-                best = Some(candidate);
-            }
-            if distance.is_zero() {
-                break;
-            }
+        if distance.is_zero() {
+            break;
         }
     }
 
-    best.map(|(_, index, count)| (index, count))
+    best.map(|(_, offset, rows, phrases)| Match {
+        offset,
+        rows,
+        phrases,
+    })
 }
 
-/// Validate each phrase against its own time bounds before changing the Apple line.
-fn apply_timing(phrases: &[Line], target: &mut LyricLine, duration: Duration) -> Option<()> {
-    let first = phrases.first()?;
-    let last = phrases.last()?;
-    let mut chars = target
-        .text
-        .char_indices()
-        .filter(|(_, c)| c.is_alphanumeric())
-        .peekable();
-    let mut spans = Vec::with_capacity(phrases.iter().map(|line| line.words.len()).sum());
-    for line in phrases {
-        if line.start_ms >= line.end_ms
+// Keep the original UTF-8 boundaries even when the providers use different
+// Unicode representations of the same letter.
+fn letters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let (ascii, unicode) = if text.is_ascii() {
+        (text, "")
+    } else {
+        ("", text)
+    };
+    ascii
+        .bytes()
+        .enumerate()
+        .filter(|(_, byte)| byte.is_ascii_alphanumeric())
+        .map(|(offset, _)| (offset, &ascii[offset..offset + 1]))
+        .chain(
+            unicode
+                .grapheme_indices(true)
+                .filter(|(_, g)| g.chars().any(char::is_alphanumeric)),
+        )
+}
+
+/// Validate the whole group before changing any Apple row. A word may never
+/// straddle two rows, even if their concatenated text is an exact match.
+fn collect_timing(
+    phrases: &[Line],
+    lines: &[LyricLine],
+    rows: std::ops::Range<usize>,
+    duration: Duration,
+    updates: &mut Vec<Timing>,
+) -> Option<()> {
+    if phrases.iter().any(|line| {
+        line.start_ms >= line.end_ms
             || Duration::from_millis(line.end_ms) > duration
             || line.words.is_empty()
-        {
-            return None;
-        }
-        for (i, word) in line.words.iter().enumerate() {
-            let next = line.words.get(i + 1).map_or(line.end_ms, |w| w.start_ms);
+    }) {
+        return None;
+    }
+    let mut words = phrases.iter().flat_map(|line| {
+        line.words.iter().enumerate().map(move |(i, word)| {
+            let next = line
+                .words
+                .get(i + 1)
+                .map_or(line.end_ms, |next| next.start_ms);
+            (line, word, next)
+        })
+    });
+    let capacity = phrases.iter().map(|line| line.words.len()).sum::<usize>() / rows.len();
+    for (row, index) in rows.enumerate() {
+        let target = &lines[index];
+        let mut chars = letters(&target.text).peekable();
+        let mut spans = Vec::with_capacity(capacity);
+        let mut inferred = false;
+        while let Some(&(start, _)) = chars.peek() {
+            let (line, word, next) = words.next()?;
             let end = word.end_ms.unwrap_or(next);
             if word.start_ms < line.start_ms
                 || word.start_ms >= end
@@ -341,46 +476,60 @@ fn apply_timing(phrases: &[Line], target: &mut LyricLine, duration: Duration) ->
             {
                 return None;
             }
-            let start = chars.peek()?.0;
             let mut stop = start;
-            for expected in word.text.chars().filter(|c| c.is_alphanumeric()) {
+            for (_, expected) in letters(&word.text) {
                 let (offset, actual) = chars.next()?;
-                if !actual.to_lowercase().eq(expected.to_lowercase()) {
+                if !same_text(actual, expected) {
                     return None;
                 }
-                stop = offset + actual.len_utf8();
+                stop = offset + actual.len();
             }
             if stop == start {
                 return None;
             }
+            inferred = word.end_ms.is_none();
             spans.push(LyricSpan {
                 range: start..stop,
                 start: Duration::from_millis(word.start_ms),
                 end: Duration::from_millis(end),
             });
         }
-    }
-    if chars.next().is_some() {
-        return None;
-    }
-    let mut end = Duration::from_millis(last.end_ms);
-    // An inferred tail may extend through the entire instrumental. If the
-    // word starts after Apple's vocal cutoff the match is inconsistent.
-    if last.words.last()?.end_ms.is_none()
-        && let Some(cutoff) = target.end
-        && !target.untimed
-    {
-        let tail = spans.last_mut()?;
-        if tail.start >= cutoff {
+        let start = if row == 0 {
+            Duration::from_millis(phrases.first()?.start_ms)
+        } else {
+            spans.first()?.start
+        };
+        if !target.untimed && target.start.abs_diff(start) > TOLERANCE {
             return None;
         }
-        end = end.min(cutoff);
-        tail.end = end;
+        let tail = spans.last_mut()?;
+        // For start-only lyrics, keep inferred tails inside the same voice's
+        // line. An overlapping singer must not shorten a sustained note.
+        let cutoff = target.end.or_else(|| {
+            lines
+                .get(index + 1)
+                .filter(|next| next.vocalist == target.vocalist && next.start > target.start)
+                .map(|next| next.start)
+        });
+        if inferred
+            && !target.untimed
+            && let Some(cutoff) = cutoff
+        {
+            if tail.start >= cutoff {
+                return None;
+            }
+            tail.end = tail.end.min(cutoff);
+        }
+        updates.push(Timing {
+            index,
+            start,
+            end: tail.end,
+            spans,
+        });
     }
-    target.start = Duration::from_millis(first.start_ms);
-    target.end = Some(end);
-    target.spans = spans;
-    target.untimed = false;
+    if words.next().is_some() {
+        return None;
+    }
     Some(())
 }
 
@@ -465,6 +614,59 @@ mod tests {
         assert!(record.upgrade(&track, &[]).is_err());
         record.lyricsfile = "[".into();
         assert!(record.upgrade(&track, &[]).is_err());
+    }
+
+    #[test]
+    fn splits_one_phrase_across_apple_rows_without_splitting_graphemes_or_words() {
+        let track = track();
+        let mut record = Record {
+            track_name: track.title.clone(),
+            artist_name: track.artist.clone(),
+            album_name: track.album.clone(),
+            duration: 242.,
+            has_word_sync: true,
+            lyricsfile: r#"lines:
+- text: One café noir
+  start_ms: 100
+  end_ms: 5000
+  words:
+  - {text: One, start_ms: 100}
+  - {text: café, start_ms: 350}
+  - {text: noir, start_ms: 3000}
+"#
+            .into(),
+        };
+        let mut apple = record.upgrade(&track, &[]).unwrap();
+        apple[0].spans.clear();
+        apple[0].text = "One CAFE\u{301}!".into();
+        apple[0].end = Some(Duration::from_millis(900));
+        let mut second = apple[0].clone();
+        second.start = Duration::from_millis(2900);
+        second.end = Some(Duration::from_millis(4200));
+        second.text = "Noir.".into();
+        second.translation = Some("Black".into());
+        apple.push(second);
+        let merged = record.upgrade(&track, &apple).unwrap();
+        assert_eq!(merged[0].spans.len(), 2);
+        assert_eq!(
+            &merged[0].text[merged[0].spans[1].range.clone()],
+            "CAFE\u{301}"
+        );
+        assert_eq!(merged[0].vocal_end(), apple[0].end);
+        assert_eq!(merged[1].start, Duration::from_millis(3000));
+        assert_eq!(merged[1].vocal_end(), apple[1].end);
+        assert_eq!(merged[1].translation, apple[1].translation);
+
+        // The second row fails after the first was staged. Neither may change.
+        let original = apple.clone();
+        record.lyricsfile = record.lyricsfile.replace("3000}", "4800}");
+        assert!(record.merge(&track, &mut apple).is_err());
+        assert_eq!(apple, original);
+        record.lyricsfile = record.lyricsfile.replace("4800}", "3000}");
+        apple[0].text = "One ca".into();
+        apple[1].text = "fé noir".into();
+        assert!(record.merge(&track, &mut apple).is_err());
+        assert!(apple.iter().all(|line| line.spans.is_empty()));
     }
 
     #[test]
@@ -558,6 +760,10 @@ mod tests {
         for line in &mut apple {
             line.spans.clear();
         }
+        // The first row has no Apple end. Its inferred LRCLIB tail must
+        // stop before the following, malformed phrase.
+        apple[0].end = None;
+        record.lyricsfile = record.lyricsfile.replace("end_ms: 2000", "end_ms: 4500");
         let mut earlier = apple[0].clone();
         earlier.start = Duration::from_millis(100);
         earlier.end = Some(Duration::from_millis(1000));
@@ -568,6 +774,7 @@ mod tests {
         let lines = record.upgrade(&track, &apple).unwrap();
         assert_eq!(lines[0], apple[0]);
         assert_eq!(lines[2], apple[2]);
+        assert_eq!(lines[1].vocal_end(), Some(apple[2].start));
         for i in [1, 3, 4] {
             assert_eq!(lines[i].spans[0].start, apple[i].start);
         }

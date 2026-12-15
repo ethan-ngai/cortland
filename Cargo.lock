@@ -1352,6 +1352,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "cortland-core",
+ "icu_normalizer",
  "m3u8-rs",
  "roxmltree 0.21.2",
  "serde",
@@ -1359,6 +1360,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "unicode-segmentation",
  "ureq",
  "url",
 ]

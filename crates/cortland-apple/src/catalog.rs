@@ -923,7 +923,7 @@ impl CatalogProvider for AppleCatalog {
         publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
     ) -> CoreResult<Vec<cortland_core::LyricLine>> {
         let mut published = false;
-        let apple = self.synced_lyrics(&track.id, &mut |lines| {
+        let mut apple = self.synced_lyrics(&track.id, &mut |lines| {
             published = true;
             publish(lines);
         })?;
@@ -933,7 +933,8 @@ impl CatalogProvider for AppleCatalog {
         }
         // Transfer the final result directly instead of cloning every word into
         // the preview channel immediately before returning the same document.
-        Ok(crate::lrclib::supplement(&self.agent, track, &apple).unwrap_or(apple))
+        crate::lrclib::supplement(&self.agent, track, &mut apple);
+        Ok(apple)
     }
 
     fn recording_album(&self, isrc: &str) -> CoreResult<Option<Collection>> {
