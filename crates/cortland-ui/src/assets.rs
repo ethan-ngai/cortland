@@ -41,9 +41,14 @@ pub fn register_fonts(cx: &App) {
 /// Serves Cortland's bundled artwork and glyphs before the standard UI assets.
 pub struct CortlandAssets;
 
+pub const APPLE_MUSIC_WORDMARK: &str = "cortland/brand/apple-music.svg";
 pub const CORTLAND_GLASS_RIBBON: &str = "cortland/brand/ribbon-glass.png";
 
 const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
+    (
+        APPLE_MUSIC_WORDMARK,
+        include_bytes!("../assets/brand/apple-music.svg"),
+    ),
     (
         CORTLAND_GLASS_RIBBON,
         include_bytes!("../assets/brand/cortland-ribbon-glass.png"),

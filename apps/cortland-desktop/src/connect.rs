@@ -155,7 +155,7 @@ impl ConnectWindow {
 
         let email = make_input(
             text::ACCOUNT.text(),
-            "name@example.com",
+            "",
             false,
             319,
             &initial_email,

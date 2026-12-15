@@ -114,32 +114,15 @@ impl ConnectWindow {
                     .pl(rems(0.75))
                     .text_size(rems(0.8125))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary)
+                    .text_color(theme.text_secondary.blend(theme.text_primary.alpha(t)))
                     .child(label),
             )
             .child(
-                div()
-                    .w_full()
-                    .h(SIGN_IN_FIELD_HEIGHT)
-                    .relative()
-                    .rounded(RADIUS_FULL)
-                    .child(
-                        LiquidGlass::new(glass_id, GlassKind::Pill, theme)
-                            .glass_size(SIGN_IN_WIDTH.into(), SIGN_IN_FIELD_HEIGHT.into())
-                            .child(row),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(RADIUS_FULL)
-                            .border_1()
-                            .border_color(
-                                theme
-                                    .settings_card_border
-                                    .blend(theme.accent_text.alpha(0.75 * t)),
-                            ),
-                    ),
+                div().w_full().h(SIGN_IN_FIELD_HEIGHT).child(
+                    LiquidGlass::new(glass_id, GlassKind::Pill, theme)
+                        .glass_size(SIGN_IN_WIDTH.into(), SIGN_IN_FIELD_HEIGHT.into())
+                        .child(row),
+                ),
             )
     }
 
@@ -272,7 +255,7 @@ impl Render for ConnectWindow {
                 self.notice
                     .as_deref()
                     .or_else(|| self.reauth.then_some(text::REAUTH.text()))
-                    .unwrap_or(text::TRUST.text()),
+                    .unwrap_or_default(),
             ),
         };
         let reveal = spring(
@@ -333,9 +316,11 @@ impl Render for ConnectWindow {
                 body = body.child(
                     div()
                         .w_full()
-                        .h(rems(4.25 * reveal))
                         .opacity(reveal)
-                        .overflow_hidden()
+                        .when(reveal < 1., |el| {
+                            el.max_h((SIGN_IN_FIELD_HEIGHT + window.rem_size() * 1.5) * reveal)
+                                .overflow_hidden()
+                        })
                         .child(self.field(
                             &self.password,
                             text::PASSWORD.text(),
@@ -560,17 +545,19 @@ impl Render for ConnectWindow {
                                                     .text_size(rems(1.625))
                                                     .line_height(rems(1.875))
                                                     .text_center()
-                                                    .child(title),
+                                                    .child(heading(title, theme)),
                                             )
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .text_center()
-                                                    .text_size(rems(0.875))
-                                                    .line_height(rems(1.1875))
-                                                    .text_color(theme.text_secondary)
-                                                    .child(sub.to_owned()),
-                                            ),
+                                            .when(!sub.is_empty(), |column| {
+                                                column.child(
+                                                    div()
+                                                        .w_full()
+                                                        .text_center()
+                                                        .text_size(rems(0.875))
+                                                        .line_height(rems(1.1875))
+                                                        .text_color(theme.text_secondary)
+                                                        .child(sub.to_owned()),
+                                                )
+                                            }),
                                     )
                                     .child(body.opacity(opacity))
                                     .child(links),
@@ -618,4 +605,31 @@ fn message(label: &str, theme: CortlandTheme) -> Stateful<Div> {
         .line_height(rems(1.125))
         .text_color(theme.accent_text)
         .child(label.to_owned())
+}
+
+fn heading(title: &'static str, theme: CortlandTheme) -> AnyElement {
+    let Some((before, after)) = title.split_once("Apple Music") else {
+        return div().child(title).into_any_element();
+    };
+    h_flex()
+        .id("connect-heading")
+        .role(Role::Heading)
+        .aria_label(title)
+        .flex_wrap()
+        .items_center()
+        .justify_center()
+        .gap(rems(0.4375))
+        .when(!before.is_empty(), |row| row.child(before.trim()))
+        .child(
+            svg()
+                .path(cortland_ui::assets::APPLE_MUSIC_WORDMARK)
+                .flex_none()
+                .relative()
+                .top(rems(-0.25))
+                .w(rems(9.))
+                .h(rems(1.6875))
+                .text_color(theme.text_primary),
+        )
+        .when(!after.is_empty(), |row| row.child(after.trim()))
+        .into_any_element()
 }
