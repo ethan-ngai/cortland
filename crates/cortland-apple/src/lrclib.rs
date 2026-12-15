@@ -87,8 +87,15 @@ struct Word {
     end_ms: Option<u64>,
 }
 
+fn needs_word_timing(lines: &[LyricLine]) -> bool {
+    lines.is_empty()
+        || lines
+            .iter()
+            .any(|line| line.spans.is_empty() && line.text.chars().any(char::is_alphanumeric))
+}
+
 pub(super) fn supplement(agent: &ureq::Agent, track: &Track, apple: &mut Vec<LyricLine>) {
-    if apple.iter().any(|line| !line.spans.is_empty())
+    if !needs_word_timing(apple)
         || track.duration.is_zero()
         || [&track.title, &track.artist, &track.album]
             .iter()
@@ -218,33 +225,38 @@ impl Record {
         {
             return Err("recording mismatch".into());
         }
-        if track.cloud_upload && apple.is_empty() {
-            let text = self
-                .synced_lyrics
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or(self.plain_lyrics.as_deref());
-            if let Some(text) = text {
-                *apple = crate::lyrics::embedded::parse(text, track.duration);
+        // Without embedded lyrics the YAML already owns both text and timing.
+        // Matching against LRCLIB's separately rounded LRC can discard words.
+        let file = || -> Result<LyricsFile, String> {
+            if !self.has_word_sync {
+                return Err("no word timing".into());
             }
-        }
-        if !self.has_word_sync {
-            return if track.cloud_upload && !apple.is_empty() {
-                Ok(())
-            } else {
-                Err("no word timing".into())
-            };
-        }
-        let file: LyricsFile =
-            serde_saphyr::from_str(&self.lyricsfile).map_err(|_| "invalid Lyricsfile")?;
+            serde_saphyr::from_str(&self.lyricsfile).map_err(|_| "invalid Lyricsfile".into())
+        };
         if apple.is_empty() {
-            *apple = file.standalone(track.duration, true)?;
+            match file().and_then(|file| file.standalone(track.duration, true)) {
+                Ok(lines) => *apple = lines,
+                Err(error) if track.cloud_upload => {
+                    let text = self
+                        .synced_lyrics
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or(self.plain_lyrics.as_deref())
+                        .ok_or_else(|| error.clone())?;
+                    *apple = crate::lyrics::embedded::parse(text, track.duration);
+                    if self.has_word_sync {
+                        eprintln!("LRCLIB: {error}, using upload fallback");
+                    }
+                }
+                Err(error) => return Err(error),
+            }
             return Ok(());
         }
+        let file = file()?;
 
         // Stage only timings. Don't copy translations or backing vocals.
         // Leave the original document intact if validation fails.
-        let mut updates = Vec::with_capacity(apple.len());
+        let mut updates: Vec<Timing> = Vec::with_capacity(apple.len());
         let keys: Vec<_> = apple.iter().map(|line| normalized(&line.text)).collect();
         let mut source = file.lines.as_slice();
         let mut cursor = 0;
@@ -263,18 +275,30 @@ impl Record {
             let index = cursor + matched.offset;
             let after = index + matched.rows;
             let phrases = &available[..matched.phrases];
+            // Consume an already-timed match so a repeated line cannot inherit
+            // its timing. Never replace native words, including in split groups.
+            if apple[index..after]
+                .iter()
+                .all(|line| !line.spans.is_empty())
+            {
+                cursor = after;
+                source = &available[matched.phrases..];
+                continue;
+            }
             let before = updates.len();
-            let start = Duration::from_millis(phrases[0].start_ms);
-            let previous = if index == cursor {
-                updates.last().map(|t: &Timing| t.start)
-            } else {
-                Some(apple[index - 1].start)
-            };
-            let next = apple.get(after).filter(|line| !line.untimed);
-            let valid = previous.is_none_or(|prev| prev <= start)
-                && collect_timing(phrases, apple, index..after, track.duration, &mut updates)
-                    .is_some()
-                && next.is_none_or(|next| updates.last().is_some_and(|t| t.start <= next.start));
+            let previous = index.checked_sub(1).map(|i| {
+                updates
+                    .last()
+                    .filter(|t| t.index == i)
+                    .map_or(apple[i].start, |t| t.start)
+            });
+            let valid = collect_timing(phrases, apple, index..after, track.duration, &mut updates)
+                .is_some()
+                && previous
+                    .into_iter()
+                    .chain(updates[before..].iter().map(|t| t.start))
+                    .chain(apple.get(after).filter(|l| !l.untimed).map(|l| l.start))
+                    .is_sorted();
             if !valid {
                 updates.truncate(before);
                 rejected += 1;
@@ -286,7 +310,10 @@ impl Record {
         if rejected > 0 {
             eprintln!("LRCLIB: kept Apple timing for {rejected} invalid matches");
         }
-        if updates.len() * 2 <= apple.len()
+        // Recording metadata, text and time were validated per line. A sparse
+        // source can still fill one gap without changing the rest of the song.
+        updates.retain(|update| !update.spans.is_empty());
+        if updates.is_empty()
             || (updates.len() != apple.len() && apple.iter().any(|line| line.untimed))
         {
             return Err("insufficient matching lines".into());
@@ -346,7 +373,7 @@ impl LyricsFile {
                     .ok_or("invalid LRCLIB timing")?;
             }
         }
-        if require_words && updates.len() * 2 <= lines.len() {
+        if require_words && updates.is_empty() {
             return Err("insufficient word timing".into());
         }
         for update in updates {
@@ -534,6 +561,16 @@ fn collect_timing(
         if !target.untimed && target.start.abs_diff(start) > TOLERANCE {
             return None;
         }
+        if !target.spans.is_empty() {
+            // Preserve this row's true start when checking mixed groups for order.
+            updates.push(Timing {
+                index,
+                start: target.start,
+                end: target.vocal_end()?,
+                spans: Vec::new(),
+            });
+            continue;
+        }
         let tail = spans.last_mut()?;
         // For start-only lyrics, keep inferred tails inside the same voice's
         // line. An overlapping singer must not shorten a sustained note.
@@ -591,6 +628,29 @@ mod tests {
         assert!(record.upgrade(&track, &[]).unwrap()[0].untimed);
         record.duration = 290.;
         assert!(record.upgrade(&track, &[]).is_err());
+    }
+
+    #[test]
+    fn cloud_upload_prefers_word_document_over_mismatched_lrc_and_falls_back_on_error() {
+        let mut track = track();
+        track.cloud_upload = true;
+        let mut record = Record {
+            track_name: track.title.clone(),
+            artist_name: track.artist.clone(),
+            album_name: track.album.clone(),
+            duration: 242.,
+            synced_lyrics: Some("[00:01.00]Old text".into()),
+            plain_lyrics: None,
+            has_word_sync: true,
+            lyricsfile: "lines:\n- {text: New, start_ms: 1010, end_ms: 2010, words: [{text: New, start_ms: 1010}]}".into(),
+        };
+        let lines = record.upgrade(&track, &[]).unwrap();
+        assert_eq!(lines[0].spans.len(), 1);
+        assert_eq!(lines[0].start, Duration::from_millis(1010));
+        record.lyricsfile.clear();
+        let fallback = record.upgrade(&track, &[]).unwrap();
+        assert_eq!(fallback[0].text, "Old text");
+        assert!(fallback[0].spans.is_empty());
     }
 
     #[test]
@@ -757,6 +817,36 @@ mod tests {
             .replace("22703 }", "22703, end_ms: 27100 }");
         let explicit = record.upgrade(&track, &apple).unwrap();
         assert_eq!(explicit[0].spans[1].end, Duration::from_millis(27100));
+    }
+
+    #[test]
+    fn fills_sparse_gaps_without_replacing_native_words_or_inventing_missing_ones() {
+        let track = track();
+        let record = Record {
+            track_name: track.title.clone(),
+            artist_name: track.artist.clone(),
+            album_name: track.album.clone(),
+            duration: 242.,
+            synced_lyrics: None,
+            plain_lyrics: None,
+            has_word_sync: true,
+            lyricsfile: r#"lines:
+- {text: First, start_ms: 100, end_ms: 500, words: [{text: First, start_ms: 120}]}
+- {text: Second line, start_ms: 1000, end_ms: 2000, words: [{text: Second, start_ms: 1000}, {text: line, start_ms: 1600}]}
+- {text: Third, start_ms: 2500, end_ms: 3000}
+- {text: Fourth, start_ms: 3500, end_ms: 4000}
+"#.into(),
+        };
+        let mut apple = record.upgrade(&track, &[]).unwrap();
+        apple[0].spans[0].start = Duration::from_millis(180);
+        apple[1].spans.clear();
+        assert!(!needs_word_timing(&apple[..1]));
+        assert!(needs_word_timing(&apple));
+        let result = record.upgrade(&track, &apple).unwrap();
+        assert_eq!(result[0], apple[0]);
+        assert_eq!(result[1].spans.len(), 2);
+        assert_eq!(result[2..], apple[2..]);
+        assert!(!needs_word_timing(&result[..2]));
     }
 
     #[test]
