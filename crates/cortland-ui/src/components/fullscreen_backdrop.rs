@@ -2,7 +2,45 @@ use crate::{
     artwork::{FULLSCREEN_SPILL_HEIGHT, FULLSCREEN_SPILL_WIDTH, FullscreenCover, FullscreenField},
     theme::CortlandTheme,
 };
-use gpui_kit::*;
+use gpui_kit::{
+    base::{Spring, spring},
+    *,
+};
+use std::time::Duration;
+
+const ARTWORK_HANDOFF_SPRING: Spring = Spring::new(Duration::from_millis(450)).with_damping(0.95);
+
+pub(crate) fn artwork_handoff(
+    id: &str,
+    live: Option<&FullscreenCover>,
+    travel: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Option<FullscreenCover>, f32, f32) {
+    let opacity = spring(
+        ("artwork-reveal", id.to_owned()),
+        f32::from(live.is_some()),
+        ARTWORK_HANDOFF_SPRING.with_travel(travel),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let last = window.use_keyed_state(
+        (
+            ElementId::from("last-artwork-frame"),
+            SharedString::from(id.to_owned()),
+        ),
+        cx,
+        |_, _| None,
+    );
+    let frame = last.update(cx, |frame, _| {
+        if live.is_some() || opacity <= 0. {
+            *frame = live.cloned();
+        }
+        frame.clone()
+    });
+    (frame, opacity, 1. - opacity.powi(3))
+}
 
 const SURFACE_TOP: f32 = 0.09;
 const SURFACE_BOTTOM: f32 = 0.84;
@@ -22,26 +60,35 @@ pub(crate) fn backdrop_field(
     artwork: Bounds<Pixels>,
     theme: CortlandTheme,
 ) -> Div {
-    let spill = spill_bounds(artwork);
-    let [top, bottom] = theme.fullscreen_ambient(field.tones);
     div()
         .relative()
         .size_full()
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(top, SURFACE_TOP),
-            linear_color_stop(bottom, SURFACE_BOTTOM),
-        ))
-        .child(
-            img(field.spill.clone())
-                .absolute()
-                .left(spill.left())
-                .top(spill.top())
-                .w(spill.size.width)
-                .h(spill.size.height)
-                .object_fit(ObjectFit::Fill)
-                .opacity(theme.fullscreen_spill_opacity()),
-        )
+        .bg(field_gradient(theme.fullscreen_ambient(field.tones)))
+        .child(artwork_spill(field, artwork, theme))
+}
+
+pub(crate) fn field_gradient([top, bottom]: [Hsla; 2]) -> Background {
+    linear_gradient(
+        180.,
+        linear_color_stop(top, SURFACE_TOP),
+        linear_color_stop(bottom, SURFACE_BOTTOM),
+    )
+}
+
+pub(crate) fn artwork_spill(
+    field: &FullscreenField,
+    artwork: Bounds<Pixels>,
+    theme: CortlandTheme,
+) -> Img {
+    let spill = spill_bounds(artwork);
+    img(field.spill.clone())
+        .absolute()
+        .left(spill.left())
+        .top(spill.top())
+        .w(spill.size.width)
+        .h(spill.size.height)
+        .object_fit(ObjectFit::Fill)
+        .opacity(theme.fullscreen_spill_opacity())
 }
 
 pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels, portrait: bool) -> Img {

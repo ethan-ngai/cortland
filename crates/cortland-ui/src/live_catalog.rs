@@ -2266,18 +2266,16 @@ impl CortlandApp {
         )
     }
 
-    pub(crate) fn artist_motion(&self, window: &mut Window, cx: &mut App) -> Option<Div> {
+    pub(crate) fn artist_motion_source(
+        &self,
+        cx: &App,
+    ) -> Option<(Arc<dyn CatalogProvider>, &str)> {
         if self.theme.reduce_motion || cx.reduce_motion() {
             return None;
         }
-        Some(MotionArtwork::in_viewport(
-            "artist-motion".into(),
+        Some((
             self.live.as_ref()?.provider.clone(),
-            self.artist_hero()?.motion_url.clone()?,
-            MotionArtworkShape::Rounded(Pixels::ZERO),
-            0.0,
-            window,
-            cx,
+            self.artist_hero()?.motion_url.as_deref()?,
         ))
     }
 

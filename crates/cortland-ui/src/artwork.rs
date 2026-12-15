@@ -246,14 +246,76 @@ fn fullscreen_vertical_weights(v: f32) -> [f32; 3] {
     ]
 }
 
+fn artwork_blurs(reduced: &image::RgbaImage) -> (image::RgbaImage, image::RgbaImage, f32) {
+    let sigma = reduced.width() as f32 / 256.;
+    let soft = image::imageops::blur(reduced, 4. * sigma);
+    let diffuse = image::imageops::blur(&soft, 14. * sigma);
+    (soft, diffuse, sigma)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct HeroFraming {
+    pub aspect: f32,
+    pub scrim: Hsla,
+}
+
+impl HeroFraming {
+    pub fn poster(self, source: &CoverImage) -> FullscreenCover {
+        let size = source.size();
+        let image = image::RgbaImage::from_raw(
+            size.width.0 as u32,
+            size.height.0 as u32,
+            source.render_image().as_bytes(0).unwrap().to_vec(),
+        )
+        .unwrap();
+        self.bake(image)
+    }
+
+    pub fn bake(self, source: image::RgbaImage) -> FullscreenCover {
+        // Crop before feathering. ObjectFit::Cover would cut through the baked fade.
+        let (w, h) = source.dimensions();
+        let width = ((h as f32 * self.aspect).round() as u32).clamp(1, w);
+        let height = ((w as f32 / self.aspect).round() as u32).clamp(1, h);
+        let mut pixels = if (width, height) == (w, h) {
+            source
+        } else {
+            image::imageops::crop_imm(&source, (w - width) / 2, (h - height) / 2, width, height)
+                .to_image()
+        };
+        let sampled = image::imageops::resize(&pixels, 288, 288, FilterType::Nearest);
+        let reduced = image::imageops::resize(&sampled, 96, 96, FilterType::Triangle);
+        let (soft, diffuse, sigma) = artwork_blurs(&reduced);
+        feather_fullscreen_cover(&mut pixels, &soft, &diffuse, false);
+        // Shade inside the feather's alpha so neither scrim ends in a straight line.
+        let Rgba { r, g, b, a } = self.scrim.into();
+        let tint = [b, g, r].map(|c| c * 255.);
+        let left: Vec<_> = (0..width)
+            .map(|x| a * (1. - smootherstep(0., 0.75, x as f32 / width as f32)))
+            .collect();
+        for (y, row) in pixels.rows_mut().enumerate() {
+            let bottom = a * smootherstep(0.32, 1., y as f32 / height as f32);
+            for (pixel, &shade) in row.zip(&left) {
+                let strength = lerp(shade, 1., bottom);
+                for (c, t) in pixel.0.iter_mut().zip(tint) {
+                    *c = lerp(*c as f32, t, strength).round() as u8;
+                }
+            }
+        }
+        let image = CoverImage::from_bgra(pixels);
+        FullscreenCover {
+            portrait: image.clone(),
+            image,
+            backdrop: fullscreen_atmosphere(&diffuse, sigma, 96),
+        }
+    }
+}
+
 fn finish_fullscreen_cover(
     mut pixels: image::RgbaImage,
     reduced: image::RgbaImage,
     spill_side: u32,
 ) -> FullscreenCover {
-    let sigma = reduced.width() as f32 / 256.;
-    let soft = image::imageops::blur(&reduced, 4. * sigma);
-    let diffuse = image::imageops::blur(&soft, 14. * sigma);
+    let (soft, diffuse, sigma) = artwork_blurs(&reduced);
     // Keep the extra framing bounded for UHD motion. Only the visible image is uploaded.
     const PORTRAIT_SIDE_LIMIT: u32 = 1024;
     let mut portrait = if pixels.width() > PORTRAIT_SIDE_LIMIT {
@@ -290,6 +352,7 @@ fn feather_fullscreen_cover(
     let diffuse = image::imageops::resize(diffuse, width, blur_height, FilterType::Triangle);
     let row_bytes = width as usize * 4;
     let span = width.saturating_sub(1).max(1) as f32;
+    let vertical_span = pixels.height().saturating_sub(1).max(1) as f32;
     let row_scale = blur_height as f32 / pixels.height() as f32;
     let last_blur_row = (blur_height - 1) as usize;
     let horizontal: Vec<_> = (0..width)
@@ -305,7 +368,7 @@ fn feather_fullscreen_cover(
     let pixels: &mut [u8] = pixels.as_mut();
     for (y, row) in pixels.chunks_exact_mut(row_bytes).enumerate() {
         let [vertical_soft, vertical_diffuse, vertical_alpha] =
-            fullscreen_vertical_weights(y as f32 / span);
+            fullscreen_vertical_weights(y as f32 / vertical_span);
         let first_column = if vertical_soft == 0. {
             sharp_columns
         } else {
@@ -1464,6 +1527,35 @@ mod tests {
         assert!(pixels[offset].abs_diff(107) <= 2);
         assert!(pixels[offset + 2].abs_diff(204) <= 2);
         assert!(pixels[offset + 3] > 240);
+    }
+
+    #[test]
+    fn artist_frame_crops_before_feathering_and_tracks_live_color() {
+        let framing = HeroFraming {
+            aspect: 2.,
+            scrim: gpui_kit::hsla(0., 0., 0., 0.),
+        };
+        let frame = |color| {
+            framing.bake(image::RgbaImage::from_fn(200, 200, |_, y| {
+                image::Rgba(if (50..150).contains(&y) {
+                    color
+                } else {
+                    [0, 255, 0, 255]
+                })
+            }))
+        };
+        let red = frame([0, 0, 255, 255]);
+        let blue = frame([255, 0, 0, 255]);
+        assert_ne!(red.backdrop.tones, blue.backdrop.tones);
+        let bytes = red.image.render_image().as_bytes(0).unwrap();
+        assert_eq!(bytes.len(), 200 * 100 * 4);
+        let alpha = |x: usize, y: usize| bytes[(y * 200 + x) * 4 + 3];
+        assert_eq!(&bytes[..4], &[0, 0, 255, 255]);
+        assert_eq!(alpha(100, 60), 255);
+        assert!((1..255).contains(&alpha(100, 85)));
+        assert!((1..255).contains(&alpha(180, 0)));
+        assert_eq!(alpha(0, 99), 0);
+        assert_eq!(alpha(199, 0), 0);
     }
 
     #[test]

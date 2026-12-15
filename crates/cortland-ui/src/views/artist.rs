@@ -19,18 +19,16 @@ use crate::{
         item_menu::{MenuTarget, MenuTrigger, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::PlaybackGlyph,
-        scroll_edge_blur::{
-            fixed_edge_blur, scroll_edge_blur, scroll_handle, vertical_scroll_viewport,
-        },
+        scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
         shelf::{Shelf, ShelfLayout, section_heading},
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
     },
     theme::{
-        ARTIST_HERO_EDGE_LENGTH, ARTIST_LATEST_RELEASE_HEIGHT, ARTIST_LATEST_RELEASE_INSET,
-        ARTIST_LATEST_RELEASE_WIDTH, ARTIST_WORDMARK_HEIGHT_RATIO, ARTIST_WORDMARK_MAX_WIDTH,
-        CortlandTheme, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
+        ARTIST_LATEST_RELEASE_HEIGHT, ARTIST_LATEST_RELEASE_INSET, ARTIST_LATEST_RELEASE_WIDTH,
+        ARTIST_WORDMARK_HEIGHT_RATIO, ARTIST_WORDMARK_MAX_WIDTH, CortlandTheme,
+        SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
     },
     views::{
         editorial::{Editorial, editorial_prose},
@@ -48,6 +46,7 @@ use std::time::Duration;
 
 mod artwork;
 mod concerts;
+pub(crate) mod hero;
 mod music_videos;
 
 use artwork::ArtworkSection;
@@ -83,8 +82,9 @@ fn shelf_opacity(
     .clamp(0., 1.)
 }
 
-pub fn render_artist_stage(
+pub(crate) fn render_artist_stage(
     app: &CortlandApp,
+    wide: Option<hero::ArtistScene>,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
@@ -96,7 +96,6 @@ pub fn render_artist_stage(
     let portrait = (app.artist_uses_portrait() && !logo_loading)
         .then(|| app.artist_portrait(&artist.portrait_id))
         .flatten();
-    let wide = app.artist_hero().map(|hero| hero.still.clone());
     let wide_ready = wide.is_some();
     let wide_opacity = spring(
         ("artist-wide-artwork", artist.id.clone()),
@@ -160,13 +159,7 @@ pub fn render_artist_stage(
     let compact_stage = stage_w < 760.0;
     let narrow_stage = stage_w < 560.0;
 
-    let hero_h = if narrow_stage {
-        268.0_f32
-    } else if compact_stage {
-        304.0_f32
-    } else {
-        352.0_f32
-    };
+    let hero_h = hero::base_height(stage_w);
     let portrait_w = if narrow_stage {
         320.0_f32
     } else if compact_stage {
@@ -177,9 +170,13 @@ pub fn render_artist_stage(
     // Fit the whole portrait so clipping never cuts through its baked feather.
     let portrait_w = portrait_w.min(stage_w).min(hero_h * PORTRAIT_ASPECT_RATIO);
     let portrait_h = portrait_w / PORTRAIT_ASPECT_RATIO;
-    let edge_length = ARTIST_HERO_EDGE_LENGTH.to_pixels(window.rem_size());
-    let edge_space = f32::from(edge_length) * 0.65 * wide_opacity;
-    let hero_h = hero_h + ((stage_w * 0.45).min(500.) - hero_h).max(0.) * wide_opacity + edge_space;
+    let (wide_height, inset) = hero::wide_layout(stage_w, window.rem_size());
+    let edge_space = inset * wide_opacity;
+    let hero_h = hero_h + (wide_height - hero_h) * wide_opacity;
+    let scroll_surface = wide.as_ref().map_or_else(
+        || app.displayed_ambient_stops().into(),
+        |scene| scene.scroll_surface(app.stage_scroll(), stage_w, hero_h, theme),
+    );
     let name_size = if narrow_stage {
         34.0_f32
     } else if compact_stage {
@@ -402,41 +399,8 @@ pub fn render_artist_stage(
                                     ),
                             )
                         })
-                        .when_some(wide, |hero, still| {
-                            hero.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    // Clip the cover crop here so button shadows can cross the hero edge.
-                                    .overflow_hidden()
-                                    .opacity(wide_opacity)
-                                    .child(img(still).size_full().object_fit(ObjectFit::Cover))
-                                    .children(app.artist_motion(window, cx))
-                                    .child(div().absolute().inset_0().bg(linear_gradient(
-                                        90.,
-                                        linear_color_stop(theme.artwork_scrim, 0.),
-                                        linear_color_stop(theme.artwork_scrim.alpha(0.), 0.75),
-                                    )))
-                                    .child(div().absolute().inset_0().bg(linear_gradient(
-                                        0.,
-                                        linear_color_stop(theme.artwork_scrim, 0.),
-                                        linear_color_stop(theme.artwork_scrim.alpha(0.), 0.68),
-                                    ))),
-                            )
-                        })
-                        .when(wide_ready, |hero| {
-                            let ambient = app.displayed_ambient_stops();
-                            let length = edge_length * wide_opacity;
-                            hero.child(fixed_edge_blur(
-                                Axis::Horizontal,
-                                ambient,
-                                [Pixels::ZERO, length],
-                            ))
-                            .child(fixed_edge_blur(
-                                Axis::Vertical,
-                                ambient,
-                                [Pixels::ZERO, length],
-                            ))
+                        .when_some(wide, |hero, scene| {
+                            hero.child(scene.render(stage_w, hero_h, theme).opacity(wide_opacity))
                         })
                         .child(
                             div()
@@ -622,7 +586,7 @@ pub fn render_artist_stage(
         .child(scroll_edge_blur(
             app.stage_scroll(),
             Axis::Vertical,
-            app.displayed_ambient_stops(),
+            scroll_surface,
             crate::theme::STAGE_SCROLL_EDGE_LENGTHS,
         ))
         .when(show_status && error.is_none(), |stage| {

@@ -55,7 +55,9 @@ use crate::{
         ui_font,
     },
     views::{
-        artist::{render_artist_bio_sheet, render_artist_section, render_artist_stage},
+        artist::{
+            hero::ArtistScene, render_artist_bio_sheet, render_artist_section, render_artist_stage,
+        },
         collection::{render_collection_stage, render_editorial_sheet},
         search::{SearchSection, render_search_preview, render_search_results},
     },
@@ -3054,8 +3056,16 @@ impl Render for CortlandApp {
             0.45 + 0.55 * (stage_progress - (self.navigation_epoch as f32 - 1.0)).clamp(0.0, 1.0);
 
         let theme = self.theme;
-        let (top, bottom) = self.ambient_stops(self.app_settings().appearance.ambient_backdrop);
-        let target = [top, bottom];
+        let fullscreen = self.fullscreen_player.is_open();
+        let artist_scene = (!fullscreen && self.stage_view == StageView::Artist)
+            .then(|| ArtistScene::prepare(self, window, cx))
+            .flatten();
+        let target = if let Some(scene) = &artist_scene {
+            theme.fullscreen_ambient(scene.still.backdrop.tones)
+        } else {
+            self.ambient_stops(self.app_settings().appearance.ambient_backdrop)
+                .into()
+        };
         let gradient = self
             .ambient_gradient
             .get_or_insert_with(|| AmbientGradient::new(target));
@@ -3067,15 +3077,26 @@ impl Render for CortlandApp {
             window,
             cx,
         );
-        let [backdrop_top, backdrop_bottom] = gradient.sample(progress);
+        let stops = gradient.sample(progress);
+        // Video already has a presentation clock. Retargeting the navigation spring
+        // every frame would lag behind the visible artwork.
+        if let Some(scene) = &artist_scene {
+            gradient.displayed = scene.blend_motion(stops, theme);
+        }
+        let [backdrop_top, backdrop_bottom] = gradient.displayed;
 
-        let fullscreen = self.fullscreen_player.is_open();
         let scene_opacity = self.fullscreen_scene_opacity(window, cx);
         let (scene, protected_bounds) = if fullscreen {
             let (scene, companion) = self.render_fullscreen_player(window, cx);
             (scene, [companion, None])
         } else {
-            self.render_browsing_scene(backdrop_top, backdrop_bottom, stage_opacity, window, cx)
+            self.render_browsing_scene(
+                [backdrop_top, backdrop_bottom],
+                artist_scene,
+                stage_opacity,
+                window,
+                cx,
+            )
         };
         let root = div()
             .id("cortland-root")
@@ -3130,8 +3151,8 @@ impl Render for CortlandApp {
 impl CortlandApp {
     fn render_browsing_scene(
         &mut self,
-        backdrop_top: Hsla,
-        backdrop_bottom: Hsla,
+        [backdrop_top, backdrop_bottom]: [Hsla; 2],
+        artist_scene: Option<ArtistScene>,
         stage_opacity: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3143,11 +3164,11 @@ impl CortlandApp {
         let (dock, dock_bounds) =
             render_now_playing_dock_with_bounds(self, stage_right, window, cx);
         let scene = div().relative().size_full()
-            .child(div().absolute().inset_0().size_full().bg(linear_gradient(
+            .child(div().absolute().inset_0().size_full().bg(if artist_scene.is_some() { crate::components::fullscreen_backdrop::field_gradient([backdrop_top,backdrop_bottom]) } else { linear_gradient(
                 AMBIENT_GRADIENT_ANGLE,
                 linear_color_stop(backdrop_top, 0.),
                 linear_color_stop(backdrop_bottom, 1.),
-            )))
+            ) }))
             // Flush sidebar + center stage + spring-animated lyrics companion
             .child(
                 div()
@@ -3168,7 +3189,7 @@ impl CortlandApp {
                                 StageView::Library(section) => library_pages::render(self, section, window, cx),
                                 StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => self.render_playlist_page(window, cx),
                                 _ if !self.stage_ready() => self.render_catalog_status(window, cx),
-                                StageView::Artist => render_artist_stage(self, window, cx).into_any_element(),
+                                StageView::Artist => render_artist_stage(self, artist_scene, window, cx).into_any_element(),
                                 StageView::TopSongs | StageView::UpcomingConcerts | StageView::Albums | StageView::SinglesAndEps
                                 | StageView::FeaturedAlbums | StageView::LiveAlbums | StageView::CompilationAlbums
                                 | StageView::AppearsOn | StageView::SimilarArtists | StageView::FeaturedPlaylists

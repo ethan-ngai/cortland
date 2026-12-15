@@ -111,16 +111,6 @@ pub(crate) fn slide_edge_blur(
     )
 }
 
-pub(crate) fn fixed_edge_blur(
-    axis: Axis,
-    surface: impl Into<ScrollEdgeSurface>,
-    lengths: [Pixels; 2],
-) -> impl IntoElement {
-    edge_blur(axis, surface.into(), lengths, true, move |bounds| {
-        (bounds, lengths)
-    })
-}
-
 fn edge_blur(
     axis: Axis,
     surface: ScrollEdgeSurface,

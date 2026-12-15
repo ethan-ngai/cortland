@@ -10,7 +10,7 @@ use crate::{
     components::{
         audio_quality_badge::AudioQualityBadge,
         explicit_badge::fading_explicit_badge,
-        fullscreen_backdrop::{backdrop_field, fullscreen_cover},
+        fullscreen_backdrop::{artwork_handoff, backdrop_field, fullscreen_cover},
         glass::{SpringIconButton, cover_image, format_duration},
         item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
@@ -38,8 +38,6 @@ use gpui_kit::{
 use std::{rc::Rc, time::Duration};
 
 const SCENE_SPRING: Spring = Spring::new(Duration::from_millis(250)).with_damping(0.95);
-
-const ARTWORK_HANDOFF_SPRING: Spring = Spring::new(Duration::from_millis(450)).with_damping(0.95);
 
 #[derive(Default, PartialEq, Eq)]
 enum NativeFullscreen {
@@ -279,22 +277,8 @@ impl CortlandApp {
             // Render the foreground and atmosphere from the same presented frame.
             let live_frame = motion.as_ref().and_then(|(_, frame)| frame.as_ref());
             let travel = !theme.reduce_motion && !cx.reduce_motion();
-            let motion_opacity = spring(
-                "fullscreen-motion-reveal",
-                f32::from(live_frame.is_some()),
-                ARTWORK_HANDOFF_SPRING.with_travel(travel),
-                window,
-                cx,
-            )
-            .clamp(0., 1.);
-            let last_frame = window.use_keyed_state("fullscreen-last-frame", cx, |_, _| None);
-            let motion_cover = last_frame.update(cx, |frame, _| {
-                if live_frame.is_some() || motion_opacity <= 0. {
-                    *frame = live_frame.cloned();
-                }
-                frame.clone()
-            });
-            let still_opacity = 1. - motion_opacity.powi(3);
+            let (motion_cover, motion_opacity, still_opacity) =
+                artwork_handoff("fullscreen", live_frame, travel, window, cx);
             let still = self.fullscreen_player.artwork.as_ref();
             let still_field = window.use_keyed_state("fullscreen-still-field", cx, |_, _| None);
             let still_field = still_field.update(cx, |field, _| {
