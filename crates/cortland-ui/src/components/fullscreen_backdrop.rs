@@ -45,19 +45,21 @@ pub(crate) fn artwork_handoff(
 const SURFACE_TOP: f32 = 0.09;
 const SURFACE_BOTTOM: f32 = 0.84;
 
-/// Decoded frames can trail the viewport during a resize. Fit them uniformly
-/// and crop only the unfeathered sides so neither fade gets clipped.
+/// Scale the same crop from the top of the stage through the entire panel
+/// transition. The feather blends into the ambient field below. Only a stale
+/// crop during a window resize may overflow, in which case keep its fade.
 pub(crate) fn artist_cover_bounds(
     viewport: Bounds<Pixels>,
     source: Size<DevicePixels>,
 ) -> Bounds<Pixels> {
-    let fitted = ObjectFit::Cover.get_bounds(viewport, source).size;
+    let width = viewport.size.width;
+    let height = width * (source.height.0 as f32 / source.width.0 as f32);
     Bounds::new(
         point(
-            viewport.right() - fitted.width,
-            viewport.bottom() - fitted.height,
+            viewport.left(),
+            viewport.top().min(viewport.bottom() - height),
         ),
-        fitted,
+        size(width, height),
     )
 }
 

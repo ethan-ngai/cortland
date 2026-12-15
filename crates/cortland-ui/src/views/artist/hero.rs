@@ -122,20 +122,14 @@ impl ArtistScene {
         let source = app.artist_hero()?.still.clone();
         let id = app.active_artist()?.id.clone();
         let theme = app.theme();
-        let frame_for = |width| HeroFraming {
+        // A panel spring changes only the paint width. Recropping on decoder
+        // ticks would move the subject independently of the panel, especially
+        // when buffered frames arrive after a reversal.
+        let width = ViewportMetrics::from_window(window, 0., 0.).stage_w;
+        let framing = HeroFraming {
             aspect: width / HeroLayout::new(width, window.rem_size(), 1.).height,
             scrim: theme.artwork_scrim,
         };
-        // Decode video for the current viewport. Prepare the still's destination
-        // crop once, so every spring tick doesn't cancel and restart its bake.
-        let live = app.viewport_metrics(window);
-        let target = ViewportMetrics::from_window(
-            window,
-            f32::from(app.companion_open()),
-            f32::from(app.sidebar_expanded()),
-        );
-        let motion_framing = frame_for(live.stage_w);
-        let framing = frame_for(target.stage_w);
         let poster = window.use_keyed_state(
             (
                 ElementId::from("artist-poster"),
@@ -148,7 +142,7 @@ impl ArtistScene {
         let still = poster.update(cx, |state, cx| {
             if state.request.as_ref() != Some(&(source.clone(), framing)) {
                 state.request = Some((source.clone(), framing));
-                let resizing = state.frame.is_some() && live.stage_w == target.stage_w;
+                let resizing = state.frame.is_some();
                 state.task = Some(cx.spawn(async move |this, cx| {
                     if resizing {
                         cx.background_executor()
@@ -177,10 +171,10 @@ impl ArtistScene {
             );
             let crop =
                 window.use_keyed_state((ElementId::from("artist-framing"), key), cx, |_, _| {
-                    Arc::new(Mutex::new(motion_framing))
+                    Arc::new(Mutex::new(framing))
                 });
             let crop = crop.read(cx).clone();
-            *crop.lock().unwrap() = motion_framing;
+            *crop.lock().unwrap() = framing;
             motion = presented.read(cx).clone();
             MotionArtwork::in_viewport(
                 "artist-motion".into(),
@@ -319,12 +313,12 @@ mod tests {
                 assert!((cover.size.width / px(w as f32) - scale).abs() < 1e-5);
                 assert!((edge.size.width / px(strip.width.0 as f32) - scale).abs() < 1e-5);
                 assert!(
-                    cover.left() <= viewport.left() + px(0.001)
-                        && cover.top() <= viewport.top() + px(0.001)
+                    cover.left() == viewport.left() && cover.top() <= viewport.top() + px(0.001)
                 );
                 for bounds in [cover, edge] {
                     assert!((bounds.right() - viewport.right()).abs() < px(0.001));
-                    assert!((bounds.bottom() - viewport.bottom()).abs() < px(0.001));
+                    assert!(bounds.bottom() <= viewport.bottom() + px(0.001));
+                    assert_eq!(bounds.bottom(), cover.bottom());
                 }
                 assert_eq!(spill.origin, cover.origin);
                 assert_eq!(spill.size.width, cover.size.width);
@@ -333,6 +327,21 @@ mod tests {
                     cover.size.height * FULLSCREEN_SPILL_HEIGHT
                 );
             }
+        }
+    }
+
+    #[test]
+    fn panel_motion_keeps_the_subject_at_the_same_relative_position() {
+        let source = size(DevicePixels(2276), DevicePixels(1094));
+        for width in [1138., 1050., 870., 794., 650., 480., 320., 860., 1138.] {
+            let height = HeroLayout::new(width, px(16.), 1.).height;
+            let viewport = Bounds::new(point(px(64.), px(-20.)), size(px(width), px(height)));
+            let cover = HeroLayer::Cover.bounds(viewport, source, source);
+            // The baked height rounds to the nearest source pixel at 2x.
+            assert!((cover.top() - viewport.top()).abs() <= px(0.25));
+            assert_eq!(cover.left(), viewport.left());
+            assert_eq!(cover.size.width, viewport.size.width);
+            assert!((cover.size.height / viewport.size.width - 1094. / 2276.).abs() < 1e-5);
         }
     }
 
