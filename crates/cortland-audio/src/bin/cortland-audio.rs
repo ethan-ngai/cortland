@@ -317,6 +317,14 @@ fn run() -> CoreResult<()> {
             let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
             serve(io::stdin().lock(), io::stdout().lock(), engine)
         }
+        [mode, profile] if mode == "uploads" => {
+            let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
+            serve(
+                io::stdin().lock(),
+                io::stdout().lock(),
+                NativePlaybackEngine::stream(config)?,
+            )
+        }
         [mode, helper, runtime, profile] if mode == "stream" => {
             let config = StreamConfig::new(
                 helper.into(),
@@ -334,7 +342,7 @@ fn run() -> CoreResult<()> {
         }
         _ => {
             return Err(CoreError::Playback(
-                "Usage: cortland-audio serve <manifest-path> | <auth|stream> <native-helper> <runtime-dir> <profile-dir>".into(),
+                "Usage: cortland-audio serve <manifest-path> | uploads <profile-dir> | <auth|stream> <native-helper> <runtime-dir> <profile-dir>".into(),
             ));
         }
     };

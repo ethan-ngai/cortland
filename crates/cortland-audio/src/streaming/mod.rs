@@ -65,12 +65,25 @@ impl BinauralWarmup {
     }
 }
 
+struct LicensedRuntime {
+    config: Runtime,
+    worker: Mutex<PlaybackRuntime>,
+}
+
+impl LicensedRuntime {
+    fn new(config: Runtime) -> Self {
+        Self {
+            worker: Mutex::new(PlaybackRuntime::new(config.clone())),
+            config,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct StreamConfig {
     source: Arc<StreamSource>,
     lookahead: Arc<SegmentLookahead>,
-    runtime: Arc<Mutex<PlaybackRuntime>>,
-    runtime_config: Runtime,
+    licensed: Option<Arc<LicensedRuntime>>,
     tokens: Arc<dyn TokenProvider>,
     system_spatial: bool,
     binaural: Arc<Mutex<BinauralWarmup>>,
@@ -115,22 +128,52 @@ impl StreamConfig {
     ) -> CoreResult<Self> {
         let runtime = Runtime::new(helper, runtime, profile)?;
         let tokens: Arc<dyn TokenProvider> = Arc::new(ProfileTokens::load(runtime.profile())?);
-        Ok(Self {
+        Ok(Self::with_tokens(
+            tokens,
+            storefront,
+            system_spatial,
+            Some(runtime),
+        ))
+    }
+
+    /// Stream personal uploads from an existing subscriber session without
+    /// installing or launching a licensed playback runtime.
+    pub fn uploads(tokens: Arc<dyn TokenProvider>) -> Self {
+        Self::with_tokens(tokens, None, false, None)
+    }
+
+    pub fn uploads_from_profile(profile: &std::path::Path) -> CoreResult<Self> {
+        Ok(Self::uploads(Arc::new(ProfileTokens::load(profile)?)))
+    }
+
+    fn licensed(&self) -> CoreResult<&LicensedRuntime> {
+        self.licensed
+            .as_deref()
+            .ok_or(CoreError::Unavailable("Licensed catalog playback"))
+    }
+
+    fn with_tokens(
+        tokens: Arc<dyn TokenProvider>,
+        storefront: Option<String>,
+        system_spatial: bool,
+        runtime: Option<Runtime>,
+    ) -> Self {
+        let binaural_enabled = runtime.is_some() && !system_spatial;
+        Self {
             source: Arc::new(StreamSource::new(tokens.clone(), storefront)),
             lookahead: Arc::default(),
-            runtime: Arc::new(Mutex::new(PlaybackRuntime::new(runtime.clone()))),
-            runtime_config: runtime,
+            licensed: runtime.map(LicensedRuntime::new).map(Arc::new),
             tokens,
             system_spatial,
             binaural: Arc::new(Mutex::new(BinauralWarmup {
-                enabled: !system_spatial,
+                enabled: binaural_enabled,
                 pending: None,
             })),
             spare_binaural: !matches!(
                 std::env::var("CORTLAND_BINAURAL_SPARE").as_deref(),
                 Ok("off")
             ),
-        })
+        }
     }
 
     pub fn cloud_library(&self) -> Arc<CloudLibrary> {
@@ -142,12 +185,18 @@ impl StreamConfig {
     }
 
     pub(crate) fn prewarm_runtime(&self, wake: WorkerWake) {
-        if let Ok(mut runtime) = self.runtime.lock() {
+        let Some(licensed) = &self.licensed else {
+            return;
+        };
+        if let Ok(mut runtime) = licensed.worker.lock() {
             runtime.prewarm(move |error| wake.startup_auth_required(error));
         }
     }
 
     pub(crate) fn set_binaural_prewarm(&self, settings: Option<PlaybackSettings>) {
+        if self.licensed.is_none() {
+            return;
+        }
         let enabled = settings.map_or(!self.system_spatial, |settings| {
             settings.renderer == AtmosRenderer::Custom && settings.atmos != AtmosMode::Off
         });
@@ -434,10 +483,13 @@ pub(crate) fn open(
     let mut config = config.clone();
     config.system_spatial = selection.system_spatial;
     let preparing_next = matches!(mode, StreamStartMode::Next);
-    if preparing_next {
+    if !cloud {
+        config.licensed()?;
+    }
+    if preparing_next && !cloud {
         // Starting a speculative helper must not block the current reader's key requests.
-        config.runtime = Arc::new(Mutex::new(PlaybackRuntime::new(
-            config.runtime_config.clone(),
+        config.licensed = Some(Arc::new(LicensedRuntime::new(
+            config.licensed()?.config.clone(),
         )));
     }
     let id = id.to_owned();
@@ -979,7 +1031,8 @@ impl Producer {
             let binary = key
                 .map(|key| {
                     config
-                        .runtime
+                        .licensed()?
+                        .worker
                         .lock()
                         .map(|runtime| (key, runtime))
                         .map_err(|_| failure("Apple Music runtime worker failed"))
@@ -1445,5 +1498,42 @@ mod seek_tests {
         let (aac_skip, aac_skipped) = initial_packet_skip(Codec::Aac, &samples, target, 48_000);
         assert_eq!(aac_skip, 2);
         assert_eq!(aac_skipped, Duration::from_nanos(42_666_666));
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    struct NoRequests;
+    impl TokenProvider for NoRequests {
+        fn developer_or_web_token(&self) -> CoreResult<String> {
+            panic!("unexpected catalog request")
+        }
+        fn media_user_token(&self) -> CoreResult<Option<String>> {
+            panic!("unexpected account request")
+        }
+    }
+
+    #[test]
+    fn uploads_reject_licensed_tracks_before_starting_a_worker() {
+        let config = StreamConfig::uploads(Arc::new(NoRequests));
+        config.prewarm_runtime(WorkerWake::default());
+        for mode in [
+            StreamStartMode::Immediate(Duration::ZERO),
+            StreamStartMode::Next,
+        ] {
+            assert!(matches!(
+                open(
+                    &config,
+                    "123",
+                    Selection::test_stereo(),
+                    mode,
+                    None,
+                    WorkerWake::default()
+                ),
+                Err(CoreError::Unavailable(_))
+            ));
+        }
     }
 }

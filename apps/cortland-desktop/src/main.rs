@@ -313,29 +313,50 @@ impl AppleSetup {
             self.profile.clone(),
             storefront.clone(),
         )?;
-        let tokens = config.tokens();
-        let session_path: Arc<Path> = self.profile.join("cortland-session.json").into();
-        let identity = catalog_identity(tokens.as_ref())?;
-        let catalog = session_catalog(
-            tokens,
+        streaming_services(
+            config,
             storefront,
-            &session_path,
-            &identity,
-            Some(config.cloud_library()),
-        );
-        let legacy_playback_path = Some(self.profile.join("cortland-playback.json"));
-        let (settings, settings_path) = load_settings(legacy_playback_path)?;
-        let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
-        engine.set_output_settings(&settings.output)?;
-        Ok(Services {
-            catalog: Some(catalog),
-            engine: Some(Box::new(engine)),
-            settings,
-            settings_path,
-            session_path,
-            subscriber: Some(Box::new(self.clone())),
-        })
+            &self.profile,
+            Some(Box::new(self.clone())),
+        )
     }
+}
+
+fn streaming_services(
+    config: StreamConfig,
+    storefront: Option<String>,
+    profile: &Path,
+    subscriber: Option<Box<AppleSetup>>,
+) -> CoreResult<Services> {
+    let tokens = config.tokens();
+    let filename = if subscriber.is_some() {
+        "cortland-session.json"
+    } else {
+        "cortland-uploads-session.json"
+    };
+    let session_path: Arc<Path> = profile.join(filename).into();
+    let identity = catalog_identity(tokens.as_ref())?;
+    let catalog = session_catalog(
+        tokens,
+        storefront,
+        &session_path,
+        &identity,
+        Some(config.cloud_library()),
+    );
+    let legacy_playback_path = subscriber
+        .as_ref()
+        .map(|s| s.profile.join("cortland-playback.json"));
+    let (settings, settings_path) = load_settings(legacy_playback_path)?;
+    let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
+    engine.set_output_settings(&settings.output)?;
+    Ok(Services {
+        catalog: Some(catalog),
+        engine: Some(Box::new(engine)),
+        settings,
+        settings_path,
+        session_path,
+        subscriber,
+    })
 }
 
 fn launch_sign_in(flag: &str) -> CoreResult<()> {
@@ -545,13 +566,24 @@ fn configure_services() -> CoreResult<Startup> {
                 storefront: storefront_override(),
             })
         }
+        (None, None, Some(profile)) if manifest.is_none() => {
+            let profile = env::current_dir().map_err(setup_error)?.join(profile);
+            let config = StreamConfig::uploads_from_profile(&profile)?;
+            return streaming_services(
+                config,
+                normalized_storefront(storefront_override())?,
+                &profile,
+                None,
+            )
+            .map(Startup::Player);
+        }
         (None, None, None) if manifest.is_none() => {
             saved.and_then(|s| with_bundled_runtime(Some(s)))
         }
         (None, None, None) => None,
         _ => {
             return Err(CoreError::Settings(
-                "Set all three Apple Music runtime paths and clear CORTLAND_NATIVE_MEDIA_LIBRARY"
+                "Set the profile alone for uploads or all three runtime paths for full playback. Clear CORTLAND_NATIVE_MEDIA_LIBRARY."
                     .into(),
             ));
         }
