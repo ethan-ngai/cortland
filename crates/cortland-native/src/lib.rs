@@ -2,6 +2,7 @@
 //! Licensed operations stay in the independently installed Apple runtime.
 mod auth;
 pub mod cloud;
+pub mod daap;
 mod profile;
 pub mod protocol;
 mod runtime;

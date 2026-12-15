@@ -1,0 +1,259 @@
+//! Read-only Cloud Library sync for hosts with an authenticated Apple Store
+//! transport. Music API user tokens alone do not establish a Store session.
+use crate::cloud::{CloudLibrary, Recording, is_apple_media_url};
+use cortland_core::{CoreError, CoreResult};
+use std::time::Duration;
+use url::Url;
+
+const HEADERS: &[(&str, &str)] = &[
+    ("Client-DAAP-Version", "3.9"),
+    ("Client-Cloud-DAAP-Version", "1.6/UnknownAndroid"),
+    ("X-DAAP-Supported-Features", "1643"),
+    ("Accept-Encoding", "identity"),
+];
+const LIMIT: usize = 1024 * 1024;
+
+/// The host owns Store authorization and the authenticated bag's library-daap
+/// base URL. Issue only relative GETs against that origin, reject redirects,
+/// bound the response while reading, and propagate non-2xx status as an error.
+pub trait StoreSession: Send + Sync {
+    fn get(&self, path: &str, headers: &[(&str, &str)], limit: usize) -> CoreResult<Vec<u8>>;
+}
+
+pub struct LibrarySync<S> {
+    store: S,
+    session: u32,
+    database: u32,
+}
+
+impl<S: StoreSession> LibrarySync<S> {
+    pub fn connect(store: S) -> CoreResult<Self> {
+        let login = store.get("login", HEADERS, LIMIT)?;
+        let session = envelope(&login, b"mlog")?.number(b"mlid")?;
+        let update = store.get(
+            &format!("update?session-id={session}&revision-number=1"),
+            HEADERS,
+            LIMIT,
+        )?;
+        let revision = envelope(&update, b"mupd")?.number(b"musr")?;
+        let databases = store.get(
+            &format!("databases?session-id={session}&revision-number={revision}&delta=0"),
+            HEADERS,
+            LIMIT,
+        )?;
+        // Never pick an arbitrary library when multiple databases are present.
+        let database = envelope(&databases, b"avdb")?
+            .one(b"mlcl")?
+            .one(b"mlit")?
+            .number(b"miid")?;
+        Ok(Self {
+            store,
+            session,
+            database,
+        })
+    }
+
+    /// On-demand read for one track. Avoid this during library pagination.
+    /// The two sessions must belong to the same account.
+    pub fn upload_metadata(
+        &self,
+        library: &CloudLibrary,
+        id: &str,
+    ) -> CoreResult<cortland_core::UploadMetadata> {
+        let recording = library.recording(id)?;
+        let mut tags = recording.supplement(Default::default());
+        tags.lyrics = self.custom_lyrics(&recording)?;
+        Ok(tags)
+    }
+
+    /// Read an upload's separate lyrics attachment. Preserve the original
+    /// text for the same TTML/LRC/plain-text parser as embedded tags.
+    pub fn custom_lyrics(&self, recording: &Recording) -> CoreResult<Option<String>> {
+        let Some(url) = self.attachment(recording)? else {
+            return Ok(None);
+        };
+        // The attachment uses a signed URL. Never forward Store credentials.
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut response = agent
+            .get(url.as_str())
+            .call()
+            .map_err(|_| CoreError::Network("Cloud lyrics download failed".into()))?;
+        if response.status().as_u16() != 200 {
+            return Err(CoreError::RequestRejected(response.status().as_u16()));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(LIMIT as u64)
+            .read_to_vec()
+            .map_err(|_| invalid())?;
+        let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+        Ok((!text.trim().is_empty()).then_some(text))
+    }
+
+    fn attachment(&self, recording: &Recording) -> CoreResult<Option<Url>> {
+        let id = recording
+            .cloud_id
+            .filter(|id| *id != 0)
+            .ok_or(CoreError::Unavailable("Cloud item ID"))?;
+        let path = format!(
+            "databases/{}/items/{id}/extra_data/cloud-lyrics-info?session-id={}",
+            self.database, self.session
+        );
+        let bytes = self.store.get(&path, HEADERS, LIMIT)?;
+        let info = envelope(&bytes, b"aeCl")?;
+        let mut found = None;
+        for (tag, entry) in info.0 {
+            if tag != b"mdcl" {
+                continue;
+            }
+            let fields = Fields::parse(entry)?;
+            let key = fields.bytes(b"mdky")?;
+            if !key.eq_ignore_ascii_case(b"url") {
+                continue;
+            }
+            let value = fields.bytes(b"mdvl")?;
+            let Some(url) = std::str::from_utf8(value)
+                .ok()
+                .and_then(|s| Url::parse(s).ok())
+            else {
+                continue;
+            };
+            if !is_apple_media_url(&url) || url.fragment().is_some() || found.replace(url).is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn invalid() -> CoreError {
+    CoreError::Network("Invalid Apple Cloud Library response".into())
+}
+
+fn envelope<'a>(data: &'a [u8], tag: &[u8; 4]) -> CoreResult<Fields<'a>> {
+    let fields = Fields::parse(data)?.one(tag)?;
+    if fields.0.iter().any(|(t, _)| *t == b"mstt") {
+        let status = fields.number(b"mstt")?;
+        if status != 200 {
+            return Err(CoreError::RequestRejected(
+                status.try_into().map_err(|_| invalid())?,
+            ));
+        }
+    }
+    Ok(fields)
+}
+
+// DMAP lengths exclude the four-character code and big-endian length.
+// Traverse only known containers. Opaque values can contain unrelated tags.
+struct Fields<'a>(Vec<(&'a [u8], &'a [u8])>);
+impl<'a> Fields<'a> {
+    fn parse(mut data: &'a [u8]) -> CoreResult<Self> {
+        if data.len() > LIMIT {
+            return Err(invalid());
+        }
+        let mut entries = Vec::new();
+        while !data.is_empty() {
+            let (header, rest) = data.split_at_checked(8).ok_or_else(invalid)?;
+            let length =
+                u32::from_be_bytes(header[4..].try_into().map_err(|_| invalid())?) as usize;
+            let (value, tail) = rest.split_at_checked(length).ok_or_else(invalid)?;
+            entries.push((&header[..4], value));
+            data = tail;
+        }
+        Ok(Self(entries))
+    }
+    fn bytes(&self, tag: &[u8; 4]) -> CoreResult<&'a [u8]> {
+        let mut matches = self.0.iter().filter(|(t, _)| *t == tag);
+        let (_, value) = matches.next().ok_or_else(invalid)?;
+        if matches.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(value)
+    }
+    fn one(&self, tag: &[u8; 4]) -> CoreResult<Self> {
+        Self::parse(self.bytes(tag)?)
+    }
+    fn number(&self, tag: &[u8; 4]) -> CoreResult<u32> {
+        Ok(u32::from_be_bytes(
+            self.bytes(tag)?.try_into().map_err(|_| invalid())?,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn field(tag: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
+        [tag.as_slice(), &(bytes.len() as u32).to_be_bytes(), bytes].concat()
+    }
+    fn entry(url: &str) -> Vec<u8> {
+        field(
+            b"mdcl",
+            &[field(b"mdky", b"url"), field(b"mdvl", url.as_bytes())].concat(),
+        )
+    }
+    struct Fixture(Vec<u8>);
+    impl StoreSession for Fixture {
+        fn get(&self, path: &str, headers: &[(&str, &str)], limit: usize) -> CoreResult<Vec<u8>> {
+            assert_eq!(headers, HEADERS);
+            assert_eq!(limit, LIMIT);
+            Ok(match path {
+                "login" => field(b"mlog", &field(b"mlid", &7_u32.to_be_bytes())),
+                "update?session-id=7&revision-number=1" => {
+                    field(b"mupd", &field(b"musr", &9_u32.to_be_bytes()))
+                }
+                "databases?session-id=7&revision-number=9&delta=0" => field(
+                    b"avdb",
+                    &field(
+                        b"mlcl",
+                        &field(b"mlit", &field(b"miid", &1_u32.to_be_bytes())),
+                    ),
+                ),
+                "databases/1/items/42/extra_data/cloud-lyrics-info?session-id=7" => {
+                    field(b"aeCl", &self.0)
+                }
+                _ => panic!("unexpected Store request"),
+            })
+        }
+    }
+    fn attachment(bytes: Vec<u8>) -> CoreResult<Option<Url>> {
+        LibrarySync::connect(Fixture(bytes))?.attachment(&Recording {
+            cloud_id: Some(42),
+            ..Default::default()
+        })
+    }
+    #[test]
+    fn resolves_only_the_requested_attachment() {
+        let url = "https://store.blobstore.apple.com/lyrics";
+        assert_eq!(attachment(entry(url)).unwrap().unwrap().as_str(), url);
+        assert!(attachment(vec![]).unwrap().is_none());
+        assert!(attachment([entry(url), entry(url)].concat()).is_err());
+        assert!(attachment(entry("https://apple.com.example.org/lyrics")).is_err());
+        assert!(attachment(field(b"junk", &entry(url))).unwrap().is_none());
+    }
+    #[test]
+    fn rejects_truncation_duplicate_ids_and_failed_sessions() {
+        let id = field(b"mlid", &3_u32.to_be_bytes());
+        for len in 1..id.len() {
+            assert!(Fields::parse(&id[..len]).is_err());
+        }
+        assert!(
+            Fields::parse(&[id.clone(), id].concat())
+                .unwrap()
+                .number(b"mlid")
+                .is_err()
+        );
+        assert!(matches!(
+            attachment(field(b"mstt", &403_u32.to_be_bytes())),
+            Err(CoreError::RequestRejected(403))
+        ));
+    }
+}
