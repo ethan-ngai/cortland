@@ -555,8 +555,8 @@ impl Render for MiniPlayer {
                         .px_3()
                         .pb_1()
                         .gap_1()
-                        .when(app.can_seek(), |row| {
-                            row.child(timeline(app, theme, window, cx))
+                        .when_some(timeline_duration(app), |row, duration| {
+                            row.child(timeline(app, duration, theme, window, cx))
                         })
                         .child(
                             div()
@@ -730,15 +730,29 @@ fn details(
         )
 }
 
+// A pending play command temporarily disables seeking. Keep the row mounted
+// for songs, using catalog timing until the engine reports its duration.
+fn timeline_duration(app: &CortlandApp) -> Option<Duration> {
+    let state = app.playback_state();
+    if !state.duration.is_zero() {
+        return Some(state.duration);
+    }
+    if app.stations.broadcast_track().is_some() {
+        return None;
+    }
+    app.current_track().map(|track| track.duration)
+}
+
 fn timeline(
     app: &CortlandApp,
+    duration: Duration,
     theme: CortlandTheme,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let state = app.playback_state();
     let elapsed = state.position.as_secs();
-    let total = state.duration.as_secs();
+    let total = duration.as_secs();
     div()
         .flex()
         .items_center()
@@ -751,7 +765,10 @@ fn timeline(
         .child(
             div()
                 .flex_1()
-                .child(scrub_slider("mini-scrub", px(16.), window, cx)),
+                .child(scrub_slider("mini-scrub", px(16.), window, cx))
+                .when(!app.can_seek(), |slider| {
+                    slider.child(div().absolute().inset_0().occlude())
+                }),
         )
         .child(format_duration(total))
 }
