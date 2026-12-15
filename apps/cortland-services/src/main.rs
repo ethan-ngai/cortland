@@ -148,6 +148,24 @@ impl Services {
     }
 }
 
+// Headless callers can persist responses. Apply the same artwork policy as
+// desktop session checkpoints, including nested albums and playlist tracks.
+fn filter_artwork(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(filter_artwork),
+        Value::Object(fields) => {
+            if let Some(art) = fields.get_mut("artwork_url")
+                && let Some(location) = art.as_str()
+                && !AppleCatalog::can_persist_artwork(location)
+            {
+                *art = Value::Null;
+            }
+            fields.values_mut().for_each(filter_artwork);
+        }
+        _ => {}
+    }
+}
+
 fn error_code(error: CoreError) -> &'static str {
     match error {
         CoreError::AuthRequired(_) => "authRequired",
@@ -179,7 +197,10 @@ fn serve(
             .ok_or("invalid")
             .and_then(|q| execute(q).map_err(error_code))
         {
-            Ok(result) => json!({"id":id,"ok":true,"result":result}),
+            Ok(mut result) => {
+                filter_artwork(&mut result);
+                json!({"id":id,"ok":true,"result":result})
+            }
             Err(code) => json!({"id":id,"ok":false,"error":{"code":code}}),
         };
         serde_json::to_writer(&mut output, &response)?;
@@ -243,6 +264,16 @@ mod tests {
                 .all(|reply| reply["error"]["code"] == "invalid")
         );
         assert_eq!(replies[3], json!({"id":3,"ok":true,"result":true}));
+    }
+
+    #[test]
+    fn signed_covers_do_not_escape_nested_results() {
+        let mut value = json!({"tracks":[{"artwork_url":"https://example.com/cover?token=private","title":"song"}]});
+        filter_artwork(&mut value);
+        assert_eq!(
+            value,
+            json!({"tracks":[{"artwork_url":null,"title":"song"}]})
+        );
     }
 
     #[test]
