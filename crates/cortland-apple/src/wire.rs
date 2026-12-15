@@ -75,7 +75,7 @@ pub(crate) struct Attributes {
     pub(crate) kind: String,
     pub(crate) title: Option<LocalizedText>,
     pub(crate) reason: Option<LocalizedText>,
-    in_favorites: bool,
+    pub(crate) in_favorites: Option<bool>,
     pub(crate) can_edit: Option<bool>,
     is_public: Option<bool>,
     tags: Option<Vec<String>>,
@@ -509,7 +509,9 @@ impl Resource {
         let resource = self.take_catalog().unwrap_or(self);
         (
             resource.artist(),
-            favorite || resource.attributes.in_favorites,
+            favorite
+                .or(resource.attributes.in_favorites)
+                .unwrap_or(false),
         )
     }
 

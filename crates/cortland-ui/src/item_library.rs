@@ -79,8 +79,11 @@ impl CortlandApp {
             );
         }
 
-        if !matches!(item, SearchResultId::Artist(_))
-            && !self.is_broadcast_item(item)
+        self.refresh_item_feedback(item, cx);
+    }
+
+    pub(super) fn refresh_item_feedback(&mut self, item: &SearchResultId, cx: &mut Context<Self>) {
+        if !self.is_broadcast_item(item)
             && !self.item_feedback_pending(item)
             && !self.item_library.feedback_reads.contains_key(item)
         {

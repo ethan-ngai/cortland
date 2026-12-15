@@ -1292,6 +1292,23 @@ impl CatalogProvider for AppleCatalog {
 
     fn library_rating(&self, item: &SearchResultId) -> CoreResult<Option<LibraryRating>> {
         let token = self.library_token()?;
+        // Artists expose personalized favorites, not a /ratings resource.
+        if let SearchResultId::Artist(id) = item {
+            let mut url = if item.is_library_resource() {
+                Self::library_url(&["artists", id], &[])
+            } else {
+                self.catalog_url(&["artists", id])?
+            };
+            url.query_pairs_mut()
+                .append_pair("extend", "inFavorites")
+                .append_pair("fields[artists]", "inFavorites");
+            let artist = first(self.request(&url, Some(&token))?, id)?;
+            return artist
+                .attributes
+                .in_favorites
+                .map(|favorite| favorite.then_some(LibraryRating::Like))
+                .ok_or_else(invalid_response);
+        }
         let (kind, id) = rating_resource_parts(item)?;
         let mut url = Url::parse(API).unwrap();
         url.path_segments_mut()

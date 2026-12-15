@@ -1150,6 +1150,10 @@ impl CortlandApp {
             }
             stage if stage.is_artist() && !self.active_artist_id.is_empty() => {
                 if stage == StageView::Artist {
+                    self.refresh_item_feedback(
+                        &SearchResultId::Artist(self.active_artist_id.clone()),
+                        cx,
+                    );
                     if let Some(url) = self.active_artist_logo_url().map(str::to_owned) {
                         self.enqueue_artwork(&url, Some(&url), ArtworkKind::Wordmark);
                     }
