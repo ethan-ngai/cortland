@@ -2,6 +2,8 @@
 mod account;
 #[path = "cortland-audio/radio.rs"]
 mod radio;
+#[path = "cortland-audio/server.rs"]
+mod server;
 use account::Account;
 use cortland_audio::native::{
     MediaLibrary, NativePlaybackEngine, OutputStats, SourceFormat, parse_preference,
@@ -15,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::{
     env,
-    io::{self, BufRead, Write},
+    io::{self, BufReader},
     process::ExitCode,
     time::Duration,
 };
@@ -33,7 +35,7 @@ struct Request {
     params: Params,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Params {
     #[serde(default, deserialize_with = "present")]
@@ -201,12 +203,33 @@ impl Player {
     fn new(engine: NativePlaybackEngine, account: Option<Account>) -> Self {
         Self {
             engine,
+            preference: account.as_ref().map(|_| PlaybackPreference::HiResLossless),
             account,
-            preference: None,
             prepared: None,
             live: false,
             closed: false,
         }
+    }
+
+    fn release(&mut self) -> Result<(), Failure> {
+        let volume = self.engine.state().volume;
+        self.engine.stop()?;
+        self.engine = Account::idle()?;
+        self.engine.set_volume(volume)?;
+        self.live = false;
+        self.prepared = None;
+        Ok(())
+    }
+
+    fn reopen(&mut self) -> Result<(), Failure> {
+        let volume = self.engine.state().volume;
+        self.engine = self
+            .account
+            .as_ref()
+            .ok_or(Failure::UNSUPPORTED)?
+            .engine()?;
+        self.engine.set_volume(volume)?;
+        Ok(())
     }
 
     fn execute(&mut self, request: Request) -> Result<Payload, Failure> {
@@ -252,29 +275,18 @@ impl Player {
                 self.closed = true;
                 return Ok(ack());
             }
-            ("doctor" | "setup" | "session" | "logout" | "auth", None, None, None, None, None) => {
+            ("doctor" | "session" | "logout", None, None, None, None, None) => {
+                if method == "logout" {
+                    if self.account.is_none() {
+                        return Err(Failure::UNSUPPORTED);
+                    }
+                    self.release()?;
+                }
                 let account = self.account.as_ref().ok_or(Failure::UNSUPPORTED)?;
                 match method {
                     "doctor" => return Ok(account.doctor()),
                     "session" => return account.session(),
-                    "setup" => account.install()?,
-                    "auth" | "logout" => {
-                        let volume = self.engine.state().volume;
-                        self.engine.stop()?;
-                        self.engine = Account::idle()?;
-                        self.engine.set_volume(volume)?;
-                        self.live = false;
-                        self.prepared = None;
-                        if method == "logout" {
-                            account.logout()?;
-                        } else {
-                            let result = account.authenticate();
-                            self.engine = account.engine()?;
-                            self.engine.set_volume(volume)?;
-                            result?;
-                        }
-                    }
-                    _ => unreachable!(),
+                    _ => account.logout()?,
                 }
                 return Ok(ack());
             }
@@ -307,7 +319,7 @@ impl Player {
                 if id.starts_with("ra.") =>
             {
                 if !self.prepared.as_ref().is_some_and(|r| r.matches(&id)) {
-                    self.prepared = Some(Radio::prepare(&id)?);
+                    return Err(Failure::INVALID);
                 }
                 if method == "prepareRadio" {
                     return Ok(ack());
@@ -423,56 +435,8 @@ fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
     )
 }
 
-fn serve(
-    mut input: impl BufRead,
-    mut output: impl Write,
-    engine: NativePlaybackEngine,
-) -> io::Result<()> {
-    serve_player(&mut input, &mut output, Player::new(engine, None))
-}
-
-fn serve_player(
-    mut input: impl BufRead,
-    mut output: impl Write,
-    mut player: Player,
-) -> io::Result<()> {
-    let mut line = Vec::new();
-    let mut response = Vec::new();
-    while let Some(oversized) = read_request(&mut input, &mut line)? {
-        let reply = if oversized {
-            failure_reply(
-                None,
-                Failure {
-                    code: "invalid",
-                    message: "Request exceeds 64 KiB",
-                },
-            )
-        } else {
-            match parse_request(&line) {
-                Ok(request) => {
-                    let id = request.id;
-                    match player.execute(request) {
-                        Ok(result) => Reply::Success {
-                            id,
-                            ok: true,
-                            result,
-                        },
-                        Err(failure) => failure_reply(Some(id), failure),
-                    }
-                }
-                Err(id) => failure_reply(id, Failure::INVALID),
-            }
-        };
-        response.clear();
-        serde_json::to_writer(&mut response, &reply)?;
-        response.push(b'\n');
-        output.write_all(&response)?;
-        output.flush()?;
-        if player.closed {
-            break;
-        }
-    }
-    Ok(())
+fn serve(player: Player) -> io::Result<()> {
+    server::serve(BufReader::new(io::stdin()), io::stdout().lock(), player)
 }
 
 fn run() -> CoreResult<()> {
@@ -481,19 +445,15 @@ fn run() -> CoreResult<()> {
         [mode, bundle, data] if mode == "core" => {
             let account = Account::new(bundle.as_ref(), data.as_ref());
             let player = Player::new(account.engine()?, Some(account));
-            serve_player(io::stdin().lock(), io::stdout().lock(), player)
+            serve(player)
         }
         [mode, manifest] if mode == "serve" => {
             let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
-            serve(io::stdin().lock(), io::stdout().lock(), engine)
+            serve(Player::new(engine, None))
         }
         [mode, profile] if mode == "uploads" => {
             let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
-            serve(
-                io::stdin().lock(),
-                io::stdout().lock(),
-                NativePlaybackEngine::stream(config)?,
-            )
+            serve(Player::new(NativePlaybackEngine::stream(config)?, None))
         }
         [mode, helper, runtime, profile] if mode == "stream" => {
             let config = StreamConfig::new(
@@ -503,7 +463,7 @@ fn run() -> CoreResult<()> {
                 env::var("CORTLAND_APPLE_STOREFRONT").ok(),
             )?;
             let engine = NativePlaybackEngine::stream(config)?;
-            serve(io::stdin().lock(), io::stdout().lock(), engine)
+            serve(Player::new(engine, None))
         }
         [mode, helper, runtime, profile] if mode == "auth" => {
             sign_in(helper.into(), runtime.into(), profile.into())?;

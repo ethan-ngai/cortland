@@ -16,6 +16,7 @@ use std::{
 const OWNER: &str = ".cortland-managed";
 const MARKER: &[u8] = b"cortland-audio managed account v1\n";
 
+#[derive(Clone)]
 pub(super) struct Account {
     bundle: PathBuf,
     runtime: PathBuf,
@@ -74,13 +75,14 @@ impl Account {
         })
     }
 
-    pub fn authenticate(&self) -> Result<(), Failure> {
+    pub fn authenticate(&self, canceled: &std::sync::atomic::AtomicBool) -> Result<(), Failure> {
         self.check_ownership()?;
         self.install()?;
         sign_in_on_tty(
             setup::helper_path(&self.bundle),
             self.runtime.clone(),
             self.profile.clone(),
+            canceled,
         )?;
         fs::write(self.profile.join(OWNER), MARKER).map_err(|_| Failure::INVALID)
     }

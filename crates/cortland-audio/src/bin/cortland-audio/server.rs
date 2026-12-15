@@ -1,0 +1,302 @@
+//! One owner serializes playback and replies. At most one account job and
+//! one radio lookup run outside the command loop at any time.
+use super::{
+    Failure, Params, Payload, PlaybackEngine, Player, Radio, Reply, Request, failure_reply,
+    parse_request, read_request,
+};
+use std::{
+    io::{self, BufRead, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+    },
+    thread,
+};
+
+enum Event {
+    Request(Request),
+    Invalid(Option<u64>),
+    End(io::Result<()>),
+    Account {
+        id: u64,
+        auth: bool,
+        result: Result<(), Failure>,
+    },
+    Station {
+        request: Request,
+        result: Result<Radio, Failure>,
+    },
+}
+
+fn read(mut input: impl BufRead, tx: SyncSender<Event>) -> io::Result<()> {
+    let mut line = Vec::new();
+    while let Some(oversized) = read_request(&mut input, &mut line)? {
+        let event = if oversized {
+            Event::Invalid(None)
+        } else {
+            match parse_request(&line) {
+                Ok(request) => Event::Request(request),
+                Err(id) => Event::Invalid(id),
+            }
+        };
+        if tx.send(event).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccountJob {
+    Setup,
+    Auth,
+}
+
+struct Jobs {
+    account: Option<AccountJob>,
+    radio: bool,
+    discard_station: bool,
+    cancel: Arc<AtomicBool>,
+    tx: SyncSender<Event>,
+}
+
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+const BUSY: Failure = Failure {
+    code: "busy",
+    message: "A conflicting operation is already running",
+};
+
+impl Jobs {
+    fn dispatch(
+        &mut self,
+        player: &mut Player,
+        request: Request,
+    ) -> Result<Option<Payload>, Failure> {
+        let method = request.method.as_str();
+        let id = request.id;
+        if self.account.is_some() && matches!(method, "auth" | "logout" | "setup" | "session")
+            || self.account == Some(AccountJob::Auth)
+                && matches!(method, "play" | "seek" | "playRadio")
+        {
+            return Err(BUSY);
+        }
+        if matches!(method, "auth" | "setup") && request.params == Params::default() {
+            let account = player.account.clone().ok_or(Failure::UNSUPPORTED)?;
+            let auth = method == "auth";
+            if auth {
+                self.discard_station = true;
+                player.release()?;
+            }
+            let tx = self.tx.clone();
+            let cancel = self.cancel.clone();
+            thread::Builder::new()
+                .name("cortland-account".into())
+                .spawn(move || {
+                    let result = if auth {
+                        account.authenticate(&cancel)
+                    } else {
+                        account.install()
+                    };
+                    let _ = tx.send(Event::Account { id, auth, result });
+                })
+                .map_err(|_| BUSY)?;
+            self.account = Some(if auth {
+                AccountJob::Auth
+            } else {
+                AccountJob::Setup
+            });
+            return Ok(None);
+        }
+        if matches!(method, "prepareRadio" | "playRadio")
+            && let Some(station) = &request.params.station_id
+            && station.starts_with("ra.")
+            && request.params
+                == (Params {
+                    station_id: Some(station.clone()),
+                    ..Default::default()
+                })
+            && !player.prepared.as_ref().is_some_and(|r| r.matches(station))
+        {
+            if self.radio {
+                return Err(BUSY);
+            }
+            let tx = self.tx.clone();
+            let station = station.clone();
+            thread::Builder::new()
+                .name("cortland-prepare-radio".into())
+                .spawn(move || {
+                    let result = Radio::prepare(&station).map_err(Failure::from);
+                    let _ = tx.send(Event::Station { request, result });
+                })
+                .map_err(|_| BUSY)?;
+            self.radio = true;
+            self.discard_station = false;
+            return Ok(None);
+        }
+        let supersedes = matches!(method, "play" | "stop" | "playRadio" | "logout");
+        let payload = player.execute(request)?;
+        if supersedes {
+            self.discard_station = true;
+        }
+        Ok(Some(payload))
+    }
+}
+
+pub(super) fn serve(
+    input: impl BufRead + Send + 'static,
+    mut output: impl Write,
+    mut player: Player,
+) -> io::Result<()> {
+    let (tx, rx) = mpsc::sync_channel(16);
+    let input_tx = tx.clone();
+    thread::Builder::new()
+        .name("cortland-protocol-input".into())
+        .spawn(move || {
+            let end = read(input, input_tx.clone());
+            let _ = input_tx.send(Event::End(end));
+        })?;
+    let mut jobs = Jobs {
+        tx,
+        account: None,
+        radio: false,
+        discard_station: false,
+        cancel: Arc::default(),
+    };
+    let mut bytes = Vec::new();
+    for event in rx {
+        let (id, result) = match event {
+            Event::End(result) => return result,
+            Event::Invalid(id) => (id, Err(Failure::INVALID)),
+            Event::Request(request) => {
+                let id = request.id;
+                match jobs.dispatch(&mut player, request) {
+                    Ok(None) => continue,
+                    Ok(Some(payload)) => (Some(id), Ok(payload)),
+                    Err(err) => (Some(id), Err(err)),
+                }
+            }
+            Event::Account { id, auth, result } => {
+                jobs.account = None;
+                let restore =
+                    if auth || result.is_ok() && player.engine.state().current_track_id.is_none() {
+                        player.reopen()
+                    } else {
+                        Ok(())
+                    };
+                (
+                    Some(id),
+                    result.and(restore).map(|_| Payload::Data(true.into())),
+                )
+            }
+            Event::Station { request, result } => {
+                jobs.radio = false;
+                let id = request.id;
+                let payload = if jobs.discard_station {
+                    Err(BUSY)
+                } else {
+                    result.and_then(|radio| {
+                        player.prepared = Some(radio);
+                        player.execute(request)
+                    })
+                };
+                (Some(id), payload)
+            }
+        };
+        let reply = match (id, result) {
+            (Some(id), Ok(result)) => Reply::Success {
+                id,
+                ok: true,
+                result,
+            },
+            (id, Err(failure)) => failure_reply(id, failure),
+            (None, Ok(_)) => unreachable!(),
+        };
+        bytes.clear();
+        serde_json::to_writer(&mut bytes, &reply)?;
+        bytes.push(b'\n');
+        output.write_all(&bytes)?;
+        output.flush()?;
+        bytes.fill(0);
+        if player.closed {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Account;
+    use std::io::Cursor;
+
+    #[test]
+    fn handles_control_requests_and_acknowledges_close_before_eof() {
+        let input = Cursor::new(
+            &br#"{"id":1,"method":"hello"}
+{"id":2,"method":"quality","params":{"quality":"aac"}}
+{"id":3,"method":"state","params":{"nextTrackId":"13"}}
+{"id":4,"method":"devices"}
+{"id":5,"method":"logout"}
+{"id":6,"method":"state"}
+{"id":7,"method":"close"}
+{"id":8,"method":"stop"}"#[..],
+        );
+        let mut output = Vec::new();
+        serve(
+            input,
+            &mut output,
+            Player::new(Account::idle().unwrap(), None),
+        )
+        .unwrap();
+        let replies: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(replies.len(), 7);
+        assert_eq!(replies[0]["result"]["liveRadio"], true);
+        assert_eq!(replies[1]["result"], true);
+        assert_eq!(replies[2]["error"]["code"], "invalid");
+        assert_eq!(replies[3]["result"][0]["id"], "default");
+        assert_eq!(replies[4]["error"]["code"], "unsupported");
+        assert_eq!(replies[5]["result"]["status"], "idle");
+        assert_eq!(replies[6]["id"], 7);
+    }
+
+    #[test]
+    fn auth_serializes_account_access_but_keeps_state_responsive() {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut jobs = Jobs {
+            account: Some(AccountJob::Auth),
+            radio: false,
+            discard_station: false,
+            cancel: cancel.clone(),
+            tx,
+        };
+        let mut player = Player::new(Account::idle().unwrap(), None);
+        for method in ["play", "seek", "logout", "session", "setup", "auth"] {
+            let request = Request {
+                id: 1,
+                method: method.to_owned(),
+                params: Params::default(),
+            };
+            assert!(matches!(jobs.dispatch(&mut player, request), Err(BUSY)));
+        }
+        assert!(
+            jobs.dispatch(
+                &mut player,
+                parse_request(br#"{"id":2,"method":"state"}"#).unwrap()
+            )
+            .is_ok()
+        );
+        drop(jobs);
+        assert!(cancel.load(Ordering::Acquire));
+    }
+}
