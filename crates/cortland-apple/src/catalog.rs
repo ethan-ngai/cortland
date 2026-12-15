@@ -919,10 +919,15 @@ impl CatalogProvider for AppleCatalog {
 
     fn lyrics_progressively(
         &self,
-        track_id: &str,
+        track: &Track,
         publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
     ) -> CoreResult<Vec<cortland_core::LyricLine>> {
-        self.synced_lyrics(track_id, publish)
+        let apple = self.synced_lyrics(&track.id, publish)?;
+        if let Some(upgraded) = crate::lrclib::supplement(&self.agent, track, &apple) {
+            publish(&upgraded);
+            return Ok(upgraded);
+        }
+        Ok(apple)
     }
 
     fn recording_album(&self, isrc: &str) -> CoreResult<Option<Collection>> {

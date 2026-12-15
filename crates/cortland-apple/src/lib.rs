@@ -2,6 +2,7 @@ mod artwork_cache;
 mod artwork_motion;
 mod catalog;
 mod discovery;
+mod lrclib;
 mod lyrics;
 mod music_video;
 mod response_cache;

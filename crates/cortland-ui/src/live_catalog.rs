@@ -879,13 +879,17 @@ impl CortlandApp {
             return;
         }
         live.lyrics.insert(id.clone(), None);
+        let track = self.current_track().cloned();
         let requested = id.clone();
         let preview_id = id.clone();
         self.catalog_request_progressively(
             cx,
             None,
             move |provider, publish| {
-                provider.lyrics_progressively(&requested, &mut |lines| publish(lines.to_vec()))
+                let Some(track) = track else {
+                    return provider.fetch_lyrics(&requested);
+                };
+                provider.lyrics_progressively(&track, &mut |lines| publish(lines.to_vec()))
             },
             move |app, lines, _| {
                 app.live

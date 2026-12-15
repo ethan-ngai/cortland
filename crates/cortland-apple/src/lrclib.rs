@@ -1,0 +1,401 @@
+//! Optional word timing for the playing track. Apple remains authoritative.
+use cortland_core::{LyricLine, LyricSpan, Track};
+use serde::Deserialize;
+use std::{
+    collections::VecDeque,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use ureq::http::header::RETRY_AFTER;
+
+const WINDOW: Duration = Duration::from_secs(60);
+static LIMIT: Mutex<Limit> = Mutex::new(Limit {
+    requests: VecDeque::new(),
+    cooldown: None,
+});
+
+#[derive(Default)]
+struct Limit {
+    requests: VecDeque<Instant>,
+    cooldown: Option<(Instant, Duration)>,
+}
+
+impl Limit {
+    fn admit(&mut self, now: Instant) -> Result<(), &'static str> {
+        if let Some((since, wait)) = self.cooldown
+            && now.duration_since(since) < wait
+        {
+            return Err("server cooldown");
+        }
+        while self
+            .requests
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= WINDOW)
+        {
+            self.requests.pop_front();
+        }
+        if self.requests.len() >= 90 {
+            return Err("local rate limit");
+        }
+        self.requests.push_back(now);
+        Ok(())
+    }
+
+    fn defer(&mut self, now: Instant, delay: Duration) {
+        let remaining = self.cooldown.map_or(Duration::ZERO, |(since, wait)| {
+            wait.saturating_sub(now.duration_since(since))
+        });
+        self.cooldown = Some((now, delay.max(remaining)));
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    track_name: String,
+    artist_name: String,
+    album_name: String,
+    duration: f64,
+    has_word_sync: bool,
+    lyricsfile: String,
+}
+
+#[derive(Deserialize)]
+struct LyricsFile {
+    lines: Vec<Line>,
+}
+
+#[derive(Deserialize)]
+struct Line {
+    text: String,
+    start_ms: u64,
+    end_ms: u64,
+    #[serde(default)]
+    words: Vec<Word>,
+}
+
+#[derive(Deserialize)]
+struct Word {
+    text: String,
+    start_ms: u64,
+    end_ms: Option<u64>,
+}
+
+pub(super) fn supplement(
+    agent: &ureq::Agent,
+    track: &Track,
+    apple: &[LyricLine],
+) -> Option<Vec<LyricLine>> {
+    if apple.iter().any(|line| !line.spans.is_empty())
+        || track.duration.is_zero()
+        || [&track.title, &track.artist, &track.album]
+            .iter()
+            .any(|s| s.trim().is_empty())
+    {
+        return None;
+    }
+    match lookup(agent, track).and_then(|record| record.upgrade(track, apple)) {
+        Ok(lines) => Some(lines),
+        Err(reason) => {
+            eprintln!("LRCLIB: {reason}, keeping Apple Music lyrics");
+            None
+        }
+    }
+}
+
+fn lookup(agent: &ureq::Agent, track: &Track) -> Result<Record, String> {
+    LIMIT
+        .lock()
+        .map_err(|_| "limiter unavailable")?
+        .admit(Instant::now())?;
+    let mut response = agent
+        .get("https://lrclib.net/api/get")
+        .header(
+            "User-Agent",
+            concat!(
+                "Cortland/",
+                env!("CARGO_PKG_VERSION"),
+                " (",
+                env!("CARGO_PKG_REPOSITORY"),
+                ")"
+            ),
+        )
+        .query("track_name", &track.title)
+        .query("artist_name", &track.artist)
+        .query("album_name", &track.album)
+        .query("duration", track.duration.as_secs().to_string())
+        .config()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(4)))
+        .build()
+        .call()
+        .map_err(|error| match error {
+            ureq::Error::Timeout(_) => "request timed out",
+            ureq::Error::HostNotFound => "DNS lookup failed",
+            _ => "request failed",
+        })?;
+    let status = response.status().as_u16();
+    if matches!(status, 429 | 503) {
+        let seconds = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .unwrap_or(60);
+        LIMIT
+            .lock()
+            .map_err(|_| "limiter unavailable")?
+            .defer(Instant::now(), Duration::from_secs(seconds));
+    }
+    if status != 200 {
+        return Err(format!("HTTP {status}"));
+    }
+    if response.body().mime_type() != Some("application/json") {
+        return Err("unexpected content type".into());
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .read_json()
+        .map_err(|_| "invalid response".into())
+}
+
+fn normalized(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+impl Record {
+    fn upgrade(&self, track: &Track, apple: &[LyricLine]) -> Result<Vec<LyricLine>, String> {
+        if !self.has_word_sync {
+            return Err("no word timing".into());
+        }
+        if self.track_name.to_lowercase() != track.title.to_lowercase()
+            || self.artist_name.to_lowercase() != track.artist.to_lowercase()
+            || self.album_name.to_lowercase() != track.album.to_lowercase()
+            || (self.duration - track.duration.as_secs_f64()).abs() > 2.0
+        {
+            return Err("recording mismatch".into());
+        }
+        let file: LyricsFile =
+            serde_saphyr::from_str(&self.lyricsfile).map_err(|_| "invalid Lyricsfile")?;
+        let mut result = Vec::new();
+        let mut remaining = apple;
+        let mut source = file.lines.into_iter().peekable();
+        while let Some(mut line) = source.next() {
+            let start = Duration::from_millis(line.start_ms);
+            let end = Duration::from_millis(line.end_ms);
+            if start >= end
+                || end > track.duration
+                || result
+                    .last()
+                    .is_some_and(|prev: &LyricLine| prev.start > start)
+            {
+                return Err("invalid line timing".into());
+            }
+            let mut target = if apple.is_empty() {
+                LyricLine {
+                    text: line.text.clone(),
+                    start,
+                    end: Some(end),
+                    untimed: false,
+                    spans: vec![],
+                    vocalist: Default::default(),
+                    background: vec![],
+                    romanization: None,
+                    translation: None,
+                }
+            } else {
+                let find = |key: &str| {
+                    remaining.iter().position(|other| {
+                        (other.untimed || other.start.abs_diff(start) <= Duration::from_secs(2))
+                            && normalized(&other.text) == key
+                    })
+                };
+                let mut key = normalized(&line.text);
+                let Some(index) = find(&key).or_else(|| {
+                    // Apple sometimes groups two consecutive phrases into a single line.
+                    let next = source.peek()?;
+                    key.push_str(&normalized(&next.text));
+                    let index = find(&key)?;
+                    let next = source.next()?;
+                    if next.start_ms < line.end_ms
+                        || next.end_ms <= next.start_ms
+                        || Duration::from_millis(next.end_ms) > track.duration
+                    {
+                        return None;
+                    }
+                    if let Some(last) = line.words.last_mut() {
+                        last.end_ms.get_or_insert(line.end_ms);
+                    }
+                    line.words.extend(next.words);
+                    line.end_ms = next.end_ms;
+                    Some(index)
+                }) else {
+                    continue;
+                };
+                result.extend_from_slice(&remaining[..index]);
+                let matched = remaining[index].clone();
+                remaining = &remaining[index + 1..];
+                matched
+            };
+            target.spans = line
+                .spans(&target.text)
+                .ok_or("invalid word timing or text")?;
+            target.start = start;
+            target.end = Some(Duration::from_millis(line.end_ms));
+            target.untimed = false;
+            result.push(target);
+        }
+        result.extend_from_slice(remaining);
+        if result.is_empty()
+            || result.iter().any(|l| l.untimed)
+            || result.windows(2).any(|pair| pair[0].start > pair[1].start)
+            || result.iter().filter(|l| !l.spans.is_empty()).count() * 2 <= result.len()
+        {
+            return Err("insufficient matching lines".into());
+        }
+        Ok(result)
+    }
+}
+
+impl Line {
+    // Map words onto Apple's original UTF-8 text, preserving punctuation and credits.
+    fn spans(&self, text: &str) -> Option<Vec<LyricSpan>> {
+        let mut chars = text
+            .char_indices()
+            .filter(|(_, c)| c.is_alphanumeric())
+            .peekable();
+        let mut spans = Vec::new();
+        for (i, word) in self.words.iter().enumerate() {
+            let next = self.words.get(i + 1).map_or(self.end_ms, |w| w.start_ms);
+            let end = word.end_ms.unwrap_or(next);
+            if word.start_ms < self.start_ms
+                || word.start_ms >= end
+                || end > next
+                || end > self.end_ms
+            {
+                return None;
+            }
+            let start = chars.peek()?.0;
+            let mut stop = start;
+            for expected in word.text.chars().filter(|c| c.is_alphanumeric()) {
+                let (offset, actual) = chars.next()?;
+                if !actual.to_lowercase().eq(expected.to_lowercase()) {
+                    return None;
+                }
+                stop = offset + actual.len_utf8();
+            }
+            if stop == start {
+                return None;
+            }
+            spans.push(LyricSpan {
+                range: start..stop,
+                start: Duration::from_millis(word.start_ms),
+                end: Duration::from_millis(end),
+            });
+        }
+        chars.next().is_none().then_some(spans)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track() -> Track {
+        cortland_core::sample_library()
+            .track("angel-4")
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn rolling_budget_allows_bursts_and_honors_longest_cooldown() {
+        let mut limit = Limit::default();
+        let now = Instant::now();
+        for _ in 0..90 {
+            limit.admit(now).unwrap();
+        }
+        assert!(
+            limit
+                .admit(now + WINDOW - Duration::from_millis(1))
+                .is_err()
+        );
+        limit.admit(now + WINDOW).unwrap();
+        limit.defer(now + WINDOW, WINDOW);
+        limit.defer(now + WINDOW, Duration::from_secs(1));
+        assert!(limit.admit(now + WINDOW + Duration::from_secs(2)).is_err());
+        limit.admit(now + WINDOW * 2).unwrap();
+    }
+
+    #[test]
+    fn preserves_apple_text_and_metadata_and_rejects_bad_matches() {
+        let track = track();
+        let mut record = Record {
+            track_name: track.title.clone(),
+            artist_name: track.artist.clone(),
+            album_name: track.album.clone(),
+            duration: 242.,
+            has_word_sync: true,
+            lyricsfile: r#"lines:
+- text: Café noir
+  start_ms: 100
+  end_ms: 1300
+  words:
+  - { text: 'Café ', start_ms: 100 }
+  - { text: noir, start_ms: 500 }
+"#
+            .into(),
+        };
+        let mut apple = record.upgrade(&track, &[]).unwrap();
+        apple[0].text = "CAFÉ, noir!".into();
+        apple[0].translation = Some("Black coffee".into());
+        apple[0].spans.clear();
+        let lines = record.upgrade(&track, &apple).unwrap();
+        let line = &lines[0];
+        assert_eq!(line.translation, apple[0].translation);
+        assert_eq!(&line.text[line.spans[0].range.clone()], "CAFÉ");
+        assert_eq!(line.spans[0].end, Duration::from_millis(500));
+        assert_eq!(line.spans[1].end, Duration::from_millis(1300));
+        let single = record.lyricsfile.clone();
+        record.lyricsfile.push_str("- text: ici\n  start_ms: 1600\n  end_ms: 2000\n  words: [{ text: ici, start_ms: 1600 }]\n");
+        apple[0].text.push_str(" Ici.");
+        let joined = record.upgrade(&track, &apple).unwrap();
+        assert_eq!(joined[0].spans.len(), 3);
+        assert_eq!(joined[0].spans[1].end, Duration::from_millis(1300));
+        assert_eq!(joined[0].end, Some(Duration::from_millis(2000)));
+        record.lyricsfile = single;
+        apple[0].text = "CAFÉ, noir!".into();
+        record.duration = 230.;
+        assert!(record.upgrade(&track, &apple).is_err());
+        record.duration = 242.;
+        apple[0].text = "Different".into();
+        assert!(record.upgrade(&track, &apple).is_err());
+        record.lyricsfile = record.lyricsfile.replace("500", "50");
+        assert!(record.upgrade(&track, &[]).is_err());
+        record.lyricsfile = "[".into();
+        assert!(record.upgrade(&track, &[]).is_err());
+    }
+
+    #[test]
+    #[ignore = "live LRCLIB request"]
+    fn lizzy_mcalpine_word_timing() {
+        let track = track();
+        let record = lookup(&ureq::Agent::new_with_defaults(), &track).unwrap();
+        let lines = record.upgrade(&track, &[]).unwrap();
+        let mut apple = lines.clone();
+        for line in &mut apple {
+            line.spans.clear();
+        }
+        assert_eq!(record.upgrade(&track, &apple).unwrap(), lines);
+        assert_eq!(lines.len(), 24);
+        assert_eq!(
+            lines.iter().map(|line| line.spans.len()).sum::<usize>(),
+            146
+        );
+    }
+}

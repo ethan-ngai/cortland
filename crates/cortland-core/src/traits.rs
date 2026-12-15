@@ -198,10 +198,10 @@ pub trait CatalogProvider: Send + Sync {
     /// Publish usable lyrics while a provider is still resolving timing variants.
     fn lyrics_progressively(
         &self,
-        track_id: &str,
+        track: &Track,
         _publish: &mut (dyn FnMut(&[LyricLine]) + Send),
     ) -> CoreResult<Vec<LyricLine>> {
-        self.fetch_lyrics(track_id)
+        self.fetch_lyrics(&track.id)
     }
 
     fn fetch_collection_of_kind(&self, id: &str, _kind: CollectionKind) -> CoreResult<Collection> {
