@@ -28,7 +28,7 @@ Choose **View → Mini Player** or press **⌘⇧M** on macOS or **Ctrl+Shift+M*
 
 Use **Pin** to toggle always-on-top. It starts on where supported (macOS, Windows and compatible X11 window managers). On Wayland, use your compositor’s window controls. Select **Queue** or **Lyrics** to expand the window, then select the active button again to collapse it.
 
-Press **Escape** in the Mini Player or choose **Show Main Window** to return. Closing just the Mini Player keeps playback running. Closing the main window also closes the Mini Player.
+Drag an edge or corner to resize. The Mini Player remembers the panel height while the window stays open. Press **Escape** to return to the main window. Closing just the Mini Player keeps playback running. Closing the main window also closes the Mini Player.
 
 ## Playback preferences
 

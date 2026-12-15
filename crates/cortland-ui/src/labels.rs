@@ -176,7 +176,6 @@ translations! {
     UNPIN_WINDOW: ["Unpin Window", "Ne plus garder au premier plan", "Nicht mehr im Vordergrund halten", "Dejar de mantener encima", "常に手前に表示を解除", "取消窗口置顶", "取消視窗置頂"];
     PIN_UNAVAILABLE: ["Pinning unavailable on this desktop", "Épinglage indisponible", "Anheften nicht verfügbar", "Fijación no disponible", "固定できません", "当前桌面不支持置顶", "目前桌面不支援置頂"];
     MINI_PLAYER: ["Mini Player", "Mini-lecteur", "Miniplayer", "Minirreproductor", "ミニプレーヤー", "迷你播放器", "迷你播放器"];
-    SHOW_MAIN_WINDOW: ["Show Main Window", "Afficher la fenêtre principale", "Hauptfenster zeigen", "Mostrar ventana principal", "メインウインドウを表示", "显示主窗口", "顯示主視窗"];
     TOGGLE_LYRICS: ["Toggle Lyrics", "Afficher ou masquer les paroles", "Liedtext ein-/ausblenden", "Mostrar u ocultar letra", "歌詞の表示を切り替え", "切换歌词", "切換歌詞"];
     TOGGLE_QUEUE: ["Toggle Queue", "Afficher ou masquer la file", "Warteliste ein-/ausblenden", "Mostrar u ocultar cola", "キューの表示を切り替え", "切换队列", "切換佇列"];
     CONTROLS: ["Controls", "Commandes", "Steuerung", "Controles", "コントロール", "控制", "控制"];

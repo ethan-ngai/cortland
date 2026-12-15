@@ -22,15 +22,56 @@ const HEIGHT: Pixels = px(132.);
 const PANEL_HEIGHT: Pixels = px(316.);
 const COVER: Pixels = px(48.);
 
-fn size_for(panel: Option<CompanionTab>) -> Size<Pixels> {
-    size(
-        WIDTH,
-        if panel.is_some() {
-            HEIGHT + PANEL_HEIGHT
-        } else {
-            HEIGHT
-        },
-    )
+// Remember user dimensions only at rest. Intermediate native resize events
+// must never become the destination of a reversed transition.
+struct PanelLayout {
+    compact: Pixels,
+    panel_height: Pixels,
+    content: Option<CompanionTab>,
+    open: bool,
+    moving: bool,
+}
+
+impl Default for PanelLayout {
+    fn default() -> Self {
+        Self {
+            compact: HEIGHT,
+            panel_height: PANEL_HEIGHT,
+            content: None,
+            open: false,
+            moving: false,
+        }
+    }
+}
+
+impl PanelLayout {
+    fn update(
+        &mut self,
+        tab: Option<CompanionTab>,
+        height: Pixels,
+        progress: f32,
+    ) -> Option<Pixels> {
+        if !self.moving {
+            if self.open {
+                self.panel_height = (height - self.compact).max(px(120.));
+            } else {
+                self.compact = height.max(HEIGHT);
+            }
+        }
+        self.content = tab.or(self.content);
+        if self.open != tab.is_some() {
+            self.open = tab.is_some();
+            self.moving = true;
+        }
+        if !self.moving {
+            return None;
+        }
+        if progress == f32::from(self.open) {
+            self.moving = false;
+            self.content = tab;
+        }
+        Some((self.compact + self.panel_height * progress).round())
+    }
 }
 
 pub(super) struct MiniPlayerHandle {
@@ -49,6 +90,7 @@ struct MiniPlayer {
     tooltips: Rc<Tooltips>,
     gradient: Option<AmbientGradient>,
     pinned: Option<bool>,
+    layout: PanelLayout,
     #[cfg(target_os = "macos")]
     grab: Rc<Cell<Option<Point<Pixels>>>>,
 }
@@ -76,16 +118,25 @@ impl CortlandApp {
             let options = WindowOptions {
                 kind: WindowKind::Normal,
                 is_movable: true,
-                window_bounds: Some(WindowBounds::centered(display, size_for(None), cx)),
+                window_bounds: Some(WindowBounds::centered(display, size(WIDTH, HEIGHT), cx)),
                 display_id: display,
-                titlebar: None,
+                // GPUI only gives AppKit a resizable frame with a title bar.
+                // Hide the native controls after creation to keep our own header.
+                titlebar: cfg!(target_os = "macos").then_some(TitlebarOptions {
+                    title: None,
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
                 app_owns_titlebar_drag: true,
-                is_resizable: false,
+                is_resizable: true,
+                window_min_size: Some(size(px(360.), HEIGHT)),
                 is_minimizable: false,
                 ..Default::default()
             };
             let result = open_window(options, cx, |window, cx| {
                 window.set_window_title(labels::MINI_PLAYER.text());
+                #[cfg(target_os = "macos")]
+                window.set_native_titlebar_visibility(false);
                 let pinned =
                     cortland_platform::window_level::set_pinned(window, true).then_some(true);
                 cx.new(|cx| {
@@ -115,6 +166,7 @@ impl CortlandApp {
                         tooltips: Rc::new(Tooltips::new(cx)),
                         gradient: None,
                         pinned,
+                        layout: PanelLayout::default(),
                         #[cfg(target_os = "macos")]
                         grab: Rc::default(),
                     }
@@ -145,19 +197,7 @@ impl CortlandApp {
         let Some(mini) = &mut self.mini_player else {
             return;
         };
-        let old_size = size_for(mini.panel);
         mini.panel = toggle_panel(mini.panel, tab);
-        let new_size = size_for(mini.panel);
-        if old_size != new_size {
-            #[cfg(target_os = "macos")]
-            if new_size.height > old_size.height {
-                cortland_platform::macos_window::make_room_below(
-                    window,
-                    f32::from(new_size.height - old_size.height) as f64,
-                );
-            }
-            window.resize(new_size);
-        }
         if mini.panel == Some(CompanionTab::Lyrics) {
             self.load_playing_lyrics(true, cx);
         }
@@ -299,18 +339,6 @@ impl Render for MiniPlayer {
             .text(),
             theme,
         );
-        let back = SpringIconButton::new(
-            "mini-return",
-            CortlandIcon::Maximize,
-            28.,
-            15.,
-            false,
-            theme.text_secondary,
-            theme.accent_soft,
-            theme.row_hover,
-            cx.listener(|this, _, window, cx| this.return_to_main(window, cx, None)),
-        )
-        .tooltip(labels::SHOW_MAIN_WINDOW.text(), theme);
         let close = SpringIconButton::new(
             "mini-close",
             CortlandIcon::Close,
@@ -357,6 +385,30 @@ impl Render for MiniPlayer {
             app.sync_sliders(window, cx);
             let background = self.backdrop(app, window, cx);
             let panel = app.mini_player.as_ref().and_then(|mini| mini.panel);
+            let progress = spring(
+                "mini-panel",
+                f32::from(panel.is_some()),
+                Spring::new(Duration::from_millis(310))
+                    .with_damping(1.)
+                    .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+                window,
+                cx,
+            )
+            .clamp(0., 1.);
+            let viewport = window.viewport_size();
+            if let Some(height) = self.layout.update(panel, viewport.height, progress)
+                && height != viewport.height
+            {
+                #[cfg(target_os = "macos")]
+                if height > viewport.height {
+                    cortland_platform::macos_window::make_room_below(
+                        window,
+                        f32::from(height - viewport.height).into(),
+                    );
+                }
+                window.resize(size(viewport.width, height));
+            }
+            let header_height = self.layout.compact.min(viewport.height).max(HEIGHT);
             let controls = transport_controls(app, &theme, TransportSize::Dock, window, cx);
             let button = |tab, id: &'static str, glyph, active, label: &'static str| {
                 SpringIconButton::new(
@@ -389,7 +441,7 @@ impl Render for MiniPlayer {
             );
             let header = div()
                 .flex_none()
-                .h(HEIGHT)
+                .h(header_height)
                 .flex()
                 .flex_col()
                 .child(
@@ -397,9 +449,14 @@ impl Render for MiniPlayer {
                         .flex()
                         .items_center()
                         .pr_2()
-                        .child(self.draggable(details(app, theme, window, cx)))
+                        .child(self.draggable(details(
+                            app,
+                            theme,
+                            header_height - HEIGHT,
+                            window,
+                            cx,
+                        )))
                         .child(pin)
-                        .child(back)
                         .child(close),
                 )
                 .child(
@@ -454,21 +511,14 @@ impl Render for MiniPlayer {
                 .flex()
                 .flex_col()
                 .child(header);
-            let opacity = spring(
-                "mini-panel-opacity",
-                f32::from(panel.is_some()),
-                Spring::new(Duration::from_millis(200))
-                    .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
-                window,
-                cx,
-            );
-            root.when_some(panel, |root, tab| {
+            root.when_some(self.layout.content, |root, tab| {
                 root.child(
                     div()
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
-                        .opacity(opacity.clamp(0., 1.))
+                        .opacity(progress)
+                        .when(panel.is_none(), |panel| panel.block_mouse_except_scroll())
                         .child(render_companion_content(
                             app,
                             tab,
@@ -494,11 +544,13 @@ impl Render for MiniPlayer {
 fn details(
     app: &CortlandApp,
     theme: CortlandTheme,
+    extra: Pixels,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let travel = !theme.reduce_motion && !cx.reduce_motion();
     let track = app.current_track();
+    let side = (COVER + extra).min(window.viewport_size().width * 0.4);
     let cover = fade_detail(
         "mini-cover",
         app.playing_cover(),
@@ -506,7 +558,7 @@ fn details(
         travel,
         window,
         cx,
-        |cover, _, _, _| cover_image(cover.clone(), COVER, DOCK_COVER_RADIUS, &theme, false),
+        |cover, _, _, _| cover_image(cover.clone(), side, DOCK_COVER_RADIUS, &theme, false),
     );
     let title = track.map_or(("Cortland", false), |t| (t.title.as_str(), t.explicit));
     let title = fade_detail(
@@ -550,7 +602,7 @@ fn details(
     div()
         .flex_1()
         .min_w_0()
-        .h(px(66.))
+        .h(px(66.) + extra)
         .pl_3()
         .pr_2()
         .flex()
@@ -597,17 +649,40 @@ fn timeline(
 
 #[cfg(test)]
 mod tests {
-    use super::{CompanionTab, size_for, toggle_panel};
+    use super::{CompanionTab, PanelLayout, px, toggle_panel};
 
     #[test]
     fn switching_panels_keeps_the_window_expanded_until_the_active_tab_is_toggled() {
         let queue = toggle_panel(None, CompanionTab::Queue);
         assert_eq!(queue, Some(CompanionTab::Queue));
-        assert!(size_for(queue).height > size_for(None).height);
         let lyrics = toggle_panel(queue, CompanionTab::Lyrics);
         assert_eq!(lyrics, Some(CompanionTab::Lyrics));
-        assert_eq!(size_for(lyrics), size_for(queue));
         assert_eq!(toggle_panel(lyrics, CompanionTab::Lyrics), None);
         assert_eq!(toggle_panel(queue, CompanionTab::Queue), None);
+    }
+
+    #[test]
+    fn panel_retains_content_through_close_and_reversal() {
+        let mut layout = PanelLayout::default();
+        let tab = Some(CompanionTab::Lyrics);
+        assert_eq!(layout.update(tab, px(160.), 0.5), Some(px(318.)));
+        assert_eq!(layout.update(None, px(318.), 0.25), Some(px(239.)));
+        assert_eq!(layout.content, tab);
+        assert_eq!(layout.update(tab, px(239.), 1.), Some(px(476.)));
+        assert_eq!(layout.update(None, px(476.), 0.), Some(px(160.)));
+        assert_eq!(layout.content, None);
+    }
+
+    #[test]
+    fn resized_panel_survives_switching_and_reopening() {
+        let mut layout = PanelLayout::default();
+        let queue = Some(CompanionTab::Queue);
+        layout.update(queue, px(132.), 1.);
+        assert_eq!(
+            layout.update(Some(CompanionTab::Lyrics), px(545.), 1.),
+            None
+        );
+        assert_eq!(layout.update(None, px(545.), 0.), Some(px(132.)));
+        assert_eq!(layout.update(queue, px(132.), 1.), Some(px(545.)));
     }
 }
