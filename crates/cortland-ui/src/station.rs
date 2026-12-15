@@ -162,6 +162,7 @@ impl CortlandApp {
         self.replace_queue(self.take_upcoming_manual(), None);
         self.stations.broadcast = Some(Track {
             unavailable: false,
+            cloud_upload: false,
             id: station.id.clone(),
             isrc: None,
             web_url: None,

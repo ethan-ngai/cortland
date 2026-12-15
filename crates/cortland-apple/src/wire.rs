@@ -114,6 +114,10 @@ pub(crate) struct LocalizedText {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlayParameters {
+    id: Option<String>,
+    kind: Option<String>,
+    #[serde(default)]
+    is_library: bool,
     catalog_id: Option<String>,
     global_id: Option<String>,
 }
@@ -529,6 +533,7 @@ impl Resource {
         let a = &self.attributes;
         Track {
             unavailable: false,
+            cloud_upload: id == self.id && self.has_cloud_playback(),
             id: id.to_owned(),
             isrc: a
                 .isrc
@@ -561,6 +566,17 @@ impl Resource {
     }
 
     /// Keep unmatched purchases and uploads visible without guessing their origin.
+    fn has_cloud_playback(&self) -> bool {
+        self.kind == "library-songs"
+            && Track::is_cloud_id(&self.id)
+            && self.catalog_id_ref().is_none_or(str::is_empty)
+            && self.attributes.play_params.as_ref().is_some_and(|params| {
+                params.is_library
+                    && params.kind.as_deref() == Some("song")
+                    && params.id.as_deref() == Some(self.id.as_str())
+            })
+    }
+
     pub(crate) fn library_song(&self) -> Track {
         self.playable_track().unwrap_or_else(|| self.track())
     }
@@ -637,7 +653,7 @@ impl Resource {
         let (source, id) = self.playlist_source()?;
         let mut track = source.track_with_id(id);
         track.unavailable = source.attributes.play_params.is_none()
-            || (self.kind == "library-songs" && self.id == id);
+            || (self.kind == "library-songs" && self.id == id && !track.cloud_upload);
         Some(track)
     }
 
@@ -652,7 +668,11 @@ impl Resource {
                 {
                     return Some((song, &song.id));
                 }
-                Some((self, self.catalog_id_ref().filter(|id| !id.is_empty())?))
+                let id = self
+                    .catalog_id_ref()
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| self.has_cloud_playback().then_some(self.id.as_str()))?;
+                Some((self, id))
             }
             _ => None,
         }
@@ -1135,6 +1155,26 @@ mod tests {
                 id
             );
         }
+    }
+
+    #[test]
+    fn cloud_playback_requires_matching_library_song_parameters() {
+        let mut song: Resource = serde_json::from_str(
+            r#"{"type":"library-songs","id":"i.upload",
+            "attributes":{"playParams":{"id":"i.upload","kind":"song","isLibrary":true}}}"#,
+        )
+        .unwrap();
+        for track in [
+            song.library_song(),
+            song.library_album_track().unwrap(),
+            song.playlist_song().unwrap(),
+        ] {
+            assert_eq!(track.id, "i.upload");
+            assert!(track.is_playable());
+        }
+        song.id = "i.other".into();
+        assert!(!song.library_song().is_playable());
+        assert!(!song.playlist_song().unwrap().is_playable());
     }
 
     #[test]

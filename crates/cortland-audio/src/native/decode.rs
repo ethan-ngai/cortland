@@ -170,7 +170,7 @@ impl Decoder {
         }
     }
 
-    pub(super) fn seek(&mut self, position: Duration) -> CoreResult<()> {
+    pub(crate) fn seek(&mut self, position: Duration) -> CoreResult<()> {
         let tick_nanos = u128::from(self.time_base.numer) * NANOS_PER_SECOND;
         let target = u128::from(self.start_ts) * tick_nanos
             + position.as_nanos() * u128::from(self.time_base.denom);

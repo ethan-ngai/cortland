@@ -1787,6 +1787,7 @@ impl CortlandApp {
         let artist_name = self.library.artist(artist_id)?.name.clone();
         Some(Track {
             unavailable: false,
+            cloud_upload: false,
             id: song.id.clone(),
             isrc: None,
             web_url: None,

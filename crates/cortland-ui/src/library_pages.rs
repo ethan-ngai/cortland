@@ -949,6 +949,9 @@ mod tests {
         let mut track = sample.collections()[0].tracks[0].clone();
         let mut imported = track.clone();
         imported.id = "i.local".into();
+        let mut upload = imported.clone();
+        upload.id = "i.upload".into();
+        upload.cloud_upload = true;
         track.id = "42".into();
         let mut second = track.clone();
         second.id = "12".into();
@@ -956,13 +959,14 @@ mod tests {
             SearchHit::Song(&track, ""),
             SearchHit::Song(&imported, ""),
             SearchHit::Song(&second, ""),
+            SearchHit::Song(&upload, ""),
         ]);
         assert_eq!(
             queue
                 .iter()
                 .map(|entry| (entry.id.as_str(), entry.source_index))
                 .collect::<Vec<_>>(),
-            [("42", 0), ("12", 1)]
+            [("42", 0), ("12", 1), ("i.upload", 2)]
         );
     }
 

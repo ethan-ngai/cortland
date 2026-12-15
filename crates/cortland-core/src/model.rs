@@ -59,6 +59,9 @@ pub struct Track {
     /// unrelated endpoints and transient request failures do not set this flag.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
+    /// Apple supplied library playback parameters without a catalog match.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cloud_upload: bool,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
@@ -88,10 +91,16 @@ pub struct Track {
 
 impl Track {
     pub fn is_playable(&self) -> bool {
-        !self.unavailable && !self.is_library_only()
+        !self.unavailable && (!self.is_library_only() || self.cloud_upload)
     }
 
-    /// An unresolved Apple library identifier cannot address a catalog stream.
+    pub fn is_cloud_id(id: &str) -> bool {
+        id.strip_prefix("i.").is_some_and(|key| {
+            (1..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    }
+
+    /// Library-only tracks cannot use catalog metadata endpoints.
     pub fn is_library_only(&self) -> bool {
         self.id.starts_with("i.")
     }
@@ -482,6 +491,7 @@ mod tests {
     fn formats_track_duration_with_zero_padded_seconds() {
         let track = Track {
             unavailable: false,
+            cloud_upload: false,
             id: "1".into(),
             isrc: None,
             web_url: None,

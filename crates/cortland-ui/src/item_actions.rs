@@ -327,7 +327,7 @@ impl CortlandApp {
         }
         let song = self.menu_song(target);
         let can_use_song =
-            song.is_some() && !item.is_library_resource() && !self.is_broadcast_item(item);
+            song.as_ref().is_some_and(Track::is_playable) && !self.is_broadcast_item(item);
         let can_use_collection = target
             .collection_id()
             .is_some_and(|id| self.can_request_collection_tracks(id));
@@ -976,9 +976,7 @@ impl CortlandApp {
             if self.can_play_menu_collection_row(id, *index, target.id()) {
                 self.play_collection_track(id, *index, cx);
             }
-        } else if !target.item.is_library_resource()
-            && let Some(track) = self.menu_song(target)
-        {
+        } else if let Some(track) = self.menu_song(target).filter(Track::is_playable) {
             self.play_single_track(track, cx);
         }
     }

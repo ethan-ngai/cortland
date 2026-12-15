@@ -424,10 +424,9 @@ pub(crate) fn open(
     previous: Option<&StreamReader>,
     wake: WorkerWake,
 ) -> CoreResult<StreamReader> {
-    if id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(failure(
-            "Streaming requires a numeric Apple Music catalog song ID",
-        ));
+    let cloud = cortland_core::Track::is_cloud_id(id);
+    if !cloud && (id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit())) {
+        return Err(failure("Invalid Apple Music song ID"));
     }
     let mut config = config.clone();
     config.system_spatial = selection.system_spatial;
@@ -461,7 +460,7 @@ pub(crate) fn open(
         .spawn(move || {
             // The next reader has an isolated helper. Start its handshake
             // alongside catalog and media I/O, without blocking the output worker.
-            if preparing_next && !producer_cancelled.load(Ordering::Relaxed) {
+            if preparing_next && !cloud && !producer_cancelled.load(Ordering::Relaxed) {
                 config.prewarm_runtime(WorkerWake::default());
             }
             let mut producer = Producer {
@@ -470,30 +469,44 @@ pub(crate) fn open(
                 cancelled: producer_cancelled,
                 staged_decoder: None,
             };
-            let result = producer
-                .prepare(&config, &id, selection, position, cached, &producer_track)
-                .and_then(|(media, start)| {
-                    let _ = publish_prepared.set(media.clone());
-                    let start = if handoff {
-                        producer.stage_custom_decoder(&config, selection, &media)?;
-                        let position = producer.await_handoff()?;
-                        media.fetch_start(&config, position, Some(start), &producer.cancelled)?
-                    } else {
-                        wait_for_activation
-                            .expect("immediate stream has an activation gate")
-                            .recv()
-                            .map_err(|_| stopped())?;
-                        start
-                    };
-                    producer.run(
-                        &config,
-                        &media.song_id,
-                        selection,
-                        &media,
-                        &producer_track,
-                        start,
-                    )
-                });
+            let result = if cloud {
+                (|| {
+                    if let Some(activation) = wait_for_activation {
+                        activation.recv().map_err(|_| stopped())?;
+                    }
+                    producer.play_cloud(&config.source, &id, position, handoff)
+                })()
+            } else {
+                producer
+                    .prepare(&config, &id, selection, position, cached, &producer_track)
+                    .and_then(|(media, start)| {
+                        let _ = publish_prepared.set(media.clone());
+                        let start = if handoff {
+                            producer.stage_custom_decoder(&config, selection, &media)?;
+                            let position = producer.await_handoff()?;
+                            media.fetch_start(
+                                &config,
+                                position,
+                                Some(start),
+                                &producer.cancelled,
+                            )?
+                        } else {
+                            wait_for_activation
+                                .expect("immediate stream has an activation gate")
+                                .recv()
+                                .map_err(|_| stopped())?;
+                            start
+                        };
+                        producer.run(
+                            &config,
+                            &media.song_id,
+                            selection,
+                            &media,
+                            &producer_track,
+                            start,
+                        )
+                    })
+            };
             match result {
                 Ok(()) => {
                     let _ = producer.send.send(Ok(Packet::End));
@@ -1085,6 +1098,15 @@ impl Producer {
         if skip > 0 {
             pcm.drain(..skip * channels);
         }
+        self.send_pcm(format, emission, pcm)
+    }
+
+    fn send_pcm(
+        &mut self,
+        format: StreamFormat,
+        emission: &mut Emission,
+        pcm: Vec<f32>,
+    ) -> CoreResult<()> {
         self.send
             .send(Ok(Packet::Audio(pcm)))
             .map_err(|_| stopped())?;

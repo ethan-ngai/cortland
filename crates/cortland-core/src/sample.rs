@@ -581,6 +581,7 @@ fn with_tracks(mut collection: Collection, seeds: &[TrackSeed<'_>]) -> Collectio
             );
             Track {
                 unavailable: false,
+                cloud_upload: false,
                 isrc: None,
                 web_url: None,
                 artist_id: None,
