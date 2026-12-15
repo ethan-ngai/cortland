@@ -52,7 +52,36 @@ if [[ -z "$bridge_source" ]]; then
     exit 1
 fi
 
+# Build input only. Never copy the installation root or any account state.
+core="${CORTLAND_NATIVE_CORE_DIR:-$HOME/Library/Application Support/Cortland/NativeCore}"
+helper="$bundle/Contents/Helpers/native-helper"
+runtime="$resources/AppleMusic"
+embed=0
+if [[ -e "$core" || -n "${CORTLAND_NATIVE_CORE_DIR:-}" ]]; then
+    if [[ ! -x "$core/native-helper" || ! -f "$core/runtime/wrapper-main" ||
+          ! -f "$core/runtime/libandroidappmusic.so" ]]; then
+        echo "Incomplete Native Core installation at $core" >&2
+        exit 1
+    fi
+    payload=("$core/runtime/wrapper-main" "$core/runtime/"*.so)
+    embed=1
+fi
+
+runtime_is_current() {
+    if (( embed )); then
+        local file
+        local installed=("$runtime/"*)
+        [[ ${#installed[@]} == ${#payload[@]} ]] && cmp -s "$core/native-helper" "$helper" || return 1
+        for file in "${payload[@]}"; do
+            cmp -s "$file" "$runtime/${file##*/}" || return 1
+        done
+    else
+        [[ ! -e "$helper" && ! -e "$runtime" ]]
+    fi
+}
+
 bundle_is_current() {
+    runtime_is_current &&
     [[ -f "$bundle/Contents/_CodeSignature/CodeResources" &&
        -f "$executable" && ! "$binary" -nt "$executable" &&
        -f "$frameworks/$bridge" && ! "$bridge_source" -nt "$frameworks/$bridge" ]] &&
@@ -102,6 +131,13 @@ if ! bundle_is_current; then
     cp "$metadata/"{Cortland.icns,Assets.car} "$prepared/Contents/Resources/"
     cp "$bridge_source" "$prepared/Contents/Frameworks/$bridge"
     cp "$binary" "$prepared/Contents/MacOS/cortland-desktop"
+
+    if (( embed )); then
+        mkdir -p "$prepared/Contents/Helpers"
+        cp "$core/native-helper" "$prepared/Contents/Helpers/native-helper"
+        mkdir -p "$prepared/Contents/Resources/AppleMusic"
+        cp "${payload[@]}" "$prepared/Contents/Resources/AppleMusic/"
+    fi
 
     # Seal the icon resources under the same code identity macOS sees in Info.plist.
     /usr/bin/codesign --force --sign - "$prepared"

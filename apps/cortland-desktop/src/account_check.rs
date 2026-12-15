@@ -5,7 +5,9 @@ use cortland_core::{
 };
 
 pub(super) fn run() -> CoreResult<()> {
-    let setup = preferences::load::<AppleSetup>(&preferences::connection_path()?)?
+    let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
+    let setup = saved
+        .and_then(|setup| super::with_bundled_runtime(Some(setup)))
         .ok_or(CoreError::Unavailable("Saved Apple Music account"))?;
     setup.sign_in()?;
     let config = StreamConfig::for_desktop(setup.helper, setup.runtime, setup.profile, None)?;

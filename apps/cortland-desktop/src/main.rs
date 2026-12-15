@@ -340,12 +340,56 @@ fn launch_sign_in(flag: &str) -> CoreResult<()> {
     Ok(())
 }
 
+fn with_bundled_runtime(saved: Option<AppleSetup>) -> Option<AppleSetup> {
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = env::current_exe()
+        && let Some(contents) = exe.parent().and_then(Path::parent)
+        && contents.ends_with("Contents")
+        && let Ok(connection) = preferences::connection_path()
+    {
+        return resolve_bundle(saved, contents, &connection);
+    }
+    saved
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_bundle(
+    saved: Option<AppleSetup>,
+    contents: &Path,
+    connection: &Path,
+) -> Option<AppleSetup> {
+    let helper = contents.join("Helpers/native-helper");
+    let runtime = contents.join("Resources/AppleMusic");
+    if !helper.is_file() || !runtime.join("wrapper-main").is_file() {
+        return saved;
+    }
+    let profile = || connection.with_file_name(format!("apple-profile-{}", uuid::Uuid::new_v4()));
+    let Some(mut setup) = saved else {
+        return Some(AppleSetup {
+            helper,
+            runtime,
+            profile: profile(),
+            storefront: None,
+            account_email: None,
+        });
+    };
+    // Keep working custom installations. Rebase packaged paths when the app moves.
+    if !setup.runtime_available() || setup.helper.ends_with("Contents/Helpers/native-helper") {
+        setup.helper = helper;
+        setup.runtime = runtime;
+        if matches!(setup.profile.try_exists(), Ok(false)) {
+            setup.profile = profile();
+        }
+    }
+    Some(setup)
+}
+
 fn configure_switch() -> CoreResult<Startup> {
     let saved = preferences::load::<AppleSetup>(&preferences::connection_path()?)?;
     let expected = saved.clone().map(Box::new);
     Ok(Startup::Connect(ConnectLaunch {
         saved: expected,
-        setup: saved.map(|setup| setup.fresh_account()),
+        setup: with_bundled_runtime(saved.map(|setup| setup.fresh_account())),
         notice: Some(sign_in::SWITCH.text().into()),
         reauth: false,
         fixture: false,
@@ -458,7 +502,7 @@ fn configure_connect_only() -> CoreResult<Startup> {
                 storefront: storefront_override(),
             })
         }
-        _ => saved,
+        _ => with_bundled_runtime(saved),
     };
     let reauth = setup
         .as_ref()
@@ -495,7 +539,9 @@ fn configure_services() -> CoreResult<Startup> {
                 storefront: storefront_override(),
             })
         }
-        (None, None, None) if manifest.is_none() => saved,
+        (None, None, None) if manifest.is_none() => {
+            saved.and_then(|s| with_bundled_runtime(Some(s)))
+        }
         (None, None, None) => None,
         _ => {
             return Err(CoreError::Settings(
@@ -576,7 +622,7 @@ fn configure_services() -> CoreResult<Startup> {
     if tokens.is_none() && manifest.is_none() {
         return Ok(Startup::Connect(ConnectLaunch {
             saved: expected,
-            setup: None,
+            setup: with_bundled_runtime(None),
             notice: None,
             reauth: false,
             fixture: false,
@@ -678,6 +724,37 @@ fn external_session_path(settings: &Path, local: bool, identity: &str) -> PathBu
 #[cfg(test)]
 mod tests {
     use super::{AccountAction, AppleSetup, Path, external_session_path, preferences};
+
+    #[test]
+    fn bundled_runtime_repairs_stale_paths_and_preserves_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let connection = root.path().join("apple-music.json");
+        let contents = root.path().join("Cortland.app/Contents");
+        let resolve = |saved| super::resolve_bundle(saved, &contents, &connection);
+        assert!(resolve(None).is_none());
+        let helper = contents.join("Helpers/native-helper");
+        let runtime = contents.join("Resources/AppleMusic");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::write(&helper, []).unwrap();
+        std::fs::create_dir_all(&runtime).unwrap();
+        assert!(resolve(None).is_none());
+        std::fs::write(runtime.join("wrapper-main"), []).unwrap();
+        let mut setup = resolve(None).unwrap();
+        assert_eq!(setup.helper, helper);
+        assert_eq!(setup.runtime, runtime);
+        assert_eq!(setup.profile.parent(), connection.parent());
+        setup.helper = root.path().join("custom-helper");
+        setup.runtime = root.path().join("custom-runtime");
+        setup.profile = root.path().join("gone/profile");
+        let repaired = resolve(Some(setup.clone())).unwrap();
+        assert_eq!(repaired.helper, helper);
+        assert_eq!(repaired.profile.parent(), connection.parent());
+        std::fs::create_dir_all(&setup.profile).unwrap();
+        assert_eq!(resolve(Some(setup.clone())).unwrap().profile, setup.profile);
+        std::fs::write(&setup.helper, []).unwrap();
+        std::fs::create_dir(&setup.runtime).unwrap();
+        assert!(resolve(Some(setup.clone())).unwrap() == setup);
+    }
 
     #[test]
     fn storefront_preflight_rejects_paths_and_preserves_automatic_selection() {
