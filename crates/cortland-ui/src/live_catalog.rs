@@ -46,6 +46,9 @@ const COLD_WORDMARK_BUDGET: usize = 4 * 1024 * 1024;
 const ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
 const COLD_ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
 
+#[path = "lyrics_cache.rs"]
+mod lyrics_cache;
+
 pub(super) struct LiveCatalog {
     pub(super) provider: Arc<dyn CatalogProvider>,
     collections: HashMap<String, LoadState>,
@@ -81,7 +84,7 @@ pub(super) struct LiveCatalog {
     preview_search: Option<Task<()>>,
     preview_query: String,
     tracks: HashMap<String, Track>,
-    lyrics: HashMap<String, Option<CoreResult<Vec<LyricLine>>>>,
+    lyrics: lyrics_cache::LyricsCache,
     recording_albums: HashMap<String, Option<Collection>>,
     artwork: VecDeque<ArtworkRequest>,
     artwork_pending: HashSet<ArtworkRequest>,
@@ -625,7 +628,7 @@ impl LiveCatalog {
             preview_search: None,
             preview_query: String::new(),
             tracks: HashMap::new(),
-            lyrics: HashMap::new(),
+            lyrics: Default::default(),
             recording_albums: HashMap::new(),
             artwork: VecDeque::new(),
             artwork_pending: HashSet::new(),
@@ -872,13 +875,9 @@ impl CortlandApp {
         else {
             return;
         };
-        if retry && matches!(live.lyrics.get(&id), Some(Some(Err(_)))) {
-            live.lyrics.remove(&id);
-        }
-        if live.lyrics.contains_key(&id) {
+        if !live.lyrics.begin(&id, retry) {
             return;
         }
-        live.lyrics.insert(id.clone(), None);
         let track = self.current_track().cloned();
         let requested = id.clone();
         let preview_id = id.clone();
@@ -896,14 +895,10 @@ impl CortlandApp {
                     .as_mut()
                     .unwrap()
                     .lyrics
-                    .insert(preview_id.clone(), Some(Ok(lines)));
+                    .preview(&preview_id, lines);
             },
             move |app, result, _| {
-                let entry = app.live.as_mut().unwrap().lyrics.entry(id).or_default();
-                // Keep the published lyrics even if the remaining request fails.
-                if entry.is_none() {
-                    *entry = Some(result);
-                }
+                app.live.as_mut().unwrap().lyrics.finish(id, result);
             },
         );
     }
@@ -912,8 +907,7 @@ impl CortlandApp {
         self.live
             .as_ref()?
             .lyrics
-            .get(self.playback.current_track_id.as_deref()?)?
-            .as_ref()
+            .result(self.playback.current_track_id.as_deref()?)
     }
 
     pub(crate) fn lyrics_loading(&self) -> bool {
@@ -921,7 +915,7 @@ impl CortlandApp {
             self.playback
                 .current_track_id
                 .as_ref()
-                .is_some_and(|id| matches!(live.lyrics.get(id), Some(None)))
+                .is_some_and(|id| live.lyrics.loading(id))
         })
     }
 

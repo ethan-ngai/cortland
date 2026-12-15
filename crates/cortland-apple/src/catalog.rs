@@ -922,12 +922,18 @@ impl CatalogProvider for AppleCatalog {
         track: &Track,
         publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
     ) -> CoreResult<Vec<cortland_core::LyricLine>> {
-        let apple = self.synced_lyrics(&track.id, publish)?;
-        if let Some(upgraded) = crate::lrclib::supplement(&self.agent, track, &apple) {
-            publish(&upgraded);
-            return Ok(upgraded);
+        let mut published = false;
+        let apple = self.synced_lyrics(&track.id, &mut |lines| {
+            published = true;
+            publish(lines);
+        })?;
+        // A cache hit can return without publishing a preview.
+        if !published && !apple.is_empty() {
+            publish(&apple);
         }
-        Ok(apple)
+        // Transfer the final result directly instead of cloning every word into
+        // the preview channel immediately before returning the same document.
+        Ok(crate::lrclib::supplement(&self.agent, track, &apple).unwrap_or(apple))
     }
 
     fn recording_album(&self, isrc: &str) -> CoreResult<Option<Collection>> {
