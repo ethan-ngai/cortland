@@ -170,6 +170,17 @@ pub struct LyricLine {
     pub translation: Option<String>,
 }
 
+impl LyricLine {
+    /// A phrase may include trailing silence. Prefer each voice's last timed
+    /// span and use its line end only when that voice lacks word timing.
+    pub fn vocal_end(&self) -> Option<Duration> {
+        let lead = self.spans.iter().map(|span| span.end).max().or(self.end);
+        self.background.iter().fold(lead, |end, voice| {
+            end.max(voice.spans.iter().map(|span| span.end).max().or(voice.end))
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricSpan {
     /// UTF-8 byte range in the containing line.

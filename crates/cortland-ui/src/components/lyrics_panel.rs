@@ -534,8 +534,9 @@ fn render_lyrics_body(
         ..display_font()
     };
     let word_by_word = settings.highlight_mode == LyricHighlightMode::WordByWord;
-    let follow_index = lyrics.iter().rposition(|line| line.start <= playhead);
-    let active_break = active_instrumental_break(lyrics, playhead);
+    let next = lyrics.partition_point(|line| line.start <= playhead);
+    let follow_index = next.checked_sub(1);
+    let active_break = break_at(lyrics, next, playhead);
     let follow_target = active_break
         .map(|(idx, _, _)| LyricsFollowTarget::Break(idx))
         .or_else(|| follow_index.map(LyricsFollowTarget::Line));
@@ -606,7 +607,7 @@ fn render_lyrics_body(
             });
 
         let started = line.start <= playhead;
-        let vocal_end = line.end;
+        let vocal_end = line.vocal_end();
         let before_vocal_end = vocal_end.is_none_or(|end| playhead < end);
         let is_active = started
             && ((follow_target == Some(LyricsFollowTarget::Line(idx))
@@ -1318,7 +1319,21 @@ fn instrumental_break_before(lyrics: &[LyricLine], idx: usize) -> Option<(Durati
     if idx == 0 {
         return (line.start >= INTRO_BREAK_MIN).then_some((Duration::ZERO, line.start));
     }
-    let prev_end = lyrics[idx - 1].end?;
+    let previous = &lyrics[idx - 1];
+    // Nearby starts cannot contain an interlude. This also skips entire
+    // untimed documents whose rows all start at zero.
+    if line.start.saturating_sub(previous.start) < INTERLUDE_BREAK_MIN {
+        return None;
+    }
+    let mut prev_end = previous.vocal_end()?;
+    // Simultaneous singers can appear in either order.
+    for voice in lyrics[..idx - 1]
+        .iter()
+        .rev()
+        .take_while(|voice| voice.start == previous.start)
+    {
+        prev_end = prev_end.max(voice.vocal_end()?);
+    }
     let gap = line.start.saturating_sub(prev_end);
     (gap >= INTERLUDE_BREAK_MIN).then_some((prev_end, line.start))
 }
@@ -1327,15 +1342,19 @@ fn active_instrumental_break(
     lyrics: &[LyricLine],
     playhead: Duration,
 ) -> Option<(usize, Duration, Duration)> {
-    for idx in 0..lyrics.len() {
-        if let Some((start, end)) = instrumental_break_before(lyrics, idx)
-            && playhead >= start
-            && playhead < end
-        {
-            return Some((idx, start, end));
-        }
-    }
-    None
+    let next = lyrics.partition_point(|line| line.start <= playhead);
+    break_at(lyrics, next, playhead)
+}
+
+fn break_at(
+    lyrics: &[LyricLine],
+    next: usize,
+    playhead: Duration,
+) -> Option<(usize, Duration, Duration)> {
+    let (start, end) = instrumental_break_before(lyrics, next)?;
+    (start..end)
+        .contains(&playhead)
+        .then_some((next, start, end))
 }
 
 fn instrumental_dot_alphas(
@@ -3355,6 +3374,34 @@ mod tests {
             stabilize_lyrics_playhead(prev, Duration::from_millis(4_200)),
             Duration::from_millis(4_200)
         );
+    }
+
+    #[test]
+    fn short_backing_vocals_do_not_cut_off_a_line_timed_lead() {
+        let mut line = sample_line(0, 6000, "Lead");
+        line.background.push(cortland_core::LyricSubLine {
+            text: "Harmony".into(),
+            start: Some(Duration::ZERO),
+            end: Some(Duration::from_secs(1)),
+            spans: vec![],
+        });
+        let lines = [line, sample_line(8000, 9000, "Next")];
+        assert_eq!(instrumental_break_before(&lines, 1), None);
+    }
+
+    #[test]
+    fn gap_lookup_handles_equal_starts_and_exact_boundaries() {
+        let lines = [
+            sample_line(0, 4000, "First"),
+            sample_line(0, 2000, "Harmony"),
+            sample_line(8000, 9000, "Next"),
+        ];
+        let at = |ms| active_instrumental_break(&lines, Duration::from_millis(ms));
+        assert_eq!(at(3999), None);
+        assert_eq!(at(4000).unwrap().0, 2);
+        assert_eq!(at(8000), None);
+        assert_eq!(at(9000), None);
+        assert_eq!(active_instrumental_break(&[], Duration::ZERO), None);
     }
 
     #[test]
