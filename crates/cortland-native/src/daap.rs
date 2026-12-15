@@ -1,8 +1,10 @@
 //! Read-only Cloud Library sync for hosts with an authenticated Apple Store
 //! transport. Music API user tokens alone do not establish a Store session.
+mod store;
 use crate::cloud::{CloudLibrary, Recording, is_apple_media_url};
 use cortland_core::{CoreError, CoreResult};
 use std::time::Duration;
+pub use store::Store;
 use url::Url;
 
 const HEADERS: &[(&str, &str)] = &[

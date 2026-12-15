@@ -112,14 +112,35 @@ fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
 pub fn upload_reader(
     music: Option<std::path::PathBuf>,
     cloud: Option<std::sync::Arc<crate::cloud::CloudLibrary>>,
-) -> impl Fn(&Track) -> Option<UploadMetadata> + Send + Sync {
-    move |track| {
-        let local = music
+) -> impl cortland_core::UploadSource {
+    Reader { music, cloud }
+}
+
+struct Reader {
+    music: Option<std::path::PathBuf>,
+    cloud: Option<std::sync::Arc<crate::cloud::CloudLibrary>>,
+}
+
+impl cortland_core::UploadSource for Reader {
+    fn metadata(&self, track: &Track) -> Option<UploadMetadata> {
+        let local = self
+            .music
             .as_deref()
             .and_then(|path| upload_metadata(path, track));
-        match cloud.as_ref().and_then(|library| library.cached(&track.id)) {
+        match self
+            .cloud
+            .as_ref()
+            .and_then(|library| library.cached(&track.id))
+        {
             Some(recording) => Some(recording.supplement(local.unwrap_or_default())),
             None => local,
+        }
+    }
+
+    fn cloud_lyrics(&self, track: &Track) -> cortland_core::CoreResult<Option<String>> {
+        match &self.cloud {
+            Some(library) if track.cloud_upload => library.custom_lyrics(&track.id),
+            _ => Ok(None),
         }
     }
 }

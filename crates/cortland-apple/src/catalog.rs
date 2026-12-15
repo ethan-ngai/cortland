@@ -90,10 +90,8 @@ const ALBUM_TRACK_OPTIONS: &[(&str, &str)] = &[
     ("extend[songs]", "audioVariants"),
 ];
 
-type UploadReader = dyn Fn(&Track) -> Option<cortland_core::UploadMetadata> + Send + Sync;
-
 pub struct AppleCatalog {
-    upload_reader: Option<Box<UploadReader>>,
+    upload_reader: Option<Box<dyn cortland_core::UploadSource>>,
     pub(crate) agent: ureq::Agent,
     pub(crate) tokens: Arc<dyn TokenProvider>,
     storefront_override: Option<String>,
@@ -156,9 +154,13 @@ impl AppleCatalog {
     }
 
     pub fn with_upload_metadata(
-        mut self,
+        self,
         read: impl Fn(&Track) -> Option<cortland_core::UploadMetadata> + Send + Sync + 'static,
     ) -> Self {
+        self.with_upload_source(read)
+    }
+
+    pub fn with_upload_source(mut self, read: impl cortland_core::UploadSource + 'static) -> Self {
         self.upload_reader = Some(Box::new(read));
         self
     }
@@ -167,7 +169,7 @@ impl AppleCatalog {
         if !track.cloud_upload {
             return None;
         }
-        self.upload_reader.as_ref()?(track)
+        self.upload_reader.as_ref()?.metadata(track)
     }
 
     pub fn with_artwork_cache(mut self, directory: Option<PathBuf>) -> Self {
@@ -960,9 +962,21 @@ impl CatalogProvider for AppleCatalog {
             if !track.cloud_upload {
                 return Ok(Vec::new());
             }
-            let mut lines = self
+            // Apple's catalog hasLyrics flag says nothing about custom uploads.
+            let mut text = self
                 .upload_tags(track)
                 .and_then(|tags| tags.lyrics)
+                .filter(|s| !s.trim().is_empty());
+            let mut sync_failure = None;
+            if text.is_none()
+                && let Some(reader) = &self.upload_reader
+            {
+                match reader.cloud_lyrics(track) {
+                    Ok(lyrics) => text = lyrics,
+                    Err(error) => sync_failure = Some(error),
+                }
+            }
+            let mut lines = text
                 .map(|text| crate::lyrics::embedded::parse(&text, track.duration))
                 .unwrap_or_default();
             if !lines.is_empty() {
@@ -972,6 +986,11 @@ impl CatalogProvider for AppleCatalog {
                 publish(&lines);
             }
             crate::lrclib::supplement(&self.agent, track, &mut lines);
+            if lines.is_empty()
+                && let Some(error) = sync_failure
+            {
+                return Err(error);
+            }
             return Ok(lines);
         }
         let mut published = false;
@@ -2469,6 +2488,34 @@ mod tests {
             classify("This item is not available in your country or region."),
             CoreError::RegionUnavailable
         ));
+    }
+
+    #[test]
+    fn upload_attachment_is_lazy_and_independent_of_catalog_lyrics_flag() {
+        struct Source(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl cortland_core::UploadSource for Source {
+            fn metadata(&self, _: &Track) -> Option<cortland_core::UploadMetadata> {
+                None
+            }
+            fn cloud_lyrics(&self, _: &Track) -> CoreResult<Option<String>> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(Some("[00:01.00]One\n[00:02.00]Two".into()))
+            }
+        }
+        let item: Resource = serde_json::from_str(r#"{"type":"library-songs","id":"i.local","attributes":{"name":"Original mix","hasLyrics":false,"durationInMillis":3000,"playParams":{"id":"i.local","kind":"song","isLibrary":true}}}"#).unwrap();
+        let track = item.library_song();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(String::new(), None)),
+            None,
+        )
+        .with_upload_source(Source(calls.clone()));
+        assert!(catalog.upload_tags(&track).is_none());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let lines = catalog.lyrics_progressively(&track, &mut |_| {}).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].start, Duration::from_secs(2));
     }
 
     #[test]

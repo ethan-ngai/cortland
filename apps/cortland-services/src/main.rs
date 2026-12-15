@@ -93,7 +93,7 @@ impl Services {
         let tokens = Arc::new(ProfileTokens::load(profile)?);
         let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
         let catalog = AppleCatalog::new(tokens, None)
-            .with_upload_metadata(cortland_native::upload_reader(music, Some(cloud.clone())));
+            .with_upload_source(cortland_native::upload_reader(music, Some(cloud.clone())));
         Ok(Self { catalog, cloud })
     }
 
