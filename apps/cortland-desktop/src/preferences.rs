@@ -350,6 +350,33 @@ mod tests {
     }
 
     #[test]
+    fn customized_controls_round_trip_and_reset_independently() {
+        use cortland_core::{SettingsSection, Shortcut, SidebarItem};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings
+            .keybindings
+            .bind(Shortcut::PlayPause, "shift-p")
+            .unwrap();
+        settings
+            .appearance
+            .move_item(SidebarItem::Home, SidebarItem::Radio);
+        SidebarItem::New.set_visible(&mut settings.appearance.sidebar_entries, false);
+        save_app_settings(&path, &settings).unwrap();
+        let mut restored = load_app_settings(&path, None).unwrap();
+        assert_eq!(restored, settings);
+        restored.reset_section(SettingsSection::Appearance);
+        assert_eq!(restored.appearance, AppSettings::default().appearance);
+        assert_eq!(
+            restored.keybindings.action("shift-p"),
+            Some(Shortcut::PlayPause)
+        );
+        restored.reset_section(SettingsSection::Keybindings);
+        assert_eq!(restored, AppSettings::default());
+    }
+
+    #[test]
     fn app_settings_load_partial_json_and_clamp_numeric_fields() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");

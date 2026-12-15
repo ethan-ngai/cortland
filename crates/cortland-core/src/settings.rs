@@ -129,6 +129,7 @@ pub struct AppearanceSettings {
     pub reduce_motion: bool,
     pub sidebar_default: SidebarDefaultState,
     pub sidebar_entries: SidebarVisibility,
+    pub sidebar_order: Vec<SidebarItem>,
     pub show_popularity_dots: bool,
     pub compact_tracklist: bool,
 }
@@ -145,6 +146,7 @@ impl Default for AppearanceSettings {
             reduce_motion: false,
             sidebar_default: SidebarDefaultState::default(),
             sidebar_entries: SidebarVisibility::default(),
+            sidebar_order: Vec::new(),
             show_popularity_dots: true,
             compact_tracklist: false,
         }
@@ -190,23 +192,105 @@ pub struct SidebarVisibility {
     pub favorite_songs: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarItem {
+    Home,
+    New,
+    Radio,
+    RecentlyAdded,
+    Artists,
+    Albums,
+    Songs,
+    MadeForYou,
+    AllPlaylists,
+    FavoriteSongs,
+}
+
+impl SidebarItem {
+    pub const GROUPS: [&'static [Self]; 3] = [
+        &[Self::Home, Self::New, Self::Radio],
+        &[
+            Self::RecentlyAdded,
+            Self::Artists,
+            Self::Albums,
+            Self::Songs,
+            Self::MadeForYou,
+        ],
+        &[Self::AllPlaylists, Self::FavoriteSongs],
+    ];
+    pub fn visible(self, entries: &SidebarVisibility) -> bool {
+        match self {
+            Self::Home => entries.home,
+            Self::New => entries.new,
+            Self::Radio => entries.radio,
+            Self::RecentlyAdded => entries.recently_added,
+            Self::Artists => entries.artists,
+            Self::Albums => entries.albums,
+            Self::Songs => entries.songs,
+            Self::MadeForYou => entries.made_for_you,
+            Self::AllPlaylists => entries.all_playlists,
+            Self::FavoriteSongs => entries.favorite_songs,
+        }
+    }
+    pub fn set_visible(self, entries: &mut SidebarVisibility, value: bool) {
+        match self {
+            Self::Home => entries.home = value,
+            Self::New => entries.new = value,
+            Self::Radio => entries.radio = value,
+            Self::RecentlyAdded => entries.recently_added = value,
+            Self::Artists => entries.artists = value,
+            Self::Albums => entries.albums = value,
+            Self::Songs => entries.songs = value,
+            Self::MadeForYou => entries.made_for_you = value,
+            Self::AllPlaylists => entries.all_playlists = value,
+            Self::FavoriteSongs => entries.favorite_songs = value,
+        }
+    }
+}
+impl AppearanceSettings {
+    pub fn ordered_items(&self, group: &[SidebarItem]) -> Vec<SidebarItem> {
+        let mut ordered = Vec::with_capacity(group.len());
+        for item in self.sidebar_order.iter().chain(group) {
+            if group.contains(item) && !ordered.contains(item) {
+                ordered.push(*item);
+            }
+        }
+        ordered
+    }
+    /// Insert at the destination's former index, preserving the other entries' order.
+    pub fn move_item(&mut self, item: SidebarItem, target: SidebarItem) {
+        if item == target
+            || !SidebarItem::GROUPS
+                .iter()
+                .any(|g| g.contains(&item) && g.contains(&target))
+        {
+            return;
+        }
+        self.sidebar_order = SidebarItem::GROUPS
+            .into_iter()
+            .flat_map(|group| {
+                let mut items = self.ordered_items(group);
+                if let (Some(from), Some(to)) = (
+                    items.iter().position(|x| *x == item),
+                    items.iter().position(|x| *x == target),
+                ) {
+                    items.remove(from);
+                    items.insert(to, item);
+                }
+                items
+            })
+            .collect();
+    }
+}
+
 impl SidebarVisibility {
     pub fn enabled_count(&self) -> usize {
-        [
-            self.home,
-            self.new,
-            self.radio,
-            self.recently_added,
-            self.artists,
-            self.albums,
-            self.songs,
-            self.made_for_you,
-            self.all_playlists,
-            self.favorite_songs,
-        ]
-        .into_iter()
-        .filter(|enabled| *enabled)
-        .count()
+        SidebarItem::GROUPS
+            .into_iter()
+            .flatten()
+            .filter(|item| item.visible(self))
+            .count()
     }
 
     pub const fn total_count() -> usize {
@@ -393,13 +477,85 @@ impl Default for StorageSettings {
 pub struct KeybindingSettings {
     pub seek_step_secs: u8,
     pub volume_step_pct: u8,
+    overrides: std::collections::BTreeMap<Shortcut, String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shortcut {
+    PlayPause,
+    SeekBack,
+    SeekForward,
+    VolumeDown,
+    VolumeUp,
+    Mute,
+    Shuffle,
+    Repeat,
+    Lyrics,
+    Queue,
+    Appearance,
+}
+impl Shortcut {
+    pub const ALL: [Self; 11] = [
+        Self::PlayPause,
+        Self::SeekBack,
+        Self::SeekForward,
+        Self::VolumeDown,
+        Self::VolumeUp,
+        Self::Mute,
+        Self::Shuffle,
+        Self::Repeat,
+        Self::Lyrics,
+        Self::Queue,
+        Self::Appearance,
+    ];
+    pub fn default_key(self) -> &'static str {
+        match self {
+            Self::PlayPause => "space",
+            Self::SeekBack => "left",
+            Self::SeekForward => "right",
+            Self::VolumeDown => "-",
+            Self::VolumeUp => "=",
+            Self::Mute => "m",
+            Self::Shuffle => "s",
+            Self::Repeat => "r",
+            Self::Lyrics => "l",
+            Self::Queue => "q",
+            Self::Appearance => "t",
+        }
+    }
+}
+impl KeybindingSettings {
+    pub fn key(&self, action: Shortcut) -> &str {
+        self.overrides
+            .get(&action)
+            .map_or(action.default_key(), String::as_str)
+    }
+    pub fn action(&self, key: &str) -> Option<Shortcut> {
+        Shortcut::ALL
+            .into_iter()
+            .find(|action| self.key(*action) == key)
+    }
+    pub fn bind(&mut self, action: Shortcut, key: &str) -> Result<(), Shortcut> {
+        if let Some(other) = self.action(key)
+            && other != action
+        {
+            return Err(other);
+        }
+        if key == action.default_key() {
+            self.overrides.remove(&action);
+        } else {
+            self.overrides.insert(action, key.to_owned());
+        }
+        Ok(())
+    }
+}
 impl Default for KeybindingSettings {
     fn default() -> Self {
         Self {
             seek_step_secs: 10,
             volume_step_pct: 5,
+            overrides: Default::default(),
         }
     }
 }
@@ -787,5 +943,39 @@ mod tests {
         }
         settings.reset_all();
         assert_eq!(settings, defaults);
+    }
+}
+
+#[cfg(test)]
+mod customization_tests {
+    use super::*;
+    #[test]
+    fn ordering_keeps_hidden_items_and_repairs_partial_orders() {
+        use SidebarItem::*;
+        let mut a = AppearanceSettings {
+            sidebar_order: vec![Radio, Radio, Albums],
+            ..Default::default()
+        };
+        Radio.set_visible(&mut a.sidebar_entries, false);
+        a.move_item(Home, New);
+        assert_eq!(a.ordered_items(SidebarItem::GROUPS[0]), [Radio, New, Home]);
+        a.move_item(Home, Albums);
+        assert_eq!(a.ordered_items(SidebarItem::GROUPS[0]), [Radio, New, Home]);
+        a.move_item(Home, Radio);
+        assert_eq!(a.ordered_items(SidebarItem::GROUPS[0]), [Home, Radio, New]);
+        assert_eq!(a.sidebar_order.len(), 10);
+        assert_eq!(a.sidebar_order[3], Albums);
+        assert!(!Radio.visible(&a.sidebar_entries));
+    }
+    #[test]
+    fn shortcuts_reject_conflicts_and_restore_defaults() {
+        use Shortcut::*;
+        let mut k = KeybindingSettings::default();
+        assert_eq!(k.bind(Mute, "space"), Err(PlayPause));
+        k.bind(PlayPause, "shift-p").unwrap();
+        assert_eq!(k.action("space"), None);
+        assert_eq!(k.action("shift-p"), Some(PlayPause));
+        k.bind(PlayPause, "space").unwrap();
+        assert_eq!(k, KeybindingSettings::default());
     }
 }

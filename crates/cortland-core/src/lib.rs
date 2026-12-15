@@ -31,8 +31,9 @@ pub use settings::{
     EqPreset, ExplicitContentMode, FavoriteIconStyle, GeneralSettings, IntegrationsSettings,
     KeybindingSettings, LibrarySettings, LibrarySortOrder, LyricAlignment, LyricHighlightMode,
     LyricTextSize, LyricsSettings, NotificationMode, OutputDspSettings, PlaybackBehaviorSettings,
-    PlaybackSettings, SearchScope, SettingsSection, SidebarDefaultState, SidebarVisibility,
-    StartupBehavior, StereoQuality, StorageSettings, ThemePreference, TrackClickBehavior,
+    PlaybackSettings, SearchScope, SettingsSection, Shortcut, SidebarDefaultState, SidebarItem,
+    SidebarVisibility, StartupBehavior, StereoQuality, StorageSettings, ThemePreference,
+    TrackClickBehavior,
 };
 pub use traits::{
     CatalogProvider, CoreError, CoreResult, LibraryUpdate, PlaybackEngine, PlaybackPreference,

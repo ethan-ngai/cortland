@@ -85,7 +85,7 @@ enum Update {
         to: mpsc::Sender<Code>,
         attempt: u32,
     },
-    Finished(CoreResult<Services>),
+    Finished(Box<CoreResult<Services>>),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -644,7 +644,7 @@ impl ConnectWindow {
                     edit.commit(&setup)?;
                     Ok(services)
                 })();
-                let _ = send.send_blocking(Update::Finished(result));
+                let _ = send.send_blocking(Update::Finished(Box::new(result)));
             });
         if started.is_err() {
             self.error = Some(text::START_FAILED.text().into());
@@ -668,7 +668,7 @@ impl ConnectWindow {
             .spawn(move || {
                 let result = run_fixture_auth(&password, &send, &cancel_worker)
                     .and_then(|()| Services::demo());
-                let _ = send.send_blocking(Update::Finished(result));
+                let _ = send.send_blocking(Update::Finished(Box::new(result)));
             });
         if started.is_err() {
             self.error = Some(text::START_FAILED.text().into());
@@ -743,7 +743,7 @@ impl ConnectWindow {
                 self.canceled = None;
                 self.verifying = false;
                 self.auto_submitted_code = false;
-                match result {
+                match *result {
                     Ok(services) => {
                         if open_player(services, cx).is_ok() {
                             window.remove_window();
