@@ -1,8 +1,8 @@
 use crate::{
     app::CortlandApp,
-    artwork::{CoverImage, FullscreenCover, HeroFraming},
+    artwork::{CoverImage, FULLSCREEN_SPILL_HEIGHT, FullscreenCover, HeroFraming},
     components::{
-        fullscreen_backdrop::{FullscreenEdgeColors, artwork_handoff, artwork_spill},
+        fullscreen_backdrop::{FullscreenEdgeColors, artist_cover_bounds, artwork_handoff},
         motion_artwork::{MotionArtwork, MotionArtworkShape},
         now_playing_dock::fade_detail,
         scroll_edge_blur::ScrollEdgeSurface,
@@ -57,6 +57,64 @@ pub(crate) struct ArtistScene {
     opacity: f32,
     still_opacity: f32,
     viewport: Option<Div>,
+}
+
+#[derive(Clone, Copy)]
+enum HeroLayer {
+    Cover,
+    SharpEdge,
+    Spill,
+}
+
+impl HeroLayer {
+    fn bounds(
+        self,
+        viewport: Bounds<Pixels>,
+        source: Size<DevicePixels>,
+        layer: Size<DevicePixels>,
+    ) -> Bounds<Pixels> {
+        let mut bounds = artist_cover_bounds(viewport, source);
+        match self {
+            Self::Cover => {}
+            Self::SharpEdge => {
+                bounds.size.width *= layer.width.0 as f32 / source.width.0 as f32;
+                bounds.origin.x = viewport.right() - bounds.size.width;
+            }
+            Self::Spill => bounds.size.height *= FULLSCREEN_SPILL_HEIGHT,
+        }
+        bounds
+    }
+
+    fn render(self, frame: &FullscreenCover, image: &CoverImage, opacity: f32) -> Div {
+        let source = frame.image.size();
+        let image = image.clone();
+        div().absolute().inset_0().opacity(opacity).child(
+            canvas(
+                |_, _, _| (),
+                move |viewport, (), window, cx| {
+                    if viewport.is_empty() {
+                        return;
+                    }
+                    let bounds = self.bounds(viewport, source, image.size());
+                    let mut clip = viewport;
+                    if matches!(self, Self::Spill) {
+                        clip.size.height = bounds.bottom() - viewport.top();
+                    }
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        let _ = window.paint_image(
+                            bounds,
+                            bounds,
+                            Corners::default(),
+                            image.for_paint(cx),
+                            0,
+                            false,
+                        );
+                    });
+                },
+            )
+            .size_full(),
+        )
+    }
 }
 
 impl ArtistScene {
@@ -187,43 +245,27 @@ impl ArtistScene {
         cx: &mut App,
     ) -> Div {
         let layer = |frame: &FullscreenCover| {
+            let spill = theme.fullscreen_spill_opacity();
             div()
                 .absolute()
                 .inset_0()
-                .when(theme.fullscreen_spill_opacity() > 0., |layer| {
-                    let opacity = theme.fullscreen_spill_opacity();
+                .when(spill > 0., |layer| {
                     layer
-                        .child(artwork_spill(&frame.backdrop.spill, opacity))
+                        .child(HeroLayer::Spill.render(frame, &frame.backdrop.spill, spill))
                         .when(window_edge > 0., |layer| {
-                            layer.children(
-                                frame
-                                    .backdrop
-                                    .window_spill
-                                    .as_ref()
-                                    .map(|image| artwork_spill(image, opacity * window_edge)),
-                            )
+                            layer.children(frame.backdrop.window_spill.as_ref().map(|image| {
+                                HeroLayer::Spill.render(frame, image, spill * window_edge)
+                            }))
                         })
                 })
-                .child(
-                    img(frame.image.clone())
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Fill),
-                )
+                .child(HeroLayer::Cover.render(frame, &frame.image, 1.))
                 .when(window_edge > 0., |layer| {
-                    layer.children(frame.window_edge.as_ref().map(|edge| {
-                        let fraction =
-                            edge.size().width.0 as f32 / frame.image.size().width.0 as f32;
-                        img(edge.clone())
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .h_full()
-                            .w(relative(fraction))
-                            .object_fit(ObjectFit::Fill)
-                            .opacity(window_edge)
-                    }))
+                    layer.children(
+                        frame
+                            .window_edge
+                            .as_ref()
+                            .map(|edge| HeroLayer::SharpEdge.render(frame, edge, window_edge)),
+                    )
                 })
         };
         div()
@@ -250,8 +292,50 @@ impl ArtistScene {
 
 #[cfg(test)]
 mod tests {
-    use super::HeroLayout;
-    use gpui_kit::px;
+    use super::{FULLSCREEN_SPILL_HEIGHT, HeroLayer, HeroLayout};
+    use gpui_kit::{Bounds, DevicePixels, point, px, size};
+
+    #[test]
+    fn resizing_keeps_buffered_frames_and_their_edges_in_proportion() {
+        // Replay a companion closing and reversing while the poster or decoder
+        // is still presenting a crop prepared for an earlier width.
+        let widths = [
+            794., 800., 863., 961., 995., 1077., 1104., 1128., 1137., 1138.,
+        ];
+        for width in widths.into_iter().chain(widths.into_iter().rev()) {
+            let height = HeroLayout::new(width, px(16.), 1.).height;
+            let viewport = Bounds::new(point(px(184.), px(-39.)), size(px(width), px(height)));
+            for (w, h) in [(1588, 808), (2276, 1094), (1920, 1080), (1281, 519)] {
+                let source = size(DevicePixels(w), DevicePixels(h));
+                let cover = HeroLayer::Cover.bounds(viewport, source, source);
+                let strip = size(DevicePixels((w + 3) / 4), DevicePixels(h));
+                let edge = HeroLayer::SharpEdge.bounds(viewport, source, strip);
+                let spill = HeroLayer::Spill.bounds(
+                    viewport,
+                    source,
+                    size(DevicePixels(96), DevicePixels(96)),
+                );
+                let scale = cover.size.height / px(h as f32);
+                assert!((cover.size.width / px(w as f32) - scale).abs() < 1e-5);
+                assert!((edge.size.width / px(strip.width.0 as f32) - scale).abs() < 1e-5);
+                assert!(
+                    cover.left() <= viewport.left() + px(0.001)
+                        && cover.top() <= viewport.top() + px(0.001)
+                );
+                for bounds in [cover, edge] {
+                    assert!((bounds.right() - viewport.right()).abs() < px(0.001));
+                    assert!((bounds.bottom() - viewport.bottom()).abs() < px(0.001));
+                }
+                assert_eq!(spill.origin, cover.origin);
+                assert_eq!(spill.size.width, cover.size.width);
+                assert_eq!(
+                    spill.size.height,
+                    cover.size.height * FULLSCREEN_SPILL_HEIGHT
+                );
+            }
+        }
+    }
+
     #[test]
     fn panel_resize_has_no_breakpoint_jumps() {
         for wide in [0., 1.] {

@@ -318,11 +318,12 @@ impl HeroFraming {
             }
         }
         let image = CoverImage::from_bgra(pixels);
+        let backdrop = artwork_atmosphere(&diffuse, sigma, 96, Some(image.size()));
         FullscreenCover {
             portrait: image.clone(),
             image,
             window_edge: Some(CoverImage::from_bgra(edge)),
-            backdrop: artwork_atmosphere(&diffuse, sigma, 96, None),
+            backdrop,
         }
     }
 
@@ -372,7 +373,7 @@ fn finish_fullscreen_cover(
         image: CoverImage::from_bgra(pixels),
         portrait: CoverImage::from_bgra(portrait),
         window_edge: None,
-        backdrop: artwork_atmosphere(&diffuse, sigma, spill_side, Some(FULLSCREEN_SPILL_WIDTH)),
+        backdrop: artwork_atmosphere(&diffuse, sigma, spill_side, None),
     }
 }
 
@@ -458,6 +459,7 @@ pub(crate) struct FullscreenField {
     pub(crate) tones: [Hsla; 2],
     pub(crate) spill: CoverImage,
     pub(crate) spill_width: f32,
+    pub(crate) artist_size: Option<Size<DevicePixels>>,
     pub(crate) window_spill: Option<CoverImage>,
 }
 
@@ -465,9 +467,13 @@ fn artwork_atmosphere(
     diffuse: &image::RgbaImage,
     sigma: f32,
     side: u32,
-    extended_width: Option<f32>,
+    artist_size: Option<Size<DevicePixels>>,
 ) -> FullscreenField {
-    let spill_width = extended_width.unwrap_or(1.);
+    let spill_width = if artist_size.is_some() {
+        1.
+    } else {
+        FULLSCREEN_SPILL_WIDTH
+    };
     let far = image::imageops::blur(diffuse, 23. * sigma);
     let sample = |image: &image::RgbaImage, x: f32, y: f32| {
         image::imageops::sample_bilinear(image, x, y)
@@ -491,8 +497,8 @@ fn artwork_atmosphere(
             1. - 0.12 * smootherstep(1., FULLSCREEN_SPILL_WIDTH, p)
         }
     };
-    let mut window_spill = extended_width
-        .is_none()
+    let mut window_spill = artist_size
+        .is_some()
         .then(|| image::RgbaImage::new(side, side));
     let spill = image::RgbaImage::from_fn(side, side, |x, y| {
         let u = x as f32 / (side - 1) as f32 * spill_width;
@@ -517,6 +523,7 @@ fn artwork_atmosphere(
         pixel
     });
     FullscreenField {
+        artist_size,
         window_spill: window_spill.map(CoverImage::from_bgra),
         tones,
         spill: CoverImage::from_bgra(spill),
@@ -591,6 +598,19 @@ impl CoverImage {
         &self.0.image
     }
 
+    pub(crate) fn for_paint(&self, cx: &mut gpui_kit::App) -> Arc<RenderImage> {
+        let pixels = &self.0;
+        pixels.atlas_owner.get_or_init(|| {
+            let owner = cx.new(|_| ());
+            let image = pixels.image.clone();
+            // Keep atlas entries alive for every retained cover, including outgoing fades.
+            cx.observe_release(&owner, move |_, cx| cx.drop_image(image, None))
+                .detach();
+            owner
+        });
+        pixels.image.clone()
+    }
+
     pub(crate) fn pixel_bytes(&self) -> usize {
         self.0.image.as_bytes(0).map_or(0, <[u8]>::len)
     }
@@ -604,18 +624,7 @@ impl PartialEq for CoverImage {
 
 impl From<CoverImage> for ImageSource {
     fn from(cover: CoverImage) -> Self {
-        Self::Custom(Arc::new(move |_, cx| {
-            let pixels = &cover.0;
-            pixels.atlas_owner.get_or_init(|| {
-                let owner = cx.new(|_| ());
-                let image = pixels.image.clone();
-                // Keep atlas entries alive for every retained cover, including outgoing fades.
-                cx.observe_release(&owner, move |_, cx| cx.drop_image(image, None))
-                    .detach();
-                owner
-            });
-            Some(Ok(pixels.image.clone()))
-        }))
+        Self::Custom(Arc::new(move |_, cx| Some(Ok(cover.for_paint(cx)))))
     }
 }
 
@@ -1554,7 +1563,7 @@ mod tests {
                 [211, 94, 29, 255]
             })
         });
-        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, Some(FULLSCREEN_SPILL_WIDTH));
+        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, None);
         let field = atmosphere.spill.0.image.as_bytes(0).unwrap();
         let size = atmosphere.spill.size().width.0 as usize;
         let pixel = |x, y| -> [u8; 4] {
@@ -1575,7 +1584,7 @@ mod tests {
     fn fullscreen_spill_is_registered_to_the_cover_in_the_feather() {
         let diffuse =
             image::RgbaImage::from_fn(256, 256, |x, y| image::Rgba([y as u8, 0, x as u8, 255]));
-        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, Some(FULLSCREEN_SPILL_WIDTH));
+        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, None);
         let side = atmosphere.spill.size().width.0 as usize;
         let x = (0.80 / FULLSCREEN_SPILL_WIDTH * (side - 1) as f32).round() as usize;
         let y = (0.42 / FULLSCREEN_SPILL_HEIGHT * (side - 1) as f32).round() as usize;

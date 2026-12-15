@@ -1,5 +1,5 @@
 use crate::{
-    artwork::{CoverImage, FULLSCREEN_SPILL_HEIGHT, FullscreenCover, FullscreenField},
+    artwork::{FULLSCREEN_SPILL_HEIGHT, FullscreenCover, FullscreenField},
     theme::CortlandTheme,
 };
 use gpui_kit::{
@@ -45,7 +45,26 @@ pub(crate) fn artwork_handoff(
 const SURFACE_TOP: f32 = 0.09;
 const SURFACE_BOTTOM: f32 = 0.84;
 
+/// Decoded frames can trail the viewport during a resize. Fit them uniformly
+/// and crop only the unfeathered sides so neither fade gets clipped.
+pub(crate) fn artist_cover_bounds(
+    viewport: Bounds<Pixels>,
+    source: Size<DevicePixels>,
+) -> Bounds<Pixels> {
+    let fitted = ObjectFit::Cover.get_bounds(viewport, source).size;
+    Bounds::new(
+        point(
+            viewport.right() - fitted.width,
+            viewport.bottom() - fitted.height,
+        ),
+        fitted,
+    )
+}
+
 fn spill_bounds(field: &FullscreenField, artwork: Bounds<Pixels>) -> Bounds<Pixels> {
+    let artwork = field
+        .artist_size
+        .map_or(artwork, |size| artist_cover_bounds(artwork, size));
     Bounds::new(
         artwork.origin,
         size(
@@ -66,7 +85,10 @@ pub(crate) fn backdrop_field(
         .size_full()
         .bg(field_gradient(theme.fullscreen_ambient(field.tones)))
         .child(
-            artwork_spill(&field.spill, theme.fullscreen_spill_opacity())
+            img(field.spill.clone())
+                .absolute()
+                .object_fit(ObjectFit::Fill)
+                .opacity(theme.fullscreen_spill_opacity())
                 .left(spill.left())
                 .top(spill.top())
                 .w(spill.size.width)
@@ -103,17 +125,6 @@ pub(crate) fn field_gradient([top, bottom]: [Hsla; 2]) -> Background {
         linear_color_stop(top, SURFACE_TOP),
         linear_color_stop(bottom, SURFACE_BOTTOM),
     )
-}
-
-pub(crate) fn artwork_spill(image: &CoverImage, opacity: f32) -> Img {
-    img(image.clone())
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h(relative(FULLSCREEN_SPILL_HEIGHT))
-        .object_fit(ObjectFit::Fill)
-        .opacity(opacity)
 }
 
 pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels, portrait: bool) -> Img {
