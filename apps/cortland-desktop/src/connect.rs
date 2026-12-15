@@ -14,7 +14,7 @@ use cortland_audio::streaming::AuthStage;
 use cortland_core::{ArtworkPalette, CoreError, CoreResult};
 use cortland_ui::{
     AppearanceMode, CortlandTheme,
-    assets::{CORTLAND_GLASS_RIBBON, CortlandIcon},
+    assets::{CORTLAND_MARK, CortlandIcon},
     components::{
         glass::{SpringButtonGlyph, SpringIconButton, slashed_icon},
         liquid_glass::{GlassKind, LiquidGlass},

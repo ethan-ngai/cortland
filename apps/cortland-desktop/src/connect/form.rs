@@ -531,7 +531,8 @@ impl Render for ConnectWindow {
                                     .w(SIGN_IN_WIDTH)
                                     .items_center()
                                     .gap(rems(1.))
-                                    .child(img(CORTLAND_GLASS_RIBBON).size(px(logo)).flex_none())
+                                    // Exclude the SVG's transparent margins from the layout.
+                                    .child(img(CORTLAND_MARK).size(px(logo * 4. / 3.)).m(px(-logo / 6.)).flex_none())
                                     .child(
                                         v_flex()
                                             .items_center()

@@ -42,12 +42,17 @@ pub fn register_fonts(cx: &App) {
 pub struct CortlandAssets;
 
 pub const APPLE_MUSIC_WORDMARK: &str = "cortland/brand/apple-music.svg";
+pub const CORTLAND_MARK: &str = "cortland/brand/cortland-mark.svg";
 pub const CORTLAND_GLASS_RIBBON: &str = "cortland/brand/ribbon-glass.png";
 
 const CUSTOM_ASSETS: &[(&str, &[u8])] = &[
     (
         APPLE_MUSIC_WORDMARK,
         include_bytes!("../assets/brand/apple-music.svg"),
+    ),
+    (
+        CORTLAND_MARK,
+        include_bytes!("../assets/brand/cortland-mark.svg"),
     ),
     (
         CORTLAND_GLASS_RIBBON,
