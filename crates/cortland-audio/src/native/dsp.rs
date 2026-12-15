@@ -15,7 +15,9 @@ struct Peak {
     b1: f64,
     b2: f64,
     a2: f64,
-    state: [[f64; 2]; 2],
+    // Keep left and right adjacent in each delay for paired arithmetic.
+    z1: [f64; 2],
+    z2: [f64; 2],
 }
 
 impl Peak {
@@ -30,15 +32,15 @@ impl Peak {
             b1: -2. * omega.cos() / a0,
             b2: (1. - alpha * a) / a0,
             a2: (1. - alpha / a) / a0,
-            state: [[0.; 2]; 2],
+            z1: [0.; 2],
+            z2: [0.; 2],
         }
     }
 
     fn filter(&mut self, channel: usize, input: f64) -> f64 {
-        let state = &mut self.state[channel];
-        let output = self.b0 * input + state[0];
-        state[0] = self.b1 * (input - output) + state[1];
-        state[1] = self.b2 * input - self.a2 * output;
+        let output = self.b0 * input + self.z1[channel];
+        self.z1[channel] = self.b1 * (input - output) + self.z2[channel];
+        self.z2[channel] = self.b2 * input - self.a2 * output;
         output
     }
 }
@@ -81,7 +83,8 @@ impl StereoDsp {
 
     pub(super) fn reset(&mut self) {
         for stage in &mut self.filters {
-            stage.state = [[0.; 2]; 2];
+            stage.z1 = [0.; 2];
+            stage.z2 = [0.; 2];
         }
     }
 
@@ -90,17 +93,37 @@ impl StereoDsp {
         if !config.mono_audio && self.gain == [1., 1.] && self.filters.is_empty() {
             return;
         }
+        // Dispatch once per block so each active band count has a fixed loop
+        // bound and the two channels can share coefficient loads.
+        match self.filters.len() {
+            0 => self.process_block::<0>(samples, config.mono_audio),
+            1 => self.process_block::<1>(samples, config.mono_audio),
+            2 => self.process_block::<2>(samples, config.mono_audio),
+            3 => self.process_block::<3>(samples, config.mono_audio),
+            4 => self.process_block::<4>(samples, config.mono_audio),
+            5 => self.process_block::<5>(samples, config.mono_audio),
+            6 => self.process_block::<6>(samples, config.mono_audio),
+            7 => self.process_block::<7>(samples, config.mono_audio),
+            8 => self.process_block::<8>(samples, config.mono_audio),
+            9 => self.process_block::<9>(samples, config.mono_audio),
+            10 => self.process_block::<10>(samples, config.mono_audio),
+            _ => unreachable!("the equalizer has at most ten bands"),
+        }
+    }
+
+    fn process_block<const N: usize>(&mut self, samples: &mut [f32], mono: bool) {
+        let filters = &mut self.filters[..N];
         for frame in samples.as_chunks_mut::<2>().0 {
-            if config.mono_audio {
+            if mono {
                 *frame = [(frame[0] + frame[1]) * 0.5; 2];
             }
-            for (channel, sample) in frame.iter_mut().enumerate() {
-                let mut value = f64::from(*sample) * self.gain[channel];
-                for filter in &mut self.filters {
-                    value = filter.filter(channel, value);
-                }
-                *sample = value as f32;
+            let mut left = f64::from(frame[0]) * self.gain[0];
+            let mut right = f64::from(frame[1]) * self.gain[1];
+            for filter in filters.iter_mut() {
+                left = filter.filter(0, left);
+                right = filter.filter(1, right);
             }
+            *frame = [left as f32, right as f32];
         }
     }
 }
@@ -141,6 +164,52 @@ mod tests {
         assert_eq!(dsp.filters.len(), 10);
         dsp.configure(32000, &settings);
         assert_eq!(dsp.filters.len(), 9);
+    }
+
+    #[test]
+    fn every_band_count_matches_scalar_processing_across_blocks() {
+        let input: Vec<_> = (0..519)
+            .map(|i| (i * 73 % 197 - 98) as f32 / 100.)
+            .collect();
+        for count in 0..=10 {
+            for mono_audio in [false, true] {
+                let mut bands = [4, -1, 2, -4, 1, 7, -9, 2, 3, -1];
+                bands[count..].fill(0);
+                let settings = OutputDspSettings {
+                    mono_audio,
+                    balance: -23,
+                    eq_enabled: true,
+                    eq_preset: EqPreset::Custom,
+                    eq_bands_db: bands,
+                    ..Default::default()
+                };
+                let mut dsp = StereoDsp::default();
+                dsp.configure(48000, &settings);
+                assert_eq!(dsp.filters.len(), count);
+
+                let mut expected = input.clone();
+                for frame in expected.as_chunks_mut::<2>().0 {
+                    if mono_audio {
+                        *frame = [(frame[0] + frame[1]) * 0.5; 2];
+                    }
+                    for (channel, sample) in frame.iter_mut().enumerate() {
+                        let mut value = f64::from(*sample) * dsp.gain[channel];
+                        for filter in &mut dsp.filters {
+                            value = filter.filter(channel, value);
+                        }
+                        *sample = value as f32;
+                    }
+                }
+                dsp.reset();
+                let mut actual = input.clone();
+                for chunk in actual.chunks_mut(34) {
+                    dsp.process(chunk);
+                }
+                for (a, b) in actual.iter().zip(expected) {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{count} bands, mono={mono_audio}");
+                }
+            }
+        }
     }
 
     #[test]
