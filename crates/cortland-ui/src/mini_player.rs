@@ -142,6 +142,9 @@ impl CortlandApp {
             }
             let options = WindowOptions {
                 kind: WindowKind::Normal,
+                // The mini player stays visible while another app has focus.
+                // Let requested lyric frames follow the display in either state.
+                inactive_frame_interval: None,
                 is_movable: true,
                 window_bounds: Some(WindowBounds::centered(display, size(WIDTH, HEIGHT), cx)),
                 display_id: display,
