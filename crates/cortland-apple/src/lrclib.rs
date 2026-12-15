@@ -203,50 +203,29 @@ impl Record {
                     romanization: None,
                     translation: None,
                 };
-                apply_timing(std::slice::from_ref(line), &mut target, track.duration)
-                    .ok_or("invalid LRCLIB timing")?;
+                if line.words.is_empty()
+                    && line.start_ms < line.end_ms
+                    && Duration::from_millis(line.end_ms) <= track.duration
+                {
+                    target.end = Some(Duration::from_millis(line.end_ms));
+                } else {
+                    apply_timing(std::slice::from_ref(line), &mut target, track.duration)
+                        .ok_or("invalid LRCLIB timing")?;
+                }
                 result.push(target);
                 continue;
             }
 
             // A repeated phrase can occur twice inside the tolerance window.
             // Match the closest occurrence, without consuming any failed match.
-            let find = |key: &str| {
-                apple[cursor..]
-                    .iter()
-                    .take_while(|other| {
-                        other.untimed || other.start <= start + Duration::from_secs(2)
-                    })
-                    .enumerate()
-                    .filter_map(|(offset, other)| {
-                        let distance = if other.untimed {
-                            Duration::ZERO
-                        } else {
-                            other.start.abs_diff(start)
-                        };
-                        (distance <= Duration::from_secs(2) && keys[cursor + offset] == key)
-                            .then_some((distance, cursor + offset))
-                    })
-                    .min()
-            };
-            let mut key = normalized(&line.text);
-            if key.is_empty() {
-                continue;
+            if cursor == apple.len() {
+                break;
             }
-            let mut best = find(&key).map(|(distance, index)| (distance, 1, index));
-            // Apple can group consecutive LRCLIB phrases into a single line.
-            if let Some(next) = rest.first()
-                && line.end_ms <= next.start_ms
-                && !next.words.is_empty()
-            {
-                key.push_str(&normalized(&next.text));
-                if let Some((distance, index)) = find(&key) {
-                    best = best.into_iter().chain([(distance, 2, index)]).min();
-                }
-            }
-            let Some((_, count, index)) = best else {
+            let Some((offset, count)) = match_phrases(available, &apple[cursor..], &keys[cursor..])
+            else {
                 continue;
             };
+            let index = cursor + offset;
             let phrases = &available[..count];
             if (index > 0 && result[index - 1].start > start)
                 || result
@@ -274,6 +253,67 @@ impl Record {
     }
 }
 
+fn match_phrases(
+    available: &[Line],
+    apple: &[LyricLine],
+    keys: &[String],
+) -> Option<(usize, usize)> {
+    let line = &available[0];
+    let start = Duration::from_millis(line.start_ms);
+    let key = normalized(&line.text);
+    if key.is_empty() || line.words.is_empty() {
+        return None;
+    }
+    let tolerance = Duration::from_secs(2);
+    let mut best = None;
+    let lower = start.saturating_sub(tolerance);
+    let from = apple.partition_point(|line| !line.untimed && line.start < lower);
+    for index in from..apple.len() {
+        let other = &apple[index];
+        let distance = if other.untimed {
+            Duration::ZERO
+        } else {
+            if other.start > start + tolerance {
+                break;
+            }
+            other.start.abs_diff(start)
+        };
+
+        let Some(mut suffix) = keys[index].strip_prefix(&key) else {
+            continue;
+        };
+        // Match grouped phrases only when the first is a proper prefix.
+        // No concatenation or lookahead for ordinary single-line matches.
+        let mut count = 1;
+        while !suffix.is_empty() && count < available.len() {
+            let next = &available[count];
+            if available[count - 1].end_ms > next.start_ms || next.words.is_empty() {
+                break;
+            }
+            let part = normalized(&next.text);
+            let Some(rest) = suffix.strip_prefix(&part) else {
+                break;
+            };
+            if part.is_empty() {
+                break;
+            }
+            suffix = rest;
+            count += 1;
+        }
+        if suffix.is_empty() {
+            let candidate = (distance, index, count);
+            if best.is_none_or(|old| candidate < old) {
+                best = Some(candidate);
+            }
+            if distance.is_zero() {
+                break;
+            }
+        }
+    }
+
+    best.map(|(_, index, count)| (index, count))
+}
+
 /// Validate each phrase against its own time bounds before changing the Apple line.
 fn apply_timing(phrases: &[Line], target: &mut LyricLine, duration: Duration) -> Option<()> {
     let first = phrases.first()?;
@@ -283,7 +323,7 @@ fn apply_timing(phrases: &[Line], target: &mut LyricLine, duration: Duration) ->
         .char_indices()
         .filter(|(_, c)| c.is_alphanumeric())
         .peekable();
-    let mut spans = Vec::new();
+    let mut spans = Vec::with_capacity(phrases.iter().map(|line| line.words.len()).sum());
     for line in phrases {
         if line.start_ms >= line.end_ms
             || Duration::from_millis(line.end_ms) > duration
@@ -460,6 +500,36 @@ mod tests {
             .replace("22703 }", "22703, end_ms: 27100 }");
         let explicit = record.upgrade(&track, &apple).unwrap();
         assert_eq!(explicit[0].spans[1].end, Duration::from_millis(27100));
+    }
+
+    #[test]
+    fn groups_three_phrases_and_preserves_line_only_interludes() {
+        let track = track();
+        let record = Record {
+            track_name: track.title.clone(),
+            artist_name: track.artist.clone(),
+            album_name: track.album.clone(),
+            duration: 242.,
+            has_word_sync: true,
+            lyricsfile: r#"lines:
+- { text: One, start_ms: 0, end_ms: 400, words: [{text: One, start_ms: 0}] }
+- { text: Two, start_ms: 500, end_ms: 900, words: [{text: Two, start_ms: 500}] }
+- { text: Three, start_ms: 1000, end_ms: 1500, words: [{text: Three, start_ms: 1000}] }
+- { text: Pause, start_ms: 2000, end_ms: 2500 }
+"#
+            .into(),
+        };
+        let source = record.upgrade(&track, &[]).unwrap();
+        assert_eq!(source.len(), 4);
+        assert!(source[3].spans.is_empty());
+        let mut apple = source[0].clone();
+        apple.text = "One, two, three!".into();
+        apple.spans.clear();
+        apple.end = Some(Duration::from_millis(1400));
+        let merged = record.upgrade(&track, &[apple]).unwrap();
+        assert_eq!(merged[0].spans.len(), 3);
+        assert_eq!(merged[0].spans[0].end, Duration::from_millis(400));
+        assert_eq!(merged[0].spans[2].end, Duration::from_millis(1400));
     }
 
     #[test]
