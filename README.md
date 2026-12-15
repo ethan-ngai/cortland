@@ -121,7 +121,36 @@ Shared PCM output uses the source sample rate when the device supports it and re
 
 The quality tooltip shows the source and output rates when PCM is resampled. The standalone player reports these as `pcmRate.sourceHz` and `pcmRate.outputHz`. Matching rates, unity app volume, and Sound Check off preserve the app's PCM when the channel layout and output precision also match. End-to-end bit-perfect playback additionally requires a transparent system and device path.
 
+### Headless Apple Music services
+
+With an existing authenticated profile, run `cargo run -p cortland-services -- <profile-dir> [music-dir]`. This read-only Rust process opens no audio device and starts no native helper. Send one JSON object per line on stdin, up to 64 KiB per request. Each response on stdout includes the request ID, `ok`, and either `result` or `error.code`. Treat the results as private library data.
+
+```jsonl
+{"id":1,"method":"hello"}
+{"id":2,"method":"library","params":{"section":"songs"}}
+{"id":3,"method":"searchLibrary","params":{"query":"piano"}}
+```
+
+| Method | Parameters |
+| --- | --- |
+| `hello`, `pinnedPlaylists` | None |
+| `library` | `section` is `recently_added`, `artists`, `albums`, or `songs`. Pass the previous `next` as `cursor` until null. Restart on `libraryChanged`. |
+| `search`, `searchLibrary` | `query` |
+| `album`, `artist`, `playlist`, `personalPlaylist`, `stationTracks` | `id` of the corresponding resource |
+| `playlistFolder` | Optional folder `id`. Omit for the root. |
+| `recordingAlbum` | `isrc` |
+| `cloudMetadata` | Library song `id` beginning with `i.`. Returns recording tags and audio properties, including duration in milliseconds when available. |
+| `lyrics` | Song `id`. Timings use Rust duration objects with `secs` and `nanos`. |
+
+The optional Music folder enables embedded lyrics and original tags for matching uploads. The desktop checks the system Music folder. Audio always streams from Apple in upload mode. Cortland reuses metadata from the selected asset and discards signed playback URLs after use. An explicit `cloudMetadata` cache miss resolves a fresh playback URL without downloading audio. Library pagination never starts that lookup for each row.
+
+The lyrics reader supports plain text, TTML, LRC, enhanced LRC, and LRCLIB's LyricsFile YAML format. Lyrics lookup can send title, artist, album and duration to LRCLIB for missing timing or text. Apple's catalog lyrics flag does not describe custom upload attachments.
+
+The Rust API in `cortland-native` also exposes `daap::LibrarySync` for hosts that supply an authenticated Store session. This client has fixture coverage only. The packaged helper does not expose signed Store requests, so desktop and stdio cannot currently read custom lyrics directly from Apple's sync service.
+
 ### Apple Music streaming
+
+For personal uploads alone, run `cargo run -p cortland-audio -- uploads <profile-dir>` or launch the desktop with only `CORTLAND_APPLE_PROFILE_DIR` set among the runtime variables. This uses the existing subscriber tokens and a separate desktop queue. Licensed catalog tracks require the full runtime. A new or expired session still needs sign-in.
 
 Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. It runs the [Native Core v0.2.0 native helper and Apple runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
 
@@ -154,7 +183,7 @@ CORTLAND_APPLE_PROFILE_DIR=/path/to/authenticated/session \
 ./scripts/run-macos.sh
 ```
 
-On Windows and Linux, use `cargo run --release -p cortland-desktop` as the launch command. On Windows, select the corresponding runtime `.exe`. Leave `CORTLAND_NATIVE_MEDIA_LIBRARY` unset when streaming. For a standalone player, run `cargo run -p cortland-audio -- stream <native-helper> <runtime-dir> <session-dir>` with the same JSON commands and numeric catalog song IDs. The backend accepts `automatic`, `lossless`, `hires`, `stereo`, and `atmos`.
+On Windows and Linux, use `cargo run --release -p cortland-desktop` as the launch command. On Windows, select the corresponding runtime `.exe`. Leave `CORTLAND_NATIVE_MEDIA_LIBRARY` unset when streaming. For a standalone player, run `cargo run -p cortland-audio -- stream <native-helper> <runtime-dir> <session-dir>` with the same JSON commands and either numeric catalog IDs or uploaded library song IDs beginning with `i.`. The backend accepts `automatic`, `lossless`, `hires`, `stereo`, and `atmos`.
 
 Open **Playback Settings** from the gear in the toolbar. Preferences are saved per subscriber profile. Dolby Atmos defaults to **Automatic** and is preferred on compatible outputs. **Always On** prefers Atmos on any output, and **Off** uses stereo. Audio Quality sets the highest stereo tier to use when Atmos is off or unavailable. The default is **Lossless**. Sound Check uses track loudness metadata when present and applies immediately. If a change requires a different stream or renderer, Cortland prepares it in the background and switches at the current position, preserving play or pause state. Renderer changes reuse the active Atmos data. Format changes reuse the song’s rendition list.
 
