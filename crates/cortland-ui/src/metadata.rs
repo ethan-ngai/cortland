@@ -70,6 +70,10 @@ impl Metadata {
         }
     }
 
+    pub(crate) fn concert_date(&self, date: NaiveDate, pattern: &str) -> String {
+        date.format_localized(pattern, self.0).to_string()
+    }
+
     pub(crate) fn release(&self, date: Option<&str>, year: Option<u16>) -> Option<String> {
         let Some(raw) = date.filter(|s| !s.trim().is_empty()) else {
             return year.filter(|year| *year > 0).map(|year| year.to_string());

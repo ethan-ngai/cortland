@@ -47,6 +47,7 @@ use gpui_kit::{
 use std::time::Duration;
 
 mod artwork;
+mod concerts;
 mod music_videos;
 
 use artwork::ArtworkSection;
@@ -603,7 +604,7 @@ pub fn render_artist_stage(
                 .children(similar_artists)
                 .when_some(concerts, |page, concerts| {
                     page.child(
-                        render_concerts(
+                        concerts::shelf(
                             app,
                             &artist.id,
                             concerts,
@@ -627,68 +628,6 @@ pub fn render_artist_stage(
         .when(show_status && error.is_none(), |stage| {
             stage.child(app.catalog_loading_status())
         })
-}
-
-fn render_concerts(
-    app: &CortlandApp,
-    artist_id: &str,
-    concerts: &[ArtistConcert],
-    layout: ShelfLayout,
-    window: &mut Window,
-    cx: &mut Context<CortlandApp>,
-) -> Div {
-    let theme = app.theme();
-    let columns = concerts
-        .iter()
-        .map(|event| concert_row(event, theme, window.rem_size()).into_any_element())
-        .collect();
-    Shelf {
-        id: format!("artist-{artist_id}-concerts").into(),
-        heading: UPCOMING_CONCERTS.into(),
-        layout,
-        columns,
-    }
-    .render(
-        theme,
-        app.displayed_ambient_stops(),
-        cx.listener(|app, _, _, cx| app.open_section(StageView::UpcomingConcerts, cx)),
-        window,
-        cx,
-    )
-}
-
-fn concert_row(event: &ArtistConcert, theme: CortlandTheme, rem_size: Pixels) -> impl IntoElement {
-    div()
-        .id(format!("concert-{}", event.id))
-        .w_full()
-        .flex()
-        .items_start()
-        .gap_3()
-        .py_2()
-        .border_b_1()
-        .border_color(theme.row_divider)
-        .child(div().flex_none().pt_0p5().child(icon(
-            CortlandIcon::Calendar,
-            rems(1.).to_pixels(rem_size),
-            theme.accent_text,
-        )))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_primary)
-                        .child(event.city.clone()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.text_secondary)
-                        .child(event.details.clone()),
-                ),
-        )
 }
 
 pub fn render_artist_bio_sheet(
@@ -900,7 +839,9 @@ pub fn render_artist_section(
         }
         _ => releases.map_or("Top Songs", |(_, title, _)| title),
     };
-    let header = if stage == StageView::SimilarArtists {
+    let header = if stage == StageView::UpcomingConcerts {
+        concerts::header(app, artist, window, cx)
+    } else if stage == StageView::SimilarArtists {
         ArtworkSection::SimilarArtists
             .heading(app, artist, window, cx)
             .render(
@@ -955,17 +896,10 @@ pub fn render_artist_section(
         )
         .clamp(0., 1.);
         if !concerts_loading {
-            let list = div().flex().flex_col().gap_3().opacity(opacity);
-            page = page.child(if let Some(concerts) = app.artist_concerts() {
-                list.children(
-                    concerts
-                        .iter()
-                        .map(|event| concert_row(event, theme, window.rem_size())),
-                )
-            } else {
-                list.text_color(theme.text_secondary)
-                    .child("No upcoming concerts to display.")
-            });
+            page = page.child(
+                concerts::schedule(app.artist_concerts().unwrap_or_default(), theme)
+                    .opacity(opacity),
+            );
         }
     } else if let Some(grid) = related_grid {
         page = page.child(grid);

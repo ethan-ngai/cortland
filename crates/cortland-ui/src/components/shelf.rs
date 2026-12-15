@@ -150,6 +150,7 @@ pub(crate) struct ShelfHeading {
     eyebrow: Option<SharedString>,
     artwork: Option<HeadingArtwork>,
     destination: Option<(DestinationLinkAction, String)>,
+    has_full_listing: bool,
 }
 
 struct HeadingArtwork {
@@ -167,11 +168,18 @@ impl From<&str> for ShelfHeading {
             eyebrow: None,
             artwork: None,
             destination: None,
+            has_full_listing: false,
         }
     }
 }
 
 impl ShelfHeading {
+    /// A separate listing can contain more items even when the preview fits.
+    pub(crate) fn with_full_listing(mut self) -> Self {
+        self.has_full_listing = true;
+        self
+    }
+
     pub(crate) fn recommendation(
         subject: &RecommendationSubject,
         catalog_title: Option<&str>,
@@ -205,6 +213,7 @@ impl ShelfHeading {
             title,
             eyebrow: eyebrow.map(Into::into),
             destination: None,
+            has_full_listing: false,
             artwork: Some(HeadingArtwork {
                 cover: app.cover_for(&subject.artwork_id),
                 placeholder: app.placeholder_cover(),
@@ -421,7 +430,9 @@ impl Shelf {
             )
             .flex()
             .into_any_element()
-        } else if let Some(open_section) = open_section.filter(|_| content > 2.0 * viewport) {
+        } else if let Some(open_section) =
+            open_section.filter(|_| heading.has_full_listing || content > 2.0 * viewport)
+        {
             let hover = window.use_keyed_state(
                 (ElementId::from(id.clone()), "heading-hover"),
                 cx,
