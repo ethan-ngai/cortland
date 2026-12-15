@@ -73,8 +73,9 @@ Scope covers the subscriber journey on macOS, Windows and Linux. A check means t
 - [x] Show Replay rankings under Made for You. Resolve ID-only song references in batches without losing rank order.
 - [ ] Validate full-length music videos, captions, fullscreen, audio focus and return to the prior queue.
 - [ ] Validate protected live radio with a compatible licensed native runtime. Surface unavailable stations clearly.
-- [x] Audit the native streaming path for offline persistence. Cortland has transient playback buffers and no persistent license provider.
-- [ ] Obtain an authorized offline playback interface before implementing downloads, expiry, renewals, eviction and offline indicators.
+- [x] Audit offline persistence. [Native Core v0.2.0](https://github.com/InkCitrus/apple-music-native-core/blob/f732912783bce13e49a4521af73cbe18356972ff/README.md#L52) excludes downloads. Cortland keeps segments in memory and its helper can open a streaming key and decrypt samples. [AMuseic’s 30-day check](https://github.com/ibratabian17/amuseic/blob/d1e9c6248f7e5ed57b8ccd20971be17be2523de8/crates/amuseic-musickit/src/offline.rs#L535-L580) uses a local timestamp and provides no Apple license that Cortland can reopen.
+- [ ] Obtain a provider API to acquire, reopen, renew and revoke account-bound offline licenses. Verify expiry, account changes and download removal before exposing downloads.
+- [ ] Test cold subscriber playback on macOS and Linux. Prepare a download longer than 70 seconds in a dedicated profile, quit the app and helper, and export the [three runtime paths](README.md#apple-music-streaming). Run `python3 scripts/check-offline-playback.py target/debug/cortland-audio --track CATALOG_ID --quality lossless`. The check blocks networking for fresh player and helper processes with `sandbox-exec` or `unshare`, mutes output and requires playback to advance before and after a seek to 65 seconds. Omitting `--track` runs only the generated WAV control, which passed on macOS. Windows needs an equivalent isolation check.
 - [x] Evaluate service support for collaborative playlists, profiles, following, Replay, shared listening and remote output. Document unavailable capabilities individually.
 
 ## P1 • Preferences and integrations
