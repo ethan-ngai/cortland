@@ -181,7 +181,7 @@ impl AppleCatalog {
             next: cursors(&results, cursor.map_or(0, |c| c.offset)),
             ..Default::default()
         };
-        for mut item in [
+        for item in [
             "library-artists",
             "library-albums",
             "library-playlists",
@@ -190,14 +190,7 @@ impl AppleCatalog {
         .into_iter()
         .flat_map(|kind| results.remove(kind).unwrap_or_default().data)
         {
-            if item.kind == "library-songs" {
-                found.tracks.push(item.library_song());
-            } else if let Some(catalog) = item.take_catalog() {
-                add_catalog_result(&mut found, catalog);
-            } else if item.kind == "library-playlists" {
-                found.library_playlist_ids.insert(item.id.clone());
-                found.collections.push(item.collection(Vec::new()));
-            }
+            add_library_result(&mut found, item);
         }
         if !active() {
             return Ok(None);
@@ -213,10 +206,47 @@ impl AppleCatalog {
     }
 }
 
+fn add_library_result(found: &mut CatalogResults, mut item: Resource) {
+    if item.kind == "library-songs" {
+        found.tracks.push(item.library_song());
+    } else if let Some(catalog) = item.take_catalog() {
+        add_catalog_result(found, catalog);
+    } else {
+        match item.kind.as_str() {
+            "library-artists" => found.artists.push(item.artist()),
+            "library-albums" => found.collections.push(item.collection(Vec::new())),
+            "library-playlists" => {
+                found.library_playlist_ids.insert(item.id.clone());
+                found.collections.push(item.collection(Vec::new()));
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cloud_upload_search_keeps_unmatched_artist_and_album() {
+        let mut found = CatalogResults::default();
+        for (kind, id) in [
+            ("library-artists", "r.artist"),
+            ("library-albums", "l.album"),
+        ] {
+            let item = serde_json::from_value(json!({
+                "type":kind, "id":id, "attributes":{"name":"Personal"},
+                "relationships":{"catalog":{"data":[]}}
+            }))
+            .unwrap();
+            add_library_result(&mut found, item);
+        }
+        assert_eq!(found.artists[0].id, "r.artist");
+        assert_eq!(found.collections[0].id, "l.album");
+        assert!(found.library_playlist_ids.is_empty());
+    }
 
     fn group(kind: &str, count: usize, next: Option<&str>) -> HashMap<String, Page> {
         let item = json!({"type":"albums","id":"1"});
