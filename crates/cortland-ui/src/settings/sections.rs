@@ -4,7 +4,7 @@ use crate::{
     app::CortlandApp,
     assets::CortlandIcon,
     components::{
-        glass::icon_wh,
+        glass::{icon, icon_wh},
         settings_controls::{
             SelectOption, SettingsActionButton, SettingsKeycap, SettingsSegmented, SettingsSelect,
             SettingsToggle, ShortcutButton, settings_card, settings_row, settings_row_rich,
@@ -515,6 +515,51 @@ fn build_general(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Settin
     ]
 }
 
+fn favorite_icon_row(
+    selected: FavoriteIconStyle,
+    theme: CortlandTheme,
+    cx: &mut Context<CortlandApp>,
+) -> SettingRowSpec {
+    let owner = cx.entity();
+    let title = prefs::ICON.text();
+    let star = prefs::STAR.text();
+    let heart = prefs::HEART.text();
+    let options = [
+        (star, FavoriteIconStyle::Star),
+        (heart, FavoriteIconStyle::Heart),
+    ]
+    .into_iter()
+    .map(|(label, style)| {
+        let glyph = icon(
+            CortlandIcon::favorite(style, true),
+            px(17.),
+            theme.favorite_icon_color(style),
+        );
+        (glyph.into_any_element(), label, style)
+    })
+    .collect();
+    SettingRowSpec::new(
+        title,
+        prefs::ICON_HELP.text(),
+        format!("favorite icon glyph star heart {star} {heart}"),
+        SettingsSegmented::new_rich(
+            "app-favorite-icon",
+            title,
+            selected,
+            options,
+            theme,
+            move |style, _, cx| {
+                owner.update(cx, |app, cx| {
+                    let mut settings = app.app_settings().clone();
+                    settings.appearance.favorite_icon = style;
+                    app.update_app_settings(settings, cx);
+                });
+            },
+        ),
+        theme,
+    )
+}
+
 fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<SettingGroupSpec> {
     let theme = app.theme();
     let appearance = app.app_settings().appearance.clone();
@@ -564,21 +609,7 @@ fn build_appearance(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Set
                     cx,
                     |s, v| s.appearance.accent_mode = v,
                 ),
-                segmented_row(
-                    "app-favorite-icon",
-                    prefs::ICON.text(),
-                    prefs::ICON_HELP.text(),
-                    "favorite icon glyph star heart",
-                    appearance.favorite_icon,
-                    vec![
-                        (prefs::STAR.text(), FavoriteIconStyle::Star),
-                        (prefs::HEART.text(), FavoriteIconStyle::Heart),
-                    ],
-                    false,
-                    theme,
-                    cx,
-                    |s, v| s.appearance.favorite_icon = v,
-                ),
+                favorite_icon_row(appearance.favorite_icon, theme, cx),
             ],
         },
         SettingGroupSpec {
