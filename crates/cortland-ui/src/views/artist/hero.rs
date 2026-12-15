@@ -4,6 +4,7 @@ use crate::{
     components::{
         fullscreen_backdrop::{FullscreenEdgeColors, artwork_handoff, artwork_spill},
         motion_artwork::{MotionArtwork, MotionArtworkShape},
+        now_playing_dock::fade_detail,
         scroll_edge_blur::ScrollEdgeSurface,
     },
     theme::{ARTIST_HERO_EDGE_LENGTH, CortlandTheme},
@@ -52,6 +53,7 @@ impl ArtistScene {
         let (height, _) = wide_layout(width, window.rem_size());
         let theme = app.theme();
         let framing = HeroFraming {
+            fade_right: app.companion_open(),
             aspect: width / height,
             scrim: theme.artwork_scrim,
         };
@@ -154,17 +156,16 @@ impl ArtistScene {
         }))
     }
 
-    pub(super) fn render(self, theme: CortlandTheme) -> Div {
-        let layer = |frame: FullscreenCover, opacity: f32| {
+    pub(super) fn render(self, theme: CortlandTheme, window: &mut Window, cx: &mut App) -> Div {
+        let layer = |frame: &FullscreenCover| {
             div()
                 .absolute()
                 .inset_0()
-                .opacity(opacity)
                 .when(theme.fullscreen_spill_opacity() > 0., |layer| {
                     layer.child(artwork_spill(&frame.backdrop, theme))
                 })
                 .child(
-                    img(frame.image)
+                    img(frame.image.clone())
                         .absolute()
                         .inset_0()
                         .size_full()
@@ -174,8 +175,21 @@ impl ArtistScene {
         div()
             .absolute()
             .inset_0()
-            .child(layer(self.still, self.still_opacity))
-            .children(self.motion.map(|frame| layer(frame, self.opacity)))
+            .child(
+                fade_detail(
+                    "artist-poster-framing",
+                    self.still,
+                    |old, new| old.image == new.image,
+                    !theme.reduce_motion && !cx.reduce_motion(),
+                    window,
+                    cx,
+                    |frame, _, _, _| layer(frame),
+                )
+                .absolute()
+                .inset_0()
+                .opacity(self.still_opacity),
+            )
+            .children(self.motion.map(|frame| layer(&frame).opacity(self.opacity)))
             .children(self.viewport)
     }
 }

@@ -400,7 +400,7 @@ pub(crate) fn render_artist_stage(
                             )
                         })
                         .when_some(wide, |hero, scene| {
-                            hero.child(scene.render(theme).opacity(wide_opacity))
+                            hero.child(scene.render(theme, window, cx).opacity(wide_opacity))
                         })
                         .child(
                             div()

@@ -826,6 +826,7 @@ mod tests {
     #[test]
     fn artist_motion_reframes_without_restarting_playback() {
         let framing = Arc::new(std::sync::Mutex::new(super::HeroFraming {
+            fade_right: false,
             aspect: 2.,
             scrim: gpui_kit::hsla(0., 0., 0., 0.),
         }));
@@ -834,7 +835,11 @@ mod tests {
             ..FrameImages::default()
         };
         for (aspect, width, color) in [(2., 64, [0, 0, 255, 255]), (1., 32, [255, 0, 0, 255])] {
-            framing.lock().unwrap().aspect = aspect;
+            {
+                let mut crop = framing.lock().unwrap();
+                crop.aspect = aspect;
+                crop.fade_right = width == 32;
+            }
             images.pixels.extend(color.repeat(64 * 32));
             let ArtworkFrame::Fullscreen(frame) = images.frame(64, 32).unwrap() else {
                 panic!("expected paired artist frame");
@@ -842,7 +847,12 @@ mod tests {
             assert_eq!(frame.image.size().width.0, width);
             assert_eq!(frame.image.size().height.0, 32);
             for image in [&frame.image, &frame.backdrop.spill] {
-                assert_eq!(&image.render_image().as_bytes(0).unwrap()[..4], &color);
+                let pixels = image.render_image().as_bytes(0).unwrap();
+                assert_eq!(&pixels[..4], &color);
+                assert_eq!(
+                    pixels[image.size().width.0 as usize * 4 - 1],
+                    if width == 32 { 0 } else { 255 }
+                );
             }
         }
     }

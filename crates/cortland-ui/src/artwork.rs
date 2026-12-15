@@ -255,6 +255,7 @@ fn artwork_blurs(reduced: &image::RgbaImage) -> (image::RgbaImage, image::RgbaIm
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct HeroFraming {
+    pub fade_right: bool,
     pub aspect: f32,
     pub scrim: Hsla,
 }
@@ -285,7 +286,7 @@ impl HeroFraming {
         let sampled = image::imageops::resize(&pixels, 288, 288, FilterType::Nearest);
         let reduced = image::imageops::resize(&sampled, 96, 96, FilterType::Triangle);
         let (soft, diffuse, sigma) = artwork_blurs(&reduced);
-        feather_fullscreen_cover(&mut pixels, &soft, &diffuse, false);
+        feather_fullscreen_cover(&mut pixels, &soft, &diffuse, self.fade_right);
         // Shade inside the feather's alpha so neither scrim ends in a straight line.
         let Rgba { r, g, b, a } = self.scrim.into();
         let tint = [b, g, r].map(|c| c * 255.);
@@ -305,8 +306,7 @@ impl HeroFraming {
         FullscreenCover {
             portrait: image.clone(),
             image,
-            // The stage clips at the hero’s right edge, even with a companion open.
-            backdrop: artwork_atmosphere(&diffuse, sigma, 96, 1.),
+            backdrop: artwork_atmosphere(&diffuse, sigma, 96, self.fade_right.then_some(1.)),
         }
     }
 }
@@ -331,12 +331,12 @@ fn finish_fullscreen_cover(
     } else {
         pixels.clone()
     };
-    feather_fullscreen_cover(&mut pixels, &soft, &diffuse, false);
-    feather_fullscreen_cover(&mut portrait, &soft, &diffuse, true);
+    feather_fullscreen_cover(&mut pixels, &soft, &diffuse, true);
+    feather_fullscreen_cover(&mut portrait, &soft, &diffuse, false);
     FullscreenCover {
         image: CoverImage::from_bgra(pixels),
         portrait: CoverImage::from_bgra(portrait),
-        backdrop: artwork_atmosphere(&diffuse, sigma, spill_side, FULLSCREEN_SPILL_WIDTH),
+        backdrop: artwork_atmosphere(&diffuse, sigma, spill_side, Some(FULLSCREEN_SPILL_WIDTH)),
     }
 }
 
@@ -344,7 +344,7 @@ fn feather_fullscreen_cover(
     pixels: &mut image::RgbaImage,
     soft: &image::RgbaImage,
     diffuse: &image::RgbaImage,
-    portrait: bool,
+    fade_right: bool,
 ) {
     let width = pixels.width();
     let blur_height = soft.height();
@@ -358,10 +358,10 @@ fn feather_fullscreen_cover(
     let last_blur_row = (blur_height - 1) as usize;
     let horizontal: Vec<_> = (0..width)
         .map(|x| {
-            if portrait {
-                [0.; 3]
-            } else {
+            if fade_right {
                 fullscreen_horizontal_weights(x as f32 / span)
+            } else {
+                [0.; 3]
             }
         })
         .collect();
@@ -428,8 +428,9 @@ fn artwork_atmosphere(
     diffuse: &image::RgbaImage,
     sigma: f32,
     side: u32,
-    spill_width: f32,
+    right_fade_end: Option<f32>,
 ) -> FullscreenField {
+    let spill_width = right_fade_end.unwrap_or(1.);
     let far = image::imageops::blur(diffuse, 23. * sigma);
     let sample = |image: &image::RgbaImage, x: f32, y: f32| {
         image::imageops::sample_bilinear(image, x, y)
@@ -459,7 +460,7 @@ fn artwork_atmosphere(
         let near = sample(diffuse, extend(u), extend(v));
         let distant = sample(&far, extend(u), extend(v));
         let spread = smootherstep(0.87, 1.43, u.max(v));
-        let opacity = (1. - smootherstep(0.74, spill_width, u))
+        let opacity = right_fade_end.map_or(1., |end| 1. - smootherstep(0.74, end, u))
             * (1. - smootherstep(0.62, FULLSCREEN_SPILL_HEIGHT, v));
         image::Rgba([
             lerp(f32::from(near[0]), f32::from(distant[0]), spread).round() as u8,
@@ -1505,7 +1506,7 @@ mod tests {
                 [211, 94, 29, 255]
             })
         });
-        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, FULLSCREEN_SPILL_WIDTH);
+        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, Some(FULLSCREEN_SPILL_WIDTH));
         let field = atmosphere.spill.0.image.as_bytes(0).unwrap();
         let size = atmosphere.spill.size().width.0 as usize;
         let pixel = |x, y| -> [u8; 4] {
@@ -1526,7 +1527,7 @@ mod tests {
     fn fullscreen_spill_is_registered_to_the_cover_in_the_feather() {
         let diffuse =
             image::RgbaImage::from_fn(256, 256, |x, y| image::Rgba([y as u8, 0, x as u8, 255]));
-        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, FULLSCREEN_SPILL_WIDTH);
+        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, Some(FULLSCREEN_SPILL_WIDTH));
         let side = atmosphere.spill.size().width.0 as usize;
         let x = (0.80 / FULLSCREEN_SPILL_WIDTH * (side - 1) as f32).round() as usize;
         let y = (0.42 / FULLSCREEN_SPILL_HEIGHT * (side - 1) as f32).round() as usize;
@@ -1540,6 +1541,7 @@ mod tests {
     #[test]
     fn artist_spill_reaches_transparency_before_the_stage_clips_it() {
         let framing = HeroFraming {
+            fade_right: true,
             aspect: 2.,
             scrim: gpui_kit::hsla(0., 0., 0., 0.8),
         };
@@ -1562,8 +1564,35 @@ mod tests {
     }
 
     #[test]
+    fn artist_window_border_preserves_detail_and_bottom_fade() {
+        let framing = HeroFraming {
+            fade_right: false,
+            aspect: 2.,
+            scrim: gpui_kit::hsla(0., 0., 0., 0.8),
+        };
+        let source = image::RgbaImage::from_fn(320, 160, |x, _| {
+            image::Rgba([if x % 2 == 0 { 255 } else { 0 }, 80, 150, 255])
+        });
+        let poster = CoverImage::from_bgra(source.clone());
+        for frame in [framing.poster(&poster), framing.bake(source)] {
+            let bytes = frame.image.render_image().as_bytes(0).unwrap();
+            assert_eq!(
+                &bytes[318 * 4..320 * 4],
+                &[255, 80, 150, 255, 0, 80, 150, 255]
+            );
+            for layer in [&frame.image, &frame.backdrop.spill] {
+                let width = layer.size().width.0 as usize;
+                let pixels = layer.render_image().as_bytes(0).unwrap();
+                assert_eq!(pixels[width * 4 - 1], 255);
+                assert_eq!(pixels.last(), Some(&0));
+            }
+        }
+    }
+
+    #[test]
     fn artist_frame_crops_before_feathering_and_tracks_live_color() {
         let framing = HeroFraming {
+            fade_right: true,
             aspect: 2.,
             scrim: gpui_kit::hsla(0., 0., 0., 0.),
         };
