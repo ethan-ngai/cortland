@@ -66,3 +66,30 @@ pub fn move_under_pointer(window: &impl HasWindowHandle, x: f64, y: f64) {
         window.setFrameOrigin(frame.origin);
     });
 }
+
+/// Apply the limits to the native drag itself, including during live resize.
+pub fn set_content_limits(window: &impl HasWindowHandle, min: (f64, f64), max: (f64, f64)) {
+    with_window(window, |window| {
+        let mut lower = window.contentMinSize();
+        let mut upper = window.contentMaxSize();
+        (lower.width, lower.height) = min;
+        (upper.width, upper.height) = max;
+        // Widen the range first so disjoint compact and expanded bounds
+        // remain valid even when Reduce Motion skips the transition.
+        if lower.height > window.contentMaxSize().height {
+            window.setContentMaxSize(upper);
+            window.setContentMinSize(lower);
+        } else {
+            window.setContentMinSize(lower);
+            window.setContentMaxSize(upper);
+        }
+    });
+}
+
+pub fn set_window_alpha(window: &impl HasWindowHandle, opacity: f32) {
+    with_window(window, |window| {
+        if window.alphaValue() != f64::from(opacity) {
+            window.setAlphaValue(opacity.into());
+        }
+    });
+}

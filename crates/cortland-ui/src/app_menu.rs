@@ -336,6 +336,7 @@ impl CortlandApp {
         let current = self.current_track();
         let ready = !self.playback_pending();
         self.transport_actions(root, cx)
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &Quit, _, cx| cx.quit())
@@ -474,30 +475,31 @@ impl CortlandApp {
         let current = self.current_track();
         let ready = !self.playback_pending();
         let can_skip = ready && self.stations.broadcast_track().is_none() && current.is_some();
-        root.on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .when(ready, |root| {
-                root.on_action(cx.listener(|app, _: &PlayPause, _, cx| app.toggle_play_pause(cx)))
-            })
-            .when(current.is_some() || !ready, |root| {
-                root.on_action(cx.listener(|app, _: &Stop, _, cx| {
+        root.when(ready, |root| {
+            root.on_action(cx.listener(|app, _: &PlayPause, _, cx| app.toggle_play_pause(cx)))
+        })
+        .when(current.is_some() || !ready, |root| {
+            root.on_action(
+                cx.listener(|app, _: &Stop, _, cx| {
                     app.handle_media_command(MediaCommand::Stop, cx)
-                }))
-            })
-            .when(can_skip, |root| {
-                root.on_action(cx.listener(|app, _: &NextTrack, _, cx| app.next_track(cx)))
-                    .on_action(cx.listener(|app, _: &PreviousTrack, _, cx| app.prev_track(cx)))
-            })
-            .on_action(cx.listener(|app, _: &Shuffle, _, cx| app.toggle_shuffle(cx)))
-            .on_action(cx.listener(|app, _: &Repeat, _, cx| app.cycle_repeat(cx)))
-            .when(self.can_seek(), |root| {
-                root.on_action(cx.listener(|app, _: &SeekBack, _, cx| app.step_seek(false, cx)))
-                    .on_action(cx.listener(|app, _: &SeekForward, _, cx| app.step_seek(true, cx)))
-            })
-            .when(self.can_adjust_volume(), |root| {
-                root.on_action(cx.listener(|app, _: &VolumeUp, _, cx| app.step_volume(true, cx)))
-                    .on_action(cx.listener(|app, _: &Mute, _, cx| app.toggle_mute(cx)))
-                    .on_action(cx.listener(|app, _: &VolumeDown, _, cx| app.step_volume(false, cx)))
-            })
+                }),
+            )
+        })
+        .when(can_skip, |root| {
+            root.on_action(cx.listener(|app, _: &NextTrack, _, cx| app.next_track(cx)))
+                .on_action(cx.listener(|app, _: &PreviousTrack, _, cx| app.prev_track(cx)))
+        })
+        .on_action(cx.listener(|app, _: &Shuffle, _, cx| app.toggle_shuffle(cx)))
+        .on_action(cx.listener(|app, _: &Repeat, _, cx| app.cycle_repeat(cx)))
+        .when(self.can_seek(), |root| {
+            root.on_action(cx.listener(|app, _: &SeekBack, _, cx| app.step_seek(false, cx)))
+                .on_action(cx.listener(|app, _: &SeekForward, _, cx| app.step_seek(true, cx)))
+        })
+        .when(self.can_adjust_volume(), |root| {
+            root.on_action(cx.listener(|app, _: &VolumeUp, _, cx| app.step_volume(true, cx)))
+                .on_action(cx.listener(|app, _: &Mute, _, cx| app.toggle_mute(cx)))
+                .on_action(cx.listener(|app, _: &VolumeDown, _, cx| app.step_volume(false, cx)))
+        })
     }
 
     pub(super) fn step_seek(&mut self, forward: bool, cx: &mut Context<Self>) {

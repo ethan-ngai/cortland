@@ -21,6 +21,12 @@ const WIDTH: Pixels = px(376.);
 const HEIGHT: Pixels = px(132.);
 const PANEL_HEIGHT: Pixels = px(316.);
 const COVER: Pixels = px(48.);
+const MIN_WIDTH: Pixels = px(360.);
+const MAX_WIDTH: Pixels = px(520.);
+const MAX_COMPACT: Pixels = px(180.);
+
+const MIN_PANEL: Pixels = px(192.);
+const MAX_PANEL: Pixels = px(540.);
 
 // Remember user dimensions only at rest. Intermediate native resize events
 // must never become the destination of a reversed transition.
@@ -45,6 +51,16 @@ impl Default for PanelLayout {
 }
 
 impl PanelLayout {
+    fn height_limits(&self) -> (Pixels, Pixels) {
+        if self.moving {
+            (self.compact, self.compact + MAX_PANEL)
+        } else if self.open {
+            (self.compact + MIN_PANEL, self.compact + MAX_PANEL)
+        } else {
+            (HEIGHT, MAX_COMPACT)
+        }
+    }
+
     fn update(
         &mut self,
         tab: Option<CompanionTab>,
@@ -53,9 +69,9 @@ impl PanelLayout {
     ) -> Option<Pixels> {
         if !self.moving {
             if self.open {
-                self.panel_height = (height - self.compact).max(px(120.));
+                self.panel_height = (height - self.compact).clamp(MIN_PANEL, MAX_PANEL);
             } else {
-                self.compact = height.max(HEIGHT);
+                self.compact = height.clamp(HEIGHT, MAX_COMPACT);
             }
         }
         self.content = tab.or(self.content);
@@ -83,6 +99,13 @@ fn toggle_panel(current: Option<CompanionTab>, tab: CompanionTab) -> Option<Comp
     (current != Some(tab)).then_some(tab)
 }
 
+enum Visibility {
+    Opening,
+    Visible,
+    Closing,
+    Returning(Option<Box<dyn Action>>),
+}
+
 struct MiniPlayer {
     owner: WeakEntity<CortlandApp>,
     main: AnyWindowHandle,
@@ -91,6 +114,9 @@ struct MiniPlayer {
     gradient: Option<AmbientGradient>,
     pinned: Option<bool>,
     layout: PanelLayout,
+    visibility: Visibility,
+    #[cfg(target_os = "macos")]
+    limits: Option<(Pixels, Pixels)>,
     #[cfg(target_os = "macos")]
     grab: Rc<Cell<Option<Point<Pixels>>>>,
 }
@@ -129,17 +155,25 @@ impl CortlandApp {
                 }),
                 app_owns_titlebar_drag: true,
                 is_resizable: true,
-                window_min_size: Some(size(px(360.), HEIGHT)),
+                window_min_size: Some(size(MIN_WIDTH, HEIGHT)),
                 is_minimizable: false,
                 ..Default::default()
             };
             let result = open_window(options, cx, |window, cx| {
                 window.set_window_title(labels::MINI_PLAYER.text());
                 #[cfg(target_os = "macos")]
-                window.set_native_titlebar_visibility(false);
+                {
+                    window.set_native_titlebar_visibility(false);
+                    cortland_platform::macos_window::set_window_alpha(window, 0.);
+                }
                 let pinned =
                     cortland_platform::window_level::set_pinned(window, true).then_some(true);
                 cx.new(|cx| {
+                    let weak = cx.weak_entity();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        weak.update(cx, |view: &mut MiniPlayer, cx| view.close(cx))
+                            .is_err()
+                    });
                     let focus = cx.focus_handle();
                     let initial = focus.clone();
                     window.defer(cx, move |window, cx| initial.focus(window, cx));
@@ -167,6 +201,9 @@ impl CortlandApp {
                         gradient: None,
                         pinned,
                         layout: PanelLayout::default(),
+                        visibility: Visibility::Opening,
+                        #[cfg(target_os = "macos")]
+                        limits: None,
                         #[cfg(target_os = "macos")]
                         grab: Rc::default(),
                     }
@@ -260,22 +297,82 @@ impl MiniPlayer {
             )
     }
 
-    fn return_to_main(
-        &self,
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.visibility = Visibility::Closing;
+        cx.notify();
+    }
+
+    fn window_transition(
+        &mut self,
+        reduce_motion: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-        action: Option<Box<dyn Action>>,
-    ) {
-        let main = self.main;
-        window.remove_window();
-        cx.defer(move |cx| {
-            let _ = main.update(cx, |_, window, cx| {
-                window.activate_window();
-                if let Some(action) = action {
-                    window.dispatch_action(action, cx);
-                }
-            });
-        });
+    ) -> f32 {
+        let opening = matches!(self.visibility, Visibility::Opening);
+        let visible = matches!(self.visibility, Visibility::Visible);
+        let opacity = spring(
+            "mini-window",
+            f32::from(visible || (opening && reduce_motion)),
+            Spring::new(Duration::from_millis(190))
+                .with_damping(1.)
+                .with_travel(!reduce_motion),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        if opening {
+            self.visibility = Visibility::Visible;
+            window.on_next_frame(|window, _| window.refresh());
+        } else if !visible && opacity < 0.01 {
+            window.remove_window();
+            if let Visibility::Returning(action) = &mut self.visibility {
+                let main = self.main;
+                let action = action.take();
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        if let Some(action) = action {
+                            window.dispatch_action(action, cx);
+                        }
+                    });
+                });
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            cortland_platform::macos_window::set_window_alpha(window, opacity);
+            1.
+        }
+        #[cfg(not(target_os = "macos"))]
+        opacity
+    }
+
+    fn resize(&mut self, panel: Option<CompanionTab>, progress: f32, window: &mut Window) {
+        let viewport = window.viewport_size();
+        let target = self.layout.update(panel, viewport.height, progress);
+        let (min, max) = self.layout.height_limits();
+        #[cfg(target_os = "macos")]
+        if self.limits != Some((min, max)) {
+            let points = |value: Pixels| f64::from(f32::from(value));
+            cortland_platform::macos_window::set_content_limits(
+                window,
+                (points(MIN_WIDTH), points(min)),
+                (points(MAX_WIDTH), points(max)),
+            );
+            self.limits = Some((min, max));
+        }
+        let width = viewport.width.clamp(MIN_WIDTH, MAX_WIDTH);
+        let height = target.unwrap_or(viewport.height).clamp(min, max);
+        if size(width, height) != viewport {
+            #[cfg(target_os = "macos")]
+            if height > viewport.height {
+                cortland_platform::macos_window::make_room_below(
+                    window,
+                    f32::from(height - viewport.height).into(),
+                );
+            }
+            window.resize(size(width, height));
+        }
     }
 
     fn backdrop(&mut self, app: &CortlandApp, window: &mut Window, cx: &mut App) -> CanvasGradient {
@@ -309,6 +406,7 @@ impl Render for MiniPlayer {
         };
         self.tooltips.bind_window(window, cx);
         let theme = owner.read(cx).theme();
+        let opacity = self.window_transition(theme.reduce_motion || cx.reduce_motion(), window, cx);
         let pinned = self.pinned == Some(true);
         let pin = SpringIconButton::new(
             "mini-pin",
@@ -348,33 +446,34 @@ impl Render for MiniPlayer {
             theme.text_secondary,
             theme.accent_soft,
             theme.row_hover,
-            |_, window, _| window.remove_window(),
+            cx.listener(|this, _, _, cx| this.close(cx)),
         )
         .tooltip(labels::CLOSE_WINDOW.text(), theme);
         let root = div()
             .id("mini-player")
+            .opacity(opacity)
+            .on_action(cx.listener(|this, _: &app_menu::CloseWindow, _, cx| this.close(cx)))
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &app_menu::MiniPlayer, window, cx| {
-                this.return_to_main(window, cx, None)
+            .on_action(cx.listener(|this, _: &app_menu::MiniPlayer, _, cx| {
+                this.visibility = Visibility::Returning(None);
+                cx.notify()
             }))
-            .on_action(
-                cx.listener(|this, _: &app_menu::FullscreenPlayer, window, cx| {
-                    let visible = this
-                        .owner
-                        .upgrade()
-                        .is_some_and(|app| app.read(cx).fullscreen_player.is_open());
-                    this.return_to_main(
-                        window,
-                        cx,
-                        (!visible).then(|| Box::new(app_menu::FullscreenPlayer) as Box<dyn Action>),
-                    )
-                }),
-            )
+            .on_action(cx.listener(|this, _: &app_menu::FullscreenPlayer, _, cx| {
+                let visible = this
+                    .owner
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).fullscreen_player.is_open());
+                this.visibility = Visibility::Returning(
+                    (!visible).then(|| Box::new(app_menu::FullscreenPlayer) as Box<dyn Action>),
+                );
+                cx.notify()
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.return_to_main(window, cx, None);
+                    this.visibility = Visibility::Returning(None);
+                    cx.notify();
                 } else {
                     let _ = this
                         .owner
@@ -395,20 +494,8 @@ impl Render for MiniPlayer {
                 cx,
             )
             .clamp(0., 1.);
-            let viewport = window.viewport_size();
-            if let Some(height) = self.layout.update(panel, viewport.height, progress)
-                && height != viewport.height
-            {
-                #[cfg(target_os = "macos")]
-                if height > viewport.height {
-                    cortland_platform::macos_window::make_room_below(
-                        window,
-                        f32::from(height - viewport.height).into(),
-                    );
-                }
-                window.resize(size(viewport.width, height));
-            }
-            let header_height = self.layout.compact.min(viewport.height).max(HEIGHT);
+            self.resize(panel, progress, window);
+            let header_height = self.layout.compact;
             let controls = transport_controls(app, &theme, TransportSize::Dock, window, cx);
             let button = |tab, id: &'static str, glyph, active, label: &'static str| {
                 SpringIconButton::new(
@@ -541,6 +628,12 @@ impl Render for MiniPlayer {
     }
 }
 
+fn metadata_scale(width: Pixels, extra: Pixels) -> f32 {
+    let horizontal = (width - WIDTH) / (MAX_WIDTH - WIDTH);
+    let vertical = extra / (MAX_COMPACT - HEIGHT);
+    1. + 0.2 * (horizontal.clamp(0., 1.) + vertical.clamp(0., 1.))
+}
+
 fn details(
     app: &CortlandApp,
     theme: CortlandTheme,
@@ -550,7 +643,22 @@ fn details(
 ) -> Div {
     let travel = !theme.reduce_motion && !cx.reduce_motion();
     let track = app.current_track();
-    let side = (COVER + extra).min(window.viewport_size().width * 0.4);
+    let side = COVER + extra;
+    let scale = metadata_scale(window.viewport_size().width, extra);
+    // Request a single sharp rendition for the full resize range. A drag
+    // shouldn't have to wait for successive thumbnail downloads.
+    let artwork = track.and_then(|track| {
+        let width = COVER + (MAX_COMPACT - HEIGHT);
+        if track.artwork_url.is_none()
+            && let Some(album) = app
+                .playing_album()
+                .or_else(|| app.canonical_album_for_track(track))
+            && let Some(url) = album.artwork_url.as_deref()
+        {
+            return app.demand_cover(&album.id, Some(url), width, cx);
+        }
+        app.demand_track_cover(track, width, cx.weak_entity())
+    });
     let cover = fade_detail(
         "mini-cover",
         app.playing_cover(),
@@ -572,8 +680,8 @@ fn details(
             title_with_explicit_badge(
                 div()
                     .truncate()
-                    .text_size(DOCK_TITLE_SIZE)
-                    .line_height(DOCK_TITLE_LINE_HEIGHT)
+                    .text_size(DOCK_TITLE_SIZE * scale)
+                    .line_height(DOCK_TITLE_LINE_HEIGHT * scale)
                     .font_weight(FontWeight::MEDIUM)
                     .child(title.clone()),
                 *explicit,
@@ -591,8 +699,8 @@ fn details(
         |artist, _, _, _| {
             div()
                 .truncate()
-                .text_size(DOCK_ARTIST_SIZE)
-                .line_height(DOCK_ARTIST_LINE_HEIGHT)
+                .text_size(DOCK_ARTIST_SIZE * scale)
+                .line_height(DOCK_ARTIST_LINE_HEIGHT * scale)
                 .text_color(theme.text_secondary)
                 .child(artist.clone())
         },
@@ -608,6 +716,7 @@ fn details(
         .flex()
         .items_center()
         .gap_3()
+        .children(artwork)
         .child(cover.flex_none())
         .child(
             div()
@@ -629,7 +738,7 @@ fn timeline(
 ) -> Div {
     let state = app.playback_state();
     let elapsed = state.position.as_secs();
-    let remaining = state.duration.as_secs().saturating_sub(elapsed);
+    let total = state.duration.as_secs();
     div()
         .flex()
         .items_center()
@@ -644,12 +753,36 @@ fn timeline(
                 .flex_1()
                 .child(scrub_slider("mini-scrub", px(16.), window, cx)),
         )
-        .child(format!("−{}", format_duration(remaining)))
+        .child(format_duration(total))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CompanionTab, PanelLayout, px, toggle_panel};
+    use super::{CompanionTab, PanelLayout, metadata_scale, px, toggle_panel};
+
+    #[test]
+    fn metadata_grows_with_both_dimensions_but_stays_bounded() {
+        assert_eq!(metadata_scale(px(360.), px(0.)), 1.);
+        assert_eq!(metadata_scale(px(376.), px(48.)), 1.2);
+        assert_eq!(metadata_scale(px(520.), px(0.)), 1.2);
+        assert_eq!(metadata_scale(px(720.), px(120.)), 1.4);
+    }
+
+    #[test]
+    fn resize_limits_reserve_the_panel_and_release_it_for_collapse() {
+        let mut layout = PanelLayout::default();
+        layout.update(None, px(400.), 0.);
+        assert_eq!(layout.compact, px(180.));
+        for tab in [CompanionTab::Queue, CompanionTab::Lyrics] {
+            layout.update(Some(tab), px(180.), 1.);
+            layout.update(Some(tab), px(132.), 1.);
+            assert_eq!(layout.height_limits(), (px(372.), px(720.)));
+            assert_eq!(layout.update(None, px(372.), 0.5), Some(px(276.)));
+            assert_eq!(layout.height_limits().0, px(180.));
+            layout.update(None, px(276.), 0.);
+            assert_eq!(layout.height_limits(), (px(132.), px(180.)));
+        }
+    }
 
     #[test]
     fn switching_panels_keeps_the_window_expanded_until_the_active_tab_is_toggled() {
