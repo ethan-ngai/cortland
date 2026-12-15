@@ -3154,7 +3154,8 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> (Div, [Option<Bounds<Pixels>>; 2]) {
         let menu_inset = self.app_menu_inset(window);
-        let (companion, companion_bounds) = render_companion_with_bounds(self, window, cx);
+        let (companion, companion_bounds, panel_progress) =
+            render_companion_with_bounds(self, window, cx);
         let stage_right =
             companion_bounds.map_or(window.viewport_size().width, |bounds| bounds.left());
         let (dock, dock_bounds) =
@@ -3181,7 +3182,7 @@ impl CortlandApp {
                                 StageView::Library(section) => library_pages::render(self, section, window, cx),
                                 StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => self.render_playlist_page(window, cx),
                                 _ if !self.stage_ready() => self.render_catalog_status(window, cx),
-                                StageView::Artist => render_artist_stage(self, artist_scene, window, cx).into_any_element(),
+                                StageView::Artist => render_artist_stage(self, artist_scene, panel_progress, window, cx).into_any_element(),
                                 StageView::TopSongs | StageView::UpcomingConcerts | StageView::Albums | StageView::SinglesAndEps
                                 | StageView::FeaturedAlbums | StageView::LiveAlbums | StageView::CompilationAlbums
                                 | StageView::AppearsOn | StageView::SimilarArtists | StageView::FeaturedPlaylists

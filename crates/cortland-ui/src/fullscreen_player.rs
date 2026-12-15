@@ -295,6 +295,7 @@ impl CortlandApp {
                 motion: motion_field.clone().filter(|_| ambient),
                 artwork: layout.artwork,
                 motion_opacity,
+                window_edge: 0.,
                 theme,
             }));
             let backdrop = fade_detail(

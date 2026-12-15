@@ -85,6 +85,7 @@ fn shelf_opacity(
 pub(crate) fn render_artist_stage(
     app: &CortlandApp,
     wide: Option<hero::ArtistScene>,
+    panel_progress: f32,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
@@ -97,6 +98,7 @@ pub(crate) fn render_artist_stage(
         .then(|| app.artist_portrait(&artist.portrait_id))
         .flatten();
     let wide_ready = wide.is_some();
+    let window_edge = 1. - panel_progress;
     let wide_opacity = spring(
         ("artist-wide-artwork", artist.id.clone()),
         f32::from(wide_ready),
@@ -175,7 +177,7 @@ pub(crate) fn render_artist_stage(
     let hero_h = hero_h + (wide_height - hero_h) * wide_opacity;
     let scroll_surface = wide.as_ref().map_or_else(
         || app.displayed_ambient_stops().into(),
-        |scene| scene.scroll_surface(app.stage_scroll(), hero_h, theme),
+        |scene| scene.scroll_surface(app.stage_scroll(), hero_h, theme, window_edge),
     );
     let name_size = if narrow_stage {
         34.0_f32
@@ -400,7 +402,7 @@ pub(crate) fn render_artist_stage(
                             )
                         })
                         .when_some(wide, |hero, scene| {
-                            hero.child(scene.render(theme, window, cx).opacity(wide_opacity))
+                            hero.child(scene.render(theme, window_edge, window, cx).opacity(wide_opacity))
                         })
                         .child(
                             div()

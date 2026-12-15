@@ -53,7 +53,6 @@ impl ArtistScene {
         let (height, _) = wide_layout(width, window.rem_size());
         let theme = app.theme();
         let framing = HeroFraming {
-            fade_right: app.companion_open(),
             aspect: width / height,
             scrim: theme.artwork_scrim,
         };
@@ -142,6 +141,7 @@ impl ArtistScene {
         scroll: &ScrollHandle,
         height: f32,
         theme: CortlandTheme,
+        window_edge: f32,
     ) -> ScrollEdgeSurface {
         let artwork = Bounds::new(
             scroll.bounds().origin + scroll.offset(),
@@ -152,17 +152,35 @@ impl ArtistScene {
             motion: self.motion.as_ref().map(|frame| frame.backdrop.clone()),
             artwork,
             motion_opacity: self.opacity,
+            window_edge,
             theme,
         }))
     }
 
-    pub(super) fn render(self, theme: CortlandTheme, window: &mut Window, cx: &mut App) -> Div {
+    pub(super) fn render(
+        self,
+        theme: CortlandTheme,
+        window_edge: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
         let layer = |frame: &FullscreenCover| {
             div()
                 .absolute()
                 .inset_0()
                 .when(theme.fullscreen_spill_opacity() > 0., |layer| {
-                    layer.child(artwork_spill(&frame.backdrop, theme))
+                    let opacity = theme.fullscreen_spill_opacity();
+                    layer
+                        .child(artwork_spill(&frame.backdrop.spill, opacity))
+                        .when(window_edge > 0., |layer| {
+                            layer.children(
+                                frame
+                                    .backdrop
+                                    .window_spill
+                                    .as_ref()
+                                    .map(|image| artwork_spill(image, opacity * window_edge)),
+                            )
+                        })
                 })
                 .child(
                     img(frame.image.clone())
@@ -171,6 +189,20 @@ impl ArtistScene {
                         .size_full()
                         .object_fit(ObjectFit::Fill),
                 )
+                .when(window_edge > 0., |layer| {
+                    layer.children(frame.window_edge.as_ref().map(|edge| {
+                        let fraction =
+                            edge.size().width.0 as f32 / frame.image.size().width.0 as f32;
+                        img(edge.clone())
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .h_full()
+                            .w(relative(fraction))
+                            .object_fit(ObjectFit::Fill)
+                            .opacity(window_edge)
+                    }))
+                })
         };
         div()
             .absolute()

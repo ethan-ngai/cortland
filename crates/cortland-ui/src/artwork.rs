@@ -189,6 +189,7 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 pub(crate) struct FullscreenCover {
     pub(crate) image: CoverImage,
     pub(crate) portrait: CoverImage,
+    pub(crate) window_edge: Option<CoverImage>,
     pub(crate) backdrop: FullscreenField,
 }
 
@@ -255,7 +256,6 @@ fn artwork_blurs(reduced: &image::RgbaImage) -> (image::RgbaImage, image::RgbaIm
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct HeroFraming {
-    pub fade_right: bool,
     pub aspect: f32,
     pub scrim: Hsla,
 }
@@ -286,12 +286,53 @@ impl HeroFraming {
         let sampled = image::imageops::resize(&pixels, 288, 288, FilterType::Nearest);
         let reduced = image::imageops::resize(&sampled, 96, 96, FilterType::Triangle);
         let (soft, diffuse, sigma) = artwork_blurs(&reduced);
-        feather_fullscreen_cover(&mut pixels, &soft, &diffuse, self.fade_right);
+        // Keep only the right quarter as a sharp overlay. Both endpoints come
+        // from this frame, so the panel spring never waits for another decode.
+        let edge_width = width.div_ceil(4);
+        let mut edge =
+            image::imageops::crop_imm(&pixels, width - edge_width, 0, edge_width, height)
+                .to_image();
+        let strip = |blur: &image::RgbaImage| {
+            let w = blur.width() / 4;
+            image::imageops::crop_imm(blur, blur.width() - w, 0, w, blur.height()).to_image()
+        };
+        feather_fullscreen_cover(&mut edge, &strip(&soft), &strip(&diffuse), false);
+        feather_fullscreen_cover(&mut pixels, &soft, &diffuse, true);
+        self.shade(&mut pixels, 0, width);
+        self.shade(&mut edge, width - edge_width, width);
+        // Source-over needs only the missing alpha at the bottom corner.
+        for (row, base) in edge.rows_mut().zip(pixels.rows()) {
+            for (x, (pixel, under)) in row
+                .zip(base.skip((width - edge_width) as usize))
+                .enumerate()
+            {
+                let target = f32::from(pixel[3]);
+                let alpha = f32::from(under[3]);
+                let coverage = if alpha == 255. {
+                    1.
+                } else {
+                    (target - alpha) / (255. - alpha)
+                };
+                let join = smootherstep(0., 0.08, x as f32 / edge_width as f32);
+                pixel[3] = (255. * coverage * join).round() as u8;
+            }
+        }
+        let image = CoverImage::from_bgra(pixels);
+        FullscreenCover {
+            portrait: image.clone(),
+            image,
+            window_edge: Some(CoverImage::from_bgra(edge)),
+            backdrop: artwork_atmosphere(&diffuse, sigma, 96, None),
+        }
+    }
+
+    fn shade(self, pixels: &mut image::RgbaImage, offset: u32, full_width: u32) {
+        let (width, height) = pixels.dimensions();
         // Shade inside the feather's alpha so neither scrim ends in a straight line.
         let Rgba { r, g, b, a } = self.scrim.into();
         let tint = [b, g, r].map(|c| c * 255.);
         let left: Vec<_> = (0..width)
-            .map(|x| a * (1. - smootherstep(0., 0.75, x as f32 / width as f32)))
+            .map(|x| a * (1. - smootherstep(0., 0.75, (offset + x) as f32 / full_width as f32)))
             .collect();
         for (y, row) in pixels.rows_mut().enumerate() {
             let bottom = a * smootherstep(0.32, 1., y as f32 / height as f32);
@@ -301,12 +342,6 @@ impl HeroFraming {
                     *c = lerp(*c as f32, t, strength).round() as u8;
                 }
             }
-        }
-        let image = CoverImage::from_bgra(pixels);
-        FullscreenCover {
-            portrait: image.clone(),
-            image,
-            backdrop: artwork_atmosphere(&diffuse, sigma, 96, self.fade_right.then_some(1.)),
         }
     }
 }
@@ -336,6 +371,7 @@ fn finish_fullscreen_cover(
     FullscreenCover {
         image: CoverImage::from_bgra(pixels),
         portrait: CoverImage::from_bgra(portrait),
+        window_edge: None,
         backdrop: artwork_atmosphere(&diffuse, sigma, spill_side, Some(FULLSCREEN_SPILL_WIDTH)),
     }
 }
@@ -422,15 +458,16 @@ pub(crate) struct FullscreenField {
     pub(crate) tones: [Hsla; 2],
     pub(crate) spill: CoverImage,
     pub(crate) spill_width: f32,
+    pub(crate) window_spill: Option<CoverImage>,
 }
 
 fn artwork_atmosphere(
     diffuse: &image::RgbaImage,
     sigma: f32,
     side: u32,
-    right_fade_end: Option<f32>,
+    extended_width: Option<f32>,
 ) -> FullscreenField {
-    let spill_width = right_fade_end.unwrap_or(1.);
+    let spill_width = extended_width.unwrap_or(1.);
     let far = image::imageops::blur(diffuse, 23. * sigma);
     let sample = |image: &image::RgbaImage, x: f32, y: f32| {
         image::imageops::sample_bilinear(image, x, y)
@@ -454,22 +491,33 @@ fn artwork_atmosphere(
             1. - 0.12 * smootherstep(1., FULLSCREEN_SPILL_WIDTH, p)
         }
     };
+    let mut window_spill = extended_width
+        .is_none()
+        .then(|| image::RgbaImage::new(side, side));
     let spill = image::RgbaImage::from_fn(side, side, |x, y| {
         let u = x as f32 / (side - 1) as f32 * spill_width;
         let v = y as f32 / (side - 1) as f32 * FULLSCREEN_SPILL_HEIGHT;
         let near = sample(diffuse, extend(u), extend(v));
         let distant = sample(&far, extend(u), extend(v));
         let spread = smootherstep(0.87, 1.43, u.max(v));
-        let opacity = right_fade_end.map_or(1., |end| 1. - smootherstep(0.74, end, u))
-            * (1. - smootherstep(0.62, FULLSCREEN_SPILL_HEIGHT, v));
-        image::Rgba([
+        let right = smootherstep(0.74, spill_width, u);
+        let bottom = 1. - smootherstep(0.62, FULLSCREEN_SPILL_HEIGHT, v);
+        let opacity = (1. - right) * bottom;
+        let pixel = image::Rgba([
             lerp(f32::from(near[0]), f32::from(distant[0]), spread).round() as u8,
             lerp(f32::from(near[1]), f32::from(distant[1]), spread).round() as u8,
             lerp(f32::from(near[2]), f32::from(distant[2]), spread).round() as u8,
             (255. * opacity).round() as u8,
-        ])
+        ]);
+        if let Some(extra) = &mut window_spill {
+            let mut overlay = pixel;
+            overlay[3] = (255. * right * bottom).round() as u8;
+            extra.put_pixel(x, y, overlay);
+        }
+        pixel
     });
     FullscreenField {
+        window_spill: window_spill.map(CoverImage::from_bgra),
         tones,
         spill: CoverImage::from_bgra(spill),
         spill_width,
@@ -1541,7 +1589,6 @@ mod tests {
     #[test]
     fn artist_spill_reaches_transparency_before_the_stage_clips_it() {
         let framing = HeroFraming {
-            fade_right: true,
             aspect: 2.,
             scrim: gpui_kit::hsla(0., 0., 0., 0.8),
         };
@@ -1566,7 +1613,6 @@ mod tests {
     #[test]
     fn artist_window_border_preserves_detail_and_bottom_fade() {
         let framing = HeroFraming {
-            fade_right: false,
             aspect: 2.,
             scrim: gpui_kit::hsla(0., 0., 0., 0.8),
         };
@@ -1575,12 +1621,13 @@ mod tests {
         });
         let poster = CoverImage::from_bgra(source.clone());
         for frame in [framing.poster(&poster), framing.bake(source)] {
-            let bytes = frame.image.render_image().as_bytes(0).unwrap();
+            let sharp = frame.window_edge.as_ref().unwrap();
+            let bytes = sharp.render_image().as_bytes(0).unwrap();
             assert_eq!(
-                &bytes[318 * 4..320 * 4],
+                &bytes[78 * 4..80 * 4],
                 &[255, 80, 150, 255, 0, 80, 150, 255]
             );
-            for layer in [&frame.image, &frame.backdrop.spill] {
+            for layer in [sharp, frame.backdrop.window_spill.as_ref().unwrap()] {
                 let width = layer.size().width.0 as usize;
                 let pixels = layer.render_image().as_bytes(0).unwrap();
                 assert_eq!(pixels[width * 4 - 1], 255);
@@ -1590,9 +1637,40 @@ mod tests {
     }
 
     #[test]
+    fn artist_edge_interpolates_on_the_same_frame_without_doubling_the_bottom_fade() {
+        let frame = HeroFraming {
+            aspect: 2.,
+            scrim: gpui_kit::hsla(0., 0., 0., 0.8),
+        }
+        .bake(image::RgbaImage::from_pixel(
+            320,
+            160,
+            image::Rgba([20, 90, 180, 255]),
+        ));
+        let edge = frame
+            .window_edge
+            .as_ref()
+            .unwrap()
+            .render_image()
+            .as_bytes(0)
+            .unwrap();
+        let base = frame.image.render_image().as_bytes(0).unwrap();
+        for y in 0..160 {
+            let target = f32::from(base[y * 320 * 4 + 3]);
+            for x in 0..80 {
+                let under = f32::from(base[(y * 320 + 240 + x) * 4 + 3]);
+                let over = f32::from(edge[(y * 80 + x) * 4 + 3]);
+                for progress in [0., 0.25, 0.75, 0.5, 1.] {
+                    let composed = under + over * (1. - progress) * (1. - under / 255.);
+                    assert!((composed - lerp(target, under, progress)).abs() <= 1.);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn artist_frame_crops_before_feathering_and_tracks_live_color() {
         let framing = HeroFraming {
-            fade_right: true,
             aspect: 2.,
             scrim: gpui_kit::hsla(0., 0., 0., 0.),
         };

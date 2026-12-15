@@ -1,5 +1,5 @@
 use crate::{
-    artwork::{FULLSCREEN_SPILL_HEIGHT, FullscreenCover, FullscreenField},
+    artwork::{CoverImage, FULLSCREEN_SPILL_HEIGHT, FullscreenCover, FullscreenField},
     theme::CortlandTheme,
 };
 use gpui_kit::{
@@ -66,7 +66,7 @@ pub(crate) fn backdrop_field(
         .size_full()
         .bg(field_gradient(theme.fullscreen_ambient(field.tones)))
         .child(
-            artwork_spill(field, theme)
+            artwork_spill(&field.spill, theme.fullscreen_spill_opacity())
                 .left(spill.left())
                 .top(spill.top())
                 .w(spill.size.width)
@@ -105,15 +105,15 @@ pub(crate) fn field_gradient([top, bottom]: [Hsla; 2]) -> Background {
     )
 }
 
-pub(crate) fn artwork_spill(field: &FullscreenField, theme: CortlandTheme) -> Img {
-    img(field.spill.clone())
+pub(crate) fn artwork_spill(image: &CoverImage, opacity: f32) -> Img {
+    img(image.clone())
         .absolute()
         .top_0()
         .left_0()
-        .w(relative(field.spill_width))
+        .w_full()
         .h(relative(FULLSCREEN_SPILL_HEIGHT))
         .object_fit(ObjectFit::Fill)
-        .opacity(theme.fullscreen_spill_opacity())
+        .opacity(opacity)
 }
 
 pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels, portrait: bool) -> Img {
@@ -130,6 +130,7 @@ pub(crate) struct FullscreenEdgeColors {
     pub(crate) motion: Option<FullscreenField>,
     pub(crate) artwork: Bounds<Pixels>,
     pub(crate) motion_opacity: f32,
+    pub(crate) window_edge: f32,
     pub(crate) theme: CortlandTheme,
 }
 
@@ -159,11 +160,16 @@ impl FullscreenEdgeColors {
             let offset = (y * size.width.0 as usize + x) * 4;
             let bytes = field.spill.render_image().as_bytes(0).unwrap();
             let [b, g, r, a] = [0, 1, 2, 3].map(|i| f32::from(bytes[offset + i]) / 255.);
+            let opacity = self.theme.fullscreen_spill_opacity();
+            let extra = field.window_spill.as_ref().map_or(0., |image| {
+                let bytes = image.render_image().as_bytes(0).unwrap();
+                f32::from(bytes[offset + 3]) / 255. * opacity * self.window_edge
+            });
             base.blend(Hsla::from(Rgba {
                 r,
                 g,
                 b,
-                a: a * self.theme.fullscreen_spill_opacity(),
+                a: extra + (1. - extra) * a * opacity,
             }))
         };
         let still = self.still.as_ref().map_or(self.theme.background, sample);
