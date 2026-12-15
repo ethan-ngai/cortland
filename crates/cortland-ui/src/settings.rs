@@ -19,6 +19,7 @@ use cortland_core::{CoreError, SettingsSection, Shortcut};
 use gpui_kit::base::Input;
 use sections::{render_search_content, render_section_content};
 
+const PAGE_SPRING: Spring = Spring::new(Duration::from_millis(245)).with_damping(0.93);
 const NAV_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const PRESS_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.62);
 
@@ -476,6 +477,25 @@ impl CortlandApp {
 
         let nav_scroll = scroll_handle("settings-nav-scroll-handle", window, cx);
         let content_scroll = scroll_handle("settings-content-scroll-handle", window, cx);
+        // Search is one page. Refining the query should never restart its entrance.
+        let page = (!is_searching).then_some(active_section);
+        let transition = window.use_keyed_state("settings-page", cx, |_, _| (page, 0_u64));
+        let revision = transition.update(cx, |(previous, revision), _| {
+            if *previous != page {
+                *previous = page;
+                *revision += 1;
+                content_scroll.set_offset(Point::default());
+            }
+            *revision as f32
+        });
+        let position = spring(
+            "settings-page-position",
+            revision,
+            PAGE_SPRING.with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+            window,
+            cx,
+        );
+        let page_remaining = (revision - position).clamp(0., 1.);
         let left_rail = self.render_settings_nav_rail(
             &search_input,
             search_focus_t,
@@ -494,6 +514,7 @@ impl CortlandApp {
             notice_text,
             notice_progress,
             &content_scroll,
+            page_remaining,
             cx,
         );
 
@@ -740,6 +761,7 @@ impl CortlandApp {
         notice_text: Option<String>,
         notice_progress: f32,
         scroll: &ScrollHandle,
+        page_remaining: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = self.theme;
@@ -840,6 +862,9 @@ impl CortlandApp {
         };
 
         let mut inner = div()
+            .relative()
+            .top(rems(0.5 * page_remaining))
+            .opacity(1. - 0.85 * page_remaining)
             .w_full()
             .max_w(rems(42.))
             .mx_auto()
