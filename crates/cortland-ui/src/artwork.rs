@@ -200,7 +200,7 @@ pub(crate) fn bake_remote_fullscreen_artwork(bytes: &[u8]) -> Option<FullscreenC
     Some(bake_fullscreen_artwork(decode_remote_artwork(bytes)?))
 }
 
-pub(crate) const FULLSCREEN_SPILL_WIDTH: f32 = 1.57;
+const FULLSCREEN_SPILL_WIDTH: f32 = 1.57;
 pub(crate) const FULLSCREEN_SPILL_HEIGHT: f32 = 1.13;
 
 fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
@@ -305,7 +305,8 @@ impl HeroFraming {
         FullscreenCover {
             portrait: image.clone(),
             image,
-            backdrop: fullscreen_atmosphere(&diffuse, sigma, 96),
+            // The stage clips at the hero’s right edge, even with a companion open.
+            backdrop: artwork_atmosphere(&diffuse, sigma, 96, 1.),
         }
     }
 }
@@ -335,7 +336,7 @@ fn finish_fullscreen_cover(
     FullscreenCover {
         image: CoverImage::from_bgra(pixels),
         portrait: CoverImage::from_bgra(portrait),
-        backdrop: fullscreen_atmosphere(&diffuse, sigma, spill_side),
+        backdrop: artwork_atmosphere(&diffuse, sigma, spill_side, FULLSCREEN_SPILL_WIDTH),
     }
 }
 
@@ -420,9 +421,15 @@ fn feather_fullscreen_cover(
 pub(crate) struct FullscreenField {
     pub(crate) tones: [Hsla; 2],
     pub(crate) spill: CoverImage,
+    pub(crate) spill_width: f32,
 }
 
-fn fullscreen_atmosphere(diffuse: &image::RgbaImage, sigma: f32, side: u32) -> FullscreenField {
+fn artwork_atmosphere(
+    diffuse: &image::RgbaImage,
+    sigma: f32,
+    side: u32,
+    spill_width: f32,
+) -> FullscreenField {
     let far = image::imageops::blur(diffuse, 23. * sigma);
     let sample = |image: &image::RgbaImage, x: f32, y: f32| {
         image::imageops::sample_bilinear(image, x, y)
@@ -447,12 +454,12 @@ fn fullscreen_atmosphere(diffuse: &image::RgbaImage, sigma: f32, side: u32) -> F
         }
     };
     let spill = image::RgbaImage::from_fn(side, side, |x, y| {
-        let u = x as f32 / (side - 1) as f32 * FULLSCREEN_SPILL_WIDTH;
+        let u = x as f32 / (side - 1) as f32 * spill_width;
         let v = y as f32 / (side - 1) as f32 * FULLSCREEN_SPILL_HEIGHT;
         let near = sample(diffuse, extend(u), extend(v));
         let distant = sample(&far, extend(u), extend(v));
         let spread = smootherstep(0.87, 1.43, u.max(v));
-        let opacity = (1. - smootherstep(0.74, FULLSCREEN_SPILL_WIDTH, u))
+        let opacity = (1. - smootherstep(0.74, spill_width, u))
             * (1. - smootherstep(0.62, FULLSCREEN_SPILL_HEIGHT, v));
         image::Rgba([
             lerp(f32::from(near[0]), f32::from(distant[0]), spread).round() as u8,
@@ -464,6 +471,7 @@ fn fullscreen_atmosphere(diffuse: &image::RgbaImage, sigma: f32, side: u32) -> F
     FullscreenField {
         tones,
         spill: CoverImage::from_bgra(spill),
+        spill_width,
     }
 }
 
@@ -1497,7 +1505,7 @@ mod tests {
                 [211, 94, 29, 255]
             })
         });
-        let atmosphere = fullscreen_atmosphere(&diffuse, 1., 144);
+        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, FULLSCREEN_SPILL_WIDTH);
         let field = atmosphere.spill.0.image.as_bytes(0).unwrap();
         let size = atmosphere.spill.size().width.0 as usize;
         let pixel = |x, y| -> [u8; 4] {
@@ -1518,7 +1526,7 @@ mod tests {
     fn fullscreen_spill_is_registered_to_the_cover_in_the_feather() {
         let diffuse =
             image::RgbaImage::from_fn(256, 256, |x, y| image::Rgba([y as u8, 0, x as u8, 255]));
-        let atmosphere = fullscreen_atmosphere(&diffuse, 1., 144);
+        let atmosphere = artwork_atmosphere(&diffuse, 1., 144, FULLSCREEN_SPILL_WIDTH);
         let side = atmosphere.spill.size().width.0 as usize;
         let x = (0.80 / FULLSCREEN_SPILL_WIDTH * (side - 1) as f32).round() as usize;
         let y = (0.42 / FULLSCREEN_SPILL_HEIGHT * (side - 1) as f32).round() as usize;
@@ -1527,6 +1535,30 @@ mod tests {
         assert!(pixels[offset].abs_diff(107) <= 2);
         assert!(pixels[offset + 2].abs_diff(204) <= 2);
         assert!(pixels[offset + 3] > 240);
+    }
+
+    #[test]
+    fn artist_spill_reaches_transparency_before_the_stage_clips_it() {
+        let framing = HeroFraming {
+            aspect: 2.,
+            scrim: gpui_kit::hsla(0., 0., 0., 0.8),
+        };
+        let source = image::RgbaImage::from_pixel(320, 160, image::Rgba([220, 150, 80, 255]));
+        let poster = CoverImage::from_bgra(source.clone());
+        for frame in [framing.poster(&poster), framing.bake(source)] {
+            assert_eq!(frame.backdrop.spill_width, 1.);
+            for layer in [&frame.image, &frame.backdrop.spill] {
+                let width = layer.size().width.0 as usize;
+                let bytes = layer.render_image().as_bytes(0).unwrap();
+                for row in bytes.chunks_exact(width * 4) {
+                    assert_eq!(row[width * 4 - 1], 0);
+                    assert!(row[(width - 1) * 4 - 1] <= 1);
+                }
+                let alpha = |x: usize| bytes[x * 4 + 3];
+                assert_eq!(alpha(width / 2), 255);
+                assert!((1..255).contains(&alpha(width * 9 / 10)));
+            }
+        }
     }
 
     #[test]

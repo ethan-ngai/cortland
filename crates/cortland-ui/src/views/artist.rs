@@ -175,7 +175,7 @@ pub(crate) fn render_artist_stage(
     let hero_h = hero_h + (wide_height - hero_h) * wide_opacity;
     let scroll_surface = wide.as_ref().map_or_else(
         || app.displayed_ambient_stops().into(),
-        |scene| scene.scroll_surface(app.stage_scroll(), stage_w, hero_h, theme),
+        |scene| scene.scroll_surface(app.stage_scroll(), hero_h, theme),
     );
     let name_size = if narrow_stage {
         34.0_f32
@@ -400,7 +400,7 @@ pub(crate) fn render_artist_stage(
                             )
                         })
                         .when_some(wide, |hero, scene| {
-                            hero.child(scene.render(stage_w, hero_h, theme).opacity(wide_opacity))
+                            hero.child(scene.render(theme).opacity(wide_opacity))
                         })
                         .child(
                             div()

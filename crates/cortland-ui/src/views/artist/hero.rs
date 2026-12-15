@@ -138,13 +138,12 @@ impl ArtistScene {
     pub(super) fn scroll_surface(
         &self,
         scroll: &ScrollHandle,
-        width: f32,
         height: f32,
         theme: CortlandTheme,
     ) -> ScrollEdgeSurface {
         let artwork = Bounds::new(
             scroll.bounds().origin + scroll.offset(),
-            size(px(width), px(height)),
+            size(scroll.bounds().size.width, px(height)),
         );
         ScrollEdgeSurface::Fullscreen(std::rc::Rc::new(FullscreenEdgeColors {
             still: Some(self.still.backdrop.clone()),
@@ -155,15 +154,14 @@ impl ArtistScene {
         }))
     }
 
-    pub(super) fn render(self, width: f32, height: f32, theme: CortlandTheme) -> Div {
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+    pub(super) fn render(self, theme: CortlandTheme) -> Div {
         let layer = |frame: FullscreenCover, opacity: f32| {
             div()
                 .absolute()
                 .inset_0()
                 .opacity(opacity)
                 .when(theme.fullscreen_spill_opacity() > 0., |layer| {
-                    layer.child(artwork_spill(&frame.backdrop, bounds, theme))
+                    layer.child(artwork_spill(&frame.backdrop, theme))
                 })
                 .child(
                     img(frame.image)

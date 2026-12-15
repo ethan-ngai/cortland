@@ -1,5 +1,5 @@
 use crate::{
-    artwork::{FULLSCREEN_SPILL_HEIGHT, FULLSCREEN_SPILL_WIDTH, FullscreenCover, FullscreenField},
+    artwork::{FULLSCREEN_SPILL_HEIGHT, FullscreenCover, FullscreenField},
     theme::CortlandTheme,
 };
 use gpui_kit::{
@@ -45,11 +45,11 @@ pub(crate) fn artwork_handoff(
 const SURFACE_TOP: f32 = 0.09;
 const SURFACE_BOTTOM: f32 = 0.84;
 
-fn spill_bounds(artwork: Bounds<Pixels>) -> Bounds<Pixels> {
+fn spill_bounds(field: &FullscreenField, artwork: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::new(
         artwork.origin,
         size(
-            artwork.size.width * FULLSCREEN_SPILL_WIDTH,
+            artwork.size.width * field.spill_width,
             artwork.size.height * FULLSCREEN_SPILL_HEIGHT,
         ),
     )
@@ -60,11 +60,18 @@ pub(crate) fn backdrop_field(
     artwork: Bounds<Pixels>,
     theme: CortlandTheme,
 ) -> Div {
+    let spill = spill_bounds(field, artwork);
     div()
         .relative()
         .size_full()
         .bg(field_gradient(theme.fullscreen_ambient(field.tones)))
-        .child(artwork_spill(field, artwork, theme))
+        .child(
+            artwork_spill(field, theme)
+                .left(spill.left())
+                .top(spill.top())
+                .w(spill.size.width)
+                .h(spill.size.height),
+        )
 }
 
 pub(crate) fn field_color([top, bottom]: [Hsla; 2], y: f32) -> Hsla {
@@ -98,18 +105,13 @@ pub(crate) fn field_gradient([top, bottom]: [Hsla; 2]) -> Background {
     )
 }
 
-pub(crate) fn artwork_spill(
-    field: &FullscreenField,
-    artwork: Bounds<Pixels>,
-    theme: CortlandTheme,
-) -> Img {
-    let spill = spill_bounds(artwork);
+pub(crate) fn artwork_spill(field: &FullscreenField, theme: CortlandTheme) -> Img {
     img(field.spill.clone())
         .absolute()
-        .left(spill.left())
-        .top(spill.top())
-        .w(spill.size.width)
-        .h(spill.size.height)
+        .top_0()
+        .left_0()
+        .w(relative(field.spill_width))
+        .h(relative(FULLSCREEN_SPILL_HEIGHT))
         .object_fit(ObjectFit::Fill)
         .opacity(theme.fullscreen_spill_opacity())
 }
@@ -134,13 +136,17 @@ pub(crate) struct FullscreenEdgeColors {
 impl FullscreenEdgeColors {
     #[cfg(not(feature = "baked-glass"))]
     pub(crate) fn spill_right(&self) -> Pixels {
-        spill_bounds(self.artwork).right()
+        self.still
+            .iter()
+            .chain(&self.motion)
+            .map(|field| spill_bounds(field, self.artwork).right())
+            .fold(self.artwork.left(), Pixels::max)
     }
 
     pub(crate) fn at(&self, viewport: Size<Pixels>, point: Point<Pixels>) -> Hsla {
-        let spill = spill_bounds(self.artwork);
         let y = point.y / viewport.height.max(px(1.));
         let sample = |field: &FullscreenField| {
+            let spill = spill_bounds(field, self.artwork);
             let base = field_color(self.theme.fullscreen_ambient(field.tones), y);
             if spill.is_empty() || !spill.contains(&point) {
                 return base;
