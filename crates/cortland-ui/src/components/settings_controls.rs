@@ -1,20 +1,20 @@
 use crate::{
     assets::CortlandIcon,
     components::{glass::icon, pointer_region::pointer_region},
-    theme::{AppearanceMode, CortlandTheme, RADIUS_FULL, display_font, tabular_sans_font, ui_font},
+    theme::{CortlandTheme, RADIUS_FULL, display_font, tabular_sans_font, ui_font},
 };
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
     *,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 const HOVER_SPRING: Spring = Spring::new(Duration::from_millis(155)).with_damping(0.90);
 const PRESS_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.62);
 const TOGGLE_SPRING: Spring = Spring::new(Duration::from_millis(200)).with_damping(0.76);
 const ACTIVE_SPRING: Spring = Spring::new(Duration::from_millis(190)).with_damping(0.84);
-const SEGMENT_SPRING: Spring = Spring::new(Duration::from_millis(240)).with_damping(0.74);
+const SEGMENT_SPRING: Spring = Spring::new(Duration::from_millis(310)).with_damping(0.94);
 const SEGMENT_DRAG_SPRING: Spring = Spring::new(Duration::from_millis(65)).with_damping(0.95);
 const MENU_OPEN_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.84);
 const MENU_CLOSE_SPRING: Spring = Spring::new(Duration::from_millis(120)).with_damping(0.94);
@@ -533,12 +533,9 @@ type ValueHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App) + 'static>;
 
 #[derive(Default)]
 struct SegmentedState {
-    dragging: bool,
-    pressed: bool,
     press_origin_x: Option<f32>,
     drag_index: Option<f32>,
     hovered_index: Option<usize>,
-    track_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 enum SegmentLabel {
@@ -638,27 +635,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
             cx,
             |_, _| SegmentedState::default(),
         );
-        let (dragging, pressed, drag_index, hovered_index, track_bounds_cell) = {
-            let s = state.read(cx);
-            (
-                s.dragging,
-                s.pressed,
-                s.drag_index,
-                s.hovered_index,
-                s.track_bounds.clone(),
-            )
-        };
+        let snap = state.read(cx);
+        let pressed = snap.press_origin_x.is_some() && !disabled;
+        let hovered_index = snap.hovered_index;
+        let drag_index = snap.drag_index.filter(|_| pressed);
         let reduced = reduce_motion(theme, cx);
         let max_index = count.saturating_sub(1) as f32;
 
-        let target_index = if dragging && !disabled {
-            drag_index.unwrap_or(selected_index as f32)
-        } else {
-            selected_index as f32
-        }
-        .clamp(0.0, max_index);
-
-        let motion = if dragging {
+        let target_index = drag_index.unwrap_or(selected_index as f32);
+        let motion = if drag_index.is_some() {
             SEGMENT_DRAG_SPRING
         } else {
             SEGMENT_SPRING
@@ -674,142 +659,40 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
 
         let lift_t = spring(
             ("sseg-lift", base_id.clone()),
-            if (pressed || dragging) && !disabled {
-                1.0_f32
-            } else {
-                0.0
-            },
+            if pressed { 1.0_f32 } else { 0.0 },
             PRESS_SPRING.with_travel(!reduced),
             window,
             cx,
         )
         .clamp(0.0, 1.0);
 
-        let visual_active = if dragging && !disabled {
+        let visual_active = if pressed {
             drag_index.map_or(selected_index, |idx| idx.round() as usize)
         } else {
             selected_index
         };
 
         let values: Rc<Vec<T>> = Rc::new(self.options.iter().map(|(_, v)| v.clone()).collect());
-        let measured = track_bounds_cell.get();
-        let inner_w = f32::from(measured.size.width);
-        let inner_h = f32::from(measured.size.height);
-        let has_bounds = count > 0 && inner_w > 0.0 && inner_h > 0.0;
-
-        let dark = theme.mode == AppearanceMode::Dark;
-        let thumb = has_bounds.then(|| {
-            let segment_w = inner_w / count as f32;
-            let grow_x = if reduced { 0.0 } else { lift_t * 1.5 };
-            let grow_y = if reduced { 0.0 } else { lift_t * 0.75 };
-            let raw_left = animated_index * segment_w - grow_x;
-            let thumb_w = (segment_w + grow_x * 2.0).min(inner_w);
-            let thumb_left = raw_left.clamp(0.0, (inner_w - thumb_w).max(0.0));
-            let thumb_top = -grow_y;
-            let thumb_h = inner_h + grow_y * 2.0;
-
-            let (top_fill, bottom_fill) = if dark {
-                let top_alpha = if theme.reduce_transparency {
-                    0.94
-                } else {
-                    0.78 + lift_t * 0.08
-                };
-                let bottom_alpha = if theme.reduce_transparency {
-                    0.92
-                } else {
-                    0.62 + lift_t * 0.06
-                };
-                (
-                    theme
-                        .glass_pill
-                        .blend(theme.glass_specular.alpha(0.24 + lift_t * 0.10))
-                        .alpha(top_alpha.min(0.98)),
-                    theme.glass_pill.alpha(bottom_alpha.min(0.96)),
-                )
-            } else {
-                let top_alpha = if theme.reduce_transparency {
-                    0.99
-                } else {
-                    0.95 + lift_t * 0.04
-                };
-                let bottom_alpha = if theme.reduce_transparency {
-                    0.96
-                } else {
-                    0.86 + lift_t * 0.05
-                };
-                (
-                    theme.settings_card_bg.alpha(top_alpha.min(0.99)),
-                    theme.glass_pill.alpha(bottom_alpha.min(0.98)),
-                )
-            };
-
-            let rim_border = lerp_color(
-                theme.glass_dock_border,
-                theme.glass_specular.alpha(theme.glass_specular.a.min(0.36)),
-                lift_t * 0.5,
-            );
-            let catchlight =
-                theme
-                    .glass_specular
-                    .alpha(if dark { 0.34 + lift_t * 0.12 } else { 0.85 });
-            let shadow_alpha = if dark {
-                0.30 + lift_t * 0.10
-            } else {
-                0.14 + lift_t * 0.06
-            };
-
-            div()
-                .absolute()
-                .top(px(thumb_top))
-                .left(px(thumb_left))
-                .w(px(thumb_w))
-                .h(px(thumb_h))
-                .rounded(rems(0.4375))
-                .overflow_hidden()
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(top_fill, 0.),
-                    linear_color_stop(bottom_fill, 1.),
-                ))
-                .border_1()
-                .border_color(rim_border)
-                .shadow(vec![
-                    BoxShadow::new(
-                        Pixels::ZERO,
-                        px(1.5 + lift_t * 2.0),
-                        theme.dock_shadow_color.alpha(shadow_alpha),
-                    )
-                    .blur_radius(px(4.0 + lift_t * 5.0)),
-                ])
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(5.))
-                        .right(px(5.))
-                        .h(px(1.))
-                        .bg(catchlight),
-                )
-        });
-
-        let prepaint_bounds = track_bounds_cell.clone();
+        let fraction = 1.0 / count.max(1) as f32;
+        let thumb = div()
+            .absolute()
+            .top_0()
+            .left(relative(animated_index * fraction))
+            .h_full()
+            .w(relative(fraction))
+            .rounded(RADIUS_FULL)
+            .bg(lerp_color(
+                theme.settings_selection,
+                theme.settings_selection_pressed,
+                lift_t,
+            ));
         let move_state = state.clone();
         let up_state = state.clone();
         let up_values = values.clone();
         let up_on_select = on_select.clone();
 
         let tracker_canvas = pointer_region(
-            move |bounds, window, _| {
-                let prev = prepaint_bounds.get();
-                if prev != bounds {
-                    prepaint_bounds.set(bounds);
-                    if (prev.size.width - bounds.size.width).abs() > px(0.5)
-                        || (prev.size.height - bounds.size.height).abs() > px(0.5)
-                    {
-                        window.request_animation_frame();
-                    }
-                }
-            },
+            |_, _, _| {},
             move |hitbox, window, cx| {
                 let bounds = hitbox.bounds;
                 let width = f32::from(bounds.size.width);
@@ -837,7 +720,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                     }
                 };
                 let hovered = hovered_segment(window);
-                if !move_state.read(cx).dragging && move_state.read(cx).hovered_index != hovered {
+                if move_state.read(cx).press_origin_x.is_none()
+                    && move_state.read(cx).hovered_index != hovered
+                {
                     let update_hover = update_hover.clone();
                     window.defer(cx, move |_, cx| update_hover(hovered, cx));
                 }
@@ -846,7 +731,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                     if !phase.bubble() {
                         return;
                     }
-                    if !move_state.read(cx).dragging {
+                    if move_state.read(cx).press_origin_x.is_none() {
                         update_hover(hovered_segment(window), cx);
                         return;
                     }
@@ -856,7 +741,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                         let moved_enough = s
                             .press_origin_x
                             .is_none_or(|origin| (f32::from(event.position.x) - origin).abs() > 2.);
-                        let next_drag = if moved_enough {
+                        let next_drag = if moved_enough || s.drag_index.is_some() {
                             Some(frac)
                         } else {
                             s.drag_index
@@ -873,13 +758,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if !phase.bubble()
                         || event.button != MouseButton::Left
-                        || !up_state.read(cx).dragging
+                        || up_state.read(cx).press_origin_x.is_none()
                     {
                         return;
                     }
                     up_state.update(cx, |s, cx| {
-                        s.dragging = false;
-                        s.pressed = false;
                         s.press_origin_x = None;
                         s.drag_index = None;
                         cx.notify();
@@ -936,11 +819,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                     .justify_center()
                     .whitespace_nowrap()
                     .font(ui_font())
-                    .font_weight(if is_active {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(rems(0.78125))
                     .line_height(rems(1.0625))
                     .text_color(fg);
@@ -952,7 +831,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
             })
             .collect();
 
-        let down_bounds = track_bounds_cell;
         let down_state = state;
         let key_values = values;
         let key_select = on_select;
@@ -960,11 +838,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
         div()
             .id(base_id)
             .relative()
-            .p(px(2.))
-            .rounded(rems(0.5625))
+            .p(rems(0.1875))
+            .rounded(RADIUS_FULL)
             .bg(theme.settings_control_bg)
-            .border_1()
-            .border_color(theme.settings_card_border)
             .role(Role::Group)
             .aria_label(accessible_name)
             .when(disabled, |el| el.opacity(0.45))
@@ -972,34 +848,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                 el.cursor_pointer()
                     .focusable()
                     .tab_stop(true)
-                    .focus_visible(|s| s.border_color(theme.accent_text))
+                    .focus_visible(|s| s.bg(theme.settings_control_hover))
             })
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                 if disabled || count == 0 {
                     return;
                 }
                 cx.stop_propagation();
-                let b = down_bounds.get();
-                let width = f32::from(b.size.width);
-                let x = f32::from(event.position.x);
-                let initial_drag = if width > 0.0 {
-                    let seg_w = width / count as f32;
-                    let frac =
-                        ((x - f32::from(b.origin.x)) / seg_w - 0.5).clamp(0.0, (count - 1) as f32);
-                    let clicked_idx = frac.round() as usize;
-                    if clicked_idx == selected_index {
-                        Some(selected_index as f32)
-                    } else {
-                        Some(frac)
-                    }
-                } else {
-                    None
-                };
                 down_state.update(cx, |s, cx| {
-                    s.dragging = true;
-                    s.pressed = true;
-                    s.press_origin_x = Some(x);
-                    s.drag_index = initial_drag;
+                    s.press_origin_x = Some(f32::from(event.position.x));
+                    s.drag_index = None;
                     cx.notify();
                 });
             })
@@ -1019,17 +877,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSegmented<T> {
                 }
             })
             .child(
-                div()
-                    .relative()
-                    .child(tracker_canvas)
-                    .when_some(thumb, |el, thumb| el.child(thumb))
-                    .child(
-                        div()
-                            .relative()
-                            .grid()
-                            .grid_cols(count.max(1) as u16)
-                            .children(segments),
-                    ),
+                div().relative().child(tracker_canvas).child(thumb).child(
+                    div()
+                        .relative()
+                        .grid()
+                        .grid_cols(count.max(1) as u16)
+                        .children(segments),
+                ),
             )
     }
 }
@@ -1162,12 +1016,6 @@ impl RenderOnce for SettingsSelect {
             self.theme.settings_control_hover,
             hover_t,
         );
-        let border = lerp_color(
-            self.theme.settings_card_border,
-            self.theme.glass_dock_border,
-            open_t,
-        );
-
         let hover_state = state.clone();
         let down_state = state.clone();
         let up_state = state.clone();
@@ -1250,10 +1098,8 @@ impl RenderOnce for SettingsSelect {
             .min_w(self.min_width)
             .h(rems(1.875))
             .px(rems(0.6875))
-            .rounded(rems(0.5))
+            .rounded(RADIUS_FULL)
             .bg(bg)
-            .border_1()
-            .border_color(border)
             .flex()
             .items_center()
             .justify_between()
@@ -1268,7 +1114,7 @@ impl RenderOnce for SettingsSelect {
                 el.cursor_pointer()
                     .focusable()
                     .tab_stop(true)
-                    .focus_visible(|s| s.border_color(theme.accent_text))
+                    .focus_visible(|s| s.bg(theme.settings_control_hover))
             })
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
@@ -1767,6 +1613,43 @@ impl RenderOnce for SettingsActionButton {
 }
 
 #[derive(IntoElement)]
+pub(crate) struct ShortcutButton {
+    pub id: SharedString,
+    pub control: Stateful<Div>,
+    pub recording: bool,
+    pub theme: CortlandTheme,
+}
+
+impl RenderOnce for ShortcutButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(ElementId::from(self.id.clone()), cx, |_, _| false);
+        let hovered = *state.read(cx);
+        let intensity = spring(
+            ("shortcut-hover", self.id),
+            if self.recording {
+                1.0_f32
+            } else if hovered {
+                0.6
+            } else {
+                0.
+            },
+            HOVER_SPRING.with_travel(!reduce_motion(self.theme, cx)),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        self.control
+            .bg(self.theme.row_active.opacity(intensity))
+            .on_hover(move |entered, _, cx| {
+                state.update(cx, |hover, cx| {
+                    *hover = *entered;
+                    cx.notify();
+                })
+            })
+    }
+}
+
+#[derive(IntoElement)]
 pub struct SettingsKeycap {
     label: SharedString,
     theme: CortlandTheme,
@@ -1784,13 +1667,11 @@ impl SettingsKeycap {
 impl RenderOnce for SettingsKeycap {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
-            .min_w(rems(1.375))
-            .h(rems(1.375))
+            .min_w(rems(1.625))
+            .h(rems(1.625))
             .px(rems(0.375))
-            .rounded(rems(0.3125))
+            .rounded(rems(0.5625))
             .bg(self.theme.settings_control_bg)
-            .border_1()
-            .border_color(self.theme.settings_card_border)
             .flex()
             .items_center()
             .justify_center()
