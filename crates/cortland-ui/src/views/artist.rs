@@ -20,7 +20,7 @@ use crate::{
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::PlaybackGlyph,
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
-        shelf::{Shelf, ShelfLayout, section_heading},
+        shelf::{SECTION_HEADING_HEIGHT, Shelf, ShelfLayout, section_heading},
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
         song_row_text::{SongRowText, song_row_subtitle},
@@ -82,10 +82,43 @@ fn shelf_opacity(
     .clamp(0., 1.)
 }
 
+struct ReleaseLayout {
+    min_height: f32,
+    release_width: f32,
+    songs_left: f32,
+    songs_margin: f32,
+}
+
+impl ReleaseLayout {
+    fn new(width: f32, gutter: f32, rem: Pixels, stacked: f32, has_release: bool) -> Self {
+        let available = width - 2. * gutter;
+        let card = f32::from(ARTIST_LATEST_RELEASE_WIDTH.to_pixels(rem)).min(available);
+        let height = SECTION_HEADING_HEIGHT
+            + f32::from(ARTIST_LATEST_RELEASE_HEIGHT.to_pixels(rem) + rem * 0.875);
+        // Move below the card before sliding left. The reverse path also keeps
+        // both the shelf and the card's actions clear of one another.
+        let down = hero::ramp(stacked, 0., 0.5);
+        let across = hero::ramp(stacked, 0.5, 1.);
+        Self {
+            min_height: if has_release { height } else { 0. },
+            release_width: card + (available - card) * across,
+            songs_left: if has_release {
+                (card + f32::from(rem) * 2.) * (1. - across)
+            } else {
+                0.
+            },
+            songs_margin: if has_release {
+                -height + (height + f32::from(rem) * 1.75) * down
+            } else {
+                0.
+            },
+        }
+    }
+}
+
 pub(crate) fn render_artist_stage(
     app: &CortlandApp,
     wide: Option<hero::ArtistScene>,
-    panel_progress: f32,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
@@ -98,7 +131,8 @@ pub(crate) fn render_artist_stage(
         .then(|| app.artist_portrait(&artist.portrait_id))
         .flatten();
     let wide_ready = wide.is_some();
-    let window_edge = 1. - panel_progress;
+    let metrics = app.viewport_metrics(window);
+    let window_edge = 1. - metrics.companion_expansion;
     let wide_opacity = spring(
         ("artist-wide-artwork", artist.id.clone()),
         f32::from(wide_ready),
@@ -154,39 +188,23 @@ pub(crate) fn render_artist_stage(
     let can_favorite = app.can_favorite_artist(&artist.id);
     let favorite_hover = window.use_keyed_state("artist-favorite-hover", cx, |_, _| false);
     let favorite_hovered = can_favorite && *favorite_hover.read(cx);
-    let metrics = app.viewport_metrics(window);
     let stage_w = metrics.stage_w;
-
-    let stage_px = if stage_w < 600.0 { 18.0_f32 } else { 32.0_f32 };
-    let compact_stage = stage_w < 760.0;
-    let narrow_stage = stage_w < 560.0;
-
-    let hero_h = hero::base_height(stage_w);
-    let portrait_w = if narrow_stage {
-        320.0_f32
-    } else if compact_stage {
-        400.0_f32
-    } else {
-        500.0_f32
-    };
-    // Fit the whole portrait so clipping never cuts through its baked feather.
-    let portrait_w = portrait_w.min(stage_w).min(hero_h * PORTRAIT_ASPECT_RATIO);
+    let layout = hero::HeroLayout::new(stage_w, window.rem_size(), wide_opacity);
+    let stage_px = layout.gutter;
+    let hero_h = layout.height;
+    let edge_space = layout.inset;
+    let portrait_w = layout
+        .portrait_width
+        .min(stage_w)
+        .min(hero_h * PORTRAIT_ASPECT_RATIO);
     let portrait_h = portrait_w / PORTRAIT_ASPECT_RATIO;
-    let (wide_height, inset) = hero::wide_layout(stage_w, window.rem_size());
-    let edge_space = inset * wide_opacity;
-    let hero_h = hero_h + (wide_height - hero_h) * wide_opacity;
+    let cards = || ShelfLayout::responsive(ShelfLayout::cards, stage_w, stage_px, layout.regular);
+    let rows = |width| ShelfLayout::responsive(ShelfLayout::rows, width, stage_px, layout.regular);
     let scroll_surface = wide.as_ref().map_or_else(
         || app.displayed_ambient_stops().into(),
         |scene| scene.scroll_surface(app.stage_scroll(), hero_h, theme, window_edge),
     );
-    let name_size = if narrow_stage {
-        34.0_f32
-    } else if compact_stage {
-        42.0_f32
-    } else {
-        50.0_f32
-    };
-
+    let name_size = layout.name_size;
     let name = artist.name.clone();
     let name_max_width = px(520.);
     let wordmark_width = ARTIST_WORDMARK_MAX_WIDTH.to_pixels(window.rem_size());
@@ -215,12 +233,23 @@ pub(crate) fn render_artist_stage(
     .role(Role::Heading)
     .aria_label(name);
 
-    let latest_release_space = if !compact_stage && artist.latest_release.is_some() {
-        f32::from(ARTIST_LATEST_RELEASE_WIDTH.to_pixels(window.rem_size()))
-            + 2.0 * f32::from(window.rem_size())
-    } else {
-        0.0
-    };
+    let stacked = spring(
+        ("artist-release-stack", artist.id.clone()),
+        f32::from(stage_w < 760.),
+        Spring::new(Duration::from_millis(310))
+            .with_damping(1.)
+            .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let band = ReleaseLayout::new(
+        stage_w,
+        stage_px,
+        window.rem_size(),
+        stacked,
+        artist.latest_release.is_some(),
+    );
     let meta_line = match (&artist.genre, &artist.origin) {
         (Some(genre), Some(origin)) => format!("{genre} · {origin}"),
         (Some(genre), None) => genre.clone(),
@@ -236,10 +265,8 @@ pub(crate) fn render_artist_stage(
         let save_id = latest.id.clone();
 
         div()
-            .when(!compact_stage, |el| {
-                el.w(ARTIST_LATEST_RELEASE_WIDTH).flex_none()
-            })
-            .when(compact_stage, |el| el.w_full())
+            .w(px(band.release_width))
+            .flex_none()
             .flex()
             .flex_col()
             .gap_3p5()
@@ -265,11 +292,7 @@ pub(crate) fn render_artist_stage(
             ))
     });
 
-    let mut songs_layout = ShelfLayout::rows(
-        stage_w - stage_px - latest_release_space,
-        stage_px,
-        narrow_stage,
-    );
+    let mut songs_layout = rows(stage_w - stage_px - band.songs_left);
     songs_layout.left_inset = 0.;
 
     let top_songs_section = Shelf {
@@ -308,7 +331,7 @@ pub(crate) fn render_artist_stage(
             let id = format!("artist-{}-{key}", artist.id);
             let opacity = shelf_opacity(&id, visible, theme, window, cx);
             visible.then(|| {
-                let mut layout = ShelfLayout::cards(stage_w, stage_px, narrow_stage);
+                let mut layout = cards();
                 layout.vertical_padding = 18.;
                 let card_width = layout.column_width;
                 Shelf {
@@ -336,20 +359,10 @@ pub(crate) fn render_artist_stage(
         })
         .collect::<Vec<_>>();
 
-    let similar_artists = ArtworkSection::SimilarArtists.render_shelf(
-        app,
-        &artist,
-        ShelfLayout::cards(stage_w, stage_px, narrow_stage),
-        window,
-        cx,
-    );
-    let featured_playlists = ArtworkSection::FeaturedPlaylists.render_shelf(
-        app,
-        &artist,
-        ShelfLayout::cards(stage_w, stage_px, narrow_stage),
-        window,
-        cx,
-    );
+    let similar_artists =
+        ArtworkSection::SimilarArtists.render_shelf(app, &artist, cards(), window, cx);
+    let featured_playlists =
+        ArtworkSection::FeaturedPlaylists.render_shelf(app, &artist, cards(), window, cx);
     let video_shelves = [StageView::TopMusicVideos, StageView::FeaturedMusicVideos]
         .into_iter()
         .filter_map(|stage| {
@@ -552,17 +565,17 @@ pub(crate) fn render_artist_stage(
                         .w_full()
                         .min_w_0()
                         .pl(px(stage_px))
+                        .min_h(px(band.min_height))
+                        .flex_none()
                         .flex()
-                        .when(compact_stage, |el| el.flex_col().gap_7())
-                        .when(!compact_stage, |el| el.items_start().gap_8())
-                        .when_some(latest_section, |parent, latest| {
-                            parent.child(
-                                div()
-                                    .when(compact_stage, |el| el.pr(px(stage_px)))
-                                    .child(latest),
-                            )
-                        })
-                        .when(has_songs, |row| row.child(top_songs_section)),
+                        .flex_col()
+                        .children(latest_section)
+                        .when(has_songs, |row| row.child(
+                            div().w_full().min_w_0().flex()
+                                .mt(px(band.songs_margin))
+                                .pl(px(band.songs_left))
+                                .child(top_songs_section)
+                        )),
                 )
                 .children(release_shelves)
                 .children(featured_playlists)
@@ -574,7 +587,7 @@ pub(crate) fn render_artist_stage(
                             app,
                             &artist.id,
                             concerts,
-                            ShelfLayout::rows(stage_w, stage_px, narrow_stage),
+                            rows(stage_w),
                             window,
                             cx,
                         )
@@ -1423,5 +1436,29 @@ impl RenderOnce for SpringAlbumCard {
                     &theme,
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::ReleaseLayout;
+    use gpui_kit::px;
+
+    #[test]
+    fn top_songs_clears_the_release_during_reflow() {
+        for i in 0..=100 {
+            let stacked = i as f32 / 100.;
+            let layout = ReleaseLayout::new(800. - 160. * stacked, 32., px(16.), stacked, true);
+            assert!(layout.songs_margin >= 0. || layout.songs_left >= layout.release_width);
+        }
+        let wide = ReleaseLayout::new(800., 32., px(16.), 0., true);
+        assert_eq!(wide.songs_left, wide.release_width + 32.);
+        assert_eq!(wide.min_height, -wide.songs_margin);
+        let small = ReleaseLayout::new(640., 32., px(16.), 1., true);
+        assert_eq!(small.songs_left, 0.);
+        assert_eq!(small.release_width, 576.);
+        let songs_only = ReleaseLayout::new(640., 32., px(16.), 0.5, false);
+        assert_eq!(songs_only.min_height, 0.);
+        assert_eq!((songs_only.songs_margin, songs_only.songs_left), (0., 0.));
     }
 }

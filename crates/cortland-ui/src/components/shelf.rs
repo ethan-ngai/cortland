@@ -124,6 +124,19 @@ impl ShelfLayout {
         }
     }
 
+    /// Interpolate the natural column size without changing the scroll handle or paging.
+    pub(crate) fn responsive(
+        layout: fn(f32, f32, bool) -> Self,
+        width: f32,
+        inset: f32,
+        regular: f32,
+    ) -> Self {
+        let mut narrow = layout(width, inset, true);
+        let wide = layout(width, inset, false);
+        narrow.column_width += (wide.column_width - narrow.column_width) * regular;
+        narrow
+    }
+
     /// Gives mixed-aspect cards a shared height and keeps the widest card in the viewport.
     pub(crate) fn with_column_aspects(mut self, aspects: impl Iterator<Item = f32>) -> Self {
         let aspects: Vec<_> = aspects.collect();
@@ -603,11 +616,15 @@ impl Shelf {
     }
 }
 
+const SECTION_HEADING_SIZE: f32 = 18.;
+const SECTION_HEADING_LINE_HEIGHT: f32 = 1.2;
+pub(crate) const SECTION_HEADING_HEIGHT: f32 = SECTION_HEADING_SIZE * SECTION_HEADING_LINE_HEIGHT;
+
 pub(crate) fn section_heading(title: impl Into<SharedString>, theme: &CortlandTheme) -> Div {
     div()
         .font(display_font())
-        .text_size(px(18.))
-        .line_height(relative(1.2))
+        .text_size(px(SECTION_HEADING_SIZE))
+        .line_height(relative(SECTION_HEADING_LINE_HEIGHT))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text_primary)
         .child(title.into())

@@ -98,25 +98,28 @@ pub fn render_companion_panel(
     render_companion_with_bounds(app, window, cx).0
 }
 
-pub(crate) fn render_companion_with_bounds(
-    app: &CortlandApp,
-    window: &mut Window,
-    cx: &mut Context<CortlandApp>,
-) -> (Div, Option<Bounds<Pixels>>, f32) {
-    let open_t = spring(
+pub(crate) fn companion_expansion(app: &CortlandApp, window: &mut Window, cx: &mut App) -> f32 {
+    spring(
         "companion-panel-open",
         if app.companion_open() { 1.0_f32 } else { 0.0 },
         PANEL_SPRING.with_travel(!app.theme().reduce_motion && !cx.reduce_motion()),
         window,
         cx,
     )
-    .clamp(0.0, 1.0);
+    .clamp(0.0, 1.0)
+}
 
-    if open_t < 0.01 {
-        return (div().w(px(0.)).h_full().overflow_hidden(), None, 0.);
+pub(crate) fn render_companion_with_bounds(
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> (Div, Option<Bounds<Pixels>>) {
+    let metrics = app.viewport_metrics(window);
+    let open_t = metrics.companion_expansion;
+    if open_t == 0. {
+        return (div().w(px(0.)).h_full().overflow_hidden(), None);
     }
-
-    let panel_w = app.viewport_metrics(window).companion_w;
+    let panel_w = metrics.companion_w;
     let width = px(panel_w * open_t);
     let viewport = window.viewport_size();
     let top = app.app_menu_inset(window);
@@ -140,7 +143,7 @@ pub(crate) fn render_companion_with_bounds(
             window,
             cx,
         ));
-    (panel, Some(bounds), open_t)
+    (panel, Some(bounds))
 }
 
 #[derive(Clone, Copy)]

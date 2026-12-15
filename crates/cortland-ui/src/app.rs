@@ -44,7 +44,7 @@ use crate::{
     },
     components::{
         item_menu::{ItemMenu, render_item_menu},
-        lyrics_panel::{CompanionTab, render_companion_with_bounds},
+        lyrics_panel::{CompanionTab, companion_expansion, render_companion_with_bounds},
         now_playing_dock::{ScrubSample, render_now_playing_dock_with_bounds},
         scroll_edge_blur::CanvasGradient,
         sidebar::{SidebarNav, render_sidebar},
@@ -278,6 +278,7 @@ pub struct CortlandApp {
     sidebar_expansion: f32,
     tooltips: Tooltips,
     companion_open: bool,
+    companion_expansion: f32,
     companion_tab: CompanionTab,
     fullscreen_player: fullscreen_player::FullscreenPlayer,
     notes_expanded: bool,
@@ -696,6 +697,7 @@ impl CortlandApp {
             sidebar_expansion: if sidebar_expanded { 1.0 } else { 0.0 },
             tooltips: Tooltips::new(cx),
             companion_open: true,
+            companion_expansion: 1.,
             companion_tab,
             fullscreen_player: fullscreen_player::FullscreenPlayer::default(),
             notes_expanded: false,
@@ -1182,7 +1184,7 @@ impl CortlandApp {
     }
 
     pub(crate) fn viewport_metrics(&self, window: &Window) -> ViewportMetrics {
-        ViewportMetrics::from_window(window, self.companion_open, self.sidebar_expansion)
+        ViewportMetrics::from_window(window, self.companion_expansion, self.sidebar_expansion)
     }
 
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -3043,11 +3045,13 @@ impl Render for CortlandApp {
         self.sidebar_expansion = spring(
             "sidebar-expansion",
             if self.sidebar_expanded { 1.0_f32 } else { 0.0 },
-            Spring::new(Duration::from_millis(250)).with_travel(!self.theme.reduce_motion),
+            Spring::new(Duration::from_millis(250))
+                .with_travel(!self.theme.reduce_motion && !cx.reduce_motion()),
             window,
             cx,
         )
         .clamp(0.0, 1.0);
+        self.companion_expansion = companion_expansion(self, window, cx);
         let stage_progress = spring(
             "stage-navigation",
             self.navigation_epoch as f32,
@@ -3154,8 +3158,7 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> (Div, [Option<Bounds<Pixels>>; 2]) {
         let menu_inset = self.app_menu_inset(window);
-        let (companion, companion_bounds, panel_progress) =
-            render_companion_with_bounds(self, window, cx);
+        let (companion, companion_bounds) = render_companion_with_bounds(self, window, cx);
         let stage_right =
             companion_bounds.map_or(window.viewport_size().width, |bounds| bounds.left());
         let (dock, dock_bounds) =
@@ -3182,7 +3185,7 @@ impl CortlandApp {
                                 StageView::Library(section) => library_pages::render(self, section, window, cx),
                                 StageView::AllPlaylists | StageView::FavoriteSongs | StageView::PlaylistFolder => self.render_playlist_page(window, cx),
                                 _ if !self.stage_ready() => self.render_catalog_status(window, cx),
-                                StageView::Artist => render_artist_stage(self, artist_scene, panel_progress, window, cx).into_any_element(),
+                                StageView::Artist => render_artist_stage(self, artist_scene, window, cx).into_any_element(),
                                 StageView::TopSongs | StageView::UpcomingConcerts | StageView::Albums | StageView::SinglesAndEps
                                 | StageView::FeaturedAlbums | StageView::LiveAlbums | StageView::CompilationAlbums
                                 | StageView::AppearsOn | StageView::SimilarArtists | StageView::FeaturedPlaylists

@@ -164,24 +164,46 @@ pub(crate) const SEARCH_PALETTE: ArtworkPalette = ArtworkPalette {
 pub(crate) struct ViewportMetrics {
     pub sidebar_w: f32,
     pub companion_w: f32,
+    pub companion_expansion: f32,
     pub stage_w: f32,
 }
 
 impl ViewportMetrics {
     pub fn from_window(
         window: &gpui_kit::Window,
-        companion_open: bool,
+        companion_expansion: f32,
         sidebar_expansion: f32,
     ) -> Self {
-        let vw = f32::from(window.viewport_size().width).max(760.0);
+        Self::for_width(
+            window.viewport_size().width.into(),
+            companion_expansion,
+            sidebar_expansion,
+        )
+    }
+
+    fn for_width(width: f32, companion_expansion: f32, sidebar_expansion: f32) -> Self {
+        let vw = width.max(760.0);
         let expanded_w = (vw * 0.17).clamp(184.0, 224.0).round();
         let sidebar_w = SIDEBAR_RAIL_WIDTH + (expanded_w - SIDEBAR_RAIL_WIDTH) * sidebar_expansion;
         let companion_w = (vw * 0.27).clamp(256.0, 344.0).round();
-        let stage_w = (vw - sidebar_w - if companion_open { companion_w } else { 0.0 }).max(320.0);
+        let stage_w = (vw - sidebar_w - companion_w * companion_expansion).max(320.0);
         Self {
             sidebar_w,
             companion_w,
+            companion_expansion,
             stage_w,
+        }
+    }
+}
+
+#[test]
+fn stage_tracks_both_panel_springs_through_reversals() {
+    for left in [0., 0.25, 0.8, 1.] {
+        let closed = ViewportMetrics::for_width(1280., 0., left);
+        for right in [0., 0.25, 0.75, 0.5, 1., 0.] {
+            let m = ViewportMetrics::for_width(1280., right, left);
+            assert_eq!(m.stage_w, closed.stage_w - m.companion_w * right);
+            assert!((m.sidebar_w + m.stage_w + m.companion_w * right - 1280.).abs() < 0.001);
         }
     }
 }

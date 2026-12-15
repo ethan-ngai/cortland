@@ -7,27 +7,41 @@ use crate::{
         now_playing_dock::fade_detail,
         scroll_edge_blur::ScrollEdgeSurface,
     },
-    theme::{ARTIST_HERO_EDGE_LENGTH, CortlandTheme},
+    theme::{ARTIST_HERO_EDGE_LENGTH, CortlandTheme, ViewportMetrics},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use std::sync::{Arc, Mutex};
 
-pub(super) fn base_height(width: f32) -> f32 {
-    if width < 560. {
-        268.
-    } else if width < 760. {
-        304.
-    } else {
-        352.
-    }
+/// Ease through the compact and wide layouts as either side panel moves.
+pub(super) struct HeroLayout {
+    pub height: f32,
+    pub inset: f32,
+    pub gutter: f32,
+    pub name_size: f32,
+    pub portrait_width: f32,
+    pub regular: f32,
 }
 
-pub(super) fn wide_layout(width: f32, rem: Pixels) -> (f32, f32) {
-    let inset = f32::from(ARTIST_HERO_EDGE_LENGTH.to_pixels(rem)) * 0.65;
-    (
-        base_height(width).max((width * 0.45).min(500.)) + inset,
-        inset,
-    )
+pub(super) fn ramp(value: f32, start: f32, end: f32) -> f32 {
+    let t = ((value - start) / (end - start)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl HeroLayout {
+    pub fn new(width: f32, rem: Pixels, wide: f32) -> Self {
+        let regular = ramp(width, 480., 640.);
+        let large = ramp(width, 680., 840.);
+        let base = 268. + 36. * regular + 48. * large;
+        let inset = f32::from(ARTIST_HERO_EDGE_LENGTH.to_pixels(rem)) * 0.65 * wide;
+        Self {
+            height: base + ((width * 0.45).min(500.) - base).max(0.) * wide + inset,
+            inset,
+            gutter: 18. + 14. * ramp(width, 520., 680.),
+            name_size: 34. + 8. * (regular + large),
+            portrait_width: 320. + 80. * regular + 100. * large,
+            regular,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -49,13 +63,21 @@ impl ArtistScene {
     pub fn prepare(app: &CortlandApp, window: &mut Window, cx: &mut App) -> Option<Self> {
         let source = app.artist_hero()?.still.clone();
         let id = app.active_artist()?.id.clone();
-        let width = app.viewport_metrics(window).stage_w;
-        let (height, _) = wide_layout(width, window.rem_size());
         let theme = app.theme();
-        let framing = HeroFraming {
-            aspect: width / height,
+        let frame_for = |width| HeroFraming {
+            aspect: width / HeroLayout::new(width, window.rem_size(), 1.).height,
             scrim: theme.artwork_scrim,
         };
+        // Decode video for the current viewport. Prepare the still's destination
+        // crop once, so every spring tick doesn't cancel and restart its bake.
+        let live = app.viewport_metrics(window);
+        let target = ViewportMetrics::from_window(
+            window,
+            f32::from(app.companion_open()),
+            f32::from(app.sidebar_expanded()),
+        );
+        let motion_framing = frame_for(live.stage_w);
+        let framing = frame_for(target.stage_w);
         let poster = window.use_keyed_state(
             (
                 ElementId::from("artist-poster"),
@@ -68,7 +90,7 @@ impl ArtistScene {
         let still = poster.update(cx, |state, cx| {
             if state.request.as_ref() != Some(&(source.clone(), framing)) {
                 state.request = Some((source.clone(), framing));
-                let resizing = state.frame.is_some();
+                let resizing = state.frame.is_some() && live.stage_w == target.stage_w;
                 state.task = Some(cx.spawn(async move |this, cx| {
                     if resizing {
                         cx.background_executor()
@@ -97,10 +119,10 @@ impl ArtistScene {
             );
             let crop =
                 window.use_keyed_state((ElementId::from("artist-framing"), key), cx, |_, _| {
-                    Arc::new(Mutex::new(framing))
+                    Arc::new(Mutex::new(motion_framing))
                 });
             let crop = crop.read(cx).clone();
-            *crop.lock().unwrap() = framing;
+            *crop.lock().unwrap() = motion_framing;
             motion = presented.read(cx).clone();
             MotionArtwork::in_viewport(
                 "artist-motion".into(),
@@ -223,5 +245,29 @@ impl ArtistScene {
             )
             .children(self.motion.map(|frame| layer(&frame).opacity(self.opacity)))
             .children(self.viewport)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HeroLayout;
+    use gpui_kit::px;
+    #[test]
+    fn panel_resize_has_no_breakpoint_jumps() {
+        for wide in [0., 1.] {
+            let mut prev = HeroLayout::new(320., px(16.), wide);
+            for w in 321..=1440 {
+                let next = HeroLayout::new(w as f32, px(16.), wide);
+                for delta in [
+                    next.height - prev.height,
+                    next.portrait_width - prev.portrait_width,
+                    next.gutter - prev.gutter,
+                    next.name_size - prev.name_size,
+                ] {
+                    assert!((0.0..=1.).contains(&delta), "width {w} jumped by {delta}");
+                }
+                prev = next;
+            }
+        }
     }
 }
