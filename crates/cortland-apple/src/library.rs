@@ -3,7 +3,7 @@ use cortland_core::LibraryItem;
 
 const CATALOG_OPTIONS: &[(&str, &str)] = &[("include", "catalog")];
 const SONG_OPTIONS: &[(&str, &str)] = &[
-    ("include", "catalog"),
+    ("include", LIBRARY_SONG_LINKS),
     ("relate[songs]", "albums"),
     ("include[songs]", "artists"),
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
@@ -12,12 +12,12 @@ const RECENT_OPTIONS: &[(&str, &str)] = &[
     ("include[library-albums]", "catalog"),
     ("include[library-artists]", "catalog"),
     ("extend[library-artists]", "inFavorites"),
-    ("include[library-songs]", "catalog"),
+    ("include[library-songs]", crate::catalog::LIBRARY_SONG_LINKS),
     ("relate[songs]", "albums"),
     ("include[songs]", "artists"),
 ];
 const ALBUM_TRACKS_OPTIONS: &[(&str, &str)] = &[
-    ("include[library-songs]", "catalog"),
+    ("include[library-songs]", crate::catalog::LIBRARY_SONG_LINKS),
     ("relate[songs]", "albums"),
     ("include[songs]", "artists"),
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
@@ -185,7 +185,7 @@ impl AppleCatalog {
         let mut page: LibraryBatch = self.request(&url, Some(&token))?;
         let next = LibraryCursor::accept(previous, &mut page)?;
         let mut items = library_items(page.data);
-        let song_needs_links = |item: &LibraryItem| matches!(item, LibraryItem::Song(track) if !track.id.starts_with("i.") && needs_catalog_links(track));
+        let song_needs_links = |item: &LibraryItem| matches!(item, LibraryItem::Song(track) if track.cloud_upload || needs_catalog_links(track));
         let mut tracks: Vec<_> = items
             .iter()
             .filter(|item| song_needs_links(item))
@@ -216,7 +216,7 @@ impl AppleCatalog {
 
     pub(super) fn library_album_url(id: &str) -> Url {
         let mut options = vec![
-            ("include", "catalog,tracks"),
+            ("include", "catalog,tracks,artists"),
             ("include[albums]", "record-labels"),
         ];
         options.extend_from_slice(ALBUM_TRACKS_OPTIONS);
@@ -253,7 +253,28 @@ impl AppleCatalog {
             publish(library_album_summary(&album, tracks.clone()));
         }
         self.enrich_library_tracks(&mut tracks);
-        Ok(library_album_summary(&album, tracks))
+        let mut collection = library_album_summary(&album, tracks);
+        if album.catalog_id().is_none()
+            && let Some(tags) = collection
+                .tracks
+                .iter()
+                .find_map(|track| self.upload_tags(track))
+        {
+            if collection.release_date.is_none()
+                && let Some(date) = tags.release_date
+            {
+                collection.release_year = date.get(..4).and_then(|year| year.parse().ok());
+                collection.release_date = Some(date);
+            }
+            if let Some(copyright) = tags.copyright {
+                collection
+                    .album_details
+                    .get_or_insert_with(Default::default)
+                    .copyright
+                    .get_or_insert(copyright);
+            }
+        }
+        Ok(collection)
     }
 
     pub(super) fn library_album_catalog_id(&self, id: &str) -> CoreResult<Option<String>> {
@@ -523,7 +544,7 @@ mod tests {
                 let url = cursor.url(LibrarySection::Songs).unwrap();
                 let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
                 assert_eq!(params["limit"], "100");
-                assert_eq!(params["include"], "catalog");
+                assert_eq!(params["include"], LIBRARY_SONG_LINKS);
                 params["offset"].parse().unwrap()
             });
             let mut page = songs_page(&ids, offset, 100);

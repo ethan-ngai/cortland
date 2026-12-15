@@ -58,7 +58,11 @@ struct Record {
     artist_name: String,
     album_name: String,
     duration: f64,
+    synced_lyrics: Option<String>,
+    plain_lyrics: Option<String>,
+    #[serde(default)]
     has_word_sync: bool,
+    #[serde(default, deserialize_with = "optional_text")]
     lyricsfile: String,
 }
 
@@ -155,6 +159,20 @@ fn lookup(agent: &ureq::Agent, track: &Track) -> Result<Record, String> {
         .map_err(|_| "invalid response".into())
 }
 
+pub(super) fn embedded_lyricsfile(text: &str, duration: Duration) -> Option<Vec<LyricLine>> {
+    if !text.lines().any(|l| l.starts_with("lines:")) || !text.contains("start_ms:") {
+        return None;
+    }
+    let file: LyricsFile = serde_saphyr::from_str(text).ok()?;
+    file.standalone(duration, false)
+        .ok()
+        .filter(|lines| !lines.is_empty())
+}
+
+fn optional_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 fn normalized(text: &str) -> String {
     if text.is_ascii() {
         let mut key = String::with_capacity(text.len());
@@ -193,9 +211,6 @@ impl Record {
     }
 
     fn merge(&self, track: &Track, apple: &mut Vec<LyricLine>) -> Result<(), String> {
-        if !self.has_word_sync {
-            return Err("no word timing".into());
-        }
         if !same_text(&self.track_name, &track.title)
             || !same_text(&self.artist_name, &track.artist)
             || !same_text(&self.album_name, &track.album)
@@ -203,10 +218,27 @@ impl Record {
         {
             return Err("recording mismatch".into());
         }
+        if track.cloud_upload && apple.is_empty() {
+            let text = self
+                .synced_lyrics
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(self.plain_lyrics.as_deref());
+            if let Some(text) = text {
+                *apple = crate::lyrics::embedded::parse(text, track.duration);
+            }
+        }
+        if !self.has_word_sync {
+            return if track.cloud_upload && !apple.is_empty() {
+                Ok(())
+            } else {
+                Err("no word timing".into())
+            };
+        }
         let file: LyricsFile =
             serde_saphyr::from_str(&self.lyricsfile).map_err(|_| "invalid Lyricsfile")?;
         if apple.is_empty() {
-            *apple = file.standalone(track.duration)?;
+            *apple = file.standalone(track.duration, true)?;
             return Ok(());
         }
 
@@ -284,7 +316,7 @@ impl Timing {
 }
 
 impl LyricsFile {
-    fn standalone(self, duration: Duration) -> Result<Vec<LyricLine>, String> {
+    fn standalone(self, duration: Duration, require_words: bool) -> Result<Vec<LyricLine>, String> {
         let mut lines = Vec::with_capacity(self.lines.len());
         let mut updates = Vec::with_capacity(self.lines.len());
         for (index, mut source) in self.lines.into_iter().enumerate() {
@@ -314,7 +346,7 @@ impl LyricsFile {
                     .ok_or("invalid LRCLIB timing")?;
             }
         }
-        if updates.len() * 2 <= lines.len() {
+        if require_words && updates.len() * 2 <= lines.len() {
             return Err("insufficient word timing".into());
         }
         for update in updates {
@@ -545,6 +577,23 @@ mod tests {
     }
 
     #[test]
+    fn uploads_accept_exact_line_or_plain_matches_without_word_data() {
+        let mut track = track();
+        track.cloud_upload = true;
+        let mut record: Record = serde_json::from_value(serde_json::json!({
+            "trackName":track.title,"artistName":track.artist,"albumName":track.album,
+            "duration":242,"lyricsfile":null,"syncedLyrics":"[00:02.50]Hello","plainLyrics":"Hi"
+        }))
+        .unwrap();
+        let lines = record.upgrade(&track, &[]).unwrap();
+        assert_eq!(lines[0].start, Duration::from_millis(2500));
+        record.synced_lyrics = None;
+        assert!(record.upgrade(&track, &[]).unwrap()[0].untimed);
+        record.duration = 290.;
+        assert!(record.upgrade(&track, &[]).is_err());
+    }
+
+    #[test]
     fn rolling_budget_allows_bursts_and_honors_longest_cooldown() {
         let mut limit = Limit::default();
         let now = Instant::now();
@@ -571,6 +620,8 @@ mod tests {
             artist_name: track.artist.clone(),
             album_name: track.album.clone(),
             duration: 242.,
+            synced_lyrics: None,
+            plain_lyrics: None,
             has_word_sync: true,
             lyricsfile: r#"lines:
 - text: Café noir
@@ -624,6 +675,8 @@ mod tests {
             artist_name: track.artist.clone(),
             album_name: track.album.clone(),
             duration: 242.,
+            synced_lyrics: None,
+            plain_lyrics: None,
             has_word_sync: true,
             lyricsfile: r#"lines:
 - text: One café noir
@@ -677,6 +730,8 @@ mod tests {
             artist_name: track.artist.clone(),
             album_name: track.album.clone(),
             duration: 242.,
+            synced_lyrics: None,
+            plain_lyrics: None,
             has_word_sync: true,
             lyricsfile: r#"lines:
 - text: Last word
@@ -712,6 +767,8 @@ mod tests {
             artist_name: track.artist.clone(),
             album_name: track.album.clone(),
             duration: 242.,
+            synced_lyrics: None,
+            plain_lyrics: None,
             has_word_sync: true,
             lyricsfile: r#"lines:
 - { text: One, start_ms: 0, end_ms: 400, words: [{text: One, start_ms: 0}] }
@@ -742,6 +799,8 @@ mod tests {
             artist_name: track.artist.clone(),
             album_name: track.album.clone(),
             duration: 242.,
+            synced_lyrics: None,
+            plain_lyrics: None,
             has_word_sync: true,
             lyricsfile: String::from("lines:\n"),
         };

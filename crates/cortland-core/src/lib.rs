@@ -39,3 +39,12 @@ pub use traits::{
     CatalogProvider, CoreError, CoreResult, LibraryUpdate, PlaybackEngine, PlaybackPreference,
     PlaylistDetails, PlaylistEdits, PlaylistPreview, SecretStore, TokenProvider,
 };
+
+/// Original file tags that Apple's library response can omit.
+#[derive(Default)]
+pub struct UploadMetadata {
+    pub lyrics: Option<String>,
+    pub composer: Option<String>,
+    pub release_date: Option<String>,
+    pub copyright: Option<String>,
+}

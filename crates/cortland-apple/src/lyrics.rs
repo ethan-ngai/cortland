@@ -1,3 +1,5 @@
+pub(crate) mod embedded;
+
 use crate::catalog::{AppleCatalog, WEB_API_HOST, map_http_error};
 use cortland_core::{CoreError, CoreResult, LyricLine, LyricSpan, LyricSubLine, LyricVocalist};
 use roxmltree::{Document, Node};

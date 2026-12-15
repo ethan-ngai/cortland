@@ -290,7 +290,11 @@ impl Resource {
             .get("artists")
             .map_or(&[][..], |page| page.data.as_slice());
         artists.iter().filter_map(move |artist| {
-            if artist.kind != "artists" || artist.id.is_empty() {
+            if artist.id.is_empty()
+                || (artist.kind != "artists"
+                    && !(artist.kind == "library-artists"
+                        && (self.kind == "library-albums" || self.has_cloud_playback())))
+            {
                 return None;
             }
             let mut name = artist.attributes.name.trim();
@@ -541,9 +545,10 @@ impl Resource {
 
     fn track_with_id(&self, id: &str) -> Track {
         let a = &self.attributes;
+        let cloud_upload = id == self.id && self.has_cloud_playback();
         Track {
             unavailable: false,
-            cloud_upload: id == self.id && self.has_cloud_playback(),
+            cloud_upload,
             id: id.to_owned(),
             isrc: a
                 .isrc
@@ -558,13 +563,19 @@ impl Resource {
             artist: a.artist_name.clone(),
             artist_id: self
                 .related("artists")
-                .find(|artist| artist.kind == "artists" && !artist.id.is_empty())
+                .find(|artist| {
+                    (artist.kind == "artists" || (cloud_upload && artist.kind == "library-artists"))
+                        && !artist.id.is_empty()
+                })
                 .map(|artist| artist.id.clone()),
             artist_credits: self.artist_relationship_credits().collect(),
             album: a.album_name.clone(),
             album_id: self
                 .related("albums")
-                .find(|album| album.kind == "albums" && !album.id.is_empty())
+                .find(|album| {
+                    (album.kind == "albums" || (cloud_upload && album.kind == "library-albums"))
+                        && !album.id.is_empty()
+                })
                 .map(|album| album.id.clone()),
             artwork_url: a.artwork_url(480),
             duration: Duration::from_millis(a.duration_in_millis),
@@ -575,7 +586,6 @@ impl Resource {
         }
     }
 
-    /// Keep unmatched purchases and uploads visible without guessing their origin.
     fn has_cloud_playback(&self) -> bool {
         self.kind == "library-songs"
             && Track::is_cloud_id(&self.id)
@@ -627,6 +637,7 @@ impl Resource {
         let a = &self.attributes;
         let b = &song.attributes;
         if self.kind != "library-songs"
+            || self.has_cloud_playback()
             || self.related("catalog").any(|item| item.kind == "songs")
             || song.kind != "songs"
             || song.id.is_empty()
@@ -1171,7 +1182,9 @@ mod tests {
     fn cloud_playback_requires_matching_library_song_parameters() {
         let mut song: Resource = serde_json::from_str(
             r#"{"type":"library-songs","id":"i.upload",
-            "attributes":{"playParams":{"id":"i.upload","kind":"song","isLibrary":true}}}"#,
+            "attributes":{"playParams":{"id":"i.upload","kind":"song","isLibrary":true}},
+            "relationships":{"albums":{"data":[{"type":"library-albums","id":"l.a"}]},
+                "artists":{"data":[{"type":"library-artists","id":"r.a","attributes":{"name":"Artist"}}]}}}"#,
         )
         .unwrap();
         for track in [
@@ -1180,6 +1193,9 @@ mod tests {
             song.playlist_song().unwrap(),
         ] {
             assert_eq!(track.id, "i.upload");
+            assert_eq!(track.album_id.as_deref(), Some("l.a"));
+            assert_eq!(track.artist_id.as_deref(), Some("r.a"));
+            assert_eq!(track.artist_credits[0].name, "Artist");
             assert!(track.is_playable());
         }
         song.id = "i.other".into();

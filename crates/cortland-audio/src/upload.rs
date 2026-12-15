@@ -1,0 +1,108 @@
+use cortland_core::{Track, UploadMetadata};
+use std::{
+    fs,
+    path::{Component, Path},
+    time::Duration,
+};
+use symphonia::core::{io::MediaSourceStream, meta::StandardTagKey as Key, probe::Hint};
+
+/// Look only in the named album of a managed Music library. Never treat
+/// remote tags as paths or accept a filename alone as recording identity.
+pub fn upload_metadata(music: &Path, track: &Track) -> Option<UploadMetadata> {
+    if !track.cloud_upload || track.duration.is_zero() || track.title.is_empty() {
+        return None;
+    }
+    for name in [&track.artist, &track.album] {
+        if !matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        ) || name.contains(['/', '\\'])
+        {
+            return None;
+        }
+    }
+    for folder in [
+        "Music/Media.localized/Music",
+        "Music/Media/Music",
+        "Apple Music/Media/Music",
+        "iTunes/iTunes Media/Music",
+        "",
+    ] {
+        let root = music.join(folder);
+        let album = root.join(&track.artist).join(&track.album);
+        let Ok(album) = album.canonicalize() else {
+            continue;
+        };
+        if !album.starts_with(root.canonicalize().ok()?) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&album) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_file())
+                || !path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.ends_with(&track.title))
+                || !path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "m4a" | "mp3" | "flac" | "wav" | "mp4"
+                    )
+                })
+            {
+                continue;
+            }
+            if let Some(tags) = read_tags(&path, track) {
+                return Some(tags);
+            }
+        }
+    }
+    None
+}
+
+fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
+    let source = MediaSourceStream::new(Box::new(fs::File::open(path).ok()?), Default::default());
+    let mut media = symphonia::default::get_probe()
+        .format(
+            &Hint::new(),
+            source,
+            &Default::default(),
+            &Default::default(),
+        )
+        .ok()?;
+    let params = &media.format.default_track()?.codec_params;
+    let time = params.time_base?.calc_time(params.n_frames?);
+    if Duration::new(time.seconds, (time.frac * 1e9) as u32).abs_diff(track.duration)
+        > Duration::from_secs(1)
+    {
+        return None;
+    }
+    let container = media.format.metadata();
+    let external = media.metadata.get();
+    let revision = container
+        .current()
+        .or_else(|| external.as_ref()?.current())?;
+    let value = |key| {
+        revision
+            .tags()
+            .iter()
+            .find(|t| t.std_key == Some(key))
+            .map(|t| t.value.to_string())
+            .filter(|s| !s.trim().is_empty())
+    };
+    if value(Key::TrackTitle).as_ref() != Some(&track.title)
+        || value(Key::Artist).as_ref() != Some(&track.artist)
+        || value(Key::Album).as_ref() != Some(&track.album)
+    {
+        return None;
+    }
+    Some(UploadMetadata {
+        lyrics: value(Key::Lyrics),
+        composer: value(Key::Composer),
+        release_date: value(Key::Date),
+        copyright: value(Key::Copyright),
+    })
+}

@@ -89,7 +89,7 @@ impl AppleCatalog {
                                 "types",
                                 "songs,library-songs,music-videos,library-music-videos",
                             ),
-                            ("include[library-songs]", "catalog"),
+                            ("include[library-songs]", crate::catalog::LIBRARY_SONG_LINKS),
                             ("include[library-music-videos]", "catalog"),
                         ],
                         (

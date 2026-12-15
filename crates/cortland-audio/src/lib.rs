@@ -1,3 +1,5 @@
+mod upload;
+pub use upload::upload_metadata;
 pub mod native;
 pub mod streaming;
 

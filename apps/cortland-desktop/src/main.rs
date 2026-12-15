@@ -700,7 +700,14 @@ fn session_catalog(
             .join("artwork-v2")
             .join(artwork_partition(session, identity))
     });
-    Arc::new(AppleCatalog::new(tokens, storefront).with_artwork_cache(cache))
+    let music = dirs::audio_dir();
+    Arc::new(
+        AppleCatalog::new(tokens, storefront)
+            .with_artwork_cache(cache)
+            .with_upload_metadata(move |track| {
+                cortland_audio::upload_metadata(music.as_deref()?, track)
+            }),
+    )
 }
 
 // Keep token and profile names out of paths. The fixed-size digest also

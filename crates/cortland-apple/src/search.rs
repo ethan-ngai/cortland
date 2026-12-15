@@ -159,7 +159,7 @@ impl AppleCatalog {
             ("extend[library-artists]", "inFavorites"),
             ("include[library-albums]", "catalog"),
             ("include[library-playlists]", "catalog"),
-            ("include[library-songs]", "catalog"),
+            ("include[library-songs]", crate::catalog::LIBRARY_SONG_LINKS),
             ("relate[songs]", "albums"),
             ("include[songs]", "artists"),
         ]);
@@ -196,7 +196,11 @@ impl AppleCatalog {
         if !active() {
             return Ok(None);
         }
-        if found.tracks.iter().any(needs_catalog_links) {
+        if found
+            .tracks
+            .iter()
+            .any(|t| t.cloud_upload || needs_catalog_links(t))
+        {
             preview(found.clone());
             if !active() {
                 return Ok(None);

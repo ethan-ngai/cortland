@@ -39,6 +39,7 @@ pub(crate) const WEB_API_HOST: &str = "amp-api.music.apple.com";
 const WEBP_MIN_SIDE: u32 = 144;
 const MAX_INITIAL_ARTWORK_CAPACITY: u64 = 2 * 1024 * 1024;
 const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerName,contentRating,discNumber,durationInMillis,isrc,name,playParams,trackNumber,url";
+pub(crate) const LIBRARY_SONG_LINKS: &str = "catalog,albums,artists";
 const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,playParams,trackNumber,url";
 const LIBRARY_PLAYLIST_TAGS: (&str, &str) = ("extend[library-playlists]", "tags");
 const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[LIBRARY_PLAYLIST_TAGS];
@@ -69,7 +70,7 @@ enum WebPlaylistMethod {
 
 const PERSONAL_PLAYLIST_TRACK_OPTIONS: &[(&str, &str)] = &[
     ("include[library-music-videos]", "catalog"),
-    ("include[library-songs]", "catalog"),
+    ("include[library-songs]", crate::catalog::LIBRARY_SONG_LINKS),
     ("relate[songs]", "albums"),
     ("include[songs]", "artists"),
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
@@ -89,7 +90,10 @@ const ALBUM_TRACK_OPTIONS: &[(&str, &str)] = &[
     ("extend[songs]", "audioVariants"),
 ];
 
+type UploadReader = dyn Fn(&Track) -> Option<cortland_core::UploadMetadata> + Send + Sync;
+
 pub struct AppleCatalog {
+    upload_reader: Option<Box<UploadReader>>,
     pub(crate) agent: ureq::Agent,
     pub(crate) tokens: Arc<dyn TokenProvider>,
     storefront_override: Option<String>,
@@ -136,6 +140,7 @@ impl AppleCatalog {
         Self {
             agent,
             tokens,
+            upload_reader: None,
             storefront_override: storefront,
             user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
@@ -148,6 +153,21 @@ impl AppleCatalog {
         Url::parse(location).is_ok_and(|url| {
             url.fragment().is_none() && public_artwork_url(&url) && artwork_limit(&url).is_some()
         })
+    }
+
+    pub fn with_upload_metadata(
+        mut self,
+        read: impl Fn(&Track) -> Option<cortland_core::UploadMetadata> + Send + Sync + 'static,
+    ) -> Self {
+        self.upload_reader = Some(Box::new(read));
+        self
+    }
+
+    fn upload_tags(&self, track: &Track) -> Option<cortland_core::UploadMetadata> {
+        if !track.cloud_upload {
+            return None;
+        }
+        self.upload_reader.as_ref()?(track)
     }
 
     pub fn with_artwork_cache(mut self, directory: Option<PathBuf>) -> Self {
@@ -575,6 +595,14 @@ impl AppleCatalog {
     }
 
     fn enrich_library_tracks(&self, tracks: &mut [Track]) {
+        for track in tracks
+            .iter_mut()
+            .filter(|t| t.cloud_upload && t.writers.is_empty())
+        {
+            if let Some(composer) = self.upload_tags(track).and_then(|tags| tags.composer) {
+                track.writers.push(composer);
+            }
+        }
         let mut seen = HashSet::new();
         let ids: Vec<_> = tracks
             .iter()
@@ -914,6 +942,12 @@ impl CatalogProvider for AppleCatalog {
     }
 
     fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {
+        if Track::is_cloud_id(track_id) {
+            let token = self.library_token()?;
+            let url = Self::library_url(&["songs", track_id], &[("include", LIBRARY_SONG_LINKS)]);
+            let track = first(self.request(&url, Some(&token))?, track_id)?.library_song();
+            return self.lyrics_progressively(&track, &mut |_| {});
+        }
         self.synced_lyrics(track_id, &mut |_| {})
     }
 
@@ -922,6 +956,24 @@ impl CatalogProvider for AppleCatalog {
         track: &Track,
         publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
     ) -> CoreResult<Vec<cortland_core::LyricLine>> {
+        if track.is_library_only() {
+            if !track.cloud_upload {
+                return Ok(Vec::new());
+            }
+            let mut lines = self
+                .upload_tags(track)
+                .and_then(|tags| tags.lyrics)
+                .map(|text| crate::lyrics::embedded::parse(&text, track.duration))
+                .unwrap_or_default();
+            if !lines.is_empty() {
+                if lines.iter().all(|line| line.untimed) {
+                    return Ok(lines);
+                }
+                publish(&lines);
+            }
+            crate::lrclib::supplement(&self.agent, track, &mut lines);
+            return Ok(lines);
+        }
         let mut published = false;
         let mut apple = self.synced_lyrics(&track.id, &mut |lines| {
             published = true;
