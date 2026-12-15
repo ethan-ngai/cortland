@@ -19,8 +19,11 @@ use cortland_core::{
 };
 use gpui_kit::base::{Input, Link};
 
+mod artist_links;
+
 #[derive(Default)]
 pub(super) struct LibraryPages {
+    links: artist_links::ArtistLinks,
     loads: HashMap<LibrarySection, LibraryLoad>,
     next_request: u64,
     pub(super) filter: Option<Entity<InputState>>,
@@ -351,6 +354,7 @@ impl CortlandApp {
         } else if !self.is_live() && self.alphabetical_library(section) {
             hits.sort_by_cached_key(|hit| sort_key(*hit, &self.app_settings().library));
         }
+        SearchHit::link_artists(self, &mut hits);
         if !self.library_pages.query.is_empty() {
             let terms = self
                 .library_pages

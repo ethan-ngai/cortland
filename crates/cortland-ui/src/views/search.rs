@@ -240,6 +240,21 @@ impl<'a> SearchHit<'a> {
         }
     }
 
+    pub(crate) fn link_artists(app: &'a CortlandApp, hits: &mut Vec<Self>) {
+        let mut seen = std::collections::HashSet::new();
+        hits.retain_mut(|hit| {
+            let Self::Artist(artist) = hit else {
+                return true;
+            };
+            if artist.id.starts_with("r.")
+                && let Some(profile) = app.linked_artist(artist.name)
+            {
+                *hit = Self::artist(profile);
+            }
+            seen.insert(hit.id())
+        });
+    }
+
     fn favorite_badge(
         self,
         app: &CortlandApp,
@@ -268,6 +283,11 @@ impl<'a> SearchHit<'a> {
         app: &CortlandApp,
         cx: &Context<CortlandApp>,
     ) -> Option<AnyElement> {
+        if let Self::Artist(artist) = self
+            && artist.id.starts_with("r.")
+        {
+            return app.demand_artist_link(artist.name, cx);
+        }
         if let Some(id) = self.playback_id() {
             app.demand_song_release_covers(id, self.artwork_id(), cx)
         } else {
@@ -696,7 +716,8 @@ pub(crate) fn render_search_preview(
     let query = last_query.read(cx).clone();
     let query = query.as_ref();
 
-    let (hits, mut suggestions) = preview_hits(app, query);
+    let (mut hits, mut suggestions) = preview_hits(app, query);
+    SearchHit::link_artists(app, &mut hits);
     let recents = query.is_empty();
     if recents {
         suggestions.extend(app.recent_searches().iter().map(String::as_str));
@@ -1009,8 +1030,8 @@ pub fn render_search_results(
                     None => crate::labels::RESULTS_FOR.with(query),
                 }),
         );
-    let category_hits;
-    let hits;
+    let mut category_hits;
+    let mut hits;
     let category_order = match live {
         Some(Err(error)) => {
             return viewport(page.when_some(error, |page, error| {
@@ -1031,6 +1052,8 @@ pub fn render_search_results(
             category_hits = catalog_hits(&results.results)
                 .filter(|hit| !app.skips_explicit() || !hit.is_explicit())
                 .collect::<Vec<_>>();
+            SearchHit::link_artists(app, &mut category_hits);
+            SearchHit::link_artists(app, &mut hits);
             &category_hits
         }
         None => {
@@ -1799,7 +1822,7 @@ fn library_song_row(
 }
 
 enum SearchAction {
-    Artist(String),
+    Artist(String, String),
     Collection(String),
     Song(String),
     ArtistSong(String, ArtistTopSong),
@@ -1825,7 +1848,7 @@ fn hit_link(
         _ => None,
     };
     let action = match hit {
-        SearchHit::Artist(_) => SearchAction::Artist(id),
+        SearchHit::Artist(artist) => SearchAction::Artist(id, artist.name.to_owned()),
         SearchHit::Collection(_) => SearchAction::Collection(id),
         SearchHit::Song(..) => SearchAction::Song(id),
         SearchHit::ArtistSong(artist, song) => {
@@ -1839,7 +1862,7 @@ fn hit_link(
         prefetch,
         window,
         move |app, _, cx| match &action {
-            SearchAction::Artist(id) => app.select_artist(id, cx),
+            SearchAction::Artist(id, name) => app.open_artist_credit(Some(id), name, cx),
             SearchAction::Collection(id) => app.select_collection(id, cx),
             SearchAction::Song(id) => app.play_or_toggle_track(id, cx),
             SearchAction::ArtistSong(artist, song) => app.play_artist_song(artist, song, cx),
@@ -2124,6 +2147,21 @@ fn catalog_item_text(
 mod tests {
     use super::{RankedCatalogResults, SearchScope};
     use cortland_core::{CatalogResults, SearchResultId, sample_library};
+
+    #[test]
+    fn song_sections_show_creator_and_mixed_results_keep_kind() {
+        let sample = sample_library();
+        let track = &sample.default_collection().tracks[0];
+        let hit = super::SearchHit::Song(track, &track.id);
+        assert_eq!(
+            super::hit_subtitle(hit, false).as_deref(),
+            Some(track.artist.as_str())
+        );
+        assert_eq!(
+            super::hit_subtitle(hit, true),
+            Some(format!("{} · {}", hit.kind(), track.artist))
+        );
+    }
 
     #[test]
     fn preview_resolves_late_unique_suggestions_and_limits_rows() {

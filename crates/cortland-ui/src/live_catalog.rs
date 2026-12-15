@@ -1777,41 +1777,17 @@ impl CortlandApp {
         name: &str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = id.or_else(|| {
+        if self.is_live() && id.is_some_and(|id| id.starts_with("r.")) {
+            self.open_library_artist(name, id, cx);
+        } else if let Some(id) = id.or_else(|| {
             self.editorial_artist_credit(name)
                 .map(|credit| credit.id.as_str())
         }) {
             let id = id.to_owned();
             self.select_artist(&id, cx);
-            return;
+        } else if self.is_live() {
+            self.open_library_artist(name, None, cx);
         }
-        if self.live.is_none() {
-            return;
-        }
-        let name = name.to_owned();
-        let navigation_epoch = self.navigation_epoch;
-        self.catalog_request(
-            cx,
-            move |provider| {
-                provider.search_artists(&name).map(|artists| {
-                    resolve_artist_credit(&name, &artists).map(|matched| (name, matched))
-                })
-            },
-            move |app, result, cx| {
-                if let Ok(Some((name, (artist, credit)))) = result {
-                    let id = credit.id.clone();
-                    app.cache_artist(artist, false);
-                    app.live
-                        .as_mut()
-                        .unwrap()
-                        .editorial_artist_credits
-                        .insert(name, Some(credit));
-                    if app.navigation_epoch == navigation_epoch {
-                        app.select_artist(&id, cx);
-                    }
-                }
-            },
-        );
     }
 
     pub(super) fn load_editorial_artists(&mut self, cx: &mut Context<Self>) {
