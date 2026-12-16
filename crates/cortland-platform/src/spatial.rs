@@ -1,6 +1,7 @@
 //! Public AVFoundation sample-buffer output. Session state lives on one audio worker.
 #![allow(unsafe_code)]
 
+mod flush;
 mod prepare;
 mod progress;
 pub use prepare::{JocPreparation, prepare_joc_decoder};
@@ -78,6 +79,8 @@ fn decodes_joc(format: &CMAudioFormatDescription) -> bool {
 }
 
 pub struct Renderer {
+    flush: std::cell::OnceCell<flush::FlushObserver>,
+    last_position: std::cell::Cell<i64>,
     progress: progress::ClockWatch,
     clock: Retained<AVSampleBufferRenderSynchronizer>,
     audio: Retained<AVSampleBufferAudioRenderer>,
@@ -101,6 +104,8 @@ impl Renderer {
             clock.setDelaysRateChangeUntilHasSufficientMediaData(false);
             clock.addRenderer(ProtocolObject::from_ref(&*audio));
             Some(Self {
+                flush: std::cell::OnceCell::new(),
+                last_position: std::cell::Cell::new(0),
                 progress: progress::ClockWatch::default(),
                 clock,
                 audio,
@@ -176,6 +181,9 @@ impl Renderer {
         trim_end: u32,
     ) -> Result<(), i32> {
         let sample = self.sample(bytes, frames, pts, trim_start, trim_end)?;
+        // An empty renderer has nothing to lose during a route change.
+        self.flush
+            .get_or_init(|| flush::FlushObserver::new(&self.audio));
         // SAFETY: AVFoundation retains the complete sample for asynchronous playback.
         autoreleasepool(|_| unsafe { self.audio.enqueueSampleBuffer(&sample) });
         Ok(())
@@ -194,13 +202,15 @@ impl Renderer {
                 .convert_scale(self.rate, CMTimeRoundingMethod::RoundTowardZero)
         });
         let flags = time.flags;
+        // The synchronizer can keep running through a route-induced flush.
+        // Resume from the last observed media frame, never the empty clock.
         if flags.contains(CMTimeFlags::Valid)
             && !flags.intersects(CMTimeFlags::ImpliedValueFlagsMask)
+            && !self.queue_was_flushed()
         {
-            time.value
-        } else {
-            0
+            self.last_position.set(time.value);
         }
+        self.last_position.get()
     }
 
     /// Poll during playback only. AVFoundation can report a healthy renderer
@@ -243,7 +253,17 @@ impl Renderer {
         autoreleasepool(|_| unsafe { self.audio.setVolume(gain) });
     }
 
-    pub fn reset(&self, gain: f32) {
+    /// Sticky until a full reset. A discarded queue cannot be reused merely
+    /// because the synchronizer still reports a healthy playback rate.
+    pub fn queue_was_flushed(&self) -> bool {
+        self.flush
+            .get()
+            .is_some_and(flush::FlushObserver::discarded)
+    }
+
+    pub fn reset(&mut self, gain: f32) {
+        self.last_position.set(0);
+        self.flush.take();
         self.set_rate(0., Some(0));
         // SAFETY: The clock has stopped and the renderer has no pending producers.
         autoreleasepool(|_| unsafe { self.audio.flush() });
@@ -338,7 +358,7 @@ mod tests {
     fn muted_joc_renderer_cycle() {
         let packets = std::fs::read(std::env::var_os("CORTLAND_TEST_JOC").unwrap()).unwrap();
         assert_eq!(packets.len(), 6 * 4096);
-        let renderer = Renderer::open(JOC_48KHZ, 48000, 0.).unwrap();
+        let mut renderer = Renderer::open(JOC_48KHZ, 48000, 0.).unwrap();
         // SAFETY: The renderer retains the audio format throughout this query.
         let richest =
             unsafe { CMAudioFormatDescriptionGetRichestDecodableFormat(&renderer.format).as_ref() }
@@ -368,6 +388,7 @@ mod tests {
         let started = Instant::now();
         renderer.set_rate(1., Some(0));
         while renderer.position() < 4800 {
+            assert!(!renderer.queue_was_flushed(), "automatic queue flush");
             assert_eq!(renderer.failure(), None);
             assert!(
                 started.elapsed() < Duration::from_secs(3),

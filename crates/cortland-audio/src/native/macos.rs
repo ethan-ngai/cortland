@@ -140,6 +140,10 @@ impl SpatialOutput {
     pub(super) fn check_progress(&self) -> CoreResult<()> {
         self.check_error()?;
         #[cfg(feature = "rust-spatial")]
+        if self.renderer.queue_was_flushed() {
+            return Err(error("renderer discarded queued audio"));
+        }
+        #[cfg(feature = "rust-spatial")]
         if self.playing && !self.renderer.advancing(self.enqueued) {
             return Err(error("renderer clock stopped with queued audio"));
         }

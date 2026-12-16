@@ -20,7 +20,7 @@ fn main() {
     assert!(prepare_joc_decoder());
     // The player and temporary format description have already been dropped.
     std::thread::spawn(move || {
-        let renderer = Renderer::open(JOC_48KHZ, 48000, 0.).expect("audio output");
+        let mut renderer = Renderer::open(JOC_48KHZ, 48000, 0.).expect("audio output");
         assert!(
             renderer.decodes_joc(),
             "EC-3 fallback would discard objects"
@@ -55,6 +55,7 @@ fn main() {
 
             while renderer.position() < 4800 {
                 supply(32);
+                assert!(!renderer.queue_was_flushed(), "automatic queue flush");
                 assert_eq!(renderer.failure(), None);
                 assert!(
                     renderer.advancing(sent.get() as i64 * 1536)
