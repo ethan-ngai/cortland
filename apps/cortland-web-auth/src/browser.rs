@@ -107,7 +107,7 @@ async fn show_developer_status(window: &web_sys::Window, token: &JsValue, status
     let message = match check_developer(window, token).await {
         Ok(200) => "Developer token accepted for catalog access.",
         Ok(401) => {
-            "Apple rejected the developer token here (HTTP 401). Signing in again won’t fix this catalog check. Restart the server with a developer token valid for this site, then reload."
+            "Apple rejected the developer token here (HTTP 401). Signing in again won’t fix this catalog check. Configure a developer token valid for this site, then reload."
         }
         Ok(403) => {
             "Apple denied catalog access (HTTP 403). Check the web developer token’s allowed origins."
@@ -208,10 +208,39 @@ async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Ch
     Ok(())
 }
 
+// MusicKit uses the same error for missing country data and failed HTTP
+// requests. Inspect only this attempt's exact storefront URL, when exposed.
+// No observer, request interception or access to headers or response bodies.
+fn storefront_status(started: Option<f64>) -> Option<u16> {
+    let started = started?;
+    let performance = web_sys::window()?.performance()?;
+    let url = format!("https://api.music.apple.com{}", Check::Storefront.path());
+    let entries = performance.get_entries_by_name_with_entry_type(&url, "resource");
+    let number = |entry: &JsValue, key: &str| Reflect::get(entry, &key.into()).ok()?.as_f64();
+    let mut matches = entries
+        .iter()
+        .filter(|entry| number(entry, "startTime").is_some_and(|time| time > started));
+    let status = number(&matches.next()?, "responseStatus")?;
+    (matches.next().is_none() && (100.0..600.0).contains(&status) && status.fract() == 0.)
+        .then_some(status as u16)
+}
+
 // Only report recognized error categories. SDK values may contain credentials.
-fn authorization_error(error: &JsValue) -> &'static str {
+fn authorization_error(error: &JsValue, started: Option<f64>) -> &'static str {
     if error.as_string().as_deref() == Some("Storefront Country Code error.") {
-        return "Apple returned from sign-in but MusicKit could not validate the storefront. No browser grant was retained.";
+        return match storefront_status(started) {
+            Some(401) => {
+                "Apple rejected MusicKit’s storefront request (HTTP 401). Check developer access before signing in again."
+            }
+            Some(403) => {
+                "Apple denied MusicKit’s storefront request (HTTP 403). No browser grant was retained."
+            }
+            Some(429) => "Apple rate limited the storefront request (HTTP 429). Try again later.",
+            Some(500..=599) => "Apple’s storefront service failed. Try again later.",
+            _ => {
+                "Apple returned from sign-in but MusicKit could not validate the storefront. No browser grant was retained."
+            }
+        };
     }
     for field in ["name", "code", "errorCode", "reason"] {
         let value = Reflect::get(error, &field.into())
@@ -365,6 +394,9 @@ impl Controls {
             }
             // Keep the popup in the caller's activation. A retry with an
             // existing grant must not prompt for credentials a second time.
+            let started = web_sys::window()
+                .and_then(|w| w.performance())
+                .map(|p| p.now());
             let pending = if disconnect {
                 kit.unauthorize().map(|value| Promise::resolve(&value))
             } else if kit.authorized() == Ok(true) {
@@ -395,7 +427,7 @@ impl Controls {
                         Ok(()) => {
                             "Apple returned without an active grant. Retry when the sign-in window closes."
                         }
-                        Err(error) => authorization_error(&error),
+                        Err(error) => authorization_error(&error, started),
                     },
                 };
                 controls.show(message, authorized);
@@ -451,7 +483,7 @@ pub fn start() {
                 "Signed in. You can check personal uploads directly.",
                 Some(true),
             ),
-            Ok(false) => controls.show("Ready to sign in.", Some(false)),
+            Ok(false) => controls.show("This browser is signed out.", Some(false)),
             Err(_) => controls.show("Could not check authorization.", None),
         }
     });
