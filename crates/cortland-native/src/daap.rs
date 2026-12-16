@@ -101,35 +101,10 @@ impl<S: StoreSession> LibrarySync<S> {
     /// Read an upload's separate lyrics attachment. Preserve the original
     /// text for the same TTML/LRC/plain-text parser as embedded tags.
     pub fn custom_lyrics(&self, recording: &Recording) -> CoreResult<Option<String>> {
-        let Some(url) = self.attachment(recording)? else {
-            return Ok(None);
-        };
-        // The attachment uses a signed URL. Never forward Store credentials.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(15)))
-            .http_status_as_error(false)
-            .build()
-            .into();
-        let mut response = agent
-            .get(url.as_str())
-            .call()
-            .map_err(|_| CoreError::Network("Cloud lyrics download failed".into()))?;
-        if response.status().as_u16() != 200 {
-            return Err(CoreError::RequestRejected(response.status().as_u16()));
-        }
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(LIMIT as u64)
-            .read_to_vec()
-            .map_err(|_| invalid())?;
-        let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-        Ok((!text.trim().is_empty()).then_some(text))
+        download_lyrics(|| self.attachment(recording))
     }
 
-    fn attachment(&self, recording: &Recording) -> CoreResult<Option<Url>> {
+    pub(crate) fn attachment(&self, recording: &Recording) -> CoreResult<Option<Url>> {
         let id = recording
             .cloud_id
             .filter(|id| *id != 0)
@@ -162,6 +137,60 @@ impl<S: StoreSession> LibrarySync<S> {
         }
         Ok(found)
     }
+}
+
+pub(crate) fn download_lyrics(
+    resolve: impl FnMut() -> CoreResult<Option<Url>>,
+) -> CoreResult<Option<String>> {
+    // A separate HTTPS agent never receives the Store's authorization headers.
+    let agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    download_with(resolve, |url| {
+        agent
+            .get(url.as_str())
+            .call()
+            .map_err(|_| CoreError::Network("Cloud lyrics download failed".into()))
+    })
+}
+
+fn download_with(
+    mut resolve: impl FnMut() -> CoreResult<Option<Url>>,
+    mut get: impl FnMut(&Url) -> CoreResult<ureq::http::Response<ureq::Body>>,
+) -> CoreResult<Option<String>> {
+    let Some(url) = resolve()? else {
+        return Ok(None);
+    };
+    let mut response = get(&url)?;
+    if response.status() != 200 {
+        let error = CoreError::RequestRejected(response.status().as_u16());
+        if response.headers().contains_key("retry-after")
+            || !crate::cloud::refresh_signed_urls(&error)
+        {
+            return Err(error);
+        }
+        drop(response);
+        // A failed download is not evidence that the song has no lyrics.
+        let Some(fresh) = resolve()?.filter(|fresh| fresh != &url) else {
+            return Err(error);
+        };
+        response = get(&fresh)?;
+        if response.status() != 200 {
+            return Err(CoreError::RequestRejected(response.status().as_u16()));
+        }
+    }
+    let bytes = response
+        .into_body()
+        .into_with_config()
+        .limit(LIMIT as u64)
+        .read_to_vec()
+        .map_err(|_| invalid())?;
+    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+    Ok((!text.trim().is_empty()).then_some(text))
 }
 
 fn invalid() -> CoreError {
@@ -260,6 +289,139 @@ mod tests {
             ..Default::default()
         })
     }
+    fn response(status: u16, body: &[u8]) -> ureq::http::Response<ureq::Body> {
+        ureq::http::Response::builder()
+            .status(status)
+            .body(ureq::Body::builder().data(body.to_vec()))
+            .unwrap()
+    }
+
+    #[test]
+    fn refreshes_only_the_signed_download_and_preserves_timing_text() {
+        let text = "[00:01.25]First\r\n[00:03.00]Second";
+        for status in [401, 403, 404, 410] {
+            let mut urls = [
+                "https://store.blobstore.apple.com/lyrics?key=first",
+                "https://store.blobstore.apple.com/lyrics?key=second",
+            ]
+            .into_iter();
+            let mut calls = 0;
+            let result = download_with(
+                || attachment(entry(urls.next().expect("only one refresh"))),
+                |url| {
+                    calls += 1;
+                    if calls == 1 {
+                        assert_eq!(url.query(), Some("key=first"));
+                        Ok(response(status, b"ignored error body"))
+                    } else {
+                        assert_eq!(url.query(), Some("key=second"));
+                        Ok(response(200, text.as_bytes()))
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, 2);
+            assert_eq!(result.as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn attachment_retry_requires_a_new_url_and_never_repeats() {
+        let first = "https://store.blobstore.apple.com/lyrics?key=first";
+        for (next, expected) in [
+            (entry(first), 1),
+            (vec![], 1),
+            (
+                entry("https://store.blobstore.apple.com/lyrics?key=second"),
+                2,
+            ),
+        ] {
+            let mut replies = [entry(first), next].into_iter();
+            let mut calls = 0;
+            let result = download_with(
+                || attachment(replies.next().expect("only one refresh")),
+                |_| {
+                    calls += 1;
+                    Ok(response(403, b"private"))
+                },
+            );
+            assert!(matches!(result, Err(CoreError::RequestRejected(403))));
+            assert_eq!(calls, expected);
+        }
+    }
+
+    #[test]
+    fn attachment_denials_rate_limits_and_missing_data_remain_distinct() {
+        let result = download_with(
+            || attachment(field(b"mstt", &403_u32.to_be_bytes())),
+            |_| panic!("Store denied the request"),
+        );
+        assert!(matches!(result, Err(CoreError::RequestRejected(403))));
+        assert!(download_with(|| Ok(None), |_| panic!()).unwrap().is_none());
+        for (status, retry_after) in [(403, true), (429, false), (503, false), (302, false)] {
+            let mut once = Some(entry("https://store.blobstore.apple.com/lyrics"));
+            let result = download_with(
+                || attachment(once.take().expect("unexpected retry")),
+                |_| {
+                    let mut reply = response(status, b"private");
+                    if retry_after {
+                        reply
+                            .headers_mut()
+                            .insert("retry-after", "60".parse().unwrap());
+                    }
+                    Ok(reply)
+                },
+            );
+            assert!(matches!(result, Err(CoreError::RequestRejected(code)) if code == status));
+        }
+    }
+
+    #[test]
+    fn attachment_refresh_revalidates_the_destination_and_bounds_the_body() {
+        let first = entry("https://store.blobstore.apple.com/lyrics?key=first");
+        let mut urls = [first.clone(), entry("https://apple.com.example.org/lyrics")].into_iter();
+        let mut calls = 0;
+        let result = download_with(
+            || attachment(urls.next().unwrap()),
+            |_| {
+                calls += 1;
+                Ok(response(403, b""))
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+        for bytes in [vec![b'a'; LIMIT + 1], vec![0xff]] {
+            assert!(
+                download_with(|| attachment(first.clone()), |_| Ok(response(200, &bytes))).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn direct_attachment_denial_requires_store_access_without_music_api_calls() {
+        struct NoMusicApi;
+        impl cortland_core::TokenProvider for NoMusicApi {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                panic!("unexpected Music API request")
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                panic!("unexpected subscriber request")
+            }
+        }
+        for status in [401_u32, 403, 429] {
+            let library = CloudLibrary::new(std::sync::Arc::new(NoMusicApi));
+            let sync =
+                LibrarySync::connect(Fixture(field(b"mstt", &status.to_be_bytes()))).unwrap();
+            library.attach_sync(sync).unwrap();
+            let error = library.attachment_lyrics(42).unwrap_err();
+            if status == 429 {
+                assert!(matches!(error, CoreError::RequestRejected(429)));
+            } else {
+                assert!(matches!(error, CoreError::AuthRequired(_)));
+            }
+        }
+    }
+
     #[test]
     fn resolves_only_the_requested_attachment() {
         let url = "https://store.blobstore.apple.com/lyrics";

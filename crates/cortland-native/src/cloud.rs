@@ -285,6 +285,12 @@ fn select(response: Response) -> CoreResult<Selected> {
     Err(CoreError::Unavailable("A stream for this library song"))
 }
 
+/// Only these responses from a signed media endpoint warrant resolving
+/// a fresh URL. Do not apply this policy to Store or catalog requests.
+pub fn refresh_signed_urls(error: &CoreError) -> bool {
+    matches!(error, CoreError::RequestRejected(401 | 403 | 404 | 410))
+}
+
 /// Shared by HLS, uploads and custom lyrics. Check every redirect as well.
 pub fn is_apple_media_url(url: &Url) -> bool {
     url.scheme() == "https"
@@ -311,6 +317,17 @@ pub struct CloudLibrary {
 pub enum StoreReaderSource {
     Attached,
     Profile,
+}
+
+// This translation belongs at the Store boundary. The same HTTP status
+// from a signed media URL says nothing about the subscriber's authorization.
+fn store_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::RequestRejected(401 | 403) => {
+            CoreError::AuthRequired("Apple Store denied Cloud Library access".into())
+        }
+        other => other,
+    }
 }
 
 impl CloudLibrary {
@@ -364,7 +381,7 @@ impl CloudLibrary {
             return Ok(Some(read.clone()));
         }
         match self.profile_sync.get() {
-            Some(profile) => profile.reader(),
+            Some(profile) => profile.reader().map_err(store_error),
             None => Ok(None),
         }
     }
@@ -383,27 +400,34 @@ impl CloudLibrary {
             return Ok(None);
         };
         let recording = self.recording(id)?;
-        self.with_reader(read, |sync| sync.custom_lyrics(&recording))
+        self.read_lyrics(read, &recording)
     }
 
     pub fn require_cloud_lyrics(&self, id: &str) -> CoreResult<Option<String>> {
         let read = self.require_sync()?;
         let recording = self.recording(id)?;
-        self.with_reader(read, |sync| sync.custom_lyrics(&recording))
+        self.read_lyrics(read, &recording)
     }
 
     /// Resolve the attachment without acquiring a webPlayback URL.
     pub fn attachment_lyrics(&self, cloud_id: u64) -> CoreResult<Option<String>> {
-        self.with_reader(self.require_sync()?, |sync| {
-            sync.custom_lyrics(&Recording {
+        self.read_lyrics(
+            self.require_sync()?,
+            &Recording {
                 cloud_id: Some(cloud_id),
                 ..Default::default()
-            })
-        })
+            },
+        )
+    }
+
+    fn read_lyrics(&self, read: Arc<Reader>, recording: &Recording) -> CoreResult<Option<String>> {
+        // Pin renewal to this reader and recording. Only Store responses can
+        // invalidate the profile reader, never errors from the signed download.
+        crate::daap::download_lyrics(|| self.with_reader(&read, |sync| sync.attachment(recording)))
     }
 
     pub fn playlists(&self, cursor: Option<CloudCursor>) -> CoreResult<CloudPage<CloudPlaylist>> {
-        self.with_reader(self.require_sync()?, |sync| sync.playlists(cursor))
+        self.with_reader(&self.require_sync()?, |sync| sync.playlists(cursor))
     }
 
     pub fn songs(
@@ -411,7 +435,7 @@ impl CloudLibrary {
         playlist: Option<u32>,
         cursor: Option<CloudCursor>,
     ) -> CoreResult<CloudPage<CloudSong>> {
-        self.with_reader(self.require_sync()?, |sync| sync.songs(playlist, cursor))
+        self.with_reader(&self.require_sync()?, |sync| sync.songs(playlist, cursor))
     }
 
     fn require_sync(&self) -> CoreResult<Arc<Reader>> {
@@ -421,16 +445,16 @@ impl CloudLibrary {
 
     fn with_reader<T>(
         &self,
-        read: Arc<Reader>,
+        read: &Arc<Reader>,
         f: impl FnOnce(&Reader) -> CoreResult<T>,
     ) -> CoreResult<T> {
-        let result = f(&read);
+        let result = f(read).map_err(store_error);
         if matches!(
             result,
-            Err(CoreError::RequestRejected(401 | 403) | CoreError::LibraryChanged)
+            Err(CoreError::AuthRequired(_) | CoreError::LibraryChanged)
         ) && let Some(profile) = self.profile_sync.get()
         {
-            profile.invalidate(&read);
+            profile.invalidate(read);
         }
         result
     }

@@ -25,6 +25,7 @@ use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub(crate) use broadcast::open_broadcast;
 use cortland_native::ProfileTokens;
 pub use cortland_native::cloud::CloudLibrary;
+use cortland_native::cloud::refresh_signed_urls;
 #[cfg(feature = "legacy-account")]
 pub use cortland_native::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
 #[cfg(feature = "legacy-account")]
@@ -931,12 +932,6 @@ struct Producer {
     send: SyncSender<CoreResult<Packet>>,
     cancelled: Arc<AtomicBool>,
     staged_decoder: Option<PacketDecoder>,
-}
-
-// Media reads already retry transient failures. Only redo catalog resolution
-// when the CDN indicates that a signed resource may have expired.
-fn refresh_signed_urls(error: &CoreError) -> bool {
-    matches!(error, CoreError::RequestRejected(401 | 403 | 404 | 410))
 }
 
 impl Producer {
