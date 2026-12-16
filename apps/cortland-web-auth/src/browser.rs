@@ -1,5 +1,5 @@
 use crate::probe::upload::{Page, Scan, Step};
-use crate::probe::{Check, Grant};
+use crate::probe::{Action, Check, Grant};
 use js_sys::{Array, Object, Promise, Reflect};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -229,15 +229,51 @@ impl Controls {
             .set_onclick(Some(handler.into_js_value().unchecked_ref()));
     }
 
+    fn check(self: &Rc<Self>, kit: MusicKit, generation: u64) {
+        let controls = self.clone();
+        controls.show("Checking your storefront and library…", None);
+        spawn_local(async move {
+            if !controls.grant.start_check(generation) {
+                return;
+            }
+            let result = verify(&kit, &controls.grant, generation).await;
+            let authorized = kit.authorized().ok();
+            if !controls.grant.current(generation) {
+                return;
+            }
+            let message = match (authorized, result) {
+                (Some(true), Ok(())) => {
+                    controls.show(
+                        "Storefront and library access verified in this browser.",
+                        authorized,
+                    );
+                    controls.uploads.set_disabled(false);
+                    return;
+                }
+                (Some(true), Err(Check::Storefront)) => {
+                    "Signed in, but Apple Music could not verify your storefront. Recheck access."
+                }
+                (Some(true), Err(Check::Library)) => {
+                    "Storefront verified, but the library check failed. Recheck access."
+                }
+                _ => "Apple Music access changed during verification.",
+            };
+            controls.show(message, authorized);
+        });
+    }
+
     fn watch(self: &Rc<Self>, kit: &MusicKit) -> Result<(), JsValue> {
         let controls = self.clone();
         let current = kit.clone();
         let listener = Closure::<dyn FnMut()>::new(move || {
-            if controls.grant.changed() {
-                controls.show(
+            let authorized = current.authorized().ok();
+            match controls.grant.changed(authorized, js_sys::Date::now()) {
+                Action::Ignore => {}
+                Action::Verify(generation) => controls.check(current.clone(), generation),
+                Action::ShowStatus => controls.show(
                     "Apple Music access changed. Check access again.",
-                    current.authorized().ok(),
-                );
+                    authorized,
+                ),
             }
         })
         .into_js_value();
@@ -257,7 +293,7 @@ impl Controls {
         let handler = Closure::<dyn FnMut()>::new(move || {
             let kit = kit.clone();
             let controls = controls.clone();
-            controls.grant.begin_change();
+            let attempt = controls.grant.begin_change(disconnect);
             controls.show("Waiting for Apple Music…", None);
             // Keep the popup in the caller's activation. A retry with an
             // existing grant must not prompt for credentials a second time.
@@ -273,38 +309,19 @@ impl Controls {
                     Ok(promise) => JsFuture::from(promise).await.map(|_| ()),
                     Err(error) => Err(error),
                 };
-                let generation = controls.grant.finish_change();
                 let authorized = kit.authorized().ok();
+                match controls
+                    .grant
+                    .settled(attempt, authorized, js_sys::Date::now())
+                {
+                    Action::Ignore => return,
+                    Action::Verify(generation) => return controls.check(kit, generation),
+                    Action::ShowStatus => {}
+                }
                 let message = match (disconnect, authorized) {
                     (true, Some(false)) => "Disconnected.",
                     (true, _) => "Could not confirm disconnection.",
-                    (false, Some(true)) => {
-                        controls.show("Checking your storefront and library…", None);
-                        let result = verify(&kit, &controls.grant, generation).await;
-                        if !controls.grant.current(generation) {
-                            return;
-                        }
-                        if kit.authorized() != Ok(true) {
-                            "Apple Music access changed during verification."
-                        } else {
-                            match result {
-                                Ok(()) => {
-                                    controls.show(
-                                        "Storefront and library access verified in this browser.",
-                                        Some(true),
-                                    );
-                                    controls.uploads.set_disabled(false);
-                                    return;
-                                }
-                                Err(Check::Storefront) => {
-                                    "Signed in, but Apple Music could not verify your storefront. Recheck access."
-                                }
-                                Err(Check::Library) => {
-                                    "Storefront verified, but the library check failed. Recheck access."
-                                }
-                            }
-                        }
-                    }
+                    (false, Some(true)) => "Already signed in. Recheck access.",
                     (false, None) => "Could not read Apple Music authorization. Reload this page.",
                     (false, Some(false)) => match result {
                         Ok(()) => {
@@ -313,7 +330,7 @@ impl Controls {
                         Err(error) => authorization_error(&error),
                     },
                 };
-                controls.show(message, kit.authorized().ok());
+                controls.show(message, authorized);
             });
         });
         button.set_onclick(Some(handler.into_js_value().unchecked_ref()));
