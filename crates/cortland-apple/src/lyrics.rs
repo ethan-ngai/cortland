@@ -358,7 +358,17 @@ fn parse_ttml_with_localizations(
 ) -> CoreResult<Vec<LyricLine>> {
     let document = Document::parse(ttml)
         .map_err(|_| CoreError::Network("Invalid Apple Music lyric timing".into()))?;
-    let mut metadata = parse_supporting_metadata(&document);
+    let mut lines = document_lines(&document, localizations);
+    // A timed document may also contain untimed metadata paragraphs.
+    if lines.iter().any(|line| !line.untimed) {
+        lines.retain(|line| !line.untimed);
+    }
+    lines.sort_by_key(|line| line.start);
+    Ok(lines)
+}
+
+fn document_lines(document: &Document<'_>, localizations: Option<&str>) -> Vec<LyricLine> {
+    let mut metadata = parse_supporting_metadata(document);
     if let Some(loc_ttml) = localizations
         && let Ok(loc_doc) = Document::parse(loc_ttml)
     {
@@ -372,7 +382,7 @@ fn parse_ttml_with_localizations(
         }
     }
 
-    let (mut primary_agent, group_agents) = parse_agents(&document);
+    let (mut primary_agent, group_agents) = parse_agents(document);
     let mut lines: Vec<_> = document
         .root_element()
         .children()
@@ -381,15 +391,14 @@ fn parse_ttml_with_localizations(
         .filter(|node| node.tag_name().name() == "p")
         .filter_map(|node| parse_line(node, &mut primary_agent, &group_agents, &metadata))
         .collect();
-    // A timed document may also contain untimed metadata paragraphs.
-    if lines.iter().any(|line| !line.untimed) {
-        lines.retain(|line| !line.untimed);
-    }
-    lines.sort_by_key(|line| line.start);
-    if let Some(first) = lines.first_mut().filter(|line| !line.untimed) {
+    if let Some(first) = lines
+        .iter_mut()
+        .filter(|line| !line.untimed)
+        .min_by_key(|line| line.start)
+    {
         first.spatial_offset_ms = metadata.spatial_offset_ms;
     }
-    Ok(lines)
+    lines
 }
 
 fn attr_local<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
@@ -700,23 +709,41 @@ fn append_text(node: Node<'_, '_>, text: &mut String, spans: &mut Vec<LyricSpan>
     }
 }
 
+// TTML media offsets and clock times. Apple also uses m:ss and bare seconds.
 fn time(value: Option<&str>) -> Option<Duration> {
+    fn digits(s: &str) -> bool {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    }
+    fn decimal(s: &str) -> Option<f64> {
+        let valid = s
+            .split_once('.')
+            .map_or_else(|| digits(s), |(a, b)| digits(a) && digits(b));
+        valid.then(|| s.parse().ok()).flatten()
+    }
     let value = value?.trim();
-    if let Some(ms) = value.strip_suffix("ms") {
-        return Duration::try_from_secs_f64(ms.parse::<f64>().ok()? / 1000.).ok();
-    }
-    let mut parts = value.trim_end_matches('s').rsplit(':');
-    let seconds = parts.next()?.parse::<f64>().ok()?;
-    let minutes = parts
-        .next()
-        .map_or(Some(0), |part| part.parse::<u64>().ok())?;
-    let hours = parts
-        .next()
-        .map_or(Some(0), |part| part.parse::<u64>().ok())?;
-    if parts.next().is_some() || seconds < 0. {
-        return None;
-    }
-    Duration::try_from_secs_f64(hours as f64 * 3600. + minutes as f64 * 60. + seconds).ok()
+    let seconds = if let Some((prefix, last)) = value.rsplit_once(':') {
+        let (hours, minutes) = match prefix.split_once(':') {
+            Some((h, m)) if digits(h) && m.len() == 2 && m.parse::<u8>().ok()? < 60 => {
+                (h.parse::<u64>().ok()?, m)
+            }
+            Some(_) => return None,
+            None => (0, prefix),
+        };
+        let seconds = decimal(last)?;
+        if !digits(minutes) || last.split('.').next()?.len() != 2 || seconds >= 60.0 {
+            return None;
+        }
+        hours as f64 * 3600.0 + minutes.parse::<u64>().ok()? as f64 * 60.0 + seconds
+    } else if let Some(ms) = value.strip_suffix("ms") {
+        decimal(ms)? / 1000.0
+    } else if let Some(m) = value.strip_suffix('m') {
+        decimal(m)? * 60.0
+    } else if let Some(h) = value.strip_suffix('h') {
+        decimal(h)? * 3600.0
+    } else {
+        decimal(value.strip_suffix('s').unwrap_or(value))?
+    };
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 #[cfg(test)]

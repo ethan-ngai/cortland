@@ -1,12 +1,17 @@
 use super::{Duration, LyricLine, LyricSpan};
 
-pub(crate) fn parse(text: &str, duration: Duration) -> Vec<LyricLine> {
+/// Parse a personal lyrics field without consulting a network service.
+/// A zero duration means that playback bounds have not been established.
+pub fn parse(text: &str, duration: Duration) -> Vec<LyricLine> {
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.starts_with('<')
         && let Ok(doc) = roxmltree::Document::parse(text)
         && doc.root_element().tag_name().name() == "tt"
-        && let Ok(lines) = super::parse_ttml(text)
-        && !lines.is_empty()
+        && matches!(
+            doc.root_element().tag_name().namespace(),
+            None | Some("http://www.w3.org/ns/ttml" | "http://www.w3.org/2006/10/ttaf1")
+        )
+        && let Some(lines) = ttml(&doc, duration)
     {
         return lines;
     }
@@ -19,6 +24,75 @@ pub(crate) fn parse(text: &str, duration: Duration) -> Vec<LyricLine> {
         .filter(|r| !r.is_empty())
         .collect();
     lrc(&rows, duration).unwrap_or_else(|| rows.iter().map(|row| line(row, None)).collect())
+}
+
+// Apple TTML uses absolute media times, including m:ss and bare seconds.
+// Never guess positions for frame/tick clocks or a sequential container.
+fn ttml(doc: &roxmltree::Document<'_>, duration: Duration) -> Option<Vec<LyricLine>> {
+    let body = doc
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name("body"))?;
+    let valid = !duration.is_zero()
+        && super::attr_local(doc.root_element(), "timeBase").is_none_or(|base| base == "media")
+        && body
+            .descendants()
+            .filter(|node| node.is_element())
+            .all(|node| {
+                node.attribute("timeContainer")
+                    .is_none_or(|mode| mode == "par")
+                    && valid_interval(node, duration).is_some()
+            });
+    let mut lines = super::document_lines(doc, None);
+    // A paragraph can inherit its start from the first word, so check
+    // computed ends as well as the individual XML attributes.
+    let bounded = lines.iter().all(|row| {
+        let end = row.end.unwrap_or(duration);
+        !row.untimed
+            && end <= duration
+            && row
+                .spans
+                .iter()
+                .all(|span| span.start >= row.start && span.end <= end)
+    });
+    if valid && bounded {
+        lines.sort_by_key(|row| row.start);
+    } else {
+        // Keep words and document order, including untimed paragraphs.
+        for row in &mut lines {
+            row.untimed = true;
+            row.spatial_offset_ms = None;
+            row.start = Duration::ZERO;
+            row.end = None;
+            row.spans.clear();
+            for part in row
+                .romanization
+                .iter_mut()
+                .chain(row.background.iter_mut().flat_map(|voice| {
+                    std::iter::once(&mut voice.vocal).chain(voice.romanization.iter_mut())
+                }))
+            {
+                part.start = None;
+                part.end = None;
+                part.spans.clear();
+            }
+        }
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn valid_interval(node: roxmltree::Node<'_, '_>, duration: Duration) -> Option<()> {
+    let read = |field| match node.attribute(field) {
+        None => Some(None),
+        raw => super::time(raw).map(Some),
+    };
+    let start = read("begin")?.unwrap_or_default();
+    let end = read("end")?;
+    let length = read("dur")?;
+    (start < duration
+        && end.is_none_or(|t| t > start && t <= duration)
+        && length.is_none_or(|d| !d.is_zero() && d <= duration - start))
+    .then_some(())
 }
 
 fn line(text: &str, start: Option<Duration>) -> LyricLine {
@@ -62,16 +136,19 @@ fn timestamp(tag: &str, offset: i32) -> Option<Duration> {
 }
 
 fn lrc(rows: &[&str], duration: Duration) -> Option<Vec<LyricLine>> {
-    let offset = rows
-        .iter()
-        .find_map(|r| {
-            r.strip_prefix("[offset:")?
-                .strip_suffix(']')?
-                .trim()
-                .parse()
-                .ok()
-        })
-        .unwrap_or(0);
+    let mut offset = None;
+    for row in rows {
+        if let Some(value) = row.strip_prefix("[offset:") {
+            let value = value.strip_suffix(']')?.trim().parse::<i32>().ok()?;
+            if offset
+                .replace(value)
+                .is_some_and(|previous| previous != value)
+            {
+                return None;
+            }
+        }
+    }
+    let offset = offset.unwrap_or_default();
     let mut lines = Vec::new();
     for &row in rows {
         if let Some((key, _)) = row
@@ -91,14 +168,17 @@ fn lrc(rows: &[&str], duration: Duration) -> Option<Vec<LyricLine>> {
             let Some(start) = timestamp(tag, offset) else {
                 break;
             };
+            if starts.len() == 128 {
+                return None;
+            }
             starts.push(start);
             text = rest.trim_start();
         }
-        if starts.is_empty() || starts.len() > 128 {
+        if starts.is_empty() {
             return None;
         }
         for start in starts {
-            if start > duration && !text.is_empty() {
+            if start >= duration && !text.is_empty() {
                 return None;
             }
             lines.push(line(text, Some(start.min(duration))));
@@ -202,6 +282,62 @@ mod tests {
             assert_eq!(rows[0].text, text.lines().next().unwrap());
         }
     }
+    #[test]
+    fn malformed_offsets_and_nonplayable_line_starts_are_not_seek_targets() {
+        for text in [
+            "[offset:bad]\n[00:01.20]First",
+            "[offset:1]\n[offset:2]\n[00:01.20]First",
+            "[offset:2147483648]\n[00:01.20]First",
+            "[01:00.00]Past end",
+        ] {
+            let rows = parse(text, LENGTH);
+            assert!(rows.iter().all(|row| row.untimed && row.spans.is_empty()));
+            assert_eq!(rows[0].text, text.lines().next().unwrap());
+        }
+    }
+
+    #[test]
+    fn invalid_ttml_never_sorts_or_drops_words_based_on_untrusted_times() {
+        for attrs in [
+            r#"begin="5s" end="4s""#,
+            r#"begin="5s" dur="59s""#,
+            r#"begin="1e0s""#,
+            r#"begin="00:60.0""#,
+            r#"begin="2ss""#,
+            r#"begin="60s""#,
+        ] {
+            let input =
+                format!(r#"<tt><body><p {attrs}>First</p><p begin="1s">Second</p></body></tt>"#);
+            let rows = parse(&input, LENGTH);
+            assert!(rows.iter().all(|row| row.untimed && row.end.is_none()));
+            assert_eq!(
+                rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+                ["First", "Second"]
+            );
+        }
+    }
+
+    #[test]
+    fn ttml_checks_derived_times_and_preserves_mixed_text() {
+        for body in [
+            r#"<p begin="1s">One</p><p>Two</p>"#,
+            r#"<p begin="2s"><span begin="1s" end="3s">One</span></p>"#,
+            r#"<p dur="2s"><span begin="59s" end="60s">One</span></p>"#,
+        ] {
+            let rows = parse(&format!("<tt><body>{body}</body></tt>"), LENGTH);
+            assert_eq!(rows[0].text, "One");
+            assert_eq!(rows.len(), body.matches("<p").count());
+            assert!(rows.iter().all(|row| row.untimed && row.spans.is_empty()));
+        }
+        let rows = parse(
+            r#"<tt><body><p begin="00:00:01" end="2000ms">One</p><p begin="2s" end="1m">Two</p></body></tt>"#,
+            LENGTH,
+        );
+        assert_eq!(rows[0].start, Duration::from_secs(1));
+        assert_eq!(rows[0].end, Some(Duration::from_secs(2)));
+        assert_eq!(rows[1].end, Some(LENGTH));
+    }
+
     #[test]
     fn reads_ttml_and_lyricsfile() {
         let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><p begin="1s" end="3s">One</p></body></tt>"#;

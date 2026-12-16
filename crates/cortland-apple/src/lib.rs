@@ -12,6 +12,7 @@ mod wire;
 
 pub use catalog::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, TokenProvider};
+pub use lyrics::embedded::parse as parse_upload_lyrics;
 pub use music_video::AppleMusicVideo;
 pub use session::MusicSession;
 pub use web_token::WebDeveloperToken;
