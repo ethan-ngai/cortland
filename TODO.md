@@ -2,6 +2,8 @@
 
 Scope covers the subscriber journey on macOS, Windows and Linux. A check means the code path exists. Live service and hardware acceptance are tracked separately. Use a disposable library for write tests.
 
+See the [Apple Music migration plan](APPLE_MUSIC_PLAN.md) for browser authorization, Android removal and the clean-install release criteria.
+
 ## P0 • Connect and recover
 
 - [x] Launch the native sign-in flow with a configured helper and profile. Restore a saved connection and support isolated demo data.
