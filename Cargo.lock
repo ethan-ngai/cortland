@@ -1432,6 +1432,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortland-macos-runtime"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mach2 0.6.0",
+]
+
+[[package]]
 name = "cortland-native"
 version = "0.1.0"
 dependencies = [
