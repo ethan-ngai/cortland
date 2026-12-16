@@ -486,11 +486,7 @@ mod tests {
     }
 
     #[cfg(feature = "profile-tokens")]
-    /// Exercise the real stream worker without an output device, Store
-    /// session or native helper. Never print identifiers, URLs or tags.
-    #[test]
-    #[ignore = "requires CORTLAND_APPLE_PROFILE_DIR and a personal upload"]
-    fn live_token_only_upload() -> CoreResult<()> {
+    fn saved_session() -> CoreResult<cortland_apple::MusicSession> {
         use cortland_core::TokenProvider;
         use cortland_native::ProfileTokens;
         use std::{env, path::PathBuf};
@@ -498,11 +494,93 @@ mod tests {
         let profile =
             PathBuf::from(env::var_os("CORTLAND_APPLE_PROFILE_DIR").expect("profile directory"));
         let saved = ProfileTokens::load(&profile)?;
-        let session = cortland_apple::MusicSession::authorize(
+        cortland_apple::MusicSession::authorize(
             saved.developer_or_web_token()?,
             saved.media_user_token()?.expect("missing subscriber token"),
-        )?;
-        check_upload(session)
+        )
+    }
+
+    #[cfg(feature = "profile-tokens")]
+    #[test]
+    #[ignore = "requires CORTLAND_APPLE_PROFILE_DIR and a personal upload"]
+    fn live_token_only_upload() -> CoreResult<()> {
+        check_upload(saved_session()?)
+    }
+
+    #[cfg(feature = "profile-tokens")]
+    #[test]
+    #[ignore = "requires a saved session, a personal upload and a default output device"]
+    fn live_device_saved_upload() -> CoreResult<()> {
+        check_upload_device(saved_session()?)
+    }
+
+    #[test]
+    #[ignore = "requires an injected session, a personal upload and a default output device"]
+    fn live_device_injected_upload() -> CoreResult<()> {
+        check_upload_device(cortland_apple::MusicSession::from_environment()?)
+    }
+
+    fn check_upload_device(session: cortland_apple::MusicSession) -> CoreResult<()> {
+        use crate::native::{AudioRenderer, NativePlaybackEngine};
+        use cortland_core::{PlaybackEngine, PlaybackState};
+        use std::{thread, time::Instant};
+
+        let track = first_upload(&session.catalog())?;
+        let config = crate::streaming::StreamConfig::uploads(session.tokens());
+        let cloud = config.cloud_library();
+        let mut player = NativePlaybackEngine::stream(config)?;
+        player.set_volume(0)?;
+        let wait = |player: &mut NativePlaybackEngine, ready: fn(&PlaybackState) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                let state = player.refresh()?;
+                assert_eq!(state.volume, 0);
+                assert!(state.current_track_id.as_deref() == Some(track.id.as_str()));
+                if ready(&state) {
+                    return Ok::<_, cortland_core::CoreError>(state);
+                }
+                assert!(
+                    !state.finished && Instant::now() < deadline,
+                    "upload playback stalled or ended early"
+                );
+                thread::sleep(Duration::from_millis(25));
+            }
+        };
+        player.play_at(&track.id, Duration::ZERO)?;
+        let advancing = wait(&mut player, |state| {
+            state.is_playing && state.position >= Duration::from_millis(300)
+        })?;
+        let format = player.source_format().expect("installed upload decoder");
+        assert_eq!(format.renderer, AudioRenderer::SharedPcm);
+        let rate = advancing.pcm_rate.expect("device rate");
+        assert_eq!(rate.source_hz, format.sample_rate);
+        assert!(rate.output_hz > 0);
+        assert!(
+            cloud
+                .cached(&track.id)
+                .is_some_and(|recording| recording.stream_tags().is_some())
+        );
+        eprintln!(
+            "upload device: {} Hz -> {} Hz",
+            rate.source_hz, rate.output_hz
+        );
+        player.pause()?;
+        let paused = player.state();
+        assert!(!paused.is_playing);
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(player.refresh()?.position, paused.position);
+        let tail = track.duration - Duration::from_secs(2);
+        player.seek(tail)?;
+        let repositioned = wait(&mut player, |state| state.pcm_rate.is_some())?;
+        assert!(!repositioned.is_playing);
+        assert!(repositioned.position.abs_diff(tail) < Duration::from_millis(100));
+        player.resume()?;
+        let end = wait(&mut player, |state| state.finished)?;
+        assert!(!end.is_playing && end.position.abs_diff(track.duration) < Duration::from_secs(1));
+        player.stop()?;
+        assert!(player.state().current_track_id.is_none());
+        assert!(player.source_format().is_none());
+        Ok(())
     }
 
     #[cfg(feature = "profile-tokens")]

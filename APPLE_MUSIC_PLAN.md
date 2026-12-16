@@ -14,7 +14,7 @@ The OS, browser and Apple-supplied SDKs are external dependencies. Inventory the
 
 | Capability | Current evidence | What closes it |
 | --- | --- | --- |
-| Library and personal uploads | A saved token pair passed storefront and library validation on macOS arm64. One personal upload decoded to EOF at 44.1 kHz from the beginning, midpoint and two seconds before the end without a helper, Store session or audio device. | Repeat with fresh web authorization, device output and transitions on all three OSes. |
+| Library and personal uploads | A saved token pair passed storefront and library validation on macOS arm64. One personal upload decoded to EOF at 44.1 kHz from the beginning, midpoint and two seconds before the end without a helper, Store session or audio device. A separate muted playback run reached the default 48 kHz device through shared PCM. | Repeat with fresh web authorization, device output and transitions on all three OSes. |
 | Fresh web authorization | The [Rust browser probe](apps/cortland-web-auth/README.md) reached Apple-hosted sign-in in a clean Chrome profile on macOS arm64 with the public web developer token. In a live loopback attempt Apple returned from sign-in, then MusicKit rejected its own storefront check and discarded the grant before Cortland could read the library. The SDK did not expose the storefront HTTP status. Compiled Wasm tests with simulated responses covered optional upload lookup, redacted metadata and disconnect during a pending request. | Complete consent, validate browser library access and demonstrate a permitted same-device handoff. Apple rejected the web developer token paired with an older native subscriber grant. |
 | Protected catalog, radio and video | Current playback relies on the installed licensed runtime. AMuseic documents an [Android dependency for web lossless](https://github.com/ibratabian17/amuseic/blob/bab11f747037aa8d819f5e2da9e90becd9e079f6/docs/features/audio-quality-and-effects.md). | Demonstrate full-length playback for each format through a permitted provider, without Android or a web player. |
 | Cloud-only custom lyrics | An upload played with no embedded lyrics. The Store reader requires separate authorization. Local files and LRCLIB can mask this gap. | Retrieve a known attachment with local files and third-party lookups disabled. Verify the correct account, cloud ID and text. |
@@ -68,6 +68,17 @@ These checks cover linked symbols and packaging. They do not prove live browser 
 4. Repeat without any installed Native Core directory, Android libraries, helper processes or remote wrapper. Audit package contents, loaded libraries, child processes and allowed network destinations. An unknown output format stays unverified.
 
 **Pass per platform and format** only with actual playback and applicable controls. If no supported provider exists, full parity is blocked on that platform. Continue independently useful library and upload work. Keep the old release available and obtain a provider agreement or an explicit scope change before replacing it.
+
+### Personal upload device control
+
+On macOS arm64, the Rust player opened a personal upload using a saved Music API token pair with the legacy account feature disabled. The device callback advanced the playback clock, pause held position, a paused seek moved to the final two seconds and resume drained the stream to completion. The decoder supplied 44.1 kHz PCM to a 48 kHz output. The player ran at zero app volume throughout. This verifies device progress without assessing audible quality.
+
+Run one of these ignored tests with a default audio device and an upload longer than four seconds in the first ten library pages. The saved control uses `CORTLAND_APPLE_PROFILE_DIR`. The isolated test requires an independently authorized session as described in the [token session instructions](README.md#apple-music-streaming).
+
+```sh
+cargo test -p cortland-audio --no-default-features --features profile-tokens,rust-spatial --lib live_device_saved_upload -- --ignored --nocapture
+cargo test -p cortland-audio --no-default-features --features isolated-session --lib live_device_injected_upload -- --ignored --nocapture
+```
 
 ### C. Prove cloud-only metadata
 
