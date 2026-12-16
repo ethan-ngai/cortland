@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Cortland · Apple Music access check</title>
+  <script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js"></script>
+  <link data-trunk rel="rust">
+</head>
+<body>
+  <main>
+    <h1>Check Apple Music access</h1>
+    <p>Apple handles sign-in. This check reads your storefront and up to one library song in this browser. It does not change your desktop session.</p>
+    <button disabled id="connect">Continue with Apple Music</button>
+    <button disabled id="disconnect">Disconnect this browser</button>
+    <p id="status" role="status">Loading MusicKit…</p>
+  </main>
+</body>
+</html>
