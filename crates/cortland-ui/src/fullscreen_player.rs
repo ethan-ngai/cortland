@@ -315,6 +315,12 @@ impl CortlandApp {
             )
             .absolute()
             .inset_0();
+            let render_cover = |cover: &FullscreenCover| {
+                let overlap = ((layout.artwork.right() - layout.track.left())
+                    / layout.track.size.width.max(px(1.)))
+                .clamp(0., 1.);
+                fullscreen_cover(cover, artwork_size, layout.portrait, theme.mode, overlap)
+            };
             let artwork = fade_detail(
                 "fullscreen-artwork",
                 still.cloned(),
@@ -323,11 +329,9 @@ impl CortlandApp {
                 window,
                 cx,
                 |artwork, _, _, _| {
-                    div().size(artwork_size).children(
-                        artwork
-                            .as_ref()
-                            .map(|cover| fullscreen_cover(cover, artwork_size, layout.portrait)),
-                    )
+                    div()
+                        .size(artwork_size)
+                        .children(artwork.as_ref().map(render_cover))
                 },
             );
             let cover_bounds = || {
@@ -358,7 +362,7 @@ impl CortlandApp {
                     cover_bounds()
                         .child(artwork.opacity(still_opacity))
                         .children(motion_cover.map(|cover| {
-                            fullscreen_cover(&cover, artwork_size, layout.portrait)
+                            render_cover(&cover)
                                 .absolute()
                                 .top_0()
                                 .left_0()

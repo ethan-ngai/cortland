@@ -220,6 +220,20 @@ pub enum AppearanceMode {
 }
 
 impl AppearanceMode {
+    /// Compress only tones that compete with the fullscreen foreground.
+    pub(crate) fn fullscreen_exposure(self, luma: f32) -> Rgba {
+        let (target, competing) = match self {
+            Self::Dark => (0., luma),
+            Self::Light => (1., 1. - luma),
+        };
+        Rgba {
+            r: target,
+            g: target,
+            b: target,
+            a: (competing - 0.28).max(0.) * 0.56,
+        }
+    }
+
     pub fn from_window(appearance: WindowAppearance) -> Self {
         match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,

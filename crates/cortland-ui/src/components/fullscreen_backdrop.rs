@@ -1,6 +1,6 @@
 use crate::{
     artwork::{FULLSCREEN_SPILL_HEIGHT, FullscreenCover, FullscreenField},
-    theme::CortlandTheme,
+    theme::{AppearanceMode, CortlandTheme},
 };
 use gpui_kit::{
     base::{Spring, spring},
@@ -129,13 +129,43 @@ pub(crate) fn field_gradient([top, bottom]: [Hsla; 2]) -> Background {
     )
 }
 
-pub(crate) fn fullscreen_cover(cover: &FullscreenCover, side: Pixels, portrait: bool) -> Img {
+pub(crate) fn fullscreen_cover(
+    cover: &FullscreenCover,
+    side: Pixels,
+    portrait: bool,
+    mode: AppearanceMode,
+    overlap: f32,
+) -> Div {
     let image = if portrait {
         &cover.portrait
     } else {
         &cover.image
     };
-    img(image.clone()).size(side).object_fit(ObjectFit::Contain)
+    div()
+        .relative()
+        .size(side)
+        .child(
+            img(image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        )
+        .children(
+            cover
+                .exposure
+                .as_ref()
+                .filter(|_| !portrait && overlap > 0.)
+                .map(|exposure| {
+                    let layer = match mode {
+                        AppearanceMode::Dark => &exposure.dark,
+                        AppearanceMode::Light => &exposure.light,
+                    };
+                    img(layer.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .opacity(overlap)
+                }),
+        )
 }
 
 pub(crate) struct FullscreenEdgeColors {

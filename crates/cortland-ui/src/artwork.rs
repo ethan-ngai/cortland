@@ -189,6 +189,7 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 pub(crate) struct FullscreenCover {
     pub(crate) image: CoverImage,
     pub(crate) portrait: CoverImage,
+    pub(crate) exposure: Option<FullscreenExposure>,
     pub(crate) window_edge: Option<CoverImage>,
     pub(crate) backdrop: FullscreenField,
 }
@@ -329,6 +330,7 @@ impl HeroFraming {
         let backdrop = artwork_atmosphere(&diffuse, sigma, 96, Some(image.size()));
         FullscreenCover {
             portrait: image.clone(),
+            exposure: None,
             image,
             window_edge: Some(CoverImage::from_bgra(edge)),
             backdrop,
@@ -358,6 +360,42 @@ impl HeroFraming {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct FullscreenExposure {
+    pub(crate) dark: CoverImage,
+    pub(crate) light: CoverImage,
+}
+
+impl FullscreenExposure {
+    // Use local averages so fine texture survives. Bake alongside each still or
+    // motion frame, keeping resizing and per-pixel work off the render thread.
+    fn new(soft: &image::RgbaImage) -> Self {
+        const SIDE: u32 = 64;
+        let samples = image::imageops::resize(soft, SIDE, SIDE, FilterType::Triangle);
+        let mut dark = image::RgbaImage::new(SIDE, SIDE);
+        let mut light = image::RgbaImage::new(SIDE, SIDE);
+        for (x, y, pixel) in samples.enumerate_pixels() {
+            let u = x as f32 / (SIDE - 1) as f32;
+            let v = y as f32 / (SIDE - 1) as f32;
+            let [b, g, r, _] = pixel.0.map(|c| f32::from(c) / 255.);
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let falloff = smootherstep(0.22, 0.62, v)
+                * (1. - smootherstep(0.88, 1., u))
+                * (1. - smootherstep(0.85, 1., v));
+            let tone = |mode: AppearanceMode| {
+                let Rgba { r, g, b, a } = mode.fullscreen_exposure(luma);
+                image::Rgba([b, g, r, a * falloff].map(|c| (c * 255.).round() as u8))
+            };
+            dark.put_pixel(x, y, tone(AppearanceMode::Dark));
+            light.put_pixel(x, y, tone(AppearanceMode::Light));
+        }
+        Self {
+            dark: CoverImage::from_bgra(dark),
+            light: CoverImage::from_bgra(light),
+        }
+    }
+}
+
 fn finish_fullscreen_cover(
     mut pixels: image::RgbaImage,
     reduced: image::RgbaImage,
@@ -383,6 +421,7 @@ fn finish_fullscreen_cover(
     FullscreenCover {
         image: CoverImage::from_bgra(pixels),
         portrait: CoverImage::from_bgra(portrait),
+        exposure: Some(FullscreenExposure::new(&soft)),
         window_edge: None,
         backdrop: artwork_atmosphere(&diffuse, sigma, spill_side, None),
     }
@@ -1793,6 +1832,36 @@ mod tests {
         assert_eq!(contrast(920, 0), contrast(920, 400));
         assert!(contrast(950, 0) < 64);
         assert!(contrast(0, 950) < 64);
+    }
+
+    #[test]
+    fn fullscreen_exposure_follows_the_photo_across_the_same_row() {
+        let cover = load_fullscreen_artwork("older").unwrap();
+        let exposure = cover.exposure.unwrap();
+        let pixels = exposure.dark.render_image().as_bytes(0).unwrap();
+        let row = &pixels[44 * 64 * 4..45 * 64 * 4];
+        let alphas = row.as_chunks::<4>().0.iter().take(56).map(|pixel| pixel[3]);
+        let low = alphas.clone().min().unwrap();
+        let high = alphas.max().unwrap();
+        assert!(low < 15 && high > 50, "Older row alpha range {low}..{high}");
+    }
+
+    #[test]
+    fn fullscreen_exposure_preserves_the_top_and_only_adjusts_competing_tones() {
+        let samples = image::RgbaImage::from_fn(64, 64, |x, _| {
+            let value = if x < 32 { 0 } else { 255 };
+            image::Rgba([value, value, value, 255])
+        });
+        let exposure = FullscreenExposure::new(&samples);
+        for (layer, clear, adjusted) in [(&exposure.dark, 12, 48), (&exposure.light, 48, 12)] {
+            let bytes = layer.render_image().as_bytes(0).unwrap();
+            let alpha = |x: usize, y: usize| bytes[(y * 64 + x) * 4 + 3];
+            assert_eq!(alpha(clear, 44), 0);
+            assert_eq!(alpha(adjusted, 12), 0);
+            assert!((90..110).contains(&alpha(adjusted, 44)));
+            assert_eq!(alpha(adjusted, 63), 0);
+            assert_eq!(alpha(63, 44), 0);
+        }
     }
 
     #[test]
