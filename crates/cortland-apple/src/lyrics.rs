@@ -49,7 +49,9 @@ impl AppleCatalog {
             let mut base = self.catalog_url(&["songs", track_id])?;
             base.set_host(Some(WEB_API_HOST)).unwrap();
             base.query_pairs_mut()
-                .append_pair("extend", "ttmlLocalizations");
+                // Apple omits pronunciations unless a target script is requested.
+                .append_pair("extend", "ttmlLocalizations")
+                .append_pair("l[script]", "en-Latn");
 
             let fetch_relationship = |relationship: &str| {
                 let mut url = base.clone();
@@ -602,6 +604,24 @@ fn time(value: Option<&str>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localized_syllable_document_preserves_jyutping_timing() {
+        let response = serde_json::from_value(serde_json::json!({"data":[{"attributes":{
+            "ttmlLocalizations": r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="urn:itunes">
+                <head><metadata><iTunesMetadata><transliterations>
+                    <transliteration xml:lang="zh-Latn-jyutping"><text for="L1"><span begin="1" end="2">gam</span> <span begin="2" end="3">tin</span></text></transliteration>
+                </transliterations></iTunesMetadata></metadata></head>
+                <body><p itunes:key="L1" begin="1" end="3"><span begin="1" end="2">今</span><span begin="2" end="3">天</span></p></body>
+            </tt>"#
+        }}]})).unwrap();
+        let lines = read_lyrics(response).unwrap();
+        let rom = lines[0].romanization.as_ref().unwrap();
+        assert_eq!(rom.text, "gam tin");
+        assert_eq!(rom.spans.len(), 2);
+        assert_eq!(rom.spans[1].range, 4..7);
+        assert_eq!(rom.spans[1].start, lines[0].spans[1].start);
+    }
 
     #[test]
     fn retired_song_recovers_unsynced_lines_without_replacing_valid_lyrics() {
