@@ -100,6 +100,7 @@ pub struct AppleCatalog {
     storefront_override: Option<String>,
     lrclib_enabled: AtomicBool,
     pub(crate) lyrics_locale: String,
+    developer_checks: crate::session::DeveloperChecks,
     user_storefront: StorefrontLookup,
     artwork: ArtworkCache,
     pub(crate) responses: ResponseCache,
@@ -147,6 +148,7 @@ impl AppleCatalog {
             storefront_override: storefront,
             lrclib_enabled: AtomicBool::new(true),
             lyrics_locale: "en-US".into(),
+            developer_checks: Default::default(),
             user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
             responses: ResponseCache::default(),
@@ -414,32 +416,69 @@ impl AppleCatalog {
         timeout: Option<Duration>,
         active: &dyn Fn() -> bool,
     ) -> CoreResult<ureq::Body> {
-        let response = crate::session::read_with_renewal(
-            self.tokens.as_ref(),
-            &|| timeout.is_none() && active(),
-            |token| {
-                let mut request = self
-                    .agent
-                    .get(url.as_str())
-                    .header("Authorization", format!("Bearer {token}"));
-                if let Some(token) = music_user_token {
-                    request = request.header("Music-User-Token", token);
-                }
-                if let Some(timeout) = timeout {
-                    request = request.config().timeout_global(Some(timeout)).build();
-                }
-                request
-                    .config()
-                    .http_status_as_error(false)
-                    .build()
-                    .call()
-                    .map_err(map_http_error)
-            },
+        let retryable = || timeout.is_none() && active();
+        let (response, developer) =
+            crate::session::read_with_token(self.tokens.as_ref(), &retryable, |token| {
+                self.send_get(url.as_str(), token, music_user_token, timeout)
+            })?;
+        if response.status() == 200 {
+            return Ok(response.into_body());
+        }
+        let personalized = music_user_token.is_some();
+        let defer = response.headers().contains_key("retry-after");
+        let error = read_error(response, personalized);
+        if !personalized || defer || !retryable() {
+            return Err(error);
+        }
+        Err(crate::session::diagnose_access(error, || {
+            self.developer_checks.check(&developer, || {
+                self.tokens
+                    .session_read(|| self.check_developer(&developer))
+            })
+        }))
+    }
+
+    // Never use cached catalog successes here. The failed request may have
+    // used a different developer token from the one currently configured.
+    pub(crate) fn check_developer(&self, developer: &str) -> CoreResult<()> {
+        let response = self.send_get(
+            cortland_core::MusicAccessCheck::DEVELOPER_URL,
+            developer,
+            None,
+            Some(Duration::from_secs(4)),
         )?;
         if response.status() != 200 {
-            return Err(read_error(response, music_user_token.is_some()));
+            return Err(read_error(response, false));
         }
-        Ok(response.into_body())
+        let bytes = read_response_bytes(response.into_body())?;
+        serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+            .map(|_| ())
+            .map_err(|_| invalid_response())
+    }
+
+    fn send_get(
+        &self,
+        url: &str,
+        developer: &str,
+        user: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> CoreResult<ureq::http::Response<ureq::Body>> {
+        let mut request = self
+            .agent
+            .get(url)
+            .header("Authorization", format!("Bearer {developer}"));
+        if let Some(token) = user {
+            request = request.header("Music-User-Token", token);
+        }
+        if let Some(timeout) = timeout {
+            request = request.config().timeout_global(Some(timeout)).build();
+        }
+        request
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(map_http_error)
     }
 
     fn write_library(
@@ -2564,6 +2603,40 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_library_read_never_launches_a_developer_probe() {
+        let active = Arc::new(AtomicBool::new(true));
+        let pending = active.clone();
+        let mut catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new("dev".into(), None)),
+            None,
+        );
+        catalog.agent = ureq::config::Config::builder()
+            .middleware(
+                move |_: ureq::http::Request<ureq::SendBody>,
+                      _: ureq::middleware::MiddlewareNext| {
+                    assert!(
+                        pending.swap(false, Ordering::Relaxed),
+                        "unexpected extra request"
+                    );
+                    Ok(ureq::http::Response::builder()
+                        .status(401)
+                        .body(ureq::Body::builder().data("{}"))
+                        .unwrap())
+                },
+            )
+            .build()
+            .into();
+        let url = Url::parse(API)
+            .unwrap()
+            .join("/v1/me/library/songs")
+            .unwrap();
+        let result = catalog.request_while::<u8>(&url, Some("subscriber"), None, &|| {
+            active.load(Ordering::Relaxed)
+        });
+        assert!(matches!(result, Ok(None)));
+    }
 
     #[test]
     fn public_reads_cannot_diagnose_subscriber_expiry() {

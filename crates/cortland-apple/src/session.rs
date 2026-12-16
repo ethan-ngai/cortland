@@ -2,7 +2,11 @@
 //! No profile lookup, credential prompt, or implicit account selection.
 use crate::{AppleCatalog, StaticTokenProvider};
 use cortland_core::{CoreError, CoreResult, MusicAccessCheck, TokenProvider};
-use std::sync::{Arc, Mutex};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use zeroize::Zeroize;
 
 /// Keep the session alive for the lifetime of the player or service.
@@ -75,7 +79,7 @@ impl MusicSession {
         if !valid_token(&tokens.developer_token) {
             return Err(CoreError::Unavailable("Apple Music developer token"));
         }
-        check_developer(&AppleCatalog::new(tokens, None))
+        AppleCatalog::new(tokens.clone(), None).check_developer(&tokens.developer_token)
     }
 
     /// Validate both personalized API calls before publishing a session.
@@ -108,8 +112,7 @@ impl MusicSession {
                 .join(check.path())
                 .unwrap();
             catalog.request(&url, Some(&user))
-        })
-        .map_err(|error| diagnose_access(error, || check_developer(&catalog)))?;
+        })?;
         Ok(Self::validated(tokens, storefront))
     }
 
@@ -153,15 +156,26 @@ type Response = ureq::http::Response<ureq::Body>;
 pub fn read_with_renewal(
     tokens: &dyn TokenProvider,
     can_retry: &dyn Fn() -> bool,
-    mut send: impl FnMut(&str) -> CoreResult<Response>,
+    send: impl FnMut(&str) -> CoreResult<Response>,
 ) -> CoreResult<Response> {
+    read_with_token(tokens, can_retry, send).map(|(response, _)| response)
+}
+
+/// Keep the final credential local to the client for a developer-only
+/// access check. Renewal may have replaced the one used on the first try.
+pub(super) fn read_with_token(
+    tokens: &dyn TokenProvider,
+    can_retry: &dyn Fn() -> bool,
+    mut send: impl FnMut(&str) -> CoreResult<Response>,
+) -> CoreResult<(Response, zeroize::Zeroizing<String>)> {
     let token = zeroize::Zeroizing::new(tokens.developer_or_web_token()?);
     let response = tokens.session_read(|| send(&token))?;
     if let Some(next) = replacement_for_read(tokens, &token, &response, can_retry)? {
         drop(response);
-        return tokens.session_read(|| send(&next));
+        let response = tokens.session_read(|| send(&next))?;
+        return Ok((response, next));
     }
-    Ok(response)
+    Ok((response, token))
 }
 
 // The caller owns the retry budget. Check cancellation on both sides of
@@ -225,19 +239,56 @@ fn verify_access(
     Ok(storefront)
 }
 
-fn check_developer(catalog: &AppleCatalog) -> CoreResult<()> {
-    let url = url::Url::parse(MusicAccessCheck::DEVELOPER_URL).unwrap();
-    catalog.request_with_timeout::<serde::de::IgnoredAny>(
-        &url,
-        None,
-        Some(std::time::Duration::from_secs(4)),
-    )?;
-    Ok(())
+/// Coalesce failures across views. Never retain a bearer token or hold
+/// a lock across network I/O. Rotation detaches an older in-flight check.
+#[derive(Default)]
+pub(super) struct DeveloperChecks(Mutex<Option<Arc<DeveloperCheck>>>);
+
+struct DeveloperCheck {
+    digest: [u8; 32],
+    result: OnceLock<(Instant, CoreResult<()>)>,
+}
+
+impl DeveloperChecks {
+    pub(super) fn check(
+        &self,
+        token: &str,
+        fetch: impl FnOnce() -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let check = {
+            let mut slot = self.0.lock().unwrap();
+            if let Some(current) = slot.as_ref()
+                && current.digest == digest
+                && current
+                    .result
+                    .get()
+                    .is_none_or(|(at, _)| at.elapsed() < Duration::from_secs(10))
+            {
+                current.clone()
+            } else {
+                let next = Arc::new(DeveloperCheck {
+                    digest,
+                    result: OnceLock::new(),
+                });
+                *slot = Some(next.clone());
+                next
+            }
+        };
+        let (_, result) = check.result.get_or_init(|| {
+            let result = fetch();
+            (Instant::now(), result)
+        });
+        result.clone()
+    }
 }
 
 // A failed personalized read alone cannot identify which credential failed.
 // Keep the original error unless a separate public request proves denial.
-fn diagnose_access(error: CoreError, check: impl FnOnce() -> CoreResult<()>) -> CoreError {
+pub(super) fn diagnose_access(
+    error: CoreError,
+    check: impl FnOnce() -> CoreResult<()>,
+) -> CoreError {
     if matches!(error, CoreError::AuthRequired(_))
         && let Err(denied @ CoreError::DeveloperAccessDenied(_)) = check()
     {
@@ -498,6 +549,98 @@ mod tests {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    #[test]
+    fn library_denial_checks_only_the_final_developer_token() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Rotating;
+        impl TokenProvider for Rotating {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                Ok("old".into())
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                panic!("diagnosis must not request subscriber credentials")
+            }
+            fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
+                assert_eq!(rejected, "old");
+                Ok(Some("new".into()))
+            }
+        }
+
+        let probes = Arc::new(AtomicUsize::new(0));
+        let sent = probes.clone();
+        let mut catalog = AppleCatalog::new(Arc::new(Rotating), None);
+        catalog.agent = ureq::config::Config::builder()
+            .middleware(
+                move |req: ureq::http::Request<ureq::SendBody>,
+                      _: ureq::middleware::MiddlewareNext| {
+                    let mut response = ureq::http::Response::builder();
+                    let status = if req.uri() == MusicAccessCheck::DEVELOPER_URL {
+                        assert_eq!(req.headers()["authorization"], "Bearer new");
+                        for name in ["music-user-token", "media-user-token", "cookie", "origin"] {
+                            assert!(!req.headers().contains_key(name));
+                        }
+                        sent.fetch_add(1, Ordering::Relaxed);
+                        403
+                    } else {
+                        assert_eq!(req.headers()["music-user-token"], "subscriber");
+                        if req.uri().path().ends_with("/defer") {
+                            response = response.header("retry-after", "10");
+                        }
+                        401
+                    };
+                    Ok(response
+                        .status(status)
+                        .body(ureq::Body::builder().data("{}"))
+                        .unwrap())
+                },
+            )
+            .build()
+            .into();
+        let read = |path: &str, timeout| {
+            let url = url::Url::parse(crate::catalog::API)
+                .unwrap()
+                .join(path)
+                .unwrap();
+            catalog.request_with_timeout::<u8>(&url, Some("subscriber"), timeout)
+        };
+        assert!(matches!(
+            read("/defer", None),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            read("/limited", Some(Duration::from_secs(1))),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert_eq!(probes.load(Ordering::Relaxed), 0);
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for path in ["/v1/me/library/songs", "/v1/me/library/albums"] {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    assert!(matches!(
+                        read(path, None),
+                        Err(CoreError::DeveloperAccessDenied(403))
+                    ));
+                });
+            }
+        });
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn rotating_developer_token_detaches_a_pending_diagnosis() {
+        let checks = DeveloperChecks::default();
+        let result = checks.check("first", || {
+            checks.check("second", || Ok(()))?;
+            Err(CoreError::DeveloperAccessDenied(401))
+        });
+        assert!(matches!(result, Err(CoreError::DeveloperAccessDenied(401))));
+        checks
+            .check("second", || panic!("late denial replaced newer result"))
+            .unwrap();
     }
 
     #[test]
