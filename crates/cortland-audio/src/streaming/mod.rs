@@ -224,6 +224,12 @@ impl StreamConfig {
         Ok(Self::uploads(Arc::new(ProfileTokens::load(profile)?)))
     }
 
+    /// A configured provider can attempt playback. Subscription, quality
+    /// and track availability are checked separately for each request.
+    pub fn has_catalog_provider(&self) -> bool {
+        self.licensed.is_some()
+    }
+
     fn licensed(&self) -> CoreResult<&dyn CatalogPlayback> {
         self.licensed
             .as_deref()

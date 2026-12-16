@@ -216,6 +216,13 @@ pub struct CloudLibrary {
     recent: Mutex<VecDeque<(String, Recording)>>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StoreReaderSource {
+    Attached,
+    Profile,
+}
+
 impl CloudLibrary {
     pub fn new(tokens: Arc<dyn TokenProvider>) -> Self {
         let agent = ureq::Agent::config_builder()
@@ -269,6 +276,15 @@ impl CloudLibrary {
         match self.profile_sync.get() {
             Some(profile) => profile.reader(),
             None => Ok(None),
+        }
+    }
+
+    /// Discovery must never open a profile or start a Store connection.
+    pub fn store_reader_source(&self) -> Option<StoreReaderSource> {
+        if self.sync.get().is_some() {
+            Some(StoreReaderSource::Attached)
+        } else {
+            self.profile_sync.get().map(|_| StoreReaderSource::Profile)
         }
     }
 

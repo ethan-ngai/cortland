@@ -106,6 +106,7 @@ fn search_results(results: cortland_core::CatalogResults) -> Value {
 struct Services {
     catalog: AppleCatalog,
     cloud: Arc<CloudLibrary>,
+    local_metadata: bool,
 }
 
 impl Services {
@@ -127,17 +128,25 @@ impl Services {
         cloud: Arc<CloudLibrary>,
         music: Option<std::path::PathBuf>,
     ) -> Self {
+        let local_metadata = music.is_some();
         let catalog = catalog
             .with_lyrics_locale(cortland_platform::preferred_locale())
             .with_upload_source(cortland_native::upload_reader(music, Some(cloud.clone())));
-        Self { catalog, cloud }
+        Self {
+            catalog,
+            cloud,
+            local_metadata,
+        }
     }
 
     fn execute(&self, query: Query) -> CoreResult<Value> {
         let catalog = &self.catalog;
         Ok(match query {
             Query::Hello {} => {
-                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
+                json!({"version":1,"capabilities":{
+                    "localMetadata":self.local_metadata,
+                    "storeReader":self.cloud.store_reader_source()
+                },"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
             }
             Query::Library { section, cursor } => {
                 let page = catalog.fetch_library_page(section, cursor.as_deref())?;
@@ -321,7 +330,8 @@ mod tests {
         assert_eq!(
             replies,
             [
-                json!({"id":1,"ok":true,"result":{"version":1,"methods":[
+                json!({"id":1,"ok":true,"result":{"version":1,
+                    "capabilities":{"localMetadata":false,"storeReader":null},"methods":[
                     "hello","library","search","searchLibrary","album","artist","playlist",
                     "personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks",
                     "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
@@ -332,6 +342,24 @@ mod tests {
                 json!({"id":4,"ok":false,"error":{"code":"authRequired"}}),
                 json!({"id":5,"ok":false,"error":{"code":"authRequired"}}),
             ]
+        );
+    }
+
+    #[test]
+    fn discovery_reports_sources_even_before_the_profile_exists() {
+        let tokens = Arc::new(cortland_apple::StaticTokenProvider::new(
+            String::new(),
+            None,
+        ));
+        let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
+        cloud
+            .attach_profile_sync(std::path::Path::new("missing-profile"))
+            .unwrap();
+        let service = Services::new(AppleCatalog::new(tokens, None), cloud, Some("music".into()));
+        let reply = service.execute(Query::Hello {}).unwrap();
+        assert_eq!(
+            reply["capabilities"],
+            json!({"localMetadata":true,"storeReader":"profile"})
         );
     }
 

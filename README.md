@@ -139,6 +139,7 @@ The Rust player accepts the [Native Core v0.2.0 method set](https://github.com/I
 | `setup`, `auth` | Verify or install runtime files. Sign-in prompts on the controlling terminal, including verification codes. |
 | `session` | **Returns private developer and subscriber tokens.** Use only over a trusted private pipe. Never log responses or forward this command to a network client. |
 | `play`, `quality`, `seek` | Use `trackId`, optional `nextTrackId`, `position` in milliseconds and `quality` as applicable. Quality choices include `aac`, `stereo`, `lossless`, `hires`, `atmos` and `automatic`. A hint never advances the queue. |
+| `hello` playback capabilities | `uploadPlayback` and `catalogPlayback` report configured providers. The legacy `formats` list describes accepted preferences and codecs. Individual tracks and output quality still depend on authorization and availability. |
 | `uploadMetadata` | Pass an upload’s `trackId` to read the player’s private in-memory cache. Check `hello.capabilities.uploadMetadata` first. A null result means no cached recording. Within a result, `playback` holds Apple asset metadata and `stream` stays null until probed. An empty lyrics field after probing says nothing about cloud attachments. No extra stream is opened. |
 | `prepareRadio`, `playRadio` | Use `stationId` for one of Apple's six public broadcasts. Preparation verifies decoded audio and stays reusable for 20 seconds. Live seeking is unsupported. |
 | `pause`, `resume`, `volume`, `state`, `stop` | Volume accepts `percent` from 0 to 100. State reports available source format, output rate and PCM queue health. Queue counts are in output frames. |
@@ -166,7 +167,8 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 
 | Method | Parameters |
 | --- | --- |
-| `hello`, `pinnedPlaylists` | None |
+| `hello` | None. In `capabilities`, `localMetadata` reports a configured Music folder and `storeReader` is `null` (no provider), `profile` (lazy profile lookup) or `attached` (injected reader). Discovery never opens a Store session. Cloud songs, playlists and attachments can still return `authRequired`. |
+| `pinnedPlaylists` | None |
 | `library` | `section` is `recently_added`, `artists`, `albums`, or `songs`. Pass the previous `next` as `cursor` until null. Restart on `libraryChanged`. |
 | `search`, `searchLibrary` | `query` |
 | `album`, `artist`, `playlist`, `personalPlaylist`, `stationTracks` | `id` of the corresponding resource |

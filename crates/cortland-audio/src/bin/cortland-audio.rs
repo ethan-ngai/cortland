@@ -205,9 +205,14 @@ fn idle() -> CoreResult<NativePlaybackEngine> {
     NativePlaybackEngine::new(SignedOut)
 }
 
+struct Streaming {
+    cloud: Arc<CloudLibrary>,
+    catalog: bool,
+}
+
 struct Player {
     engine: NativePlaybackEngine,
-    cloud: Option<Arc<CloudLibrary>>,
+    streaming: Option<Streaming>,
     #[cfg(not(feature = "isolated-session"))]
     account: Option<Account>,
     preference: Option<PlaybackPreference>,
@@ -221,7 +226,7 @@ impl Player {
     fn new(engine: NativePlaybackEngine) -> Self {
         Self {
             engine,
-            cloud: None,
+            streaming: None,
             preference: None,
             #[cfg(not(feature = "isolated-session"))]
             account: None,
@@ -233,9 +238,12 @@ impl Player {
     }
 
     fn streaming(config: StreamConfig) -> CoreResult<Self> {
-        let cloud = config.cloud_library();
+        let streaming = Streaming {
+            cloud: config.cloud_library(),
+            catalog: config.has_catalog_provider(),
+        };
         let mut player = Self::new(NativePlaybackEngine::stream(config)?);
-        player.cloud = Some(cloud);
+        player.streaming = Some(streaming);
         Ok(player)
     }
 
@@ -262,7 +270,7 @@ impl Player {
         let volume = self.engine.state().volume;
         self.engine.stop()?;
         self.engine = idle()?;
-        self.cloud = None;
+        self.streaming = None;
         self.engine.set_volume(volume)?;
         self.live = false;
         self.fault = None;
@@ -313,13 +321,18 @@ impl Player {
                     "protocol":1,"version":env!("CARGO_PKG_VERSION"),
                     "protocolVersion":1,"coreVersion":env!("CARGO_PKG_VERSION"),
                     "formats":formats,"liveRadio":true,"devices":["default"],
-                    "capabilities":{"uploadMetadata":self.cloud.is_some(),"managedAccount":self.is_managed()}
+                    "capabilities":{
+                        "uploadMetadata":self.streaming.is_some(),
+                        "uploadPlayback":self.streaming.is_some(),
+                        "catalogPlayback":self.streaming.as_ref().is_some_and(|s| s.catalog),
+                        "managedAccount":self.is_managed()
+                    }
                 })));
             }
             ("uploadMetadata", Some(id), None, None, None, None)
                 if cortland_core::Track::is_cloud_id(&id) =>
             {
-                let cloud = self.cloud.as_ref().ok_or(Failure::UNSUPPORTED)?;
+                let cloud = &self.streaming.as_ref().ok_or(Failure::UNSUPPORTED)?.cloud;
                 // A metadata query must never resolve a URL or open a second stream.
                 let result = cloud.cached(&id).map(
                     |recording| json!({"playback":recording, "stream":recording.stream_tags()}),

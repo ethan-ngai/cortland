@@ -306,7 +306,7 @@ mod tests {
                     "protocol":1,"protocolVersion":1,"coreVersion":version,"version":version,
                     "formats":["automatic","stereo","lossless","hires","atmos","alac","aac"],
                     "liveRadio":true,"devices":["default"],
-                    "capabilities":{"uploadMetadata":true,"managedAccount":false}
+                    "capabilities":{"uploadMetadata":true,"uploadPlayback":true,"catalogPlayback":false,"managedAccount":false}
                 }}),
                 json!({"id":2,"ok":true,"result":null}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid","message":"Invalid request or parameters"}}),
@@ -335,6 +335,16 @@ mod tests {
                 .unwrap();
         assert!(matches!(player.execute(invalid), Err(Failure::INVALID)));
         player.release().unwrap();
+        let hello = parse_request(br#"{"id":3,"method":"hello"}"#).unwrap();
+        let Ok(Payload::Data(reply)) = player.execute(hello) else {
+            panic!("hello failed")
+        };
+        assert_eq!(
+            reply["capabilities"],
+            serde_json::json!({
+                "uploadMetadata":false,"uploadPlayback":false,"catalogPlayback":false,"managedAccount":false
+            })
+        );
         assert!(matches!(player.execute(query()), Err(Failure::UNSUPPORTED)));
     }
 
