@@ -10,6 +10,16 @@ pub struct MusicSession {
 }
 
 impl MusicSession {
+    /// Check a developer token with the native HTTP client. Never attach
+    /// a subscriber grant, browser origin or saved account.
+    pub fn check_developer_access(developer: String) -> CoreResult<()> {
+        let tokens = Arc::new(StaticTokenProvider::new(developer, None));
+        if !valid_token(&tokens.developer_token) {
+            return Err(CoreError::Unavailable("Apple Music developer token"));
+        }
+        check_developer(&AppleCatalog::new(tokens, None))
+    }
+
     /// Validate both personalized API calls before publishing a session.
     /// An empty library is valid. A storefront override cannot skip validation.
     pub fn authorize(developer: String, user: String) -> CoreResult<Self> {
@@ -271,8 +281,7 @@ mod tests {
     #[ignore = "contacts Apple Music without subscriber credentials"]
     fn live_developer_catalog_access() -> CoreResult<()> {
         let token = crate::WebDeveloperToken::default().get()?;
-        let catalog = AppleCatalog::new(Arc::new(StaticTokenProvider::new(token, None)), None);
-        match check_developer(&catalog) {
+        match MusicSession::check_developer_access(token) {
             Ok(()) => println!("Catalog accepted the public web token"),
             Err(CoreError::DeveloperAccessDenied(status)) => {
                 println!("Catalog denied developer access (HTTP {status})");

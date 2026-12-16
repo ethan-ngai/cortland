@@ -100,20 +100,25 @@ pub(super) fn serve(issuer: crate::signer::Issuer, port: u16) -> Result<(), &'st
     })
 }
 
-fn web(origin: String, assets: Assets, supplied: Option<String>) -> Result<Endpoint, &'static str> {
+fn web(
+    origin: String,
+    assets: Assets,
+    supplied: Option<String>,
+    on_first_token: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<Endpoint, &'static str> {
     use cortland_apple::WebDeveloperToken;
     let token = match supplied {
         Some(value) => WebDeveloperToken::for_origin(value, &origin)
             .map_err(|_| "Invalid or expired web developer token for this origin")?,
         None => WebDeveloperToken::default(),
     };
+    let first = std::sync::Once::new();
     Ok(Endpoint {
         origin,
         token: Box::new(move || {
-            token
-                .get()
-                .map(Bytes::from)
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+            let value = token.get().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            first.call_once(|| on_first_token(&value));
+            Ok(Bytes::from(value))
         }),
         assets,
     })
@@ -121,8 +126,28 @@ fn web(origin: String, assets: Assets, supplied: Option<String>) -> Result<Endpo
 
 pub(super) fn serve_web(origin: String, port: u16) -> Result<(), &'static str> {
     run(port, None, |_| {
-        web(origin, Assets::default(), crate::browser_token()?)
+        web(origin, Assets::default(), crate::browser_token()?, |_| {})
     })
+}
+
+// Compare the first browser token only. A blocked native request must
+// never delay MusicKit startup or change the browser's authorization state.
+fn compare_native_access(token: &str) {
+    let developer = token.to_owned();
+    let launched = std::thread::Builder::new()
+        .name("cortland-catalog-check".into())
+        .spawn(
+            move || match cortland_apple::MusicSession::check_developer_access(developer) {
+                Ok(()) => eprintln!("Native catalog accepted the browser developer token."),
+                Err(cortland_core::CoreError::DeveloperAccessDenied(status)) => {
+                    eprintln!("Native catalog denied the browser developer token (HTTP {status}).")
+                }
+                Err(_) => eprintln!("Could not verify native catalog access."),
+            },
+        );
+    if launched.is_err() {
+        eprintln!("Could not start the native catalog check.");
+    }
 }
 
 pub(super) fn local(
@@ -133,7 +158,12 @@ pub(super) fn local(
     ready: impl FnOnce(u16) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     run(port, lifetime, |port| {
-        let endpoint = web(format!("http://127.0.0.1:{port}"), assets, supplied)?;
+        let endpoint = web(
+            format!("http://127.0.0.1:{port}"),
+            assets,
+            supplied,
+            compare_native_access,
+        )?;
         ready(port)?;
         Ok(endpoint)
     })
@@ -222,6 +252,67 @@ mod tests {
     }
 
     #[test]
+    fn fixed_origin_compares_only_the_first_served_browser_token() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use std::sync::mpsc;
+
+        let origin = "http://127.0.0.1:4321";
+        let encode = |v: serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = format!(
+            "{}.{}.{}",
+            encode(serde_json::json!({"alg":"ES256","kid":"ABCD123456"})),
+            encode(
+                serde_json::json!({"iss":"TEAM123456","iat":now,"exp":now+600,"origin":[origin]})
+            ),
+            URL_SAFE_NO_PAD.encode([0; 64])
+        );
+        let (send, received) = mpsc::channel();
+        let endpoint = web(
+            origin.into(),
+            Assets::default(),
+            Some(token.clone()),
+            move |value| {
+                send.send(value.to_owned()).unwrap();
+            },
+        )
+        .unwrap();
+        assert!(endpoint.content(&request()).is_err());
+        assert!(received.try_recv().is_err());
+        let mut req = request();
+        req.headers_mut()
+            .insert(header::HOST, "127.0.0.1:4321".parse().unwrap());
+        for _ in 0..2 {
+            let (_, bytes) = endpoint.content(&req).unwrap();
+            assert_eq!(bytes, token);
+        }
+        assert_eq!(received.try_recv().unwrap(), token);
+        assert!(received.try_recv().is_err());
+        assert!(
+            web(
+                "http://127.0.0.1:4322".into(),
+                Assets::default(),
+                Some(token),
+                |_| panic!()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn busy_origin_does_not_switch_ports_or_launch_the_browser() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(
+            local(port, Assets::default(), None, None, |_| panic!()),
+            Err("Cannot bind token service on loopback")
+        );
+    }
+
+    #[test]
     fn invalid_browser_override_rejects_launch_before_opening_a_tab() {
         let result = local(
             0,
@@ -294,7 +385,13 @@ mod tests {
 
     #[test]
     fn local_token_requests_require_the_original_loopback_port_and_origin() {
-        let endpoint = web("http://127.0.0.1:4321".into(), Assets::default(), None).unwrap();
+        let endpoint = web(
+            "http://127.0.0.1:4321".into(),
+            Assets::default(),
+            None,
+            |_| panic!(),
+        )
+        .unwrap();
         for (host, site) in [
             ("127.0.0.1:4322", "same-origin"),
             ("localhost:4321", "same-origin"),

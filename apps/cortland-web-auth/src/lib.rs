@@ -18,15 +18,16 @@ fn browser_token() -> Result<Option<String>, &'static str> {
     }
 }
 
-/// Serve a generated page on a fresh IPv4 loopback listener. The callback
+/// Serve a generated page on an IPv4 loopback listener. The callback
 /// runs after binding and must return promptly so the browser can connect.
 pub fn run_local(
     directory: &Path,
+    port: Option<&std::ffi::OsStr>,
     lifetime: Option<Duration>,
     ready: impl FnOnce(u16) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     service::local(
-        0,
+        port.map(parse_port).transpose()?.unwrap_or(0),
         assets::Assets::load(directory)?,
         browser_token()?,
         lifetime,
@@ -39,15 +40,12 @@ pub fn run_cli() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         [command, directory, ports @ ..] if command == "local" => {
-            let port = match ports {
-                [] => 0,
-                [port] => parse_port(port)?,
-                _ => return Err(USAGE),
-            };
-            service::local(
-                port,
-                assets::Assets::load(directory.as_ref())?,
-                browser_token()?,
+            if ports.len() > 1 {
+                return Err(USAGE);
+            }
+            run_local(
+                directory.as_ref(),
+                ports.first().map(|p| p.as_os_str()),
                 None,
                 |port| {
                     println!("http://127.0.0.1:{port}/");

@@ -35,10 +35,10 @@ struct LinkInbox(async_channel::Receiver<cortland_core::MusicLink>);
 impl Global for LinkInbox {}
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-fn check_web_access(directory: &Path) -> ExitCode {
+fn check_web_access(directory: &Path, port: Option<&std::ffi::OsStr>) -> ExitCode {
     const MINUTES: u64 = 15;
     let lifetime = std::time::Duration::from_secs(60 * MINUTES);
-    let result = cortland_web_auth::run_local(directory, Some(lifetime), |port| {
+    let result = cortland_web_auth::run_local(directory, port, Some(lifetime), |port| {
         if cortland_platform::open_authorization_browser(port).is_err() {
             eprintln!(
                 "Could not launch the system browser. Open the address directly on this device."
@@ -92,11 +92,11 @@ fn main() -> ExitCode {
         .as_deref()
         .is_some_and(|flag| flag == "--check-web-access")
     {
-        let (Some(directory), None) = (second, args.next()) else {
-            eprintln!("Expected --check-web-access DIST_DIRECTORY");
+        let (Some(directory), port, None) = (second, args.next(), args.next()) else {
+            eprintln!("Expected --check-web-access DIST_DIRECTORY [PORT]");
             return ExitCode::FAILURE;
         };
-        return check_web_access(directory.as_ref());
+        return check_web_access(directory.as_ref(), port.as_deref());
     }
     let (send, inbox) = async_channel::bounded(8);
     #[cfg(legacy_account)]
@@ -109,7 +109,7 @@ fn main() -> ExitCode {
         (None, None) => token_startup(),
         (Some(flag), None) if flag == "--token-session" => token_startup(),
         _ => Err(CoreError::Settings(
-            "Expected --token-session or --check-web-access DIST_DIRECTORY".into(),
+            "Expected --token-session or --check-web-access DIST_DIRECTORY [PORT]".into(),
         )),
     };
     #[cfg(legacy_account)]
@@ -141,14 +141,14 @@ fn main() -> ExitCode {
         })),
         (Some(flag), None) if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]\n\n  --check-web-access DIST_DIRECTORY    Check browser authorization without changing accounts\n  --token-session    Use only the supplied Music API tokens for library and upload playback\n  --check-account    Run read-only checks against the saved account\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
+                "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY [PORT] | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]\n\n  --check-web-access DIST_DIRECTORY [PORT]    Check browser authorization without changing accounts\n  --token-session    Use only the supplied Music API tokens for library and upload playback\n  --check-account    Run read-only checks against the saved account\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
             );
             #[cfg(target_os = "windows")]
             println!("  --register-shortcut  Register the Start menu and media-controls icon\n  --register-links     Open cortland:// links with this installation");
             return ExitCode::SUCCESS;
         }
         _ => Err(CoreError::Settings(
-            "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]".into(),
+            "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY [PORT] | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]".into(),
         )),
     };
     let startup = match startup {

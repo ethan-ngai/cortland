@@ -33,3 +33,6 @@ tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 p256 = { optional = true, version = "0.13", features = ["pem", "ecdsa"] }
 url = "2"
 zeroize = { version = "1", optional = true }
+
+[dev-dependencies]
+base64 = "0.22"
