@@ -1,5 +1,7 @@
 //! Read-only Cloud Library sync for hosts with an authenticated Apple Store
 //! transport. Music API user tokens alone do not establish a Store session.
+mod listing;
+pub use listing::{CloudCursor, CloudPage, CloudPlaylist, CloudSong};
 mod session;
 pub use session::{LoginStep, SavedSession, StoreDevice, StoreLogin, StoreProtocol};
 pub(crate) use session::{ProfileSync, SESSION_FILE};
@@ -29,9 +31,29 @@ pub struct LibrarySync<S> {
     store: S,
     session: u32,
     database: u32,
+    revision: u32,
+}
+
+pub(crate) type Reader = LibrarySync<Box<dyn StoreSession>>;
+impl StoreSession for Box<dyn StoreSession> {
+    fn get(&self, path: &str, headers: &[(&str, &str)], limit: usize) -> CoreResult<Vec<u8>> {
+        (**self).get(path, headers, limit)
+    }
 }
 
 impl<S: StoreSession> LibrarySync<S> {
+    pub(crate) fn boxed(self) -> Reader
+    where
+        S: 'static,
+    {
+        LibrarySync {
+            store: Box::new(self.store),
+            session: self.session,
+            database: self.database,
+            revision: self.revision,
+        }
+    }
+
     pub fn connect(store: S) -> CoreResult<Self> {
         let login = store.get("login", HEADERS, LIMIT)?;
         let session = envelope(&login, b"mlog")?.number(b"mlid")?;
@@ -55,6 +77,7 @@ impl<S: StoreSession> LibrarySync<S> {
             store,
             session,
             database,
+            revision,
         })
     }
 
@@ -196,7 +219,7 @@ impl<'a> Fields<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn field(tag: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
+    pub(super) fn field(tag: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
         [tag.as_slice(), &(bytes.len() as u32).to_be_bytes(), bytes].concat()
     }
     fn entry(url: &str) -> Vec<u8> {

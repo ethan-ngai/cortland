@@ -3,7 +3,9 @@ use cortland_apple::AppleCatalog;
 use cortland_core::{
     Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, LibraryItem, LibrarySection,
 };
-use cortland_native::{ProfileTokens, cloud::CloudLibrary, protocol::read_request};
+use cortland_native::{
+    ProfileTokens, cloud::CloudLibrary, daap::CloudCursor, protocol::read_request,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -66,6 +68,17 @@ enum Query {
     RecordingAlbum {
         isrc: String,
     },
+    CloudPlaylists {
+        cursor: Option<CloudCursor>,
+    },
+    CloudSongs {
+        playlist: Option<u32>,
+        cursor: Option<CloudCursor>,
+    },
+    CloudAttachment {
+        #[serde(rename = "cloudId")]
+        cloud_id: std::num::NonZeroU64,
+    },
     CloudLyrics {
         id: String,
     },
@@ -106,7 +119,7 @@ impl Services {
         let catalog = &self.catalog;
         Ok(match query {
             Query::Hello {} => {
-                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","cloudLyrics","lyrics"]})
+                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
             }
             Query::Library { section, cursor } => {
                 let page = catalog.fetch_library_page(section, cursor.as_deref())?;
@@ -147,6 +160,11 @@ impl Services {
             Query::PinnedPlaylists {} => json!(catalog.pinned_playlists()?),
             Query::StationTracks { id } => json!(catalog.station_tracks(&id)?),
             Query::RecordingAlbum { isrc } => json!(catalog.recording_album(&isrc)?),
+            Query::CloudPlaylists { cursor } => json!(self.cloud.playlists(cursor)?),
+            Query::CloudSongs { playlist, cursor } => json!(self.cloud.songs(playlist, cursor)?),
+            Query::CloudAttachment { cloud_id } => {
+                json!(self.cloud.attachment_lyrics(cloud_id.get())?)
+            }
             Query::CloudLyrics { id } => json!(self.cloud.require_cloud_lyrics(&id)?),
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
             Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),

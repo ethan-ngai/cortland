@@ -1,7 +1,6 @@
 //! Saved Store sessions, adapted from apple-auth's client/store.cpp (see LICENSE).
 //! A Music User Token and a Store password token are distinct credentials.
-use super::{LibrarySync, Store};
-use crate::cloud::LyricsReader as Reader;
+use super::{LibrarySync, Reader, Store};
 
 use cortland_core::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
@@ -350,17 +349,19 @@ struct Cached {
     read: Arc<Reader>,
 }
 
-/// Only inspect the subscriber's explicit session at lyrics lookup time.
+/// Only open the subscriber's session for explicit sync requests.
 /// A replaced profile must not retain the old subscriber's DAAP connection.
 pub(crate) struct ProfileSync {
     path: PathBuf,
+    device: Option<Arc<dyn StoreDevice>>,
     cached: Mutex<Option<Cached>>,
 }
 
 impl ProfileSync {
-    pub(crate) fn new(profile: &Path) -> Self {
+    pub(crate) fn new(profile: &Path, device: Option<Arc<dyn StoreDevice>>) -> Self {
         Self {
             path: profile.join(SESSION_FILE),
+            device,
             cached: Mutex::default(),
         }
     }
@@ -404,8 +405,15 @@ impl ProfileSync {
         }
         *slot = None;
         let session = SavedSession::from_plist(&bytes)?;
-        let sync = session.connect(|_| Ok(HeaderMap::new()))?;
-        let read: Arc<Reader> = Arc::new(move |recording| sync.custom_lyrics(recording));
+        let device = self.device.clone();
+        if let Some(device) = device.as_deref() {
+            session.check_device(device)?;
+        }
+        let sync = session.connect(move |url| match &device {
+            Some(provider) => provider.authorize_get(url),
+            None => Ok(HeaderMap::new()),
+        })?;
+        let read = Arc::new(sync.boxed());
         *slot = Some(Cached {
             digest,
             read: read.clone(),
@@ -558,11 +566,22 @@ mod tests {
     #[test]
     fn profile_removal_and_replacement_discard_cached_reader() {
         let dir = tempfile::tempdir().unwrap();
-        let sync = ProfileSync::new(dir.path());
+        let sync = ProfileSync::new(dir.path(), None);
+        struct Unused;
+        impl crate::daap::StoreSession for Unused {
+            fn get(&self, _: &str, _: &[(&str, &str)], _: usize) -> CoreResult<Vec<u8>> {
+                panic!()
+            }
+        }
         let seed = || {
             *sync.cached.lock().unwrap() = Some(Cached {
                 digest: Sha256::digest(b"fixture").into(),
-                read: Arc::new(|_| Ok(None)),
+                read: Arc::new(Reader {
+                    store: Box::new(Unused),
+                    session: 1,
+                    database: 2,
+                    revision: 3,
+                }),
             })
         };
         seed();

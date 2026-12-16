@@ -255,7 +255,7 @@ impl<'a> StoreLogin<'a> {
 }
 
 impl SavedSession {
-    fn check_device(&self, device: &dyn StoreDevice) -> CoreResult<()> {
+    pub(super) fn check_device(&self, device: &dyn StoreDevice) -> CoreResult<()> {
         if self.document.protocol != device.protocol()
             || self.document.guid != device.guid()
             || device

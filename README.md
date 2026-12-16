@@ -165,6 +165,9 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `album`, `artist`, `playlist`, `personalPlaylist`, `stationTracks` | `id` of the corresponding resource |
 | `playlistFolder` | Optional folder `id`. Omit for the root. |
 | `recordingAlbum` | `isrc` |
+| `cloudPlaylists` | Optional `cursor`. Returns Cloud Library playlist IDs, names, counts and cover recipe availability. |
+| `cloudSongs` | Optional `playlist` (numeric `itemId` from `cloudPlaylists`) and `cursor`. Returns track and recording tags, rating, comments, dates and audio properties. |
+| `cloudAttachment` | Positive numeric `cloudId` from `cloudSongs`. Reads the raw lyrics attachment without resolving playback. Preserve all 64 bits of the ID. |
 | `cloudLyrics` | Library song `id`. Returns the raw Apple Cloud Library attachment or `null` when absent. Missing Store authorization returns `authRequired`. No local or LRCLIB fallback. |
 | `cloudMetadata` | Library song `id` beginning with `i.`. Returns recording tags and audio properties, including duration in milliseconds when available. |
 | `lyrics` | Song `id`. Timings use Rust duration objects with `secs` and `nanos`. |
@@ -173,9 +176,11 @@ The optional Music folder enables embedded lyrics and original tags for matching
 
 The lyrics reader supports plain text, TTML, LRC, enhanced LRC, and LRCLIB's LyricsFile YAML format. Lyrics lookup can send title, artist, album and duration to LRCLIB for missing timing or text. Apple's catalog lyrics flag does not describe custom upload attachments.
 
-Desktop and stdio check for an optional private `STORE_SESSION.plist` in the active subscriber profile when lyrics are requested. This is an [apple-auth Store session](https://github.com/ibratabian17/amuseic/blob/bab11f747037aa8d819f5e2da9e90becd9e079f6/vendor/apple-auth/src/client/store.cpp#L259-L303) (version 1, XML or binary, at most 1 MiB, mode 0600 on Unix). It contains credentials. Keep it private and use only a session issued for that subscriber. The apps cannot verify account identity across the two token formats. Same-account renewal retains the file. Account changes discard it.
+Cloud Library pages use [DAAP metadata fields](https://github.com/owntone/owntone-server/blob/master/src/dmap_fields.gperf). Dates are Unix seconds and durations are milliseconds. Pass the entire `next` object back as `cursor` for the same resource, until null. Restart on `libraryChanged`. Cloud IDs, playlist item IDs, and Music API IDs are distinct. The Store methods return `authRequired` when no Store session is installed. Ordinary library browsing, playback and `cloudMetadata` use the Music API profile independently.
 
-The installed sign-in helper does not create this file or supply fresh device signatures. The apps can try the saved headers alone. Apple may reject those requests. A host with device authorization can use `daap::SavedSession::from_plist(bytes)?.connect_with(protocol, guid, authorize)` and `cloud_library.attach_sync(sync)`. The callback supplies fresh device headers for each exact GET. The attachment download uses a separate client without Store headers. Direct sync has fixture coverage only.
+Desktop and stdio check for an optional private `STORE_SESSION.plist` in the active subscriber profile on an explicit sync or upload lyrics request. This is an [apple-auth Store session](https://github.com/ibratabian17/amuseic/blob/bab11f747037aa8d819f5e2da9e90becd9e079f6/vendor/apple-auth/src/client/store.cpp#L259-L303) (version 1, XML or binary, at most 1 MiB, mode 0600 on Unix). It contains credentials. Keep it private and use only a session issued for that subscriber. The apps cannot verify account identity across the two token formats. Same-account renewal retains the file. Account changes discard it.
+
+The installed sign-in helper does not create this file or supply fresh device signatures. The apps can try the saved headers alone. Apple may reject those requests. A host with an authorized device implements `daap::StoreDevice`. Use `StoreLogin::discover(device, bag_url)?.sign_in()?` for interactive login, then `session.save_to_profile(profile)?` and `cloud_library.attach_store_profile(profile, Some(device_arc))?`. The device manages credentials, verification prompts and request signing. Rust validates responses, scopes cookies, handles redirects and challenges, checks the device and any supplied account ID, and atomically saves the session. For in-memory use, call `cloud_library.attach_sync(session.connect_device(device)?)?` instead. The attachment download uses a separate client without Store headers. Direct sync has fixture coverage only.
 
 ### Apple Music streaming
 

@@ -137,10 +137,10 @@ pub fn is_apple_media_url(url: &Url) -> bool {
             .is_some_and(|host| host.ends_with(".apple.com") || host.ends_with(".mzstatic.com"))
 }
 
-pub(crate) type LyricsReader = dyn Fn(&Recording) -> CoreResult<Option<String>> + Send + Sync;
+use crate::daap::{CloudCursor, CloudPage, CloudPlaylist, CloudSong, Reader};
 
 pub struct CloudLibrary {
-    lyrics: OnceLock<Arc<LyricsReader>>,
+    sync: OnceLock<Arc<Reader>>,
     profile_sync: OnceLock<crate::daap::ProfileSync>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
@@ -160,7 +160,7 @@ impl CloudLibrary {
             agent,
             tokens,
             recent: Mutex::default(),
-            lyrics: OnceLock::new(),
+            sync: OnceLock::new(),
             profile_sync: OnceLock::new(),
         }
     }
@@ -171,20 +171,30 @@ impl CloudLibrary {
         &self,
         sync: crate::daap::LibrarySync<S>,
     ) -> CoreResult<()> {
-        self.lyrics
-            .set(Arc::new(move |recording| sync.custom_lyrics(recording)))
+        self.sync
+            .set(Arc::new(sync.boxed()))
             .map_err(|_| CoreError::Settings("Cloud Library sync already configured".into()))
     }
 
     /// An explicitly attached device-backed session takes precedence.
     pub fn attach_profile_sync(&self, profile: &std::path::Path) -> CoreResult<()> {
+        self.attach_store_profile(profile, None)
+    }
+
+    /// Validate device and subscriber before loading or rotating a saved
+    /// session. Refresh the device authorization for every Store GET.
+    pub fn attach_store_profile(
+        &self,
+        profile: &std::path::Path,
+        device: Option<Arc<dyn crate::daap::StoreDevice>>,
+    ) -> CoreResult<()> {
         self.profile_sync
-            .set(crate::daap::ProfileSync::new(profile))
+            .set(crate::daap::ProfileSync::new(profile, device))
             .map_err(|_| CoreError::Settings("Cloud Library profile already configured".into()))
     }
 
-    fn lyrics_reader(&self) -> CoreResult<Option<Arc<LyricsReader>>> {
-        if let Some(read) = self.lyrics.get() {
+    fn sync_reader(&self) -> CoreResult<Option<Arc<Reader>>> {
+        if let Some(read) = self.sync.get() {
             return Ok(Some(read.clone()));
         }
         match self.profile_sync.get() {
@@ -194,24 +204,56 @@ impl CloudLibrary {
     }
 
     pub fn custom_lyrics(&self, id: &str) -> CoreResult<Option<String>> {
-        let Some(read) = self.lyrics_reader()? else {
+        let Some(read) = self.sync_reader()? else {
             return Ok(None);
         };
-        self.read_attachment(id, read)
+        let recording = self.recording(id)?;
+        self.with_reader(read, |sync| sync.custom_lyrics(&recording))
     }
 
-    /// Diagnostic read distinguishing missing authorization from absent lyrics.
     pub fn require_cloud_lyrics(&self, id: &str) -> CoreResult<Option<String>> {
-        let read = self
-            .lyrics_reader()?
-            .ok_or_else(|| CoreError::AuthRequired("Apple Store session required".into()))?;
-        self.read_attachment(id, read)
+        let read = self.require_sync()?;
+        let recording = self.recording(id)?;
+        self.with_reader(read, |sync| sync.custom_lyrics(&recording))
     }
 
-    fn read_attachment(&self, id: &str, read: Arc<LyricsReader>) -> CoreResult<Option<String>> {
-        let result = read(&self.recording(id)?);
-        if matches!(result, Err(CoreError::RequestRejected(401 | 403)))
-            && let Some(profile) = self.profile_sync.get()
+    /// Resolve the attachment without acquiring a webPlayback URL.
+    pub fn attachment_lyrics(&self, cloud_id: u64) -> CoreResult<Option<String>> {
+        self.with_reader(self.require_sync()?, |sync| {
+            sync.custom_lyrics(&Recording {
+                cloud_id: Some(cloud_id),
+                ..Default::default()
+            })
+        })
+    }
+
+    pub fn playlists(&self, cursor: Option<CloudCursor>) -> CoreResult<CloudPage<CloudPlaylist>> {
+        self.with_reader(self.require_sync()?, |sync| sync.playlists(cursor))
+    }
+
+    pub fn songs(
+        &self,
+        playlist: Option<u32>,
+        cursor: Option<CloudCursor>,
+    ) -> CoreResult<CloudPage<CloudSong>> {
+        self.with_reader(self.require_sync()?, |sync| sync.songs(playlist, cursor))
+    }
+
+    fn require_sync(&self) -> CoreResult<Arc<Reader>> {
+        self.sync_reader()?
+            .ok_or_else(|| CoreError::AuthRequired("Apple Store session required".into()))
+    }
+
+    fn with_reader<T>(
+        &self,
+        read: Arc<Reader>,
+        f: impl FnOnce(&Reader) -> CoreResult<T>,
+    ) -> CoreResult<T> {
+        let result = f(&read);
+        if matches!(
+            result,
+            Err(CoreError::RequestRejected(401 | 403) | CoreError::LibraryChanged)
+        ) && let Some(profile) = self.profile_sync.get()
         {
             profile.invalidate(&read);
         }
