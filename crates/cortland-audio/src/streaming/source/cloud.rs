@@ -212,6 +212,11 @@ impl Read for CloudFile {
 }
 
 impl crate::streaming::StreamConfig {
+    /// Use the same validated library response as a subsequent media probe.
+    pub fn library_upload(&self, id: &str) -> CoreResult<cortland_apple::LibraryUpload> {
+        self.source.upload_catalog.library_upload(id)
+    }
+
     /// Explicit, metadata-only request for a personal upload. Never called
     /// while browsing. Reuse this session's decoder probe when available.
     pub fn probe_upload_metadata(

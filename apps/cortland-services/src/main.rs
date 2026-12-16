@@ -5,6 +5,7 @@ mod presentation;
 mod upload;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
+use cortland_audio::streaming::StreamConfig;
 use cortland_core::{
     CatalogProvider, CollectionKind, CoreError, CoreResult, DiscoveryPage, LibraryItem,
     LibrarySection, MusicLink, SearchResultId, StationStart,
@@ -166,13 +167,7 @@ enum Query {
     LibraryUpload {
         id: String,
     },
-    UploadDetails {
-        id: String,
-        #[serde(default, rename = "includeCloudLyrics")]
-        include_cloud_lyrics: bool,
-        #[serde(rename = "cloudSongPage")]
-        cloud_song_page: Option<upload::SongPage>,
-    },
+    UploadDetails(upload::Details),
     CloudMetadata {
         id: String,
     },
@@ -290,6 +285,7 @@ struct Services {
     edit_library: bool,
     editor: Option<playlist::Editor>,
     catalog: AppleCatalog,
+    uploads: StreamConfig,
     cloud: Arc<CloudLibrary>,
     music: Option<std::path::PathBuf>,
 }
@@ -298,14 +294,14 @@ impl Services {
     #[cfg(all(feature = "saved-profile", not(feature = "isolated-session")))]
     fn open(profile: &std::path::Path, music: Option<std::path::PathBuf>) -> CoreResult<Self> {
         let tokens = Arc::new(cortland_native::ProfileTokens::load(profile)?);
-        let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
-        cloud.attach_profile_sync(profile)?;
-        Ok(Self::new(AppleCatalog::new(tokens, None), cloud, music))
+        let uploads = StreamConfig::uploads(tokens.clone());
+        uploads.cloud_library().attach_profile_sync(profile)?;
+        Ok(Self::new(AppleCatalog::new(tokens, None), uploads, music))
     }
 
     fn authorized(session: MusicSession) -> Self {
-        let cloud = Arc::new(CloudLibrary::new(session.tokens()));
-        let services = Self::new(session.catalog(), cloud, None);
+        let uploads = StreamConfig::uploads(session.tokens());
+        let services = Self::new(session.catalog(), uploads, None);
         Self {
             _session: Some(session),
             ..services
@@ -314,9 +310,10 @@ impl Services {
 
     fn new(
         catalog: AppleCatalog,
-        cloud: Arc<CloudLibrary>,
+        uploads: StreamConfig,
         music: Option<std::path::PathBuf>,
     ) -> Self {
+        let cloud = uploads.cloud_library();
         let catalog = catalog
             .with_lyrics_locale(cortland_platform::preferred_locale())
             .with_upload_source(cortland_native::upload_reader(
@@ -328,6 +325,7 @@ impl Services {
             edit_library: false,
             editor: None,
             catalog,
+            uploads,
             cloud,
             music,
         }
@@ -507,12 +505,8 @@ impl Services {
             Query::LibraryUploads { cursor, limit } => {
                 json!(catalog.library_uploads(cursor.as_deref(), limit)?)
             }
-            Query::LibraryUpload { id } => json!(catalog.library_upload(&id)?),
-            Query::UploadDetails {
-                id,
-                include_cloud_lyrics,
-                cloud_song_page,
-            } => self.upload_details(&id, include_cloud_lyrics, cloud_song_page)?,
+            Query::LibraryUpload { id } => json!(self.uploads.library_upload(&id)?),
+            Query::UploadDetails(request) => self.upload_details(request)?,
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
             Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
         })
@@ -658,7 +652,7 @@ mod tests {
             ));
             let mut service = Services::new(
                 AppleCatalog::new(tokens.clone(), None),
-                Arc::new(CloudLibrary::new(tokens)),
+                StreamConfig::uploads(tokens),
                 None,
             );
             service.edit_library = allowed;
@@ -705,7 +699,7 @@ mod tests {
             ));
             let mut services = Services::new(
                 AppleCatalog::new(tokens.clone(), None),
-                Arc::new(CloudLibrary::new(tokens)),
+                StreamConfig::uploads(tokens),
                 None,
             );
             services.editor = editing.then(playlist::Editor::default);
@@ -773,7 +767,7 @@ mod tests {
         ));
         let services = Services::new(
             AppleCatalog::new(tokens.clone(), None),
-            Arc::new(CloudLibrary::new(tokens)),
+            StreamConfig::uploads(tokens),
             None,
         );
         let requests = br#"{"id":1,"method":"hello"}
@@ -813,13 +807,18 @@ mod tests {
             "private".into(),
             Some("private".into()),
         ));
-        let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
+        let uploads = StreamConfig::uploads(tokens.clone());
         #[cfg(feature = "saved-profile")]
-        cloud
+        uploads
+            .cloud_library()
             .attach_profile_sync(std::path::Path::new("missing-profile"))
             .unwrap();
         let weak = Arc::downgrade(&tokens);
-        let services = Services::new(AppleCatalog::new(tokens, None), cloud, Some("music".into()));
+        let services = Services::new(
+            AppleCatalog::new(tokens, None),
+            uploads,
+            Some("music".into()),
+        );
         let mut handler = services.handler();
         let input = br#"{"id":1,"method":"disconnect","params":{"delete":true}}
 {"id":2,"method":"hello"}
@@ -857,11 +856,16 @@ mod tests {
             String::new(),
             None,
         ));
-        let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
-        cloud
+        let uploads = StreamConfig::uploads(tokens.clone());
+        uploads
+            .cloud_library()
             .attach_profile_sync(std::path::Path::new("missing-profile"))
             .unwrap();
-        let service = Services::new(AppleCatalog::new(tokens, None), cloud, Some("music".into()));
+        let service = Services::new(
+            AppleCatalog::new(tokens, None),
+            uploads,
+            Some("music".into()),
+        );
         let reply = service.handler()(Query::Hello {}).unwrap();
         assert_eq!(
             reply["capabilities"],

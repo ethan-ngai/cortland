@@ -1,5 +1,5 @@
-//! Combined metadata for an exact personal upload. Never open an audio stream,
-//! fetch artwork or send the song to a third-party lyrics service here.
+//! Combined metadata for an exact personal upload. Media range reads are
+//! opt-in. Never open an output device or contact third-party lyrics services.
 use super::{Services, error_code};
 use cortland_core::{CoreResult, UploadMetadata};
 use cortland_native::cloud::{Recording, ResolvedTags, TagSource};
@@ -9,18 +9,25 @@ use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SongPage {
+struct SongPage {
     cursor: Option<CloudCursor>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Details {
+    id: String,
+    #[serde(default)]
+    include_stream_tags: bool,
+    #[serde(default)]
+    include_cloud_lyrics: bool,
+    cloud_song_page: Option<SongPage>,
+}
+
 impl Services {
-    pub(super) fn upload_details(
-        &self,
-        id: &str,
-        include_cloud_lyrics: bool,
-        cloud_song_page: Option<SongPage>,
-    ) -> CoreResult<Value> {
-        let library = self.catalog.library_upload(id)?;
+    pub(super) fn upload_details(&self, request: Details) -> CoreResult<Value> {
+        let id = request.id.as_str();
+        let library = self.uploads.library_upload(id)?;
         let local = self.music.as_deref().and_then(|path| {
             cortland_native::upload_metadata_for_album(
                 path,
@@ -28,29 +35,48 @@ impl Services {
                 library.album_artist.as_deref(),
             )
         });
-        let (recording, playback_error) = match self.cloud.recording(id) {
-            Ok(recording) => (Some(recording), None),
-            Err(error) => (None, Some(error_code(error))),
+        // The probe resolves the signed asset and publishes its playback
+        // metadata before reading media. Never repeat that POST on failure.
+        let (recording, playback_error, stream_error) = if request.include_stream_tags {
+            match self.uploads.probe_upload_metadata(id, Default::default()) {
+                Ok(recording) => (Some(recording), None, None),
+                Err(error) => {
+                    let cached = self.cloud.cached(id);
+                    let code = error_code(error);
+                    let playback_error = cached.is_none().then_some(code);
+                    (cached, playback_error, Some(code))
+                }
+            }
+        } else {
+            match self.cloud.recording(id) {
+                Ok(recording) => (Some(recording), None, None),
+                Err(error) => (None, Some(error_code(error)), None),
+            }
         };
         let mut resolved =
             ResolvedTags::resolve(local.as_ref(), Some(&library.tags()), recording.as_ref());
         let song = cloud_song(
             &mut resolved,
             recording.as_ref(),
-            cloud_song_page,
+            request.cloud_song_page,
             |cursor| self.cloud.songs(None, cursor),
         );
         let attachment = attachment_status(
             &mut resolved,
-            include_cloud_lyrics,
+            request.include_cloud_lyrics,
             recording.as_ref(),
             |cloud_id| self.cloud.attachment_lyrics(cloud_id),
         );
+        let duration = recording
+            .as_ref()
+            .and_then(Recording::stream_duration)
+            .filter(|duration| !duration.is_zero())
+            .unwrap_or(library.track.duration);
         let lyrics = resolved
             .tags
             .lyrics
             .as_deref()
-            .map(|text| cortland_apple::parse_upload_lyrics(text, library.track.duration));
+            .map(|text| cortland_apple::parse_upload_lyrics(text, duration));
         Ok(json!({
             "parsedLyrics": lyrics,
             "library": library,
@@ -58,6 +84,7 @@ impl Services {
             "playback": recording,
             "playbackError": playback_error,
             "streamProbed": resolved.stream.is_some(),
+            "streamError": stream_error,
             "attachmentStatus": attachment,
             "cloudSong": song,
             "resolved": resolved,
@@ -131,6 +158,19 @@ fn attachment_status(
 mod tests {
     use super::*;
     use cortland_core::CoreError;
+
+    #[test]
+    fn media_blocks_and_cloud_attachments_require_separate_opt_ins() {
+        let parse = |params| serde_json::from_value::<Details>(params);
+        let defaults = parse(json!({"id":"i.test"})).unwrap();
+        assert!(!defaults.include_stream_tags && !defaults.include_cloud_lyrics);
+        let tags = parse(json!({"id":"i.test","includeStreamTags":true})).unwrap();
+        assert!(tags.include_stream_tags && !tags.include_cloud_lyrics);
+        let attachment = parse(json!({"id":"i.test","includeCloudLyrics":true})).unwrap();
+        assert!(!attachment.include_stream_tags && attachment.include_cloud_lyrics);
+        assert!(parse(json!({"id":"i.test","includeStreamTags":"true"})).is_err());
+        assert!(parse(json!({"id":"i.test","url":"https://example.org"})).is_err());
+    }
 
     fn recording() -> Recording {
         serde_json::from_value(json!({"cloud-id":u64::MAX, "itemId":-1})).unwrap()

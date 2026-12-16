@@ -13,6 +13,7 @@ workspace = true
 base64 = "0.22"
 getrandom = "0.4"
 cortland-core.workspace = true
+cortland-audio = { path = "../../crates/cortland-audio", default-features = false }
 cortland-platform = { path = "../../crates/cortland-platform" }
 cortland-native = { path = "../../crates/cortland-native", default-features = false }
 cortland-apple = { path = "../../crates/cortland-apple" }
