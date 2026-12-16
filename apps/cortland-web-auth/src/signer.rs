@@ -12,61 +12,95 @@ use std::{
 use url::Url;
 use zeroize::Zeroizing;
 
-const USAGE: &str = "Expected TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH NEW_OUTPUT_PATH";
+const USAGE: &str = "Expected TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH NEW_OUTPUT_PATH or serve TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH PORT";
 
 pub fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [team, kid, origin, key_file, output] = args.as_slice() else {
+    let (serve, args) = match args.as_slice() {
+        [command, rest @ ..] if command == "serve" => (true, rest),
+        args => (false, args),
+    };
+    let [team, kid, origin, key_file, target] = args else {
         return Err(USAGE);
     };
     let pem = Zeroizing::new(fs::read_to_string(key_file).map_err(|_| "Cannot read signing key")?);
     let key = SigningKey::from_pkcs8_pem(&pem).map_err(|_| "Expected a P-256 PKCS#8 key")?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "Invalid system clock")?
-        .as_secs();
-    let token = issue(
-        &key,
+    drop(pem);
+    let issuer = Issuer::new(
+        key,
         team.to_str().ok_or(USAGE)?,
         kid.to_str().ok_or(USAGE)?,
         origin.to_str().ok_or(USAGE)?,
-        now,
     )?;
-    File::create_new(output)
+    if serve {
+        let port = target
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .filter(|&port| port != 0)
+            .ok_or(USAGE)?;
+        return crate::service::serve(issuer, port);
+    }
+    let token = issuer.issue(now()?);
+    File::create_new(target)
         .and_then(|mut file| file.write_all(token.as_bytes()))
         .map_err(|_| "Cannot write token to a new file")
 }
 
-fn issue(
-    key: &SigningKey,
-    team: &str,
-    kid: &str,
-    origin: &str,
-    now: u64,
-) -> Result<String, &'static str> {
-    for id in [team, kid] {
-        if id.len() != 10
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        {
-            return Err("Expected a ten-character Apple identifier");
+pub(super) fn now() -> Result<u64, &'static str> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| "Invalid system clock")
+}
+
+/// Only deployment configuration supplies signing inputs. Requests cannot
+/// override the origin, team, signing algorithm or lifetime.
+pub(super) struct Issuer {
+    key: SigningKey,
+    header: String,
+    team: String,
+    origin: String,
+}
+
+impl Issuer {
+    pub(super) fn new(
+        key: SigningKey,
+        team: &str,
+        kid: &str,
+        origin: &str,
+    ) -> Result<Self, &'static str> {
+        for id in [team, kid] {
+            if id.len() != 10
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            {
+                return Err("Expected a ten-character Apple identifier");
+            }
         }
+        if !Url::parse(origin).is_ok_and(|url| {
+            url.scheme() == "https" && url.origin().ascii_serialization() == origin
+        }) {
+            return Err("Expected a single canonical HTTPS origin without a trailing slash");
+        }
+        Ok(Self {
+            key,
+            header: BASE64.encode(json!({"alg":"ES256","kid":kid}).to_string()),
+            team: team.to_owned(),
+            origin: origin.to_owned(),
+        })
     }
-    if !Url::parse(origin)
-        .is_ok_and(|url| url.scheme() == "https" && url.origin().ascii_serialization() == origin)
-    {
-        return Err("Expected a single canonical HTTPS origin without a trailing slash");
+
+    pub(super) fn origin(&self) -> &str {
+        &self.origin
     }
-    let header = json!({"alg":"ES256","kid":kid});
-    let claims = json!({"iss":team,"iat":now,"exp":now + 900,"origin":[origin]});
-    let message = format!(
-        "{}.{}",
-        BASE64.encode(header.to_string()),
-        BASE64.encode(claims.to_string())
-    );
-    let signature: Signature = key.sign(message.as_bytes());
-    Ok(format!("{message}.{}", BASE64.encode(signature.to_bytes())))
+
+    pub(super) fn issue(&self, now: u64) -> String {
+        let claims = json!({"iss":self.team,"iat":now,"exp":now + 900,"origin":[self.origin]});
+        let message = format!("{}.{}", self.header, BASE64.encode(claims.to_string()));
+        let signature: Signature = self.key.sign(message.as_bytes());
+        format!("{message}.{}", BASE64.encode(signature.to_bytes()))
+    }
 }
 
 #[cfg(test)]
@@ -77,7 +111,7 @@ mod tests {
     #[test]
     fn signs_only_for_the_requested_origin_and_fifteen_minutes() {
         let key = SigningKey::from_slice(&[1; 32]).unwrap();
-        let sign = |origin| issue(&key, "TEAM123456", "KEY1234567", origin, 100);
+        let sign = |origin| Issuer::new(key.clone(), "TEAM123456", "KEY1234567", origin);
         for invalid in [
             "http://example.org",
             "https://example.org/path",
@@ -87,7 +121,7 @@ mod tests {
         ] {
             assert!(sign(invalid).is_err());
         }
-        let token = sign("https://example.org").unwrap();
+        let token = sign("https://example.org").unwrap().issue(100);
         let (message, encoded) = token.rsplit_once('.').unwrap();
         let signature = Signature::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
         key.verifying_key()

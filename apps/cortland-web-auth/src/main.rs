@@ -1,9 +1,11 @@
-//! The native build prepares a short-lived web developer token offline.
+//! The native build signs short-lived web developer tokens offline or behind HTTPS.
 //! Only the wasm build is served to the browser.
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(any(target_arch = "wasm32", test))]
 mod probe;
+#[cfg(not(target_arch = "wasm32"))]
+mod service;
 #[cfg(not(target_arch = "wasm32"))]
 mod signer;
 

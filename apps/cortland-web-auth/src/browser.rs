@@ -4,7 +4,8 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    Element, HtmlButtonElement, RequestCache, RequestInit, RequestMode, RequestRedirect, Response,
+    Element, HtmlButtonElement, RequestCache, RequestCredentials, RequestInit, RequestMode,
+    RequestRedirect, Response,
 };
 
 #[wasm_bindgen]
@@ -44,6 +45,7 @@ async fn initialize(window: &web_sys::Window) -> Result<MusicKit, JsValue> {
         return Err(JsValue::NULL);
     }
     let options = RequestInit::new();
+    options.set_credentials(RequestCredentials::Omit);
     options.set_cache(RequestCache::NoStore);
     options.set_mode(RequestMode::SameOrigin);
     options.set_redirect(RequestRedirect::Error);
