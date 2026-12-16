@@ -73,6 +73,8 @@ These checks cover linked symbols and packaging. They do not prove live browser 
 
 On macOS arm64, the Rust player opened a personal upload using a saved Music API token pair with the legacy account feature disabled. The device callback advanced the playback clock, pause held position, a paused seek moved to the final two seconds and resume drained the stream to completion. The decoder supplied 44.1 kHz PCM to a 48 kHz output. The player ran at zero app volume throughout. This verifies device progress without assessing audible quality.
 
+A separate muted macOS run prepared the same upload as its own successor four seconds before EOF. With a one-second fade, the incoming playhead measured 1.022 seconds after the queue advanced. The first ten pages yielded no second eligible upload. Two distinct live uploads still need verification. The Rust transition tests compare converted PCM sample by sample and check manual skips. Both streams must share the same source rate, but the device rate can differ.
+
 Run one of these ignored tests with a default audio device and an upload longer than four seconds in the first ten library pages. The saved control uses `CORTLAND_APPLE_PROFILE_DIR`. The isolated test requires an independently authorized session as described in the [token session instructions](README.md#apple-music-streaming).
 
 ```sh

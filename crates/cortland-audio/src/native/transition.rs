@@ -1,5 +1,6 @@
 //! Stage a short prefix from the effective next queue entry on the PCM worker.
 //! The UI still owns queue order. Only its matching Play acknowledges the cut.
+use super::resample::RateConverter;
 use super::{
     AudioQuality, CoreError, CoreResult, Duration, PreparedNextTrack, Session, SessionDecoder,
     StreamEvent, StreamFormat, streaming,
@@ -11,11 +12,21 @@ pub(super) struct Transition {
     pub(super) ready: Option<Ready>,
     pub(super) hint_only: bool,
     seconds: u8,
+    // Mixing, clock rebasing and queue accounting all use device frames.
     head: Vec<f32>,
+    conversion: Option<ConvertedPrefix>,
     end: bool,
     overlap: usize,
     mixed: usize,
     appended: usize,
+}
+
+struct ConvertedPrefix {
+    converter: RateConverter,
+    // A manual skip can open another device, so replay the original samples.
+    source: Vec<f32>,
+    scratch: Vec<f32>,
+    device_rate: u32,
 }
 
 fn eligible(format: StreamFormat) -> bool {
@@ -44,12 +55,12 @@ impl PreparedNextTrack {
         if self.transition.hint_only
             || !eligible(format)
             || current.reader().is_none()
-            || current.converter.is_some()
-            || current.output.sample_rate() != format.sample_rate
+            || current.converter.is_some() != (current.output.sample_rate() != format.sample_rate)
         {
             return Ok(None);
         }
-        let rate = format.sample_rate as usize;
+        let device_rate = current.output.sample_rate();
+        let rate = device_rate as usize;
         let window = Duration::from_secs(u64::from(self.transition.seconds) + 2);
         if !current.eof && format.duration.saturating_sub(current.buffered_end()) > window {
             return Ok(None);
@@ -67,6 +78,24 @@ impl PreparedNextTrack {
         {
             return Ok(None);
         }
+        if let Some(prefix) = &t.conversion {
+            if prefix.device_rate != device_rate {
+                return Ok(None);
+            }
+        } else if device_rate != format.sample_rate {
+            if !t.head.is_empty() {
+                return Ok(None);
+            }
+            t.conversion =
+                RateConverter::new(format.sample_rate, device_rate, 2)?.map(|converter| {
+                    ConvertedPrefix {
+                        converter,
+                        source: Vec::new(),
+                        scratch: Vec::new(),
+                        device_rate,
+                    }
+                });
+        }
         // Cap overlap at half either recording. Wait for real EOF rather than
         // estimating a sample boundary from rounded catalog milliseconds.
         let max = (usize::from(t.seconds) * rate).min(
@@ -79,10 +108,22 @@ impl PreparedNextTrack {
             }
             match self.reader.read()? {
                 Packet::Audio(block) if !block.is_empty() && block.len().is_multiple_of(2) => {
-                    t.head.extend(block)
+                    if let Some(prefix) = &mut t.conversion {
+                        prefix.converter.convert(&block, &mut prefix.scratch)?;
+                        t.head.extend_from_slice(&prefix.scratch);
+                        prefix.source.extend(block);
+                    } else {
+                        t.head.extend(block);
+                    }
                 }
                 Packet::Pending => break,
-                Packet::End => t.end = true,
+                Packet::End => {
+                    if let Some(prefix) = &mut t.conversion {
+                        prefix.converter.finish(&mut prefix.scratch)?;
+                        t.head.extend_from_slice(&prefix.scratch);
+                    }
+                    t.end = true;
+                }
                 _ => return Err(CoreError::Unavailable("Next stereo stream")),
             }
         }
@@ -90,10 +131,12 @@ impl PreparedNextTrack {
     }
 
     pub(super) fn restore_prefix(&mut self) {
-        self.reader.restore_prefix(
-            std::mem::take(&mut self.transition.head),
-            self.transition.end,
-        );
+        let t = &mut self.transition;
+        let source = match t.conversion.take() {
+            Some(prefix) => prefix.source,
+            None => std::mem::take(&mut t.head),
+        };
+        self.reader.restore_prefix(source, t.end);
     }
 
     pub(super) fn continue_on(mut self, mut session: Session) -> Session {
@@ -104,6 +147,7 @@ impl PreparedNextTrack {
             .rebase_pcm(session.submitted_frames - t.mixed as u64);
         session.start = Duration::ZERO;
         session.format = ready.format;
+        session.converter = t.conversion.take().map(|prefix| prefix.converter);
         session.sound_check_gain = ready.sound_check_gain;
         session.submitted_frames = (t.mixed + t.appended) as u64;
         session.pending = std::mem::take(&mut t.head);
@@ -120,6 +164,7 @@ impl Session {
         let SessionDecoder::Streaming(reader) = &mut self.decoder else {
             return Ok(());
         };
+        let mut converted = Vec::new();
         for _ in 0..64 {
             if self.pending.len() - self.offset > frames * 2 {
                 break;
@@ -130,10 +175,19 @@ impl Session {
                         self.pending.drain(..self.offset);
                         self.offset = 0;
                     }
-                    self.pending.extend(block);
+                    if let Some(converter) = &mut self.converter {
+                        converter.convert(&block, &mut converted)?;
+                        self.pending.extend_from_slice(&converted);
+                    } else {
+                        self.pending.extend(block);
+                    }
                 }
                 Packet::Pending => break,
                 Packet::End => {
+                    if let Some(converter) = &mut self.converter {
+                        converter.finish(&mut converted)?;
+                        self.pending.extend_from_slice(&converted);
+                    }
                     self.eof = true;
                     break;
                 }
@@ -146,7 +200,7 @@ impl Session {
 
 impl Transition {
     pub(super) fn plan(&mut self, current: &mut Session, max: usize) -> CoreResult<()> {
-        let rate = current.format.sample_rate as usize;
+        let rate = current.output.sample_rate() as usize;
         if max > 0 && !current.eof {
             current.collect_tail(max + rate)?;
         }
@@ -291,6 +345,88 @@ mod tests {
             .refill_transition(Some(&mut next.transition))
             .unwrap();
         next.transition.bridge(session).unwrap();
+    }
+
+    fn resampled(
+        seconds: u8,
+        outgoing: Vec<f32>,
+        incoming: Vec<f32>,
+    ) -> (Session, PreparedNextTrack) {
+        let (mut session, mut next) = setup(seconds, outgoing, incoming);
+        session.format.sample_rate = 44_100;
+        session.format.duration = Duration::from_secs(2);
+        next.transition.ready.as_mut().unwrap().format = session.format;
+        session.converter = RateConverter::new(44_100, 48_000, 2).unwrap();
+        session.output = output::output_with_played_frames(
+            StreamFormat {
+                sample_rate: 48_000,
+                ..session.format
+            },
+            0,
+        );
+        session.output.set_gain(1.);
+        session.output.resume().unwrap();
+        (session, next)
+    }
+
+    #[test]
+    fn converted_join_preserves_every_device_frame_and_filter_history() {
+        let source: Vec<_> = (0..44_100 * 4)
+            .map(|i| 0.25 * (i as f32 * 0.01).sin())
+            .collect();
+        let mut converter = RateConverter::new(44_100, 48_000, 2).unwrap().unwrap();
+        let mut expected = Vec::new();
+        converter.convert(&source, &mut expected).unwrap();
+        let mut tail = Vec::new();
+        converter.finish(&mut tail).unwrap();
+        expected.extend(tail);
+        let (mut session, mut next) = resampled(0, source.clone(), vec![]);
+        // The staged packet ends between converter blocks. The remaining input
+        // must continue through the same filter after the queue advances.
+        let (reader, tx) = StreamReader::test_packets();
+        next.reader = reader;
+        for part in source.chunks(56_122) {
+            tx.send(Ok(Packet::Audio(part.to_vec()))).unwrap();
+        }
+        tx.send(Ok(Packet::End)).unwrap();
+        let mut block = [0.; 960];
+        for reference in expected.chunks(block.len()) {
+            pump(&mut session, &mut next);
+            session.output.render_pcm(&mut block);
+            assert!(block == reference);
+        }
+        assert!(next.transition.engaged());
+        let mut joined = next.continue_on(session);
+        for reference in expected.chunks(block.len()) {
+            joined.fill().unwrap();
+            joined.output.render_pcm(&mut block);
+            assert!(block == reference);
+        }
+        assert_eq!(joined.position(), Duration::from_secs(2));
+        assert_eq!(joined.output.queued_frames(), 0);
+    }
+
+    #[test]
+    fn converted_fade_uses_device_clock_and_manual_skip_restores_source_pcm() {
+        let input = vec![0.125; 44_100 * 4];
+        let (mut session, mut next) = resampled(1, vec![0.625; input.len()], input.clone());
+        let mut block = [0.; 960];
+        for i in 0..200 {
+            pump(&mut session, &mut next);
+            session.output.render_pcm(&mut block);
+            if i == 150 {
+                assert!((block[0] - 0.375).abs() < 0.001);
+            }
+        }
+        assert_eq!(next.transition.mixed, 48_000);
+        let joined = next.continue_on(session);
+        assert_eq!(joined.position(), Duration::from_secs(1));
+
+        let (session, mut next) = resampled(1, vec![0.; 1024], input.clone());
+        next.stage(&session, false).unwrap().unwrap();
+        next.restore_prefix();
+        assert!(matches!(next.reader.read().unwrap(), Packet::Audio(samples) if samples == input));
+        assert!(matches!(next.reader.read().unwrap(), Packet::End));
     }
 
     #[test]
