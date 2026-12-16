@@ -671,7 +671,7 @@ pub struct ArtistPresentation {
     pub bio: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ArtistConcert {
     pub id: String,
     pub city: String,
@@ -679,7 +679,7 @@ pub struct ArtistConcert {
     pub schedule: Option<ConcertSchedule>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConcertSchedule {
     /// ISO calendar date at the venue, independent of the listener's time zone.
     pub local_date: String,

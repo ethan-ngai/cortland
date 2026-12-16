@@ -211,6 +211,9 @@ For track edits, use a single-use ticket.
 | `editablePlaylist` | Catalog playlist `id`. Returns the matching editable library playlist or null. |
 | `playlistEntries` | Editable library playlist `id`. Returns entries in playlist order, including duplicates. |
 | `albumDiscovery` | Album `id`. Returns related releases, playlists and videos. |
+| `albumPresentation` | Catalog or library album `id`. Returns sorted `popular_tracks` IDs and `has_motion`. |
+| `artistPresentation` | Catalog artist `id`. Returns `bio`, `logo_url`, `wide_image`, `motion_poster`, `has_motion` and a `concerts` preview. Signed artwork is omitted and motion playback URLs stay private. |
+| `artistConcerts` | Catalog artist `id`. Returns the separate concerts page. Each event has `id`, `city`, `details` and an optional `schedule` with venue-local `local_date`, `local_time` and `venue`. |
 | `searchArtists`, `similarArtists` | Search by `query` or request similar artists by artist `id`, respectively. |
 | `artistSongCandidates` | Artist `name` and optional artist `id`. |
 | `pinnedPlaylists` | None |

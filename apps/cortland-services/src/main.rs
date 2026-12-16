@@ -1,6 +1,7 @@
 //! Apple Music JSON-lines service. Writes require explicit opt-in. No sound device or runtime process.
 mod library;
 mod playlist;
+mod presentation;
 mod upload;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
@@ -76,6 +77,15 @@ enum Query {
     PlaylistSongCandidates {
         #[serde(rename = "artistIds")]
         artist_ids: Vec<String>,
+    },
+    ArtistPresentation {
+        id: String,
+    },
+    ArtistConcerts {
+        id: String,
+    },
+    AlbumPresentation {
+        id: String,
     },
     AlbumDiscovery {
         id: String,
@@ -174,6 +184,10 @@ enum Query {
 impl Query {
     fn valid(&self) -> bool {
         match self {
+            Self::ArtistPresentation { id } | Self::ArtistConcerts { id } => library::numeric(id),
+            Self::AlbumPresentation { id } => {
+                library::numeric(id) || library::library_key(id, "l.")
+            }
             Self::UpdateLibrary { change } => change.valid(),
             Self::LibraryUploads {
                 cursor,
@@ -253,6 +267,9 @@ const METHODS: &[&str] = &[
     "cloudAttachment",
     "cloudLyrics",
     "lyrics",
+    "artistPresentation",
+    "artistConcerts",
+    "albumPresentation",
     "discovery",
     "libraryContains",
     "libraryRating",
@@ -403,6 +420,13 @@ impl Services {
             Query::PlaylistSongCandidates { artist_ids } => {
                 json!(catalog.playlist_song_candidates(&artist_ids)?)
             }
+            Query::ArtistPresentation { id } => {
+                presentation::artist(catalog.artist_presentation(&id)?)
+            }
+            Query::ArtistConcerts { id } => json!(catalog.artist_concerts(&id)?),
+            Query::AlbumPresentation { id } => {
+                presentation::album(catalog.fetch_album_presentation(&id)?)
+            }
             Query::AlbumDiscovery { id } => json!(catalog.fetch_album_discovery(&id)?),
             Query::SimilarArtists { id } => json!(catalog.similar_artists(&id)?),
             Query::SearchArtists { query } => json!(catalog.search_artists(&query)?),
@@ -501,11 +525,13 @@ fn filter_urls(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(filter_urls),
         Value::Object(fields) => {
-            if let Some(art) = fields.get_mut("artwork_url")
-                && let Some(location) = art.as_str()
-                && !AppleCatalog::can_persist_artwork(location)
-            {
-                *art = Value::Null;
+            for key in ["artwork_url", "logo_url", "wide_image", "motion_poster"] {
+                if let Some(art) = fields.get_mut(key)
+                    && let Some(location) = art.as_str()
+                    && !AppleCatalog::can_persist_artwork(location)
+                {
+                    *art = Value::Null;
+                }
             }
             for key in ["web_url", "url"] {
                 if let Some(link) = fields.get_mut(key)
@@ -770,6 +796,7 @@ mod tests {
                     "personalPlaylist","playlistFolder","pinnedPlaylists","linkedMedia","startStation","stationTracks",
                     "recordingAlbum","libraryUploads","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
                     "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
+                    "artistPresentation","artistConcerts","albumPresentation",
                     "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","playlistFeaturedArtists","playlistSongCandidates","albumDiscovery","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
                 ]}}),
                 json!({"id":2,"ok":false,"error":{"code":"authRequired"}}),

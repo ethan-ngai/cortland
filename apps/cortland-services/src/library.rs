@@ -64,7 +64,7 @@ impl Change {
     }
 }
 
-fn numeric(id: &str) -> bool {
+pub(super) fn numeric(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
