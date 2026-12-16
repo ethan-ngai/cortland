@@ -54,15 +54,11 @@ fi
 
 # Build input only. Never copy the installation root or any account state.
 core="${CORTLAND_NATIVE_CORE_DIR:-$HOME/Library/Application Support/Cortland/NativeCore}"
-helper_source="$core/native-helper"
-if [[ -x "$build_dir/cortland-macos-helper" ]]; then
-    helper_source="$build_dir/cortland-macos-helper"
-fi
 helper="$bundle/Contents/Helpers/native-helper"
 runtime="$resources/AppleMusic"
 embed=0
 if [[ -e "$core" || -n "${CORTLAND_NATIVE_CORE_DIR:-}" ]]; then
-    if [[ ! -x "$helper_source" || ! -f "$core/runtime/wrapper-main" ||
+    if [[ ! -x "$core/native-helper" || ! -f "$core/runtime/wrapper-main" ||
           ! -f "$core/runtime/libandroidappmusic.so" ]]; then
         echo "Incomplete Native Core installation at $core" >&2
         exit 1
@@ -75,7 +71,7 @@ runtime_is_current() {
     if (( embed )); then
         local file
         local installed=("$runtime/"*)
-        [[ ${#installed[@]} == ${#payload[@]} ]] && cmp -s "$helper_source" "$helper" || return 1
+        [[ ${#installed[@]} == ${#payload[@]} ]] && cmp -s "$core/native-helper" "$helper" || return 1
         for file in "${payload[@]}"; do
             cmp -s "$file" "$runtime/${file##*/}" || return 1
         done
@@ -138,7 +134,7 @@ if ! bundle_is_current; then
 
     if (( embed )); then
         mkdir -p "$prepared/Contents/Helpers"
-        cp "$helper_source" "$prepared/Contents/Helpers/native-helper"
+        cp "$core/native-helper" "$prepared/Contents/Helpers/native-helper"
         mkdir -p "$prepared/Contents/Resources/AppleMusic"
         cp "${payload[@]}" "$prepared/Contents/Resources/AppleMusic/"
     fi
