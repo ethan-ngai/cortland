@@ -3,7 +3,7 @@
 use crate::{CoreError, CoreResult, SearchResultId};
 use std::collections::HashSet;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PlaylistEntry {
     pub kind: String,
     pub id: String,

@@ -2,7 +2,8 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
 use cortland_core::{
-    Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, LibraryItem, LibrarySection,
+    Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, DiscoveryPage, LibraryItem,
+    LibrarySection, MusicLink, SearchResultId, traits::LibraryRating,
 };
 use cortland_native::{cloud::CloudLibrary, daap::CloudCursor, protocol::read_request};
 use serde::Deserialize;
@@ -26,6 +27,16 @@ fn empty() -> Value {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "SearchResultId", rename_all = "camelCase")]
+enum Item {
+    Artist(String),
+    Album(String),
+    Playlist(String),
+    Song(String),
+    MusicVideo(String),
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "method",
     content = "params",
@@ -34,6 +45,40 @@ fn empty() -> Value {
 )]
 enum Query {
     Hello {},
+    Discovery {
+        page: DiscoveryPage,
+    },
+    LibraryContains {
+        #[serde(with = "Item")]
+        item: SearchResultId,
+    },
+    LibraryRating {
+        #[serde(with = "Item")]
+        item: SearchResultId,
+    },
+    EditablePlaylist {
+        id: String,
+    },
+    PlaylistEntries {
+        id: String,
+    },
+    AlbumDiscovery {
+        id: String,
+    },
+    AlbumPopularTracks {
+        id: String,
+    },
+    SimilarArtists {
+        id: String,
+    },
+    SearchArtists {
+        query: String,
+    },
+    ArtistSongCandidates {
+        id: Option<String>,
+        name: String,
+    },
+
     Library {
         section: LibrarySection,
         cursor: Option<String>,
@@ -103,6 +148,39 @@ fn search_results(results: cortland_core::CatalogResults) -> Value {
     json!({"artists":artists,"collections":results.collections,"tracks":results.tracks})
 }
 
+const METHODS: &[&str] = &[
+    "hello",
+    "library",
+    "search",
+    "searchLibrary",
+    "album",
+    "artist",
+    "playlist",
+    "personalPlaylist",
+    "playlistFolder",
+    "pinnedPlaylists",
+    "stationTracks",
+    "recordingAlbum",
+    "libraryUpload",
+    "cloudMetadata",
+    "cloudArtwork",
+    "cloudPlaylists",
+    "cloudSongs",
+    "cloudAttachment",
+    "cloudLyrics",
+    "lyrics",
+    "discovery",
+    "libraryContains",
+    "libraryRating",
+    "editablePlaylist",
+    "playlistEntries",
+    "albumDiscovery",
+    "albumPopularTracks",
+    "similarArtists",
+    "searchArtists",
+    "artistSongCandidates",
+];
+
 struct Services {
     catalog: AppleCatalog,
     cloud: Arc<CloudLibrary>,
@@ -146,7 +224,40 @@ impl Services {
                 json!({"version":1,"capabilities":{
                     "localMetadata":self.local_metadata,
                     "storeReader":self.cloud.store_reader_source()
-                },"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
+                },"methods":METHODS})
+            }
+            Query::Discovery { page } => json!(catalog.discovery(page)?),
+            Query::LibraryContains { item } => {
+                // The desktop already knows a library ID belongs to its current snapshot.
+                // External callers lack that evidence. Only query catalog membership.
+                if item.is_library_resource() {
+                    return Err(CoreError::Unavailable("A catalog ID is required"));
+                }
+                json!(catalog.library_contains(&item)?)
+            }
+            Query::LibraryRating { item } => {
+                json!(catalog.library_rating(&item)?.map(|rating| match rating {
+                    LibraryRating::Like => "like",
+                    LibraryRating::Dislike => "dislike",
+                }))
+            }
+            Query::EditablePlaylist { id } => {
+                json!(catalog.editable_library_playlist_for_catalog(&id)?)
+            }
+            Query::PlaylistEntries { id } => json!(catalog.editable_entries(&id)?),
+            Query::AlbumDiscovery { id } => json!(catalog.fetch_album_discovery(&id)?),
+            Query::AlbumPopularTracks { id } => {
+                let mut tracks: Vec<_> = catalog
+                    .fetch_album_popular_tracks(&id)?
+                    .into_iter()
+                    .collect();
+                tracks.sort_unstable();
+                json!(tracks)
+            }
+            Query::SimilarArtists { id } => json!(catalog.similar_artists(&id)?),
+            Query::SearchArtists { query } => json!(catalog.search_artists(&query)?),
+            Query::ArtistSongCandidates { id, name } => {
+                json!(catalog.artist_song_candidates(id.as_deref(), &name)?)
             }
             Query::Library { section, cursor } => {
                 let page = catalog.fetch_library_page(section, cursor.as_deref())?;
@@ -208,9 +319,9 @@ impl Services {
 
 // Headless callers can persist responses. Apply the same artwork policy as
 // desktop session checkpoints, including nested albums and playlist tracks.
-fn filter_artwork(value: &mut Value) {
+fn filter_urls(value: &mut Value) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(filter_artwork),
+        Value::Array(items) => items.iter_mut().for_each(filter_urls),
         Value::Object(fields) => {
             if let Some(art) = fields.get_mut("artwork_url")
                 && let Some(location) = art.as_str()
@@ -218,7 +329,14 @@ fn filter_artwork(value: &mut Value) {
             {
                 *art = Value::Null;
             }
-            fields.values_mut().for_each(filter_artwork);
+            for key in ["web_url", "url"] {
+                if let Some(link) = fields.get_mut(key)
+                    && let Some(raw) = link.as_str()
+                {
+                    *link = json!(MusicLink::parse(raw).map(|link| link.canonical_url()));
+                }
+            }
+            fields.values_mut().for_each(filter_urls);
         }
         _ => {}
     }
@@ -256,7 +374,7 @@ fn serve(
             .and_then(|q| execute(q).map_err(error_code))
         {
             Ok(mut result) => {
-                filter_artwork(&mut result);
+                filter_urls(&mut result);
                 json!({"id":id,"ok":true,"result":result})
             }
             Err(code) => json!({"id":id,"ok":false,"error":{"code":code}}),
@@ -335,7 +453,8 @@ mod tests {
                     "hello","library","search","searchLibrary","album","artist","playlist",
                     "personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks",
                     "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
-                    "cloudSongs","cloudAttachment","cloudLyrics","lyrics"
+                    "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
+                    "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","albumDiscovery","albumPopularTracks","similarArtists","searchArtists","artistSongCandidates"
                 ]}}),
                 json!({"id":2,"ok":false,"error":{"code":"authRequired"}}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid"}}),
@@ -426,10 +545,61 @@ mod tests {
     #[test]
     fn signed_covers_do_not_escape_nested_results() {
         let mut value = json!({"tracks":[{"artwork_url":"https://example.com/cover?token=private","title":"song"}]});
-        filter_artwork(&mut value);
+        filter_urls(&mut value);
         assert_eq!(
             value,
             json!({"tracks":[{"artwork_url":null,"title":"song"}]})
+        );
+    }
+
+    #[test]
+    fn library_identity_is_typed_and_requires_a_single_resource() {
+        let query = |item: Value| {
+            serde_json::from_value::<Query>(json!({
+                "method":"libraryRating","params":{"item":item}
+            }))
+        };
+        assert!(
+            matches!(query(json!({"musicVideo":"42"})), Ok(Query::LibraryRating {
+            item: SearchResultId::MusicVideo(id)
+        }) if id == "42")
+        );
+        assert!(query(json!({"artist":"42","song":"43"})).is_err());
+        assert!(query(json!({"unknown":"42"})).is_err());
+    }
+
+    #[test]
+    fn discovery_permissions_and_private_urls_survive_the_service_boundary_safely() {
+        let mut output = Vec::new();
+        let request = br#"{"id":1,"method":"discovery","params":{"page":"MadeForYou"}}"#;
+        serve(request.as_slice(), &mut output, |query| {
+            assert!(matches!(
+                query,
+                Query::Discovery {
+                    page: DiscoveryPage::MadeForYou
+                }
+            ));
+            let mix = cortland_core::DiscoveryMix {
+                motion_url: Some("https://example.org/private".into()),
+                ..Default::default()
+            };
+            Ok(
+                json!({"account_required":true,"incomplete":true,"sections":[
+                    {"url":"https://example.org/private","mix":mix},
+                    {"url":"https://music.apple.com/us/song/title/42?token=private"}
+                ]}),
+            )
+        })
+        .unwrap();
+        let reply: Value = serde_json::from_slice(&output).unwrap();
+        assert!(!reply.to_string().contains("private"));
+        let result = &reply["result"];
+        assert_eq!(result["account_required"], true);
+        assert_eq!(result["incomplete"], true);
+        assert!(result["sections"][0]["url"].is_null());
+        assert_eq!(
+            result["sections"][1]["url"],
+            "https://music.apple.com/song/42"
         );
     }
 

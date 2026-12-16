@@ -170,6 +170,13 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | Method | Parameters |
 | --- | --- |
 | `hello` | None. In `capabilities`, `localMetadata` reports a configured Music folder and `storeReader` is `null` (no provider), `profile` (lazy profile lookup) or `attached` (injected reader). Discovery never opens a Store session. Cloud songs, playlists and attachments can still return `authRequired`. |
+| `discovery` | `page` is `Home`, `New`, `Radio` or `MadeForYou`. Returns sections, `account_required` and `incomplete`. Motion URLs are omitted. |
+| `libraryContains`, `libraryRating` | `item` holds one typed ID, for example `{"song":"123"}`. Other keys are `artist`, `album`, `playlist` and `musicVideo`. Membership requires a catalog ID. Rating returns `like`, `dislike` or null. |
+| `editablePlaylist` | Catalog playlist `id`. Returns the matching editable library playlist or null. |
+| `playlistEntries` | Editable library playlist `id`. Returns entries in playlist order, including duplicates. |
+| `albumDiscovery`, `albumPopularTracks` | Album `id`. Returns related releases, playlists and videos, or a sorted list of popular track IDs, respectively. |
+| `searchArtists`, `similarArtists` | Search by `query` or request similar artists by artist `id`, respectively. |
+| `artistSongCandidates` | Artist `name` and optional artist `id`. |
 | `pinnedPlaylists` | None |
 | `library` | `section` is `recently_added`, `artists`, `albums`, or `songs`. Pass the previous `next` as `cursor` until null. Restart on `libraryChanged`. |
 | `search`, `searchLibrary` | `query` |

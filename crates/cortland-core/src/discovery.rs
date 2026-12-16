@@ -9,7 +9,8 @@ pub enum DiscoveryPage {
     MadeForYou,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum DiscoveryLayout {
     Covers,
     Portrait,
@@ -18,7 +19,7 @@ pub enum DiscoveryLayout {
     Rows,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiscoverySection {
     pub id: String,
     pub title: String,
@@ -29,13 +30,14 @@ pub struct DiscoverySection {
     pub items: Vec<DiscoveryItem>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RecommendationKind {
     Album,
     Artist,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RecommendationSubject {
     pub kind: RecommendationKind,
     pub id: String,
@@ -68,7 +70,8 @@ impl From<&Artist> for RecommendationSubject {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum DiscoveryItem {
     Collection {
         collection: Collection,
@@ -89,17 +92,18 @@ pub enum DiscoveryItem {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiscoveryFeature {
     pub heading: Option<String>,
     pub description: Option<String>,
     pub artwork_url: Option<String>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct DiscoveryMix {
     pub description: Option<String>,
     pub artwork_url: Option<String>,
+    #[serde(skip_serializing)]
     pub motion_url: Option<String>,
 }
 
@@ -118,7 +122,7 @@ pub enum StationStart {
     ProtectedStream,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub struct DiscoveryFeed {
     pub sections: Vec<DiscoverySection>,
     pub account_required: bool,

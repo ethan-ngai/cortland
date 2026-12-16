@@ -9,7 +9,7 @@ pub struct AccountProfile {
     pub avatar: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub struct AlbumDiscovery {
     pub other_versions: Vec<Collection>,
     pub related_albums: Vec<Collection>,
