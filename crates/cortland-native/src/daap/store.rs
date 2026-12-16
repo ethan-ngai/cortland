@@ -10,6 +10,16 @@ use url::Url;
 const BAG: &str = "https://init.itunes.apple.com/bag.xml?ix=5";
 const BAG_LIMIT: usize = 4 << 20;
 
+pub(super) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into()
+}
+
 type ResponseHandler = dyn Fn(&Url, &HeaderMap) -> CoreResult<()> + Send + Sync;
 
 pub struct Store<F> {
@@ -20,7 +30,7 @@ pub struct Store<F> {
 }
 
 // Some Store endpoints wrap the XML plist or return a JSON dictionary.
-fn decode(bytes: &[u8]) -> CoreResult<Value> {
+pub(super) fn decode(bytes: &[u8]) -> CoreResult<Value> {
     let bytes = bytes.trim_ascii_start();
     match bytes.first() {
         Some(b'{') => serde_json::from_slice(bytes).map_err(|_| invalid()),
@@ -34,18 +44,32 @@ fn decode(bytes: &[u8]) -> CoreResult<Value> {
     }
 }
 
-fn routing(bytes: &[u8]) -> CoreResult<Url> {
-    let root = decode(bytes)?;
-    let obj = root.as_dictionary().ok_or_else(invalid)?;
-    let inner;
-    let bag = match obj.get("bag").or_else(|| obj.get("urlBag")) {
-        Some(Value::Data(bytes)) => {
-            inner = decode(bytes)?;
-            inner.as_dictionary().ok_or_else(invalid)?
-        }
-        Some(Value::Dictionary(map)) => map,
-        _ => obj,
+pub(super) fn bag(bytes: &[u8]) -> CoreResult<plist::Dictionary> {
+    let Value::Dictionary(mut root) = decode(bytes)? else {
+        return Err(invalid());
     };
+    match root.remove("bag").or_else(|| root.remove("urlBag")) {
+        Some(Value::Data(bytes)) => match decode(&bytes)? {
+            Value::Dictionary(bag) => Ok(bag),
+            _ => Err(invalid()),
+        },
+        Some(Value::Dictionary(bag)) => Ok(bag),
+        None => Ok(root),
+        _ => Err(invalid()),
+    }
+}
+
+pub(super) fn valid_endpoint(url: &Url) -> bool {
+    crate::cloud::is_apple_media_url(url)
+        && url
+            .domain()
+            .is_some_and(|host| host.ends_with(".itunes.apple.com"))
+        && url.fragment().is_none()
+        && url.as_str().len() <= 8192
+}
+
+fn routing(bytes: &[u8]) -> CoreResult<Url> {
+    let bag = bag(bytes)?;
     let raw = bag
         .get("library-daap/base-url")
         .or_else(|| bag.get("library-daap")?.as_dictionary()?.get("base-url"))
@@ -54,16 +78,7 @@ fn routing(bytes: &[u8]) -> CoreResult<Url> {
             "Cloud Library routing for this Store session",
         ))?;
     let mut url = Url::parse(raw).map_err(|_| invalid())?;
-    if url.scheme() != "https"
-        || !url
-            .domain()
-            .is_some_and(|host| host.ends_with(".itunes.apple.com"))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || url.fragment().is_some()
-        || url.query().is_some()
-    {
+    if !valid_endpoint(&url) || url.query().is_some() {
         return Err(invalid());
     }
     if !url.path().ends_with('/') {
@@ -86,13 +101,7 @@ where
         authorize: F,
         observe: impl Fn(&Url, &HeaderMap) -> CoreResult<()> + Send + Sync + 'static,
     ) -> CoreResult<Self> {
-        let agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .into();
+        let agent = agent();
         let url = Url::parse(BAG).map_err(|_| invalid())?;
         let bytes = request(&agent, url, &authorize, &[], BAG_LIMIT, &observe)?;
         Ok(Self {
@@ -134,7 +143,7 @@ where
     }
 }
 
-fn redirect(from: &Url, location: &str) -> CoreResult<Url> {
+pub(super) fn redirect(from: &Url, location: &str) -> CoreResult<Url> {
     if location.len() > 8192
         || location.contains(['\\', '#', '\r', '\n', '\t'])
         || location.starts_with("//")
@@ -150,7 +159,7 @@ fn redirect(from: &Url, location: &str) -> CoreResult<Url> {
     Ok(next)
 }
 
-fn request(
+pub(super) fn request(
     agent: &ureq::Agent,
     mut url: Url,
     authorize: &impl Fn(&Url) -> CoreResult<HeaderMap>,

@@ -4,7 +4,10 @@ use super::{LibrarySync, Store};
 use crate::cloud::LyricsReader as Reader;
 
 use cortland_core::{CoreError, CoreResult};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+mod login;
+pub use login::{LoginStep, StoreDevice, StoreLogin};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Reverse,
@@ -23,7 +26,7 @@ fn invalid() -> CoreError {
     CoreError::AuthRequired("Invalid Apple Store session".into())
 }
 
-#[derive(Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[derive(Default, Deserialize, Serialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]
 pub enum StoreProtocol {
     #[default]
@@ -32,14 +35,14 @@ pub enum StoreProtocol {
     Configurator,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum AccountId {
     Numeric(u64),
     Text(String),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Account {
     ds_person_id: AccountId,
@@ -52,7 +55,7 @@ impl Drop for Account {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Cookie {
     name: String,
     value: String,
@@ -142,7 +145,7 @@ impl Cookie {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Document {
     kind: String,
     version: u32,
@@ -151,6 +154,7 @@ struct Document {
     account: Account,
     guid: String,
     storefront: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     user_agent: Option<String>,
     cookies: Vec<Cookie>,
 }
@@ -172,7 +176,11 @@ impl SavedSession {
         if bytes.len() > LIMIT {
             return Err(invalid());
         }
-        let mut doc: Document = plist::from_bytes(bytes).map_err(|_| invalid())?;
+        let doc: Document = plist::from_bytes(bytes).map_err(|_| invalid())?;
+        Self::validate(doc)
+    }
+
+    fn validate(mut doc: Document) -> CoreResult<Self> {
         let id = match &doc.account.ds_person_id {
             AccountId::Numeric(id) => id.to_string(),
             AccountId::Text(id) => id.clone(),
@@ -239,88 +247,102 @@ impl SavedSession {
     }
 
     fn update(&mut self, url: &Url, headers: &HeaderMap, now: i64) -> CoreResult<()> {
-        let cookies = &mut self.document.cookies;
-        cookies.retain(|c| c.expires == 0 || c.expires > now);
-        for line in headers.get_all(header::SET_COOKIE) {
-            let Some(next) = line
-                .to_str()
-                .ok()
-                .and_then(|line| Cookie::from_response(line, url, now))
-            else {
-                continue;
-            };
-            cookies
-                .retain(|c| c.name != next.name || c.domain != next.domain || c.path != next.path);
-            if next.expires == 0 || next.expires > now {
-                if cookies.len() >= 256 {
-                    return Err(invalid());
-                }
-                cookies.push(next);
-            }
-        }
-        cookies.sort_by_key(|cookie| Reverse(cookie.path.len()));
-        Ok(())
+        update_cookies(&mut self.document.cookies, url, headers, now)
     }
 
     fn headers(&self, url: &Url, now: i64, mut headers: HeaderMap) -> CoreResult<HeaderMap> {
-        let host = url.domain().ok_or_else(invalid)?;
-        if !crate::cloud::is_apple_media_url(url)
-            || !host.ends_with(".itunes.apple.com")
-            || url.fragment().is_some()
-        {
+        if !super::store::valid_endpoint(url) {
             return Err(invalid());
         }
         let doc = &self.document;
-        let configurator = doc.protocol == StoreProtocol::Configurator;
-        headers
-            .entry(header::CONTENT_TYPE)
-            .or_insert(HeaderValue::from_static(if configurator {
-                "application/x-www-form-urlencoded; charset=utf-8"
-            } else {
-                "application/x-apple-plist"
-            }));
-        headers
-            .entry(header::ACCEPT_LANGUAGE)
-            .or_insert(HeaderValue::from_static(if configurator {
-                "en"
-            } else {
-                "en-US"
-            }));
-        if let Some(agent) = &doc.user_agent {
-            headers.insert(
-                header::USER_AGENT,
-                HeaderValue::from_str(agent).map_err(|_| invalid())?,
-            );
-        } else {
-            headers
-                .entry(header::USER_AGENT)
-                .or_insert(HeaderValue::from_static(concat!(
-                    "Cortland/",
-                    env!("CARGO_PKG_VERSION")
-                )));
-        }
+        common_headers(&mut headers, doc.protocol, doc.user_agent.as_deref())?;
         headers.insert("x-dsid", sensitive(&self.id)?);
         headers.insert("x-token", sensitive(&doc.account.password_token)?);
         headers.insert("x-apple-store-front", sensitive(&doc.storefront)?);
-        headers.remove(header::COOKIE);
-        let mut cookies = Zeroizing::new(String::new());
-        for cookie in doc
-            .cookies
-            .iter()
-            .filter(|c| c.matches(host, url.path(), now))
-        {
-            if !cookies.is_empty() {
-                cookies.push_str("; ");
-            }
-            cookies.push_str(&cookie.name);
-            cookies.push('=');
-            cookies.push_str(&cookie.value);
-        }
-        if !cookies.is_empty() {
-            headers.insert(header::COOKIE, sensitive(&cookies)?);
-        }
+        apply_cookies(&doc.cookies, url, now, &mut headers)?;
         Ok(headers)
     }
+}
+
+fn update_cookies(
+    cookies: &mut Vec<Cookie>,
+    url: &Url,
+    headers: &HeaderMap,
+    now: i64,
+) -> CoreResult<()> {
+    cookies.retain(|c| c.expires == 0 || c.expires > now);
+    for line in headers.get_all(header::SET_COOKIE) {
+        let Some(next) = line
+            .to_str()
+            .ok()
+            .and_then(|line| Cookie::from_response(line, url, now))
+        else {
+            continue;
+        };
+        cookies.retain(|c| c.name != next.name || c.domain != next.domain || c.path != next.path);
+        if next.expires == 0 || next.expires > now {
+            if cookies.len() >= 256 {
+                return Err(invalid());
+            }
+            cookies.push(next);
+        }
+    }
+    cookies.sort_by_key(|cookie| Reverse(cookie.path.len()));
+    Ok(())
+}
+
+fn common_headers(
+    headers: &mut HeaderMap,
+    protocol: StoreProtocol,
+    agent: Option<&str>,
+) -> CoreResult<()> {
+    let configurator = protocol == StoreProtocol::Configurator;
+    headers
+        .entry(header::CONTENT_TYPE)
+        .or_insert(HeaderValue::from_static(if configurator {
+            "application/x-www-form-urlencoded; charset=utf-8"
+        } else {
+            "application/x-apple-plist"
+        }));
+    headers
+        .entry(header::ACCEPT_LANGUAGE)
+        .or_insert(HeaderValue::from_static(if configurator {
+            "en"
+        } else {
+            "en-US"
+        }));
+    if let Some(agent) = agent {
+        headers.insert(
+            header::USER_AGENT,
+            HeaderValue::from_str(agent).map_err(|_| invalid())?,
+        );
+    } else {
+        headers
+            .entry(header::USER_AGENT)
+            .or_insert(HeaderValue::from_static(concat!(
+                "Cortland/",
+                env!("CARGO_PKG_VERSION")
+            )));
+    }
+    Ok(())
+}
+
+fn apply_cookies(jar: &[Cookie], url: &Url, now: i64, headers: &mut HeaderMap) -> CoreResult<()> {
+    let host = url.domain().ok_or_else(invalid)?;
+    headers.remove(header::COOKIE);
+    let mut cookies = Zeroizing::new(String::new());
+    for cookie in jar.iter().filter(|c| c.matches(host, url.path(), now)) {
+        if !cookies.is_empty() {
+            cookies.push_str("; ");
+        }
+        cookies.push_str(&cookie.name);
+        cookies.push('=');
+        cookies.push_str(&cookie.value);
+    }
+    if !cookies.is_empty() {
+        headers.insert(header::COOKIE, sensitive(&cookies)?);
+    }
+    Ok(())
 }
 
 struct Cached {
