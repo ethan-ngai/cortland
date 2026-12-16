@@ -466,6 +466,23 @@ mod tests {
                 panic!("expected immediate playback")
             };
             assert_eq!(ready.start, offset);
+            let recording = config
+                .cloud_library()
+                .cached(&track.id)
+                .expect("resolved upload");
+            let snapshot =
+                cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&recording));
+            assert!(
+                snapshot.stream.is_some(),
+                "stream tags must be visible at readiness"
+            );
+            let tags = serde_json::to_value(&snapshot.tags).unwrap();
+            for (key, value) in tags.as_object().unwrap() {
+                assert_eq!(
+                    snapshot.sources.contains_key(key.as_str()),
+                    !value.is_null()
+                );
+            }
             let mut count = 0_u64;
             loop {
                 match reader
@@ -582,7 +599,13 @@ mod tests {
         assert_eq!(tags.composer.as_deref(), Some("Composer"));
         assert_eq!(tags.release_date.as_deref(), Some("2025"));
         assert_eq!(tags.copyright.as_deref(), Some("Rights"));
-        let stream = cached.stream_tags().unwrap();
+        let resolved = cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&cached));
+        let stream = resolved.stream.unwrap();
+        assert_eq!(
+            resolved.sources["lyrics"],
+            cortland_native::cloud::TagSource::Stream
+        );
+        assert_eq!(resolved.tags.lyrics, stream.lyrics);
         assert_eq!(stream.grouping.as_deref(), Some("Group"));
         assert_eq!(stream.comment.as_deref(), Some("Note"));
         assert_eq!(stream.lyricist.as_deref(), Some("Writer"));

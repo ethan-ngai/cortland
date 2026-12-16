@@ -334,9 +334,11 @@ impl Player {
             {
                 let cloud = &self.streaming.as_ref().ok_or(Failure::UNSUPPORTED)?.cloud;
                 // A metadata query must never resolve a URL or open a second stream.
-                let result = cloud.cached(&id).map(
-                    |recording| json!({"playback":recording, "stream":recording.stream_tags()}),
-                );
+                let result = cloud.cached(&id).map(|recording| {
+                    let resolved =
+                        cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&recording));
+                    json!({"playback":recording, "stream":resolved.stream, "resolved":resolved})
+                });
                 return Ok(Payload::Data(result.unwrap_or(Value::Null)));
             }
             ("devices", None, None, None, None, None) => {
