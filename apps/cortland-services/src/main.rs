@@ -292,6 +292,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn token_service_contract_without_store_authorization() {
+        let tokens = Arc::new(cortland_apple::StaticTokenProvider::new(
+            String::new(),
+            None,
+        ));
+        let services = Services::new(
+            AppleCatalog::new(tokens.clone(), None),
+            Arc::new(CloudLibrary::new(tokens)),
+            None,
+        );
+        let requests = br#"{"id":1,"method":"hello"}
+{"id":2,"method":"cloudLyrics","params":{"id":"i.example"}}
+{"id":3,"method":"cloudAttachment","params":{"cloudId":0}}
+{"id":4,"method":"cloudAttachment","params":{"cloudId":42}}
+{"id":5,"method":"cloudPlaylists"}"#;
+        let mut output = Vec::new();
+        serve(requests.as_slice(), &mut output, |query| {
+            services.execute(query)
+        })
+        .unwrap();
+        let replies: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            replies,
+            [
+                json!({"id":1,"ok":true,"result":{"version":1,"methods":[
+                    "hello","library","search","searchLibrary","album","artist","playlist",
+                    "personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks",
+                    "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
+                    "cloudSongs","cloudAttachment","cloudLyrics","lyrics"
+                ]}}),
+                json!({"id":2,"ok":false,"error":{"code":"authRequired"}}),
+                json!({"id":3,"ok":false,"error":{"code":"invalid"}}),
+                json!({"id":4,"ok":false,"error":{"code":"authRequired"}}),
+                json!({"id":5,"ok":false,"error":{"code":"authRequired"}}),
+            ]
+        );
+    }
+
+    #[test]
     fn cloud_only_lyrics_distinguishes_missing_authorization_from_missing_text() {
         let input = br#"{"id":1,"method":"cloudLyrics","params":{"id":"i.test"}}
 {"id":2,"method":"cloudLyrics","params":{"id":"i.empty"}}"#;

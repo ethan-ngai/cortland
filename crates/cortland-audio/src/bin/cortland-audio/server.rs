@@ -270,6 +270,44 @@ mod tests {
     }
 
     #[test]
+    fn token_player_contract_before_first_playback() {
+        use cortland_apple::StaticTokenProvider;
+        use cortland_audio::streaming::StreamConfig;
+        use serde_json::{Value, json};
+
+        let config = StreamConfig::uploads(Arc::new(StaticTokenProvider::new(String::new(), None)));
+        let player = Player::streaming(config, None).unwrap();
+        let requests = br#"{"id":1,"method":"hello"}
+{"id":2,"method":"uploadMetadata","params":{"trackId":"i.example"}}
+{"id":3,"method":"uploadMetadata","params":{"trackId":"42"}}
+{"id":4,"method":"session"}
+{"id":5,"method":"close"}
+{"id":6,"method":"hello"}"#;
+        let mut output = Vec::new();
+        serve(Cursor::new(requests), &mut output, player).unwrap();
+        let replies: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            replies,
+            [
+                json!({"id":1,"ok":true,"result":{
+                    "protocol":1,"protocolVersion":1,"coreVersion":version,"version":version,
+                    "formats":["automatic","stereo","lossless","hires","atmos","alac","aac"],
+                    "liveRadio":true,"devices":["default"],
+                    "capabilities":{"uploadMetadata":true,"managedAccount":false}
+                }}),
+                json!({"id":2,"ok":true,"result":null}),
+                json!({"id":3,"ok":false,"error":{"code":"invalid","message":"Invalid request or parameters"}}),
+                json!({"id":4,"ok":false,"error":{"code":"unsupported","message":"Unsupported method"}}),
+                json!({"id":5,"ok":true,"result":true}),
+            ]
+        );
+    }
+
+    #[test]
     fn upload_metadata_is_cache_only_and_scoped_to_the_player() {
         use cortland_apple::StaticTokenProvider;
         use cortland_audio::streaming::StreamConfig;
