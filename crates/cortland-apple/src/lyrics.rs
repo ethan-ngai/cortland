@@ -43,6 +43,7 @@ impl AppleCatalog {
         track_id: &str,
         publish: &mut (dyn FnMut(&[LyricLine]) + Send),
     ) -> CoreResult<Vec<LyricLine>> {
+        self.tokens.check_session()?;
         let user = self.tokens.media_user_token()?.ok_or_else(|| {
             CoreError::AuthRequired("Apple Music subscriber sign-in required for lyrics".into())
         })?;
@@ -79,7 +80,13 @@ impl AppleCatalog {
                 read_lyrics(document)
             };
 
-            fetch_lyric_variants(fetch_relationship, publish)
+            self.tokens.session_read(|| {
+                fetch_lyric_variants(fetch_relationship, &mut |lines| {
+                    if self.tokens.check_session().is_ok() {
+                        publish(lines);
+                    }
+                })
+            })
         };
         // A restored queue can still reference a retired release. Keep the
         // queue identity, but use Apple's current equivalent for both variants.
@@ -248,6 +255,7 @@ fn fetch_lyrics_document(
     let mut renewed = false;
     let mut backoffs = LYRICS_RETRY_DELAYS.into_iter();
     loop {
+        tokens.check_session()?;
         let mut retry_after = None;
         let response = match send(&developer) {
             Ok(reply)
@@ -280,6 +288,7 @@ fn fetch_lyrics_document(
                 Err(ureq::Error::StatusCode(status))
             }
         });
+        tokens.check_session()?;
         let error = match result {
             Ok(None) => return Ok(LyricsResponse::default()),
             Ok(Some(bytes)) => {
@@ -951,6 +960,38 @@ mod tests {
 
     fn fixed_tokens() -> crate::StaticTokenProvider {
         crate::StaticTokenProvider::new("fixed".into(), None)
+    }
+
+    #[test]
+    fn disconnect_during_lyrics_backoff_prevents_resending_credentials() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Grant(AtomicBool);
+        impl cortland_core::TokenProvider for Grant {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                Ok("dev".into())
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn check_session(&self) -> CoreResult<()> {
+                self.0
+                    .load(Ordering::Relaxed)
+                    .then_some(())
+                    .ok_or_else(|| CoreError::AuthRequired("closed".into()))
+            }
+        }
+        let grant = Grant(AtomicBool::new(true));
+        let mut attempts = 0;
+        let result = fetch_lyrics_document(
+            &grant,
+            |_| {
+                attempts += 1;
+                Ok(lyrics_http_response(503, None))
+            },
+            |_| grant.0.store(false, Ordering::Relaxed),
+        );
+        assert!(matches!(result, Err(CoreError::AuthRequired(_))));
+        assert_eq!(attempts, 1);
     }
 
     #[test]

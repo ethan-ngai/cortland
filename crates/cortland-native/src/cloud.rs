@@ -424,6 +424,7 @@ impl CloudLibrary {
     }
 
     fn sync_reader(&self) -> CoreResult<Option<Arc<Reader>>> {
+        self.tokens.check_session()?;
         match self.reader_provider() {
             Some(provider) => provider.reader().map_err(store_error),
             None => Ok(None),
@@ -470,7 +471,11 @@ impl CloudLibrary {
     fn read_lyrics(&self, read: Arc<Reader>, recording: &Recording) -> CoreResult<Option<String>> {
         // Pin renewal to this reader and recording. Only Store responses can
         // invalidate the Store reader, never errors from the signed download.
-        crate::daap::download_lyrics(|| self.with_reader(&read, |sync| sync.attachment(recording)))
+        self.tokens.session_read(|| {
+            crate::daap::download_lyrics(|| {
+                self.with_reader(&read, |sync| sync.attachment(recording))
+            })
+        })
     }
 
     pub fn playlists(&self, cursor: Option<CloudCursor>) -> CoreResult<CloudPage<CloudPlaylist>> {
@@ -499,7 +504,9 @@ impl CloudLibrary {
         read: &Arc<Reader>,
         f: impl FnOnce(&Reader) -> CoreResult<T>,
     ) -> CoreResult<T> {
+        self.tokens.check_session()?;
         let result = f(read).map_err(store_error);
+        self.tokens.check_session()?;
         if matches!(
             result,
             Err(CoreError::AuthRequired(_) | CoreError::LibraryChanged)
@@ -512,15 +519,18 @@ impl CloudLibrary {
 
     /// Does not initiate playback requests while browsing large libraries.
     pub fn cached(&self, id: &str) -> Option<Recording> {
+        self.tokens.check_session().ok()?;
         self.recordings.cached(id)
     }
 
     pub(crate) fn revision(&self, id: &str) -> Option<cortland_core::UploadRevision> {
+        self.tokens.check_session().ok()?;
         self.recordings.revision(id)
     }
 
     pub fn recording(&self, id: &str) -> CoreResult<Recording> {
-        self.recordings.metadata(id, || self.fetch(id))
+        self.tokens
+            .session_read(|| self.recordings.metadata(id, || self.fetch(id)))
     }
 
     pub fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
@@ -553,7 +563,10 @@ impl CloudLibrary {
         self.recordings
             .artwork(id, || self.fetch(id))?
             .artwork
-            .map(|url| catalog.artwork_exact(url.as_str()))
+            .map(|url| {
+                self.tokens
+                    .session_read(|| catalog.artwork_exact(url.as_str()))
+            })
             .transpose()
     }
 
@@ -578,7 +591,7 @@ impl CloudLibrary {
             .map_err(|_| {
                 CoreError::Network("Apple Music library playback request failed".into())
             })?;
-        playback_response(response)
+        self.tokens.session_read(|| playback_response(response))
     }
 }
 
@@ -600,6 +613,52 @@ fn playback_response(mut response: ureq::http::Response<ureq::Body>) -> CoreResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disconnected_workers_cannot_reuse_recordings_or_read_attachments() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Grant(AtomicBool);
+        impl TokenProvider for Grant {
+            fn check_session(&self) -> CoreResult<()> {
+                if self.0.load(Ordering::Relaxed) {
+                    Ok(())
+                } else {
+                    Err(CoreError::AuthRequired("closed".into()))
+                }
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                panic!("no credential lookup for a cached recording")
+            }
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                panic!("no credential lookup for a cached recording")
+            }
+        }
+        let grant = Arc::new(Grant(AtomicBool::new(true)));
+        let cloud = CloudLibrary::new(grant.clone());
+        let id = "i.test";
+        cloud
+            .recordings
+            .playback(id, || {
+                Ok(Selected {
+                    url: Url::parse("https://example.org/song").unwrap(),
+                    artwork: None,
+                    metadata: Recording::default(),
+                })
+            })
+            .unwrap();
+        assert!(cloud.cached(id).is_some());
+        assert!(cloud.recording(id).is_ok());
+        grant.0.store(false, Ordering::Relaxed);
+        assert!(cloud.cached(id).is_none());
+        assert!(matches!(
+            cloud.recording(id),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            cloud.custom_lyrics(id),
+            Err(CoreError::AuthRequired(_))
+        ));
+    }
+
     #[test]
     fn playback_denial_is_distinct_from_missing_consent() {
         struct NoGrant;

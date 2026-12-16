@@ -15,12 +15,15 @@ pub struct MusicSession {
 
 struct SessionTokens(Mutex<Option<Arc<dyn TokenProvider>>>);
 
+fn disconnected() -> CoreError {
+    CoreError::AuthRequired("Apple Music disconnected".into())
+}
+
 impl SessionTokens {
     fn read<T: Zeroize>(
         &self,
         read: impl FnOnce(&dyn TokenProvider) -> CoreResult<T>,
     ) -> CoreResult<T> {
-        let disconnected = || CoreError::AuthRequired("Apple Music disconnected".into());
         // Renewal can involve network IO. Never hold the lock across it or
         // let a late result start another request after the owner has gone.
         let provider = self.0.lock().unwrap().clone().ok_or_else(disconnected)?;
@@ -36,6 +39,15 @@ impl SessionTokens {
 }
 
 impl TokenProvider for SessionTokens {
+    fn check_session(&self) -> CoreResult<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|_| ())
+            .ok_or_else(disconnected)
+    }
+
     fn developer_or_web_token(&self) -> CoreResult<String> {
         self.read(|provider| provider.developer_or_web_token())
     }
@@ -144,10 +156,10 @@ pub fn read_with_renewal(
     mut send: impl FnMut(&str) -> CoreResult<Response>,
 ) -> CoreResult<Response> {
     let token = zeroize::Zeroizing::new(tokens.developer_or_web_token()?);
-    let response = send(&token)?;
+    let response = tokens.session_read(|| send(&token))?;
     if let Some(next) = replacement_for_read(tokens, &token, &response, can_retry)? {
         drop(response);
-        return send(&next);
+        return tokens.session_read(|| send(&next));
     }
     Ok(response)
 }
@@ -292,6 +304,39 @@ mod tests {
             second.tokens().media_user_token().unwrap().as_deref(),
             Some("two")
         );
+    }
+
+    #[test]
+    fn disconnect_discards_inflight_success_and_blocks_private_cache_hits() {
+        let session = MusicSession::validated(
+            Arc::new(StaticTokenProvider::new("dev".into(), Some("one".into()))),
+            "us".into(),
+        );
+        let worker = session.tokens();
+        let catalog = session.catalog();
+        let url = url::Url::parse("https://example.org/library").unwrap();
+        catalog.responses.put(
+            url.as_str(),
+            Some("one"),
+            0,
+            crate::response_cache::USER_TTL,
+            Arc::new(b"42".to_vec()),
+        );
+        assert_eq!(catalog.request::<u8>(&url, Some("one")).unwrap(), 42);
+        let mut owner = Some(session);
+        let result = read_with_renewal(worker.as_ref(), &|| true, |_| {
+            drop(owner.take());
+            Ok(Response::new(ureq::Body::builder().data("private")))
+        });
+        assert!(matches!(result, Err(CoreError::AuthRequired(_))));
+        assert!(matches!(
+            worker.session_read(|| -> CoreResult<()> { panic!("read after disconnect") }),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            catalog.request::<u8>(&url, Some("one")),
+            Err(CoreError::AuthRequired(_))
+        ));
     }
 
     #[test]

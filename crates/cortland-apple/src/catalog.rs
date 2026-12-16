@@ -194,10 +194,17 @@ impl AppleCatalog {
         self.library_song_resource(id)?.try_into()
     }
 
-    fn supplement_lyrics(&self, track: &Track, lines: &mut Vec<cortland_core::LyricLine>) {
+    fn supplement_lyrics(
+        &self,
+        track: &Track,
+        lines: &mut Vec<cortland_core::LyricLine>,
+    ) -> CoreResult<()> {
+        self.tokens.check_session()?;
         if self.lrclib_enabled.load(Ordering::Relaxed) {
             crate::lrclib::supplement(&self.agent, track, lines);
+            self.tokens.check_session()?;
         }
+        Ok(())
     }
 
     fn upload_lyrics(
@@ -207,6 +214,7 @@ impl AppleCatalog {
         publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
     ) -> CoreResult<Vec<cortland_core::LyricLine>> {
         // Apple's catalog hasLyrics flag says nothing about custom uploads.
+        self.tokens.check_session()?;
         let mut text = self
             .upload_reader
             .as_ref()
@@ -217,11 +225,13 @@ impl AppleCatalog {
         if text.is_none()
             && let Some(reader) = &self.upload_reader
         {
+            self.tokens.check_session()?;
             match reader.cloud_lyrics(track) {
                 Ok(lyrics) => text = lyrics,
                 Err(error) => sync_failure = Some(error),
             }
         }
+        self.tokens.check_session()?;
         let mut lines = text
             .map(|text| crate::lyrics::embedded::parse(&text, track.duration))
             .unwrap_or_default();
@@ -231,7 +241,7 @@ impl AppleCatalog {
             }
             publish(&lines);
         }
-        self.supplement_lyrics(track, &mut lines);
+        self.supplement_lyrics(track, &mut lines)?;
         if lines.is_empty()
             && let Some(error) = sync_failure
         {
@@ -321,13 +331,17 @@ impl AppleCatalog {
         } else {
             CATALOG_TTL
         };
-        let bytes = self
-            .responses
-            .get_or_fetch(url.as_str(), music_user_token, ttl, || {
-                let body = self.response_body(url, music_user_token, timeout, &|| true)?;
-                read_response_bytes(body)
-            })?;
-        self.parse_response(url, music_user_token, &bytes)
+        self.tokens.session_read(|| {
+            let bytes = self
+                .responses
+                .get_or_fetch(url.as_str(), music_user_token, ttl, || {
+                    let body = self.response_body(url, music_user_token, timeout, &|| true)?;
+                    let bytes = read_response_bytes(body)?;
+                    self.tokens.check_session()?;
+                    Ok(bytes)
+                })?;
+            self.parse_response(url, music_user_token, &bytes)
+        })
     }
 
     fn parse_response<T: DeserializeOwned>(
@@ -352,6 +366,7 @@ impl AppleCatalog {
         if !active() {
             return Ok(None);
         }
+        self.tokens.check_session()?;
         let (cached, generation) = self.responses.lookup(url.as_str(), music_user_token);
         if let Some(bytes) = cached {
             return self.parse_response(url, music_user_token, &bytes).map(Some);
@@ -374,6 +389,7 @@ impl AppleCatalog {
         if !active() {
             return Ok(None);
         }
+        self.tokens.check_session()?;
         let bytes = result?;
         let parsed = serde_json::from_slice(&bytes).map_err(|_| invalid_response())?;
         let ttl = if music_user_token.is_some() {
@@ -1068,7 +1084,7 @@ impl CatalogProvider for AppleCatalog {
         }
         // Transfer the final result directly instead of cloning every word into
         // the preview channel immediately before returning the same document.
-        self.supplement_lyrics(track, &mut apple);
+        self.supplement_lyrics(track, &mut apple)?;
         Ok(apple)
     }
 

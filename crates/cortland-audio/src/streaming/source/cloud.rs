@@ -23,12 +23,17 @@ use url::Url;
 const BLOCK: u64 = 512 * 1024;
 
 trait UploadSource: Send + Sync {
+    fn check_session(&self) -> CoreResult<()>;
     fn validate(&self, id: &str) -> CoreResult<UploadMetadata>;
     fn resolve(&self, id: &str, tags: UploadMetadata) -> CoreResult<(Url, Recording)>;
     fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)>;
 }
 
 impl UploadSource for StreamSource {
+    fn check_session(&self) -> CoreResult<()> {
+        self.tokens.check_session()
+    }
+
     fn validate(&self, id: &str) -> CoreResult<UploadMetadata> {
         Ok(self.upload_catalog.library_upload(id)?.tags())
     }
@@ -67,10 +72,12 @@ fn resolve_upload(
     if cancelled.load(Ordering::Relaxed) {
         return Err(crate::streaming::stopped());
     }
+    source.check_session()?;
     let tags = source.validate(id)?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(crate::streaming::stopped());
     }
+    source.check_session()?;
     source.resolve(id, tags)
 }
 
@@ -113,7 +120,10 @@ impl CloudFile {
         };
         let fetch = |url: &Url| {
             read_for_playback(&self.cancelled, || {
+                // A signed CDN URL can outlive the session that obtained it.
+                self.source.check_session()?;
                 let (final_url, response) = self.source.range(url, range)?;
+                self.source.check_session()?;
                 if !response.status().is_success() {
                     return Err(response_error(&response));
                 }
@@ -133,6 +143,7 @@ impl CloudFile {
                         ..range
                     }),
                 )?;
+                self.source.check_session()?;
                 Ok((final_url, length, bytes))
             })
         };
@@ -191,6 +202,7 @@ impl Read for CloudFile {
         if !(self.offset..self.offset + self.bytes.len() as u64).contains(&self.position) {
             self.fill().map_err(io::Error::other)?;
         }
+        self.source.check_session().map_err(io::Error::other)?;
         let count = self.bytes[(self.position - self.offset) as usize..]
             .as_ref()
             .read(buf)?;
@@ -240,7 +252,9 @@ impl CloudFile {
         self.remaining_blocks = Some(7);
         let recording = self.recording.clone();
         let cancelled = self.cancelled.clone();
+        let source = self.source.clone();
         self.probe()?;
+        source.check_session()?;
         if cancelled.load(Ordering::Relaxed) {
             return Err(crate::streaming::stopped());
         }
@@ -303,6 +317,7 @@ mod tests {
 
     struct Fixture {
         bytes: Vec<u8>,
+        disconnected: AtomicBool,
         resolutions: AtomicUsize,
         renewed_hash: Option<&'static str>,
         renewed_status: u16,
@@ -313,6 +328,7 @@ mod tests {
         fn new(bytes: Vec<u8>) -> Self {
             Self {
                 bytes,
+                disconnected: AtomicBool::new(false),
                 resolutions: AtomicUsize::new(0),
                 renewed_hash: Some(HASH),
                 renewed_status: 206,
@@ -322,6 +338,13 @@ mod tests {
     }
 
     impl UploadSource for Fixture {
+        fn check_session(&self) -> CoreResult<()> {
+            if self.disconnected.load(Ordering::Relaxed) {
+                return Err(cortland_core::CoreError::AuthRequired("closed".into()));
+            }
+            Ok(())
+        }
+
         fn validate(&self, id: &str) -> CoreResult<UploadMetadata> {
             if id != "i.test" {
                 return Err(cortland_core::CoreError::Unavailable("Personal upload"));
@@ -347,6 +370,7 @@ mod tests {
         }
 
         fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)> {
+            assert!(!self.disconnected.load(Ordering::Relaxed));
             let renewed = url.path() == "/1";
             let status = if renewed {
                 self.renewed_status
@@ -373,6 +397,21 @@ mod tests {
                 .unwrap();
             Ok((url.clone(), response))
         }
+    }
+
+    #[test]
+    fn disconnect_blocks_buffered_upload_bytes_and_further_range_requests() {
+        let source = Arc::new(Fixture::new(vec![42; BLOCK as usize + 4]));
+        let mut file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
+        source.disconnected.store(true, Ordering::Relaxed);
+        for position in [0, BLOCK] {
+            file.seek(SeekFrom::Start(position)).unwrap();
+            let mut bytes = [0; 4];
+            assert!(file.read_exact(&mut bytes).is_err());
+            assert_eq!(bytes, [0; 4]);
+            assert_eq!(file.position, position);
+        }
+        assert_eq!(source.resolutions.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -643,6 +682,10 @@ mod tests {
     }
 
     impl UploadSource for ExpireOnce {
+        fn check_session(&self) -> CoreResult<()> {
+            self.source.check_session()
+        }
+
         fn validate(&self, id: &str) -> CoreResult<UploadMetadata> {
             self.source.validate(id)
         }
@@ -862,6 +905,19 @@ mod tests {
         eprintln!("stream fields: {present:?}");
         assert!(matches!(
             cloud.require_cloud_lyrics(&track.id),
+            Err(CoreError::AuthRequired(_))
+        ));
+
+        // Keep the worker and caches alive after the session owner exits.
+        drop(session);
+        assert!(cloud.cached(&track.id).is_none());
+        assert!(catalog.upload_revision(&track.id).is_none());
+        assert!(matches!(
+            config.probe_upload_metadata(&track.id, Arc::default()),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            catalog.fetch_lyrics(&track.id),
             Err(CoreError::AuthRequired(_))
         ));
         Ok(())

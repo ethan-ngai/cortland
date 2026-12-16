@@ -53,10 +53,27 @@ pub trait TokenProvider: Send + Sync {
     fn developer_or_web_token(&self) -> CoreResult<String>;
     fn media_user_token(&self) -> CoreResult<Option<String>>;
 
+    /// Check local session lifetime without loading or refreshing credentials.
+    /// Providers with no revocable owner remain active.
+    fn check_session(&self) -> CoreResult<()> {
+        Ok(())
+    }
+
     /// Recheck a rejected developer credential for an idempotent read.
     /// Fixed credentials and providers without renewal keep the original error.
     fn refresh_developer_token(&self, _rejected: &str) -> CoreResult<Option<String>> {
         Ok(None)
+    }
+}
+
+impl dyn TokenProvider + '_ {
+    /// Discard reads that outlive the account, including cache hits and
+    /// responses from workers that already had credentials at disconnect.
+    pub fn session_read<T>(&self, read: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        self.check_session()?;
+        let result = read();
+        self.check_session()?;
+        result
     }
 }
 
