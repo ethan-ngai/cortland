@@ -112,11 +112,11 @@ jobs:
           flags=(--locked --no-default-features --features isolated-session)
           cargo tree "${packages[@]}" "${flags[@]}" -e normal --prefix none -f '{p} [{f}]' > "$RUNNER_TEMP/isolated-deps"
           grep -q '^cortland-native ' "$RUNNER_TEMP/isolated-deps"
-          if grep -E '^cortland-native .*\[.*(default|helper|legacy-account|playback-runtime)' "$RUNNER_TEMP/isolated-deps"; then
-            echo "Isolated build enabled a legacy account, helper or playback transport feature"
+          if grep -E '^cortland-native .*\[[^]]+' "$RUNNER_TEMP/isolated-deps"; then
+            echo "Isolated build enabled optional native features"
             exit 1
           fi
-          cargo test "${packages[@]}" "${flags[@]}"
+          cargo test "${packages[@]}" -p cortland-native "${flags[@]}"
 
       - name: Check isolated macOS binaries and bundle
         if: runner.os == 'macOS'
@@ -128,7 +128,7 @@ jobs:
             nm "$binary" > "$RUNNER_TEMP/cortland-symbols"
             # A stripped binary cannot establish absence of the legacy code.
             grep -q 'cortland_apple' "$RUNNER_TEMP/cortland-symbols"
-            if grep -Eq 'cortland_native[0-9]+(runtime|auth|setup|profile)|cortland_desktop[0-9]+(connect|profiles)|cortland_audio[0-9]+account' "$RUNNER_TEMP/cortland-symbols"; then
+            if grep -Eq 'cortland_native[0-9]+(runtime|auth|setup|profile|daap[0-9]+(session|store))|cortland_desktop[0-9]+(connect|profiles)|cortland_audio[0-9]+account' "$RUNNER_TEMP/cortland-symbols"; then
               echo "$binary links legacy account or runtime code" >&2
               exit 1
             fi
