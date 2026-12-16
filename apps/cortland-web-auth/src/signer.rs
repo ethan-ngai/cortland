@@ -1,15 +1,17 @@
+use crate::{parse_port, validate_origin};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
+use hyper::{StatusCode, body::Bytes};
 use p256::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     pkcs8::DecodePrivateKey,
 };
 use serde_json::json;
+use std::sync::Mutex;
 use std::{
     fs::{self, File},
     io::Write,
     time::{SystemTime, UNIX_EPOCH},
 };
-use url::Url;
 use zeroize::Zeroizing;
 
 const USAGE: &str = "Expected local DIST_DIRECTORY, serve-web HTTPS_ORIGIN PORT, TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH NEW_OUTPUT_PATH or serve TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH PORT";
@@ -41,23 +43,6 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), &'static str> {
         .map_err(|_| "Cannot write token to a new file")
 }
 
-pub(super) fn parse_port(value: &std::ffi::OsStr) -> Result<u16, &'static str> {
-    value
-        .to_str()
-        .and_then(|s| s.parse().ok())
-        .filter(|&port| port != 0)
-        .ok_or(USAGE)
-}
-
-pub(super) fn validate_origin(origin: &str) -> Result<(), &'static str> {
-    if !Url::parse(origin)
-        .is_ok_and(|url| url.scheme() == "https" && url.origin().ascii_serialization() == origin)
-    {
-        return Err("Expected a single canonical HTTPS origin without a trailing slash");
-    }
-    Ok(())
-}
-
 pub(super) fn now() -> Result<u64, &'static str> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -72,6 +57,7 @@ pub(super) struct Issuer {
     header: String,
     team: String,
     origin: String,
+    recent: Mutex<Option<(u64, Bytes)>>,
 }
 
 impl Issuer {
@@ -96,11 +82,28 @@ impl Issuer {
             header: BASE64.encode(json!({"alg":"ES256","kid":kid}).to_string()),
             team: team.to_owned(),
             origin: origin.to_owned(),
+            recent: Mutex::default(),
         })
     }
 
     pub(super) fn origin(&self) -> &str {
         &self.origin
+    }
+
+    // Share one signature across a burst. Invalidate on a clock rollback.
+    pub(super) fn token(&self, now: u64) -> Result<Bytes, StatusCode> {
+        let mut recent = self
+            .recent
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if let Some((issued, token)) = &*recent
+            && now.checked_sub(*issued).is_some_and(|age| age < 60)
+        {
+            return Ok(token.clone());
+        }
+        let token = Bytes::from(self.issue(now));
+        *recent = Some((now, token.clone()));
+        Ok(token)
     }
 
     pub(super) fn issue(&self, now: u64) -> String {
@@ -115,6 +118,22 @@ impl Issuer {
 mod tests {
     use super::*;
     use p256::ecdsa::signature::Verifier;
+
+    #[test]
+    fn rotates_tokens_and_discards_future_issues() {
+        let endpoint = Issuer::new(
+            SigningKey::from_slice(&[1; 32]).unwrap(),
+            "TEAM123456",
+            "KEY1234567",
+            "https://music.example:8443",
+        )
+        .unwrap();
+        let first = endpoint.token(100).unwrap();
+        assert_eq!(first, endpoint.token(159).unwrap());
+        let rotated = endpoint.token(160).unwrap();
+        assert_ne!(first, rotated);
+        assert_ne!(rotated, endpoint.token(159).unwrap());
+    }
 
     #[test]
     fn signs_only_for_the_requested_origin_and_fifteen_minutes() {

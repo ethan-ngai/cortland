@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+project-signer = ["dep:base64", "dep:p256", "dep:zeroize"]
+
 [lints]
 workspace = true
 
@@ -22,11 +25,11 @@ web-sys = { version = "0.3", features = ["Window", "Document", "Location", "Html
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cortland-apple = { path = "../../crates/cortland-apple" }
-base64 = "0.22"
+base64 = { version = "0.22", optional = true }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
-p256 = { version = "0.13", features = ["pem", "ecdsa"] }
+p256 = { optional = true, version = "0.13", features = ["pem", "ecdsa"] }
 url = "2"
-zeroize = "1"
+zeroize = { version = "1", optional = true }

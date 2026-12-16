@@ -1,72 +1,22 @@
 //! Loopback probe and optional reverse-proxy endpoint. Only custom signed
 //! tokens embed the configured origin.
-use crate::{
-    assets::Assets,
-    signer::{Issuer, now},
-};
+use crate::assets::Assets;
 use http_body_util::Full;
 use hyper::{
     Method, Request, Response, StatusCode, body::Bytes, header, server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use std::{
-    convert::Infallible,
-    net::Ipv4Addr,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{convert::Infallible, net::Ipv4Addr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, runtime::Builder, sync::Semaphore, time::timeout};
 
-enum Source {
-    Signed(Issuer),
-    Web {
-        origin: String,
-        token: cortland_apple::WebDeveloperToken,
-    },
-}
-
 struct Endpoint {
-    source: Source,
-    recent: Mutex<Option<(u64, Bytes)>>,
+    origin: String,
+    token: Box<dyn Fn() -> Result<Bytes, StatusCode> + Send + Sync>,
     assets: Assets,
 }
 
 impl Endpoint {
-    fn new(issuer: Issuer) -> Self {
-        Self {
-            source: Source::Signed(issuer),
-            recent: Mutex::new(None),
-            assets: Assets::default(),
-        }
-    }
-
-    // A burst of page loads needs one signature. Never reuse a token issued
-    // in the future after a clock correction.
-    fn token(&self, now: u64) -> Result<Bytes, StatusCode> {
-        let issuer = match &self.source {
-            Source::Web { token, .. } => {
-                return token
-                    .get()
-                    .map(Bytes::from)
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
-            }
-            Source::Signed(issuer) => issuer,
-        };
-        let mut recent = self
-            .recent
-            .lock()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if let Some((issued, token)) = &*recent
-            && now.checked_sub(*issued).is_some_and(|age| age < 60)
-        {
-            return Ok(token.clone());
-        }
-        let token = Bytes::from(issuer.issue(now));
-        *recent = Some((now, token.clone()));
-        Ok(token)
-    }
-
     fn content<B>(&self, request: &Request<B>) -> Result<(&'static str, Bytes), StatusCode> {
         let token = request.uri() == "/music-token";
         let asset = if token {
@@ -86,10 +36,7 @@ impl Endpoint {
             let mut values = headers.get_all(name).iter();
             values.next().is_some_and(|v| v == expected) && values.next().is_none()
         };
-        let origin = match &self.source {
-            Source::Signed(issuer) => issuer.origin(),
-            Source::Web { origin, .. } => origin.as_str(),
-        };
+        let origin = self.origin.as_str();
         let direct = request.uri() == "/" && single("sec-fetch-site", "none");
         if !single(
             "host",
@@ -113,8 +60,7 @@ impl Endpoint {
         if let Some(asset) = asset {
             return Ok(asset);
         }
-        self.token(now().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
-            .map(|value| ("text/plain; charset=utf-8", value))
+        (self.token)().map(|value| ("text/plain; charset=utf-8", value))
     }
 
     fn respond<B>(&self, request: &Request<B>) -> Response<Full<Bytes>> {
@@ -140,17 +86,27 @@ impl Endpoint {
     }
 }
 
-pub(super) fn serve(issuer: Issuer, port: u16) -> Result<(), &'static str> {
-    run(port, |_| Endpoint::new(issuer))
+#[cfg(feature = "project-signer")]
+pub(super) fn serve(issuer: crate::signer::Issuer, port: u16) -> Result<(), &'static str> {
+    run(port, |_| Endpoint {
+        origin: issuer.origin().to_owned(),
+        token: Box::new(move || {
+            issuer.token(crate::signer::now().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
+        }),
+        assets: Assets::default(),
+    })
 }
 
 fn web(origin: String, assets: Assets) -> Endpoint {
+    let token = cortland_apple::WebDeveloperToken::default();
     Endpoint {
-        source: Source::Web {
-            origin,
-            token: Default::default(),
-        },
-        recent: Mutex::default(),
+        origin,
+        token: Box::new(move || {
+            token
+                .get()
+                .map(Bytes::from)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+        }),
         assets,
     }
 }
@@ -228,18 +184,12 @@ fn run(port: u16, endpoint: impl FnOnce(u16) -> Endpoint) -> Result<(), &'static
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::ecdsa::SigningKey;
-
-    fn endpoint() -> Endpoint {
-        Endpoint::new(
-            Issuer::new(
-                SigningKey::from_slice(&[1; 32]).unwrap(),
-                "TEAM123456",
-                "KEY1234567",
-                "https://music.example:8443",
-            )
-            .unwrap(),
-        )
+    fn endpoint(token: impl Fn() -> Result<Bytes, StatusCode> + Send + Sync + 'static) -> Endpoint {
+        Endpoint {
+            origin: "https://music.example:8443".into(),
+            token: Box::new(token),
+            assets: Assets::default(),
+        }
     }
 
     fn request() -> Request<()> {
@@ -269,18 +219,8 @@ mod tests {
     }
 
     #[test]
-    fn rotates_tokens_and_discards_future_issues() {
-        let endpoint = endpoint();
-        let first = endpoint.token(100).unwrap();
-        assert_eq!(first, endpoint.token(159).unwrap());
-        let rotated = endpoint.token(160).unwrap();
-        assert_ne!(first, rotated);
-        assert_ne!(rotated, endpoint.token(159).unwrap());
-    }
-
-    #[test]
     fn returns_only_an_uncacheable_same_origin_response() {
-        let endpoint = endpoint();
+        let endpoint = endpoint(|| Ok(Bytes::from_static(b"token")));
         let mut request = request();
         request.headers_mut().insert(
             header::ORIGIN,
@@ -302,8 +242,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_untrusted_or_personalized_requests_before_signing() {
-        let endpoint = endpoint();
+    fn rejects_untrusted_or_personalized_requests_before_token_lookup() {
+        let endpoint = endpoint(|| panic!("untrusted request reached token provider"));
         for (name, value) in [
             ("host", "other.example"),
             ("host", "music.example"),
@@ -346,6 +286,5 @@ mod tests {
             endpoint.respond(&req).status(),
             StatusCode::METHOD_NOT_ALLOWED
         );
-        assert!(endpoint.recent.lock().unwrap().is_none());
     }
 }

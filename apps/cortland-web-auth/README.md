@@ -21,7 +21,7 @@ For a dedicated HTTPS test origin, run `cargo run --locked -p cortland-web-auth 
 
 ## Optional comparison with a project signer
 
-Use a [registered MusicKit identity](https://developer.apple.com/help/account/configure-app-capabilities/create-a-media-identifier-and-private-key/) and a dedicated HTTPS origin. Keep the private key outside the repository, web root and app bundle. Use the team ID, key ID, canonical HTTPS origin without a trailing slash and private key path in the commands below.
+The default build excludes the project signer and its private-key handling. Only for this comparison, use a [registered MusicKit identity](https://developer.apple.com/help/account/configure-app-capabilities/create-a-media-identifier-and-private-key/) and a dedicated HTTPS origin. Keep the private key outside the repository, web root and app bundle. Use the team ID, key ID, canonical HTTPS origin without a trailing slash and private key path in the commands below.
 
 Install the wasm32-unknown-unknown standard library, Trunk and matching wasm-bindgen CLI. From the repository root run `(cd apps/cortland-web-auth && trunk build)`. Publish the fresh dist directory at the origin root. Disable framing and analytics. Choose one way to supply the [developer token](https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens).
 
@@ -30,7 +30,7 @@ Install the wasm32-unknown-unknown standard library, Trunk and matching wasm-bin
 On the signing host run
 
 ```sh
-cargo run --locked --release -p cortland-web-auth -- serve "$TEAM_ID" "$KEY_ID" "$HTTPS_ORIGIN" "$KEY_PATH" 8787
+cargo run --locked --release -p cortland-web-auth --features project-signer -- serve "$TEAM_ID" "$KEY_ID" "$HTTPS_ORIGIN" "$KEY_PATH" 8787
 ```
 
 Route only `GET /music-token` through the HTTPS reverse proxy to `http://127.0.0.1:8787/music-token` over HTTP/1.1. Preserve the public Host (including any nondefault port), Origin when present, and Sec-Fetch-Site. Reject request bodies, cookies and authorization headers at the proxy. Disable caching, redirects, response logging and cross-origin access. Serve static files separately. Do not publish an offline token alongside this endpoint.
@@ -42,7 +42,7 @@ The service binds only to loopback. The browser fetches without credentials. The
 Run once per fresh build on the offline signing machine before publishing the directory.
 
 ```sh
-cargo run --locked -p cortland-web-auth -- "$TEAM_ID" "$KEY_ID" "$HTTPS_ORIGIN" "$KEY_PATH" apps/cortland-web-auth/dist/music-token
+cargo run --locked -p cortland-web-auth --features project-signer -- "$TEAM_ID" "$KEY_ID" "$HTTPS_ORIGIN" "$KEY_PATH" apps/cortland-web-auth/dist/music-token
 ```
 
 Serve `/music-token` as plain text without redirects and with `Cache-Control: no-store`. The token expires in 15 minutes. The signer refuses to overwrite a file.
