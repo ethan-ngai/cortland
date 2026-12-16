@@ -403,9 +403,6 @@ pub(crate) struct Services {
 }
 
 fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp {
-    if let Some(session) = services.grant {
-        cx.on_release(move |_, _| drop(session)).detach();
-    }
     let path = services.settings_path;
     let save = move |settings| preferences::save_app_settings(&path, &settings);
     match services.source {
@@ -439,10 +436,12 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
                 .detach();
             }
             // Uploads use the same playback settings and output worker as licensed streams.
-            let app =
+            let mut app =
                 CortlandApp::with_apple_music(catalog.clone(), engine, services.settings, save, cx);
-            #[cfg(legacy_account)]
-            let mut app = app;
+            if let Some(session) = services.grant {
+                // Closing the window also drops the captured grant.
+                app.set_session_disconnect(move || drop(session));
+            }
             #[cfg(legacy_account)]
             if let Some(setup) = subscriber {
                 connection::attach_account(*setup, &mut app, cx);

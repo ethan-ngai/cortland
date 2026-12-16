@@ -9,10 +9,47 @@ pub enum AccountAction {
     Disconnect,
 }
 
-pub(super) struct AccountHandler {
-    managed: bool,
-    profile: Option<std::path::PathBuf>,
-    run: Box<dyn Fn(AccountAction) -> CoreResult<()>>,
+pub(super) enum AccountHandler {
+    Profile {
+        managed: bool,
+        profile: Option<std::path::PathBuf>,
+        run: Box<dyn Fn(AccountAction) -> CoreResult<()>>,
+    },
+    Session(Box<dyn FnOnce()>),
+}
+
+impl AccountHandler {
+    fn supports(&self, action: AccountAction) -> bool {
+        match self {
+            Self::Session(_) => matches!(action, AccountAction::Disconnect),
+            Self::Profile {
+                managed, profile, ..
+            } => matches!(action, AccountAction::Reconnect) || (!managed && profile.is_some()),
+        }
+    }
+
+    /// Return true only when the caller should quit. Keep the current
+    /// connection during a switch or a failed launch.
+    fn perform(slot: &mut Option<Self>, action: AccountAction) -> CoreResult<bool> {
+        let Some(handler) = slot.take() else {
+            return Ok(false);
+        };
+        if !handler.supports(action) {
+            *slot = Some(handler);
+            return Ok(false);
+        }
+        match handler {
+            Self::Session(disconnect) => disconnect(),
+            Self::Profile { ref run, .. } => {
+                let result = run(action);
+                if result.is_err() || matches!(action, AccountAction::Switch) {
+                    *slot = Some(handler);
+                    return result.map(|()| false);
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 actions!(
@@ -259,11 +296,21 @@ impl CortlandApp {
         profile: Option<std::path::PathBuf>,
         handler: impl Fn(AccountAction) -> CoreResult<()> + 'static,
     ) {
-        self.account_handler = Some(AccountHandler {
+        self.account_handler = Some(AccountHandler::Profile {
             managed,
             profile,
             run: Box::new(handler),
         });
+    }
+
+    pub fn set_session_disconnect(&mut self, disconnect: impl FnOnce() + 'static) {
+        self.account_handler = Some(AccountHandler::Session(Box::new(disconnect)));
+    }
+
+    pub(super) fn supports_account_action(&self, action: AccountAction) -> bool {
+        self.account_handler
+            .as_ref()
+            .is_some_and(|handler| handler.supports(action))
     }
 
     pub(crate) fn connect_demo(&mut self, cx: &mut Context<Self>) {
@@ -274,46 +321,47 @@ impl CortlandApp {
 
     fn confirm_disconnect(&self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::sign_in as text;
-        let Some(profile) = self
-            .account_handler
-            .as_ref()
-            .and_then(|h| h.profile.clone())
-        else {
-            return;
+        let (profile, detail) = match &self.account_handler {
+            Some(AccountHandler::Profile {
+                managed: false,
+                profile: Some(path),
+                ..
+            }) => (Some(path.clone()), text::LOCAL_ONLY.text()),
+            Some(AccountHandler::Session(_)) => (None, text::END_SESSION.text()),
+            _ => return,
         };
+        let mut choices = vec![text::CANCEL.text()];
+        if profile.is_some() {
+            choices.push(text::REVEAL.text());
+        }
+        let disconnect = choices.len();
+        choices.push(crate::labels::DISCONNECT.text());
         let response = window.prompt(
             PromptLevel::Warning,
             text::LEAVE.text(),
-            Some(text::LOCAL_ONLY.text()),
-            &[
-                text::CANCEL.text(),
-                text::REVEAL.text(),
-                crate::labels::DISCONNECT.text(),
-            ],
+            Some(detail),
+            &choices,
             cx,
         );
         cx.spawn(async move |app, cx| {
             let Ok(choice) = response.await else { return };
-            let _ = app.update(cx, |app, cx| match choice {
-                1 => cx.reveal_path(&profile),
-                2 => app.leave_account(AccountAction::Disconnect, cx),
-                _ => {}
+            let _ = app.update(cx, |app, cx| {
+                if choice == disconnect {
+                    app.leave_account(AccountAction::Disconnect, cx);
+                } else if choice == 1
+                    && let Some(path) = profile
+                {
+                    cx.reveal_path(&path);
+                }
             });
         })
         .detach();
     }
 
     pub(super) fn leave_account(&mut self, action: AccountAction, cx: &mut Context<Self>) {
-        let Some(handler) = &self.account_handler else {
-            return;
-        };
-        match (handler.run)(action) {
-            Ok(()) if matches!(action, AccountAction::Switch) => {}
-            Ok(()) => {
-                // Startup and a restored track can report the same expired session.
-                self.account_handler = None;
-                cx.quit();
-            }
+        match AccountHandler::perform(&mut self.account_handler, action) {
+            Ok(true) => cx.quit(),
+            Ok(false) => {}
             Err(error) => {
                 self.playback_error = Some(error.into());
                 cx.notify();
@@ -443,18 +491,19 @@ impl CortlandApp {
                 cx.listener(|app, _: &MiniPlayer, window, cx| app.open_mini_player(window, cx)),
             )
             .when(
-                browsing
-                    && self
-                        .account_handler
-                        .as_ref()
-                        .is_some_and(|handler| !handler.managed),
+                browsing && self.supports_account_action(AccountAction::Switch),
                 |root| {
                     root.on_action(cx.listener(|app, _: &SwitchAccount, _, cx| {
                         app.leave_account(AccountAction::Switch, cx)
                     }))
-                    .on_action(cx.listener(
-                        |app, _: &Disconnect, window, cx| app.confirm_disconnect(window, cx),
-                    ))
+                },
+            )
+            .when(
+                browsing && self.supports_account_action(AccountAction::Disconnect),
+                |root| {
+                    root.on_action(cx.listener(|app, _: &Disconnect, window, cx| {
+                        app.confirm_disconnect(window, cx)
+                    }))
                 },
             )
             .on_action(cx.listener(|app, _: &AccountSettings, window, cx| {
@@ -698,4 +747,40 @@ fn render_app_menu(
             .border_b_0()
             .child(menus),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AccountAction, AccountHandler};
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn temporary_session_disconnects_once_before_quit() {
+        let released = Rc::new(Cell::new(false));
+        let signal = released.clone();
+        let mut slot = Some(AccountHandler::Session(Box::new(move || signal.set(true))));
+        for action in [AccountAction::Reconnect, AccountAction::Switch] {
+            assert!(!AccountHandler::perform(&mut slot, action).unwrap());
+            assert!(!released.get());
+        }
+        assert!(AccountHandler::perform(&mut slot, AccountAction::Disconnect).unwrap());
+        assert!(released.get());
+        assert!(!AccountHandler::perform(&mut slot, AccountAction::Disconnect).unwrap());
+    }
+
+    #[test]
+    fn switching_or_failing_to_launch_keeps_the_saved_connection() {
+        let mut slot = Some(AccountHandler::Profile {
+            managed: false,
+            profile: Some("saved".into()),
+            run: Box::new(|action| match action {
+                AccountAction::Reconnect => Err(cortland_core::CoreError::Unavailable("login")),
+                _ => Ok(()),
+            }),
+        });
+        assert!(!AccountHandler::perform(&mut slot, AccountAction::Switch).unwrap());
+        assert!(AccountHandler::perform(&mut slot, AccountAction::Reconnect).is_err());
+        assert!(AccountHandler::perform(&mut slot, AccountAction::Disconnect).unwrap());
+        assert!(slot.is_none());
+    }
 }

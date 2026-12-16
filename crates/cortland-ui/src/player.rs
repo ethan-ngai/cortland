@@ -1066,7 +1066,8 @@ impl CortlandApp {
                         .child(message),
                 )
                 .when(
-                    matches!(notice, PlaybackNotice::SignIn) && self.account_handler.is_some(),
+                    matches!(notice, PlaybackNotice::SignIn)
+                        && self.supports_account_action(AccountAction::Reconnect),
                     |row| {
                         let label = crate::labels::sign_in::SIGN_IN.text();
                         row.child(
