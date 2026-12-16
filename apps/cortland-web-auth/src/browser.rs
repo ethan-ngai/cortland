@@ -1,3 +1,4 @@
+use crate::probe::upload::{Page, Scan, Step};
 use crate::probe::{Check, Grant};
 use js_sys::{Array, Object, Promise, Reflect};
 use std::rc::Rc;
@@ -72,18 +73,65 @@ async fn initialize(window: &web_sys::Window) -> Result<MusicKit, JsValue> {
     MusicKit::instance()
 }
 
+async fn request(
+    kit: &MusicKit,
+    grant: &Grant,
+    generation: u64,
+    path: &str,
+) -> Result<JsValue, JsValue> {
+    let check = || {
+        if grant.current(generation) && kit.authorized()? {
+            Ok(())
+        } else {
+            Err(JsValue::NULL)
+        }
+    };
+    check()?;
+    let response = JsFuture::from(kit.api()?.music(path)?).await?;
+    check()?;
+    let body = Reflect::get(&response, &"data".into())?;
+    let errors = Reflect::get(&body, &"errors".into())?;
+    if !errors.is_undefined() && errors.dyn_into::<Array>()?.length() != 0 {
+        return Err(JsValue::NULL);
+    }
+    Ok(body)
+}
+
+async fn check_upload(
+    kit: &MusicKit,
+    grant: &Grant,
+    generation: u64,
+) -> Result<String, &'static str> {
+    let fetch = async |path: String| -> Result<Page, &'static str> {
+        let body = request(kit, grant, generation, &path)
+            .await
+            .map_err(|_| "Apple Music library request failed. Try again.")?;
+        let json = js_sys::JSON::stringify(&body)
+            .ok()
+            .and_then(|v| v.as_string())
+            .ok_or("Unreadable response.")?;
+        serde_json::from_str(&json).map_err(|_| "Unexpected library response.")
+    };
+    let mut scan = Scan::default();
+    loop {
+        let page = fetch(scan.path()).await?;
+        match scan.accept(page)? {
+            Step::Next => continue,
+            Step::Done(message) => return Ok(message.into()),
+            Step::Verify(id) => {
+                let page = fetch(format!(
+                    "/v1/me/library/songs/{id}?include=catalog,albums,artists"
+                ))
+                .await?;
+                return page.report(&id);
+            }
+        }
+    }
+}
+
 async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), JsValue> {
-    let api = kit.api()?;
     for check in [Check::Storefront, Check::Library] {
-        let response = JsFuture::from(api.music(check.path())?).await?;
-        if !grant.current(generation) || !kit.authorized()? {
-            return Err(JsValue::NULL);
-        }
-        let body = Reflect::get(&response, &"data".into())?;
-        let errors = Reflect::get(&body, &"errors".into())?;
-        if !errors.is_undefined() && errors.dyn_into::<Array>()?.length() != 0 {
-            return Err(JsValue::NULL);
-        }
+        let body = request(kit, grant, generation, check.path()).await?;
         let data = Reflect::get(&body, &"data".into())?.dyn_into::<Array>()?;
         if data.length() == 0 && matches!(check, Check::Library) {
             continue;
@@ -110,13 +158,43 @@ struct Controls {
     status: Element,
     connect: HtmlButtonElement,
     disconnect: HtmlButtonElement,
+    uploads: HtmlButtonElement,
 }
 
 impl Controls {
     fn show(&self, message: &str, authorized: Option<bool>) {
+        self.uploads.set_disabled(true);
         self.status.set_text_content(Some(message));
         self.connect.set_disabled(authorized != Some(false));
         self.disconnect.set_disabled(authorized != Some(true));
+    }
+
+    fn bind_uploads(self: &Rc<Self>, kit: MusicKit) {
+        let controls = self.clone();
+        let handler = Closure::<dyn FnMut()>::new(move || {
+            let controls = controls.clone();
+            let kit = kit.clone();
+            let generation = controls.grant.generation();
+            controls.show("Checking for a personal upload…", Some(true));
+            spawn_local(async move {
+                let result = check_upload(&kit, &controls.grant, generation).await;
+                if !controls.grant.current(generation) {
+                    return;
+                }
+                let authorized = kit.authorized().ok();
+                if authorized == Some(true) {
+                    controls.show(result.as_deref().unwrap_or_else(|e| e), authorized);
+                    controls.uploads.set_disabled(false);
+                } else {
+                    controls.show(
+                        "Apple Music access changed during verification.",
+                        authorized,
+                    );
+                }
+            });
+        });
+        self.uploads
+            .set_onclick(Some(handler.into_js_value().unchecked_ref()));
     }
 
     fn watch(self: &Rc<Self>, kit: &MusicKit) -> Result<(), JsValue> {
@@ -174,7 +252,12 @@ impl Controls {
                         if kit.authorized() != Ok(true) {
                             "Apple Music access changed during verification."
                         } else if result.is_ok() {
-                            "Storefront and library access verified in this browser."
+                            controls.show(
+                                "Storefront and library access verified in this browser.",
+                                Some(true),
+                            );
+                            controls.uploads.set_disabled(false);
+                            return;
                         } else {
                             "Signed in, but the storefront or library check failed."
                         }
@@ -196,6 +279,7 @@ pub fn start() {
         grant: Grant::default(),
         status: element("status"),
         connect: element("connect").dyn_into().unwrap(),
+        uploads: element("uploads").dyn_into().unwrap(),
         disconnect: element("disconnect").dyn_into().unwrap(),
     });
     spawn_local(async move {
@@ -210,6 +294,7 @@ pub fn start() {
             controls.show("Could not monitor authorization. Reload to retry.", None);
             return;
         }
+        controls.bind_uploads(kit.clone());
         controls.bind(kit.clone(), true);
         controls.bind(kit.clone(), false);
         match kit.authorized() {

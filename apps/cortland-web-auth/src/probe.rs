@@ -1,4 +1,5 @@
 //! The probe never needs a subscriber token, even to invalidate an old result.
+pub(crate) mod upload;
 use std::cell::Cell;
 
 #[derive(Default)]
@@ -10,6 +11,7 @@ pub(crate) struct Grant {
 impl Grant {
     pub fn begin_change(&self) {
         self.changing.set(true);
+        self.changed();
     }
 
     pub fn finish_change(&self) -> u64 {
@@ -22,6 +24,10 @@ impl Grant {
     pub fn changed(&self) -> bool {
         self.generation.update(|n| n.wrapping_add(1));
         !self.changing.get()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
     }
 
     pub fn current(&self, generation: u64) -> bool {
@@ -76,6 +82,15 @@ mod tests {
         let second = grant.finish_change();
         assert!(grant.current(second));
         assert!(!grant.current(first));
+    }
+
+    #[test]
+    fn disconnect_without_sdk_event_invalidates_pending_check() {
+        let grant = Grant::default();
+        let before = grant.generation();
+        grant.begin_change();
+        grant.finish_change();
+        assert!(!grant.current(before));
     }
 
     #[test]
