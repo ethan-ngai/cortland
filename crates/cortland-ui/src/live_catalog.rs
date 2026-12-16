@@ -941,7 +941,14 @@ impl CortlandApp {
     pub(crate) fn lyrics_status(&self) -> &'static str {
         match self.playing_lyrics_result() {
             Some(Err(CoreError::AuthRequired(_))) => {
-                "Connect an Apple Music subscription to load lyrics."
+                if self.current_track().is_some_and(|track| track.cloud_upload) {
+                    "Cortland needs separate access to this upload’s cloud lyrics."
+                } else {
+                    "Connect an Apple Music subscription to load lyrics."
+                }
+            }
+            Some(Err(CoreError::RequestRejected(_) | CoreError::Unavailable(_))) => {
+                "Couldn’t access lyrics for this song."
             }
             Some(Err(CoreError::Network(_))) => "Couldn’t load lyrics.",
             _ if self.playback.current_track_id.is_none() => "Play a song to follow its lyrics.",
