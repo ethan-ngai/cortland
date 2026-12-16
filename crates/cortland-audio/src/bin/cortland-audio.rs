@@ -215,7 +215,7 @@ fn upload_snapshot(recording: cortland_native::cloud::Recording) -> Value {
     let lyrics = resolved.tags.lyrics.as_deref().map(|text| {
         cortland_apple::parse_upload_lyrics(text, recording.stream_duration().unwrap_or_default())
     });
-    json!({"playback":recording, "stream":resolved.stream, "resolved":resolved, "parsedLyrics":lyrics})
+    json!({"playback":recording, "libraryTags":recording.library_tags(), "stream":resolved.stream, "resolved":resolved, "parsedLyrics":lyrics})
 }
 
 enum Source {

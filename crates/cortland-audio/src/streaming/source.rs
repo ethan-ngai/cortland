@@ -81,6 +81,7 @@ impl std::fmt::Debug for Segment {
 
 #[derive(Clone)]
 pub struct StreamSource {
+    upload_catalog: Arc<cortland_apple::AppleCatalog>,
     pub(super) cloud: Arc<cortland_native::cloud::CloudLibrary>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
@@ -160,6 +161,7 @@ impl StreamSource {
             .into();
         Self {
             agent,
+            upload_catalog: Arc::new(cortland_apple::AppleCatalog::new(tokens.clone(), None)),
             cloud: Arc::new(cortland_native::cloud::CloudLibrary::new(tokens.clone())),
             tokens,
             storefront_override: storefront,

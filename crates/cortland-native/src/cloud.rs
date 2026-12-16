@@ -74,6 +74,9 @@ pub struct Recording {
     pub date_added: Option<String>,
     #[serde(deserialize_with = "optional")]
     pub gapless: Option<bool>,
+    // A validated library read belongs to this session, never the playback DTO.
+    #[serde(skip)]
+    pub(crate) library: Option<Arc<UploadMetadata>>,
     /// Shared by the decoder and metadata reader for this exact asset.
     #[serde(skip)]
     pub(crate) embedded: Arc<OnceLock<StreamProbe>>,
@@ -155,7 +158,7 @@ fn supplements(
     if let Some(stream) = stream {
         include(TagSource::Stream, stream);
     }
-    if let Some(library) = library {
+    if let Some(library) = library.or_else(|| recording?.library_tags()) {
         include(TagSource::Library, library);
     }
     if let Some(recording) = recording {
@@ -182,6 +185,10 @@ impl Recording {
             tags: crate::upload::embedded(&mut probe, None, lyrics).unwrap_or_default(),
         });
         Ok(probe)
+    }
+
+    pub fn library_tags(&self) -> Option<&UploadMetadata> {
+        self.library.as_deref()
     }
 
     /// None means this asset has not been probed. A completed probe can
@@ -494,7 +501,18 @@ impl CloudLibrary {
     }
 
     pub fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
-        let selected = self.selected(id)?;
+        let selected = self.selected(id, None)?;
+        Ok((selected.url, selected.metadata))
+    }
+
+    /// Associate the exact library read with the same cache entry as the
+    /// playback response, before the decoder publishes embedded tags.
+    pub fn resolve_upload(
+        &self,
+        id: &str,
+        library: UploadMetadata,
+    ) -> CoreResult<(Url, Recording)> {
+        let selected = self.selected(id, Some(Arc::new(library)))?;
         Ok((selected.url, selected.metadata))
     }
 
@@ -505,13 +523,13 @@ impl CloudLibrary {
         id: &str,
         catalog: &dyn cortland_core::CatalogProvider,
     ) -> CoreResult<Option<Arc<Vec<u8>>>> {
-        self.selected(id)?
+        self.selected(id, None)?
             .artwork
             .map(|url| catalog.artwork_exact(url.as_str()))
             .transpose()
     }
 
-    fn selected(&self, id: &str) -> CoreResult<Selected> {
+    fn selected(&self, id: &str, library: Option<Arc<UploadMetadata>>) -> CoreResult<Selected> {
         if !Track::is_cloud_id(id) {
             return Err(CoreError::Unavailable("Apple library song ID"));
         }
@@ -533,6 +551,7 @@ impl CloudLibrary {
                 CoreError::Network("Apple Music library playback request failed".into())
             })?;
         let mut selected = playback_response(response)?;
+        selected.metadata.library = library;
         if let Ok(mut recent) = self.recent.lock() {
             remember(&mut recent, id, &mut selected.metadata);
         }
@@ -571,6 +590,9 @@ fn remember(recent: &mut VecDeque<(String, Recording)>, id: &str, recording: &mu
         && previous.same_asset(recording)
     {
         recording.embedded = previous.embedded;
+        if recording.library.is_none() {
+            recording.library = previous.library;
+        }
     }
     recent.push_front((id.to_owned(), recording.clone()));
     recent.truncate(MAX_RECORDINGS);
@@ -613,6 +635,10 @@ mod tests {
             ..Default::default()
         };
         let mut playing = asset(Some("abcd"));
+        playing.library = Some(Arc::new(UploadMetadata {
+            album_artist: Some("Library artist".into()),
+            ..Default::default()
+        }));
         remember(&mut recent, "i.one", &mut playing);
         let mut renewed = asset(Some("ABCD"));
         remember(&mut recent, "i.one", &mut renewed);
@@ -625,6 +651,14 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(recent.len(), 1);
+        let tags = ResolvedTags::resolve(None, None, Some(&renewed));
+        assert_eq!(tags.sources["albumArtist"], TagSource::Library);
+        assert_eq!(tags.tags.album_artist.as_deref(), Some("Library artist"));
+        assert!(
+            !serde_json::to_string(&renewed)
+                .unwrap()
+                .contains("Library artist")
+        );
         let original = &playing.embedded.get().unwrap().revision;
         assert!(original == &renewed.embedded.get().unwrap().revision);
         assert_eq!(renewed.stream_duration(), Some(Duration::from_secs(60)));
@@ -646,6 +680,7 @@ mod tests {
             remember(&mut recent, key, &mut other);
             assert!(other.supplement(Default::default()).lyrics.is_none());
             assert_eq!(other.stream_duration(), None);
+            assert!(other.library_tags().is_none());
             let replacement = other.embedded.get_or_init(StreamProbe::default);
             assert!(original != &replacement.revision);
         }

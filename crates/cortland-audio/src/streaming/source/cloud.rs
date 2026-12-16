@@ -6,7 +6,7 @@ use crate::{
     native::decode::Decoder,
     streaming::{Emission, Producer},
 };
-use cortland_core::CoreResult;
+use cortland_core::{CoreResult, UploadMetadata};
 use cortland_native::cloud::Recording;
 use std::{
     io::{self, Read, Seek, SeekFrom},
@@ -23,13 +23,18 @@ use url::Url;
 const BLOCK: u64 = 512 * 1024;
 
 trait UploadSource: Send + Sync {
-    fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)>;
+    fn validate(&self, id: &str) -> CoreResult<UploadMetadata>;
+    fn resolve(&self, id: &str, tags: UploadMetadata) -> CoreResult<(Url, Recording)>;
     fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)>;
 }
 
 impl UploadSource for StreamSource {
-    fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
-        self.cloud.resolve(id)
+    fn validate(&self, id: &str) -> CoreResult<UploadMetadata> {
+        Ok(self.upload_catalog.library_upload(id)?.tags())
+    }
+
+    fn resolve(&self, id: &str, tags: UploadMetadata) -> CoreResult<(Url, Recording)> {
+        self.cloud.resolve_upload(id, tags)
     }
 
     fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)> {
@@ -51,16 +56,31 @@ struct CloudFile {
     remaining_blocks: Option<u8>,
 }
 
+// A library ID alone can also identify a catalog song. Validate before
+// requesting a signed URL, including on renewal. The catalog owns the
+// subscriber-scoped read cache so nearby seeks share the same lookup.
+fn resolve_upload(
+    source: &dyn UploadSource,
+    id: &str,
+    cancelled: &AtomicBool,
+) -> CoreResult<(Url, Recording)> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(crate::streaming::stopped());
+    }
+    let tags = source.validate(id)?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(crate::streaming::stopped());
+    }
+    source.resolve(id, tags)
+}
+
 impl CloudFile {
     fn open(
         source: Arc<dyn UploadSource>,
         id: &str,
         cancelled: Arc<AtomicBool>,
     ) -> CoreResult<Self> {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(crate::streaming::stopped());
-        }
-        let (url, recording) = source.resolve(id)?;
+        let (url, recording) = resolve_upload(source.as_ref(), id, &cancelled)?;
         let mut file = Self {
             source,
             id: id.into(),
@@ -120,7 +140,8 @@ impl CloudFile {
             Err(error) if crate::streaming::refresh_signed_urls(&error) => {
                 // Resolve only the failed entry. Never send a subscriber token
                 // to the CDN, and never splice a different upload into a decoder.
-                let (url, recording) = self.source.resolve(&self.id)?;
+                let (url, recording) =
+                    resolve_upload(self.source.as_ref(), &self.id, &self.cancelled)?;
                 if self.length != 0 && !self.recording.same_asset(&recording) {
                     return Err(playback("Could not verify the renewed library asset"));
                 }
@@ -199,8 +220,6 @@ impl crate::streaming::StreamConfig {
         {
             return Ok(recording);
         }
-        // An i.* ID alone can also refer to a catalog-backed library entry.
-        cortland_apple::AppleCatalog::new(self.tokens(), None).library_upload(id)?;
         let file = CloudFile::open(self.source.clone(), id, cancelled)?;
         file.metadata_only()
     }
@@ -303,7 +322,14 @@ mod tests {
     }
 
     impl UploadSource for Fixture {
-        fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
+        fn validate(&self, id: &str) -> CoreResult<UploadMetadata> {
+            if id != "i.test" {
+                return Err(cortland_core::CoreError::Unavailable("Personal upload"));
+            }
+            Ok(UploadMetadata::default())
+        }
+
+        fn resolve(&self, id: &str, _: UploadMetadata) -> CoreResult<(Url, Recording)> {
             assert_eq!(id, "i.test");
             let generation = self.resolutions.fetch_add(1, Ordering::Relaxed);
             assert!(generation < 2);
@@ -347,6 +373,16 @@ mod tests {
                 .unwrap();
             Ok((url.clone(), response))
         }
+    }
+
+    #[test]
+    fn unverified_and_cancelled_uploads_never_request_playback() {
+        let source = Arc::new(Fixture::new(Vec::new()));
+        assert!(CloudFile::open(source.clone(), "i.catalog", Arc::default()).is_err());
+        assert!(
+            CloudFile::open(source.clone(), "i.test", Arc::new(AtomicBool::new(true))).is_err()
+        );
+        assert_eq!(source.resolutions.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -612,8 +648,12 @@ mod tests {
     }
 
     impl UploadSource for ExpireOnce {
-        fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
-            self.source.resolve(id)
+        fn validate(&self, id: &str) -> CoreResult<UploadMetadata> {
+            self.source.validate(id)
+        }
+
+        fn resolve(&self, id: &str, tags: UploadMetadata) -> CoreResult<(Url, Recording)> {
+            self.source.resolve(id, tags)
         }
 
         fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)> {
@@ -660,6 +700,7 @@ mod tests {
         assert!(catalog.upload_revision(&track.id).is_none());
         let probe = config.probe_upload_metadata(&track.id, Arc::default())?;
         assert!(probe.stream_tags().is_some());
+        assert!(probe.library_tags().is_some());
         let revision = catalog
             .upload_revision(&track.id)
             .expect("explicit metadata probe");
@@ -718,6 +759,7 @@ mod tests {
             if let Some((asset, marker)) = previous.replace((recording.clone(), revision.clone())) {
                 assert_eq!(asset.same_asset(&recording), marker == revision);
             }
+            assert!(recording.library_tags().is_some());
             let snapshot =
                 cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&recording));
             assert!(
