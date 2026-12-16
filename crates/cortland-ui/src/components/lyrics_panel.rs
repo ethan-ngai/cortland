@@ -1,4 +1,5 @@
 mod follow_stagger;
+mod pronunciation;
 mod vocal_lift;
 
 use crate::{
@@ -648,14 +649,45 @@ fn render_lyrics_body(
         let wrap = |text: &str, size, font| {
             (!text.is_empty()).then(|| wrap_lyric_lines(text, lyric_text_w, px(size), font, window))
         };
-        let wrapped_lead = wrap(&line.text, active_size, &lyric_font);
+        let paired = if settings.show_translations {
+            pronunciation::wrap(line, lyric_text_w.into(), active_size, |lead, reading| {
+                let width = |text: &str, size, font: &Font| {
+                    f32::from(
+                        window
+                            .text_system()
+                            .shape_line(
+                                text.to_owned().into(),
+                                px(size),
+                                &[TextRun {
+                                    len: text.len(),
+                                    font: font.clone(),
+                                    ..Default::default()
+                                }],
+                                None,
+                            )
+                            .width,
+                    )
+                };
+                width(lead, active_size, &lyric_font).max(width(
+                    reading,
+                    active_size * pronunciation::SIZE,
+                    &subline_font,
+                ))
+            })
+        } else {
+            None
+        };
+        let wrapped_lead = if paired.is_none() {
+            wrap(&line.text, active_size, &lyric_font)
+        } else {
+            None
+        };
         let wrapped_bg: Vec<_> = line
             .background
             .iter()
             .filter_map(|bg| wrap(&bg.text, active_size * 0.68, &subline_font))
             .collect();
-        let wrapped_rom = settings
-            .show_translations
+        let wrapped_rom = (paired.is_none() && settings.show_translations)
             .then(|| {
                 line.romanization
                     .as_ref()
@@ -691,6 +723,11 @@ fn render_lyrics_body(
         let use_sweep = word_by_word && (is_active || focus_t > 0.02 || lift_t > 0.0);
         let mut min_height = 0.0_f32;
         let mut slot_h = 0.0_f32;
+        if let Some(pairs) = &paired {
+            slot_h = pairs.len() as f32 * active_line_h * (1. + pronunciation::HEIGHT);
+            min_height = pairs.len() as f32
+                * (device_height(line_h) + device_height(line_h * pronunciation::HEIGHT));
+        }
         let mut reserve = |text: &str,
                            wrapped: &LyricWrapRanges,
                            line_height,
@@ -808,6 +845,66 @@ fn render_lyrics_body(
                 .clamp(0.18, 0.99);
 
             let mut rows: Vec<AnyElement> = Vec::new();
+            if let Some((pairs, rom)) = paired.as_ref().zip(line.romanization.as_ref()) {
+                let (dim, bright) = if use_sweep {
+                    (sweep_dim, sweep_bright)
+                } else {
+                    (animated_alpha, animated_alpha)
+                };
+                for row in pairs.iter() {
+                    let mut strip = div()
+                        .flex()
+                        .w_full()
+                        .flex_none()
+                        .when(line_align == TextAlign::Center, |el| el.justify_center())
+                        .when(line_align == TextAlign::Right, |el| el.justify_end());
+                    for cell in row {
+                        let lead = render_swept_segment(
+                            &line.text,
+                            cell.lead.clone(),
+                            &line.spans,
+                            playhead,
+                            font_size,
+                            line_h,
+                            &lyric_font,
+                            TextAlign::Center,
+                            theme.lyrics_active,
+                            dim,
+                            bright,
+                            lift_t,
+                            1.,
+                            reduce_motion,
+                        );
+                        let reading = render_swept_segment(
+                            &rom.text,
+                            cell.reading.clone(),
+                            &rom.spans,
+                            playhead,
+                            font_size * pronunciation::SIZE,
+                            line_h * pronunciation::HEIGHT,
+                            &subline_font,
+                            TextAlign::Center,
+                            theme.lyrics_active,
+                            dim * 0.8,
+                            bright * 0.82,
+                            0.,
+                            0.,
+                            reduce_motion,
+                        );
+                        strip = strip.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .ml(px(cell.gap))
+                                .w(px(cell.width))
+                                .child(lead)
+                                .child(reading),
+                        );
+                    }
+                    rows.push(strip.into_any_element());
+                }
+            }
 
             if let Some(wrapped) = wrapped_lead {
                 let has_spans = use_sweep && !line.spans.is_empty();
@@ -1452,10 +1549,31 @@ struct SegmentSpan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WordGroup {
+    syllabic: bool,
     visual_range: Range<usize>,
     spans: Vec<SegmentSpan>,
     start: Duration,
     end: Duration,
+}
+
+// In these scripts a space can separate phrases, not individual sung units.
+// Keep the provider's timed spans independent, including during sustained notes.
+fn syllabic_script(text: &str) -> bool {
+    use unicode_script::{Script, UnicodeScript};
+    text.chars().any(|ch| {
+        matches!(
+            ch.script(),
+            Script::Han
+                | Script::Hiragana
+                | Script::Katakana
+                | Script::Hangul
+                | Script::Bopomofo
+                | Script::Thai
+                | Script::Lao
+                | Script::Khmer
+                | Script::Myanmar
+        )
+    })
 }
 
 fn group_segment_words(
@@ -1483,12 +1601,15 @@ fn group_segment_words(
 
     let mut groups: Vec<WordGroup> = Vec::new();
     for span in local_spans {
-        let merge_with_prev = groups.last().is_some_and(|prev| {
-            prev.visual_range.end <= span.range.start
-                && !segment_text[prev.visual_range.end..span.range.start]
-                    .chars()
-                    .any(char::is_whitespace)
-        });
+        let syllabic = syllabic_script(&segment_text[span.range.clone()]);
+        let merge_with_prev = !syllabic
+            && groups.last().is_some_and(|prev| {
+                !prev.syllabic
+                    && prev.visual_range.end <= span.range.start
+                    && !segment_text[prev.visual_range.end..span.range.start]
+                        .chars()
+                        .any(char::is_whitespace)
+            });
         if merge_with_prev {
             let prev = groups.last_mut().unwrap();
             prev.visual_range.end = prev.visual_range.end.max(span.range.end);
@@ -1497,6 +1618,7 @@ fn group_segment_words(
             prev.spans.push(span);
         } else {
             groups.push(WordGroup {
+                syllabic,
                 visual_range: span.range.clone(),
                 start: span.start,
                 end: span.end,
@@ -1713,7 +1835,11 @@ fn render_swept_segment(
                         .clamp(12.0, 26.0)
                         .min(word_w * 0.95)
                         .max(4.0);
-                    let width = narrow_feather + (word_w * 1.05 - narrow_feather) * motion.held;
+                    let width = if word.syllabic {
+                        (font_size * 0.22).min(word_w)
+                    } else {
+                        narrow_feather + (word_w * 1.05 - narrow_feather) * motion.held
+                    };
                     let unsung = playhead < word.start;
                     let fully_sung = playhead >= word.end || (!unsung && reduce_motion);
                     let u = if unsung || fully_sung {
@@ -1723,7 +1849,9 @@ fn render_swept_segment(
                         ((raw_x - wx0) / word_w).clamp(0.0, 1.0)
                     };
                     // Grow the leading tail after onset so the first frame stays dim.
-                    let spill = (font_size * 0.65).min(word_w) * (u * 5.0).clamp(0.0, 1.0);
+                    let spill = if word.syllabic { 0.0 } else {
+                        (font_size * 0.65).min(word_w) * (u * 5.0).clamp(0.0, 1.0)
+                    };
                     let feather = vocal_lift::SweepFeather {
                         left: text_left + wx0 - width + (word_w + width) * u,
                         width,
@@ -3309,7 +3437,7 @@ mod tests {
     use cortland_core::{LyricSpan, LyricVocalist};
     use std::time::Duration;
 
-    fn sample_line(start_ms: u64, end_ms: u64, text: &str) -> LyricLine {
+    pub(super) fn sample_line(start_ms: u64, end_ms: u64, text: &str) -> LyricLine {
         LyricLine {
             untimed: false,
             start: Duration::from_millis(start_ms),
@@ -3320,6 +3448,28 @@ mod tests {
             background: Vec::new(),
             romanization: None,
             translation: None,
+        }
+    }
+
+    #[test]
+    fn held_syllables_do_not_expand_over_unspaced_neighbors() {
+        for text in ["今天我", "キミは", "안녕해", "ภาษา"] {
+            let spans: Vec<_> = text
+                .char_indices()
+                .enumerate()
+                .map(|(i, (start, ch))| LyricSpan {
+                    range: start..start + ch.len_utf8(),
+                    start: Duration::from_secs(i as u64),
+                    end: Duration::from_secs(i as u64 + 1),
+                })
+                .collect();
+            let words = group_segment_words(text, 0, &spans);
+            assert_eq!(words.len(), spans.len());
+            for (word, span) in words.iter().zip(spans) {
+                assert!(word.syllabic);
+                assert_eq!(word.visual_range, span.range);
+                assert_eq!(word.end, span.end);
+            }
         }
     }
 
