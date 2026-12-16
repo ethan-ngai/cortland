@@ -1,7 +1,11 @@
+use crate::probe::{Check, Grant};
 use js_sys::{Array, Object, Promise, Reflect};
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{Element, HtmlButtonElement, Response};
+use web_sys::{
+    Element, HtmlButtonElement, RequestCache, RequestInit, RequestMode, RequestRedirect, Response,
+};
 
 #[wasm_bindgen]
 extern "C" {
@@ -23,6 +27,9 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn unauthorize(this: &MusicKit) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, js_name = addEventListener, catch)]
+    fn listen(this: &MusicKit, name: &str, callback: &js_sys::Function) -> Result<(), JsValue>;
+
     type Api;
 
     #[wasm_bindgen(method, getter, catch)]
@@ -36,9 +43,14 @@ async fn initialize(window: &web_sys::Window) -> Result<MusicKit, JsValue> {
     if window.location().protocol()? != "https:" {
         return Err(JsValue::NULL);
     }
-    let response: Response = JsFuture::from(window.fetch_with_str("/music-token"))
-        .await?
-        .dyn_into()?;
+    let options = RequestInit::new();
+    options.set_cache(RequestCache::NoStore);
+    options.set_mode(RequestMode::SameOrigin);
+    options.set_redirect(RequestRedirect::Error);
+    let response: Response =
+        JsFuture::from(window.fetch_with_str_and_init("/music-token", &options))
+            .await?
+            .dyn_into()?;
     if !response.ok() || response.redirected() {
         return Err(JsValue::NULL);
     }
@@ -53,24 +65,41 @@ async fn initialize(window: &web_sys::Window) -> Result<MusicKit, JsValue> {
     MusicKit::instance()
 }
 
-async fn verify(kit: &MusicKit) -> Result<(), JsValue> {
+async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), JsValue> {
     let api = kit.api()?;
-    for (path, required) in [
-        ("/v1/me/storefront", true),
-        ("/v1/me/library/songs?limit=1", false),
-    ] {
-        let response = JsFuture::from(api.music(path)?).await?;
+    for check in [Check::Storefront, Check::Library] {
+        let response = JsFuture::from(api.music(check.path())?).await?;
+        if !grant.current(generation) || !kit.authorized()? {
+            return Err(JsValue::NULL);
+        }
         let body = Reflect::get(&response, &"data".into())?;
+        let errors = Reflect::get(&body, &"errors".into())?;
+        if !errors.is_undefined() && errors.dyn_into::<Array>()?.length() != 0 {
+            return Err(JsValue::NULL);
+        }
         let data = Reflect::get(&body, &"data".into())?.dyn_into::<Array>()?;
-        if required && data.length() != 1 {
+        if data.length() == 0 && matches!(check, Check::Library) {
+            continue;
+        }
+        let first = data.get(0);
+        if !first.is_object() {
+            return Err(JsValue::NULL);
+        }
+        let field = |key: &str| {
+            Reflect::get(&first, &key.into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+        };
+        if !check.accepts(data.length(), &field("type"), &field("id")) {
             return Err(JsValue::NULL);
         }
     }
     Ok(())
 }
 
-#[derive(Clone)]
 struct Controls {
+    grant: Grant,
     status: Element,
     connect: HtmlButtonElement,
     disconnect: HtmlButtonElement,
@@ -83,7 +112,25 @@ impl Controls {
         self.disconnect.set_disabled(authorized != Some(true));
     }
 
-    fn bind(&self, kit: MusicKit, disconnect: bool) {
+    fn watch(self: &Rc<Self>, kit: &MusicKit) -> Result<(), JsValue> {
+        let controls = self.clone();
+        let current = kit.clone();
+        let listener = Closure::<dyn FnMut()>::new(move || {
+            if controls.grant.changed() {
+                controls.show(
+                    "Apple Music authorization changed. Start a fresh check.",
+                    current.authorized().ok(),
+                );
+            }
+        })
+        .into_js_value();
+        for event in ["authorizationStatusDidChange", "userTokenDidChange"] {
+            kit.listen(event, listener.unchecked_ref())?;
+        }
+        Ok(())
+    }
+
+    fn bind(self: &Rc<Self>, kit: MusicKit, disconnect: bool) {
         let button = if disconnect {
             &self.disconnect
         } else {
@@ -93,6 +140,7 @@ impl Controls {
         let handler = Closure::<dyn FnMut()>::new(move || {
             let kit = kit.clone();
             let controls = controls.clone();
+            controls.grant.begin_change();
             controls.show("Waiting for Apple Music…", None);
             // Open Apple consent during the button's user activation.
             let pending = if disconnect {
@@ -105,16 +153,23 @@ impl Controls {
                     Ok(promise) => JsFuture::from(promise).await.is_ok(),
                     Err(_) => false,
                 };
+                let generation = controls.grant.finish_change();
                 let authorized = kit.authorized().ok();
                 let message = match (disconnect, completed, authorized) {
                     (true, true, Some(false)) => "Disconnected.",
                     (true, _, _) => "Could not confirm disconnection.",
                     (false, true, Some(true)) => {
                         controls.show("Checking your storefront and library…", None);
-                        if verify(&kit).await.is_ok() {
+                        let result = verify(&kit, &controls.grant, generation).await;
+                        if !controls.grant.current(generation) {
+                            return;
+                        }
+                        if kit.authorized() != Ok(true) {
+                            "Apple Music access changed during verification."
+                        } else if result.is_ok() {
                             "Storefront and library access verified in this browser."
                         } else {
-                            "Signed in, but the library check failed."
+                            "Signed in, but the storefront or library check failed."
                         }
                     }
                     _ => "Sign-in was cancelled or could not finish.",
@@ -130,11 +185,12 @@ pub fn start() {
     let window = web_sys::window().unwrap();
     let document = window.document().unwrap();
     let element = |id| document.get_element_by_id(id).unwrap();
-    let controls = Controls {
+    let controls = Rc::new(Controls {
+        grant: Grant::default(),
         status: element("status"),
         connect: element("connect").dyn_into().unwrap(),
         disconnect: element("disconnect").dyn_into().unwrap(),
-    };
+    });
     spawn_local(async move {
         let Ok(kit) = initialize(&window).await else {
             controls.show(
@@ -143,6 +199,10 @@ pub fn start() {
             );
             return;
         };
+        if controls.watch(&kit).is_err() {
+            controls.show("Could not monitor authorization. Reload to retry.", None);
+            return;
+        }
         controls.bind(kit.clone(), true);
         controls.bind(kit.clone(), false);
         match kit.authorized() {

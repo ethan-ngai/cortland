@@ -2,6 +2,8 @@
 //! Only the wasm build is served to the browser.
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(any(target_arch = "wasm32", test))]
+mod probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod signer;
 

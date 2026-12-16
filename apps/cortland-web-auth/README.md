@@ -18,3 +18,9 @@ Publish only the contents of the fresh dist directory at the origin root. Serve 
 Use a clean browser profile. Check popup blocking, cancellation, retry and Apple consent. A cached grant must be disconnected first. Success requires a storefront and a valid library response, including an empty library. Disconnect and reload to confirm sign-out. Record only the browser, OS, build and outcome. Keep network traces private.
 
 A successful browser check leaves native access unverified. Do not copy tokens from the browser. The independent native acceptance test is documented in the [workspace README](../../README.md).
+
+### Verification boundary
+
+The probe requests its developer token from the same origin with redirects and caching disabled. It checks one storefront and up to one library song, rejecting malformed resources and API errors. Authorization or user token changes invalidate an in-progress check and clear any earlier success. Disconnect a replacement grant before trying again.
+
+In disposable Chromium, the compiled Wasm initialized the Apple MusicKit v3 SDK with a local test key and outbound requests blocked. A separate simulated SDK exercised cached grants, cancelled consent, malformed responses, API errors, revocation, token replacement, empty and populated libraries, and disconnection. Run `cargo test -p cortland-web-auth` for the Rust validation and grant lifecycle tests. Live consent, Apple API access and native handoff still require independent verification.
