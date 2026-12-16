@@ -5,7 +5,7 @@ use crate::model::{
 use crate::{
     AlbumDiscovery, AlbumPresentation, LibraryPage, LibrarySection, PlaybackSettings, PlaylistPage,
 };
-use std::{ops::ControlFlow, sync::Arc, time::Duration};
+use std::{collections::HashSet, ops::ControlFlow, sync::Arc, time::Duration};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Error)]
@@ -231,8 +231,16 @@ pub trait CatalogProvider: Send + Sync {
         self.fetch_collection_of_kind(id, CollectionKind::Album)
     }
 
-    fn fetch_album_presentation(&self, _id: &str) -> CoreResult<AlbumPresentation> {
-        Ok(AlbumPresentation::default())
+    /// Catalog track IDs highlighted on this album.
+    fn fetch_album_popular_tracks(&self, _id: &str) -> CoreResult<HashSet<String>> {
+        Ok(HashSet::new())
+    }
+
+    fn fetch_album_presentation(&self, id: &str) -> CoreResult<AlbumPresentation> {
+        Ok(AlbumPresentation {
+            popular_tracks: self.fetch_album_popular_tracks(id)?,
+            ..AlbumPresentation::default()
+        })
     }
 
     fn fetch_album_presentation_with_url(

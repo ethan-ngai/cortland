@@ -48,7 +48,7 @@ impl AppleCatalog {
             return Ok(AlbumPresentation::default());
         }
 
-        // The public album page carries the square motion asset.
+        // The public album page includes the square motion asset and track popularity.
         let unavailable = CoreError::Unavailable("Album presentation");
         let page = self.catalog_web_page(id, &["album"], web_url, unavailable.clone())?;
         let html = &page;
@@ -151,6 +151,7 @@ struct Sections<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Section<'a> {
+    id: Option<String>,
     item_kind: String,
     #[serde(borrow)]
     items: Vec<&'a RawValue>,
@@ -197,22 +198,48 @@ fn page_sections(html: &str) -> Option<ArtistData<Vec<ArtistData<Sections<'_>>>>
 }
 
 fn album_from_page(html: &str, id: &str) -> Option<AlbumPresentation> {
+    let track_list = format!("track-list - {id}");
     let header = format!("album-detail-header - {id}");
-    let item = page_sections(html)?
+    let mut presentation = None::<AlbumPresentation>;
+    for section in page_sections(html)?
         .data
         .into_iter()
         .flat_map(|page| page.data.sections)
-        .filter(|section| section.item_kind == "containerDetailHeaderLockup")
-        .find_map(|section| {
-            section
-                .items()
-                .find(|item| item["id"].as_str() == Some(&header))
-        })?;
-    let motion_url = item
-        .pointer("/videoArtwork/dictionary/motionDetailSquare")
-        .and_then(|motion| Motion::deserialize(motion).ok())
-        .and_then(|motion| motion.url());
-    Some(AlbumPresentation { motion_url })
+    {
+        match section.item_kind.as_str() {
+            "trackLockup" if section.id.as_deref() == Some(&track_list) => {
+                let album = presentation.get_or_insert_with(AlbumPresentation::default);
+                album
+                    .popular_tracks
+                    .extend(section.items().filter_map(|item| {
+                        let song = &item["contentDescriptor"];
+                        if item["showPopularityIndicator"].as_bool() != Some(true)
+                            || song["kind"].as_str() != Some("song")
+                        {
+                            return None;
+                        }
+                        song["identifiers"]["storeAdamID"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_owned)
+                    }));
+            }
+            "containerDetailHeaderLockup" => {
+                if let Some(item) = section
+                    .items()
+                    .find(|item| item["id"].as_str() == Some(&header))
+                {
+                    let album = presentation.get_or_insert_with(AlbumPresentation::default);
+                    album.motion_url = item
+                        .pointer("/videoArtwork/dictionary/motionDetailSquare")
+                        .and_then(|motion| Motion::deserialize(motion).ok())
+                        .and_then(|motion| motion.url());
+                }
+            }
+            _ => {}
+        }
+    }
+    presentation
 }
 
 fn artist_from_page(html: &str, id: &str) -> Option<ArtistPresentation> {
@@ -337,27 +364,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn album_motion_uses_only_the_requested_header() {
+    fn album_presentation_uses_only_the_requested_header_and_tracks() {
         let page = r#"<script id="serialized-server-data">{"data":[{"data":{"sections":[
             {"itemKind":"containerDetailHeaderLockup","items":[
                 {"id":"album-detail-header - 41","videoArtwork":{"dictionary":{"motionDetailSquare":
                     {"video":"https://mvod.itunes.apple.com/other.m3u8"}}}},
                 {"id":"album-detail-header - 42","videoArtwork":{"dictionary":{"motionDetailSquare":
                     {"video":"https://mvod.itunes.apple.com/cover.m3u8"}}}},
-                {"id":"album-detail-header - 43"},
                 {"id":"album-detail-header - 44","videoArtwork":{"dictionary":{"motionDetailSquare":
                     {"video":"https://example.com/cover.m3u8"}}}}
-            ]}
+            ]},
+            {"id":"track-list - 42","itemKind":"trackLockup","items":[
+                {"showPopularityIndicator":true,"contentDescriptor":{"kind":"song","identifiers":{"storeAdamID":"7"}}},
+                {"showPopularityIndicator":false,"contentDescriptor":{"kind":"song","identifiers":{"storeAdamID":"8"}}},
+                {"showPopularityIndicator":true,"contentDescriptor":{"kind":"musicVideo","identifiers":{"storeAdamID":"9"}}}
+            ]},
+            {"id":"track-list - 43","itemKind":"trackLockup","items":[
+                {"showPopularityIndicator":true,"contentDescriptor":{"kind":"song","identifiers":{"storeAdamID":"10"}}}
+            ]},
+            {"id":"track-list - 44","itemKind":"trackLockup","items":[]}
         ]}}]}</script>"#;
 
         let album = album_from_page(page, "42").unwrap();
+        assert_eq!(album.popular_tracks, HashSet::from(["7".into()]));
         assert_eq!(
             album.motion_url.as_deref(),
             Some("https://mvod.itunes.apple.com/cover.m3u8")
         );
         let static_album = album_from_page(page, "43").unwrap();
+        assert_eq!(static_album.popular_tracks, HashSet::from(["10".into()]));
         assert!(static_album.motion_url.is_none());
         let invalid_motion = album_from_page(page, "44").unwrap();
+        assert!(invalid_motion.popular_tracks.is_empty());
         assert!(invalid_motion.motion_url.is_none());
         assert!(album_from_page(page, "45").is_none());
     }

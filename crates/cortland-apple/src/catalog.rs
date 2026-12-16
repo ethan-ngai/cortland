@@ -1098,6 +1098,10 @@ impl CatalogProvider for AppleCatalog {
         Ok(collection.collection_with_tracks(&songs))
     }
 
+    fn fetch_album_popular_tracks(&self, id: &str) -> CoreResult<HashSet<String>> {
+        Ok(self.fetch_album_presentation(id)?.popular_tracks)
+    }
+
     fn fetch_album_presentation(&self, id: &str) -> CoreResult<AlbumPresentation> {
         self.fetch_album_presentation_with_url(id, None)
     }

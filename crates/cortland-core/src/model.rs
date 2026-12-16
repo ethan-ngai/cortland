@@ -270,6 +270,7 @@ pub struct AlbumDetails {
 
 #[derive(Debug, Clone, Default)]
 pub struct AlbumPresentation {
+    pub popular_tracks: std::collections::HashSet<String>,
     pub motion_url: Option<String>,
 }
 
