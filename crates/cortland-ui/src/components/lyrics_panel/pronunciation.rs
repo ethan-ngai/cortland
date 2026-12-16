@@ -29,6 +29,13 @@ pub(super) fn wrap(
     if words.len() != rom.spans.len() {
         return None;
     }
+    let gap_between = |left, right| {
+        if right > left {
+            size * 0.32
+        } else {
+            size * 0.09
+        }
+    };
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut width = 0.;
@@ -48,11 +55,7 @@ pub(super) fn wrap(
         if cell > max_width {
             return None;
         }
-        let mut gap = if lead.start > lead_end {
-            size * 0.32
-        } else {
-            size * 0.09
-        };
+        let mut gap = gap_between(lead_end, lead.start);
         if width + gap + cell > max_width && !row.is_empty() {
             rows.push(std::mem::take(&mut row));
             width = 0.;
@@ -72,6 +75,20 @@ pub(super) fn wrap(
     }
     if !line.text[lead_end..].trim().is_empty() || !rom.text[reading_end..].trim().is_empty() {
         return None;
+    }
+    // Avoid leaving one character and its reading alone on the final row.
+    if row.len() == 1
+        && let Some(previous) = rows.last_mut()
+        && previous.len() > 2
+    {
+        let last = previous.last().unwrap();
+        let gap = gap_between(last.lead.end, row[0].lead.start);
+        if last.width + gap + row[0].width <= max_width {
+            let mut moved = previous.pop().unwrap();
+            moved.gap = 0.;
+            row[0].gap = gap;
+            row.insert(0, moved);
+        }
     }
     rows.push(row);
     Some(rows.into())
@@ -108,6 +125,16 @@ mod tests {
             "ngo"
         );
         assert_eq!(last.gap, 0.);
+        let mut longer = line.clone();
+        longer.text.push('看');
+        longer.spans.push(span(9..12, 3));
+        let rom = longer.romanization.as_mut().unwrap();
+        rom.text.push_str(" hon");
+        rom.spans.push(span(12..15, 3));
+        let balanced = wrap(&longer, 65., 20., |_, _| 20.).unwrap();
+        assert_eq!((balanced[0].len(), balanced[1].len()), (2, 2));
+        assert_eq!(balanced[1][0].gap, 0.);
+        assert!(balanced[1][1].gap > 0.);
         line.romanization.as_mut().unwrap().text.push('!');
         assert!(layout(&line).is_none());
         line.romanization.as_mut().unwrap().text.pop();
