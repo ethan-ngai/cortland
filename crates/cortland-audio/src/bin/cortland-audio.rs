@@ -539,6 +539,13 @@ fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
 }
 
 fn serve(player: Player) -> CoreResult<()> {
+    #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+    if (player.is_managed() || player.streaming.as_ref().is_some_and(|s| s.catalog))
+        && env::var("CORTLAND_ATMOS_OUTPUT").as_deref() == Ok("system")
+        && !cortland_platform::spatial::prepare_joc_decoder()
+    {
+        eprintln!("System JOC decoder unavailable. Using binaural Atmos output.");
+    }
     server::serve(BufReader::new(io::stdin()), io::stdout().lock(), player)
         .map_err(|error| CoreError::Playback(format!("Stdio playback service failed: {error}")))
 }

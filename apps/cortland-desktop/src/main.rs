@@ -122,6 +122,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+    if matches!(&startup, Startup::Player(Services {
+        source: PlayerSource::Streaming { engine, .. }, settings, ..
+    }) if engine.track_playback() == cortland_core::TrackPlayback::Standard
+        && settings.playback.renderer == cortland_core::AtmosRenderer::Native
+        && settings.playback.atmos != cortland_core::AtmosMode::Off)
+        && !cortland_platform::spatial::prepare_joc_decoder()
+    {
+        eprintln!("System JOC decoder unavailable. Using binaural Atmos output.");
+    }
     let application = application().with_assets(CortlandAssets);
     application.on_open_urls(move |urls| {
         for url in urls {
