@@ -8,7 +8,7 @@ Install the `wasm32-unknown-unknown` target, Trunk and the wasm-bindgen CLI vers
 
 ```sh
 (cd apps/cortland-web-auth && trunk build)
-cargo run --locked -p cortland-desktop --features isolated-session -- --check-web-access apps/cortland-web-auth/dist
+cargo run --locked -p cortland-desktop --no-default-features --features isolated-session -- --check-web-access apps/cortland-web-auth/dist
 ```
 
 The desktop opens your system browser and prints the loopback URL. It skips account and player startup. The server stops after 15 minutes or on Ctrl+C. Expiry closes the listener only. Disconnect in the browser to revoke the browser grant.
