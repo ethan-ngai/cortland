@@ -4,6 +4,9 @@ use std::process::Command;
 fn isolated_session_requires_subscriber_consent_and_rejects_profile_arguments() {
     for (args, expected) in [
         (vec!["--token-session"], "authRequired"),
+        (vec!["--edit-playlists", "--token-session"], "authRequired"),
+        #[cfg(all(feature = "saved-profile", not(feature = "isolated-session")))]
+        (vec!["--edit-playlists"], "Usage: cortland-services"),
         (
             vec!["--token-session", "profile"],
             "Unexpected token session argument",

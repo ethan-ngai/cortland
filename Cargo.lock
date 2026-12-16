@@ -1520,6 +1520,7 @@ dependencies = [
  "cortland-core",
  "cortland-native",
  "cortland-platform",
+ "getrandom 0.4.3",
  "serde",
  "serde_json",
 ]

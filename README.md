@@ -162,13 +162,19 @@ For a public radio check, send each line after receiving the preceding reply.
 
 ### Headless Apple Music services
 
-With an existing authenticated profile, run `cargo run -p cortland-services -- <profile-dir> [music-dir]`. This read-only Rust process opens no audio device and starts no native helper. Send one JSON object per line on stdin, up to 64 KiB per request. Each response on stdout includes the request ID, `ok`, and either `result` or `error.code`. Treat the results as private library data.
+With an existing authenticated profile, run `cargo run -p cortland-services -- <profile-dir> [music-dir]`. The service defaults to read-only access, opens no audio device and starts no native helper. Send one JSON object per line on stdin, up to 64 KiB per request. Each response on stdout includes the request ID, `ok`, and either `result` or `error.code`. Treat the results as private library data.
 
 ```jsonl
 {"id":1,"method":"hello"}
 {"id":2,"method":"library","params":{"section":"songs"}}
 {"id":3,"method":"searchLibrary","params":{"query":"piano"}}
 ```
+
+To enable playlist edits, pass `--edit-playlists` before the profile directory or `--token-session`. Only then does `hello` advertise both edit methods.
+
+1. Call `beginPlaylistEdit` with a library playlist ID such as `{"id":"p.example"}`. The result contains ordered `entries` and a single-use `ticket`. Beginning another edit or disconnecting discards the previous snapshot.
+2. Call `commitPlaylistEdit` with `{"ticket":"…","change":{"down":2}}`. Use `up`, `down` or `remove` with a zero-based index in the original entries. Each duplicate has its own index. The desktop editor’s restrictions apply. To append, use `{"append":{"tracks":[{"song":"123"}],"allowDuplicates":false}}` as the change. Repeated IDs require explicit opt-in.
+3. A verified edit returns `true`. After `playlistChanged`, a network error or a lost response, read a fresh snapshot and check the order before deciding whether to edit again.
 
 | Method | Parameters |
 | --- | --- |

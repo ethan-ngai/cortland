@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 base64 = "0.22"
+getrandom = "0.4"
 cortland-core.workspace = true
 cortland-platform = { path = "../../crates/cortland-platform" }
 cortland-native = { path = "../../crates/cortland-native", default-features = false }

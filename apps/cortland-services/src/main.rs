@@ -1,4 +1,5 @@
-//! Read-only Apple Music JSON-lines service. No sound device or runtime process.
+//! Apple Music JSON-lines service. Playlist editing requires explicit opt-in. No sound device or runtime process.
+mod playlist;
 mod upload;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
@@ -50,6 +51,13 @@ enum Query {
     },
     EditablePlaylist {
         id: String,
+    },
+    BeginPlaylistEdit {
+        id: String,
+    },
+    CommitPlaylistEdit {
+        ticket: String,
+        change: playlist::Change,
     },
     PlaylistEntries {
         id: String,
@@ -154,6 +162,9 @@ enum Query {
 impl Query {
     fn valid(&self) -> bool {
         match self {
+            Self::BeginPlaylistEdit { id } => {
+                SearchResultId::Playlist(id.clone()).is_library_resource() && id.len() > 2
+            }
             Self::StartStation { id } => MusicLink::is_station_id(id),
             Self::Search {
                 cursor: Some(cursor),
@@ -239,6 +250,7 @@ const METHODS: &[&str] = &[
 ];
 
 struct Services {
+    editor: Option<playlist::Editor>,
     catalog: AppleCatalog,
     cloud: Arc<CloudLibrary>,
     music: Option<std::path::PathBuf>,
@@ -270,6 +282,7 @@ impl Services {
                 Some(cloud.clone()),
             ));
         Self {
+            editor: None,
             catalog,
             cloud,
             music,
@@ -277,11 +290,14 @@ impl Services {
     }
 
     fn hello(active: Option<&Self>) -> Value {
-        let methods = if active.is_some() {
-            METHODS
+        let mut methods = if active.is_some() {
+            METHODS.to_vec()
         } else {
-            &["hello", "disconnect"]
+            vec!["hello", "disconnect"]
         };
+        if active.is_some_and(|service| service.editor.is_some()) {
+            methods.extend(["beginPlaylistEdit", "commitPlaylistEdit"]);
+        }
         json!({"version":1,"capabilities":{
             "sessionActive":active.is_some(),
             "localMetadata":active.is_some_and(|service| service.music.is_some()),
@@ -300,13 +316,13 @@ impl Services {
             }
             Query::Hello {} => Ok(Self::hello(session.as_ref())),
             query => session
-                .as_ref()
+                .as_mut()
                 .ok_or_else(|| CoreError::AuthRequired("Apple Music disconnected".into()))?
                 .execute(query),
         }
     }
 
-    fn execute(&self, query: Query) -> CoreResult<Value> {
+    fn execute(&mut self, query: Query) -> CoreResult<Value> {
         let catalog = &self.catalog;
         Ok(match query {
             Query::Hello {} | Query::Disconnect {} => unreachable!("handled by the connection"),
@@ -328,6 +344,16 @@ impl Services {
             Query::EditablePlaylist { id } => {
                 json!(catalog.editable_library_playlist_for_catalog(&id)?)
             }
+            Query::BeginPlaylistEdit { id } => self
+                .editor
+                .as_mut()
+                .ok_or(CoreError::Unavailable("Playlist editing"))?
+                .begin(catalog, id)?,
+            Query::CommitPlaylistEdit { ticket, change } => self
+                .editor
+                .as_mut()
+                .ok_or(CoreError::Unavailable("Playlist editing"))?
+                .commit(catalog, &ticket, change)?,
             Query::PlaylistEntries { id } => json!(catalog.editable_entries(&id)?),
             Query::PlaylistFeaturedArtists { id, artist_ids } => {
                 json!(catalog.playlist_featured_artists(id.as_deref(), &artist_ids)?)
@@ -453,6 +479,7 @@ fn error_code(error: CoreError) -> &'static str {
         CoreError::DeveloperAccessDenied(_) => "developerAccessDenied",
         CoreError::AuthRequired(_) => "authRequired",
         CoreError::NotFound(_) => "notFound",
+        CoreError::PlaylistChanged => "playlistChanged",
         CoreError::LibraryChanged => "libraryChanged",
         CoreError::Network(_) => "network",
         CoreError::RequestRejected(_) => "rejected",
@@ -496,7 +523,11 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let services = match args.as_slice() {
+    let (editing, session_args) = match args.as_slice() {
+        [flag, rest @ ..] if flag == "--edit-playlists" => (true, rest),
+        args => (false, args),
+    };
+    let mut services = match session_args {
         [flag] if flag == "--token-session" => {
             MusicSession::from_environment().map(Services::authorized)
         }
@@ -508,23 +539,72 @@ fn main() -> io::Result<()> {
             return Err(io::Error::other("This build accepts only --token-session"));
         }
         #[cfg(all(feature = "saved-profile", not(feature = "isolated-session")))]
-        _ => match args.as_slice() {
+        _ => match session_args {
             [profile] => Services::open(profile.as_ref(), None),
             [profile, music] => Services::open(profile.as_ref(), Some(music.into())),
             _ => {
                 return Err(io::Error::other(
-                    "Usage: cortland-services --token-session | <profile-dir> [music-dir]",
+                    "Usage: cortland-services [--edit-playlists] (--token-session | <profile-dir> [music-dir])",
                 ));
             }
         },
     }
     .map_err(|e| io::Error::other(error_code(e)))?;
+    services.editor = editing.then(playlist::Editor::default);
     serve(io::stdin().lock(), io::stdout().lock(), services.handler())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_opt_in_enables_playlist_edits() {
+        for editing in [false, true] {
+            let tokens = Arc::new(cortland_apple::StaticTokenProvider::new(
+                String::new(),
+                None,
+            ));
+            let mut services = Services::new(
+                AppleCatalog::new(tokens.clone(), None),
+                Arc::new(CloudLibrary::new(tokens)),
+                None,
+            );
+            services.editor = editing.then(playlist::Editor::default);
+            let input = br#"{"id":1,"method":"hello"}
+{"id":2,"method":"commitPlaylistEdit","params":{"ticket":"stale","change":{"up":2}}}
+{"id":3,"method":"beginPlaylistEdit","params":{"id":"pl.catalog"}}
+{"id":4,"method":"disconnect"}
+{"id":5,"method":"commitPlaylistEdit","params":{"ticket":"stale","change":{"remove":0}}}
+"#;
+            let mut output = Vec::new();
+            serve(input.as_slice(), &mut output, services.handler()).unwrap();
+            let replies: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&output)
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            for method in ["beginPlaylistEdit", "commitPlaylistEdit"] {
+                assert_eq!(
+                    replies[0]["result"]["methods"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|m| m == method),
+                    editing
+                );
+            }
+            assert_eq!(
+                replies[1]["error"]["code"],
+                if editing {
+                    "playlistChanged"
+                } else {
+                    "unavailable"
+                }
+            );
+            assert_eq!(replies[2]["error"]["code"], "invalid");
+            assert_eq!(replies[4]["error"]["code"], "authRequired");
+        }
+    }
 
     #[test]
     fn token_service_contract_without_store_authorization() {
