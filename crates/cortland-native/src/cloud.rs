@@ -515,9 +515,13 @@ impl CloudLibrary {
             return Err(CoreError::Unavailable("Apple library song ID"));
         }
         let auth = || CoreError::AuthRequired("Connect Apple Music to play library songs".into());
+        let user = self
+            .tokens
+            .media_user_token()?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(auth)?;
         let developer = self.tokens.developer_or_web_token()?;
-        let user = self.tokens.media_user_token()?.ok_or_else(auth)?;
-        let mut response = self
+        let response = self
             .agent
             .post(PLAYBACK)
             .header("Authorization", format!("Bearer {developer}"))
@@ -528,32 +532,35 @@ impl CloudLibrary {
             .map_err(|_| {
                 CoreError::Network("Apple Music library playback request failed".into())
             })?;
-        match response.status().as_u16() {
-            200 => {}
-            401 | 403 => return Err(auth()),
-            status @ (408 | 500 | 502 | 503 | 504)
-                if !response.headers().contains_key("retry-after") =>
-            {
-                return Err(CoreError::Network(format!(
-                    "Apple Music returned HTTP {status}"
-                )));
-            }
-            status => return Err(CoreError::RequestRejected(status)),
-        }
-        let result = response
-            .body_mut()
-            .with_config()
-            .limit(256 * 1024)
-            .read_json()
-            .map_err(|_| {
-                CoreError::Network("Invalid Apple Music library playback response".into())
-            })?;
-        let mut selected = select(result)?;
+        let mut selected = playback_response(response)?;
         if let Ok(mut recent) = self.recent.lock() {
             remember(&mut recent, id, &mut selected.metadata);
         }
         Ok(selected)
     }
+}
+
+// A single asset denial does not establish that library consent expired.
+// Keep the HTTP status for callers and never replay the playback POST.
+fn playback_response(mut response: ureq::http::Response<ureq::Body>) -> CoreResult<Selected> {
+    match response.status().as_u16() {
+        200 => {}
+        status @ (408 | 500 | 502 | 503 | 504)
+            if !response.headers().contains_key("retry-after") =>
+        {
+            return Err(CoreError::Network(format!(
+                "Apple Music returned HTTP {status}"
+            )));
+        }
+        status => return Err(CoreError::RequestRejected(status)),
+    }
+    let result = response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_json()
+        .map_err(|_| CoreError::Network("Invalid Apple Music library playback response".into()))?;
+    select(result)
 }
 
 fn remember(recent: &mut VecDeque<(String, Recording)>, id: &str, recording: &mut Recording) {
@@ -572,6 +579,32 @@ fn remember(recent: &mut VecDeque<(String, Recording)>, id: &str, recording: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_denial_is_distinct_from_missing_consent() {
+        struct NoGrant;
+        impl TokenProvider for NoGrant {
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                panic!("missing subscriber grant should stop before developer lookup")
+            }
+        }
+        let cloud = CloudLibrary::new(Arc::new(NoGrant));
+        assert!(matches!(
+            cloud.resolve("i.test"),
+            Err(CoreError::AuthRequired(_))
+        ));
+        for status in [401, 403] {
+            let response = ureq::http::Response::builder()
+                .status(status)
+                .body(ureq::Body::builder().data("private response"))
+                .unwrap();
+            assert!(matches!(playback_response(response),
+                Err(CoreError::RequestRejected(code)) if code == status));
+        }
+    }
+
     #[test]
     fn a_probe_survives_url_renewal_only_for_the_same_library_asset() {
         let mut recent = VecDeque::new();
