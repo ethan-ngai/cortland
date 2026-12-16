@@ -37,6 +37,12 @@ pub struct PlatformCapabilities {
     pub supports_system_media_controls: bool,
 }
 
+/// Open only the browser authorization host bound by this process.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub fn open_authorization_browser(port: u16) -> std::io::Result<()> {
+    open::that_detached(format!("http://127.0.0.1:{port}/"))
+}
+
 /// Use one language preference for metadata and lyric translations, independently
 /// of the subscriber's storefront.
 pub fn preferred_locale() -> String {

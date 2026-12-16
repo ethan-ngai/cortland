@@ -8,10 +8,14 @@ Install the `wasm32-unknown-unknown` target, Trunk and the wasm-bindgen CLI vers
 
 ```sh
 (cd apps/cortland-web-auth && trunk build)
-cargo run --locked -p cortland-web-auth -- local apps/cortland-web-auth/dist
+cargo run --locked -p cortland-desktop --features isolated-session -- --check-web-access apps/cortland-web-auth/dist
 ```
 
-Open the printed loopback URL directly in a clean browser profile. Select **Continue with Apple Music**. Enter account details only on Apple’s site. The browser verifies storefront and library access after consent. After verification, **Check personal uploads** optionally searches up to ten pages of 100 library songs. Pages overlap by one song to detect shifts. The browser rechecks the first candidate by exact library ID using the same playback identity rules as desktop. It displays only metadata field names and whether Apple returned `hasLyrics` as true, false or missing. That flag cannot establish whether a separate lyrics attachment exists. The check requests no audio, local files or third-party lyrics.
+The desktop opens your system browser and prints the loopback URL. It skips account and player startup. The server stops after 15 minutes or on Ctrl+C. Expiry closes the listener only. Disconnect in the browser to revoke the browser grant.
+
+For manual launch in a clean browser profile, run `cargo run --locked -p cortland-web-auth -- local apps/cortland-web-auth/dist` instead. Open the printed URL directly on the same device. This standalone server runs until Ctrl+C.
+
+Use only your own trusted Trunk output for either command. Select **Continue with Apple Music**. Enter account details only on Apple’s site. The browser verifies storefront and library access after consent. After verification, **Check personal uploads** optionally searches up to ten pages of 100 library songs. Pages overlap by one song to detect shifts. The browser rechecks the first candidate by exact library ID using the same playback identity rules as desktop. It displays only metadata field names and whether Apple returned `hasLyrics` as true, false or missing. That flag cannot establish whether a separate lyrics attachment exists. The check requests no audio, local files or third-party lyrics.
 
 Disconnect when finished and stop the server with Ctrl+C. The desktop never receives the browser grant in this experiment.
 

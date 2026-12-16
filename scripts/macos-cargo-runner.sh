@@ -13,7 +13,7 @@ binary="$1"
 shift
 
 # Cargo also invokes the runner for test executables and standalone tools.
-if [[ "${binary##*/}" != cortland-desktop ]]; then
+if [[ "${binary##*/}" != cortland-desktop || "${1:-}" == --check-web-access ]]; then
     if (( package_only )); then exit 2; fi
     exec "$binary" "$@"
 fi

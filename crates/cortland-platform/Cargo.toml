@@ -13,6 +13,7 @@ workspace = true
 sys-locale = "0.3"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+open = "5"
 raw-window-handle = "0.6"
 cortland-core.workspace = true
 keepawake = "0.6.1"

@@ -60,7 +60,7 @@ Run `cargo run` to open your saved Apple Music profile, or `cargo run -- --demo`
 
 Run `cargo run -- --check-account` to check the saved subscriber profile with read-only catalog, library and discovery requests. It compares artist IDs across Chinese, Japanese and Korean searches and their Latin-script equivalents. It checks second pages for artists, albums, playlists, songs and library songs when available. It also checks library continuations separately for Recently Added, Artists, Albums and Songs, using smaller pages where needed. An empty pagination result means no additional items were verified. It starts no player and prints status labels without account details. An empty result can be valid. Request failures produce a nonzero exit status. This command uses the subscriber storefront even when playback has an override.
 
-For the [keyless browser authorization probe](apps/cortland-web-auth/README.md), build the Rust/Wasm page with Trunk and run `cargo run --locked -p cortland-web-auth -- local apps/cortland-web-auth/dist`. It fetches the public Apple Music web developer token and opens Apple consent from the browser. The probe keeps the grant in the browser.
+For the [keyless browser authorization probe](apps/cortland-web-auth/README.md), build the Rust/Wasm page with Trunk and run `cargo run --locked -p cortland-desktop --features isolated-session -- --check-web-access apps/cortland-web-auth/dist`. It fetches the public Apple Music web developer token and opens Apple consent from the browser. The probe keeps the grant in the browser.
 
 For catalog development without the native subscriber runtime, use these environment variables.
 
