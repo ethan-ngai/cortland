@@ -375,7 +375,19 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an independently authorized Music API token pair and a personal upload"]
+    #[ignore = "requires a saved subscriber grant and live Apple Music access"]
+    fn live_web_developer_upload() -> CoreResult<()> {
+        use cortland_core::TokenProvider;
+        let profile = std::env::var_os("CORTLAND_APPLE_PROFILE_DIR").expect("profile directory");
+        let saved = cortland_native::ProfileTokens::load(std::path::Path::new(&profile))?;
+        let user = saved.media_user_token()?.expect("missing subscriber token");
+        check_upload(cortland_apple::MusicSession::with_web_developer_token(
+            user,
+        )?)
+    }
+
+    #[test]
+    #[ignore = "requires an independently authorized Music User Token and a personal upload"]
     fn live_injected_upload() -> CoreResult<()> {
         check_upload(cortland_apple::MusicSession::from_environment()?)
     }

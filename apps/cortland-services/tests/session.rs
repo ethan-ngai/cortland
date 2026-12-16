@@ -1,7 +1,7 @@
 use std::process::Command;
 
 #[test]
-fn isolated_session_requires_both_tokens_and_rejects_profile_arguments() {
+fn isolated_session_requires_subscriber_consent_and_rejects_profile_arguments() {
     for (args, expected) in [
         (vec!["--token-session"], "authRequired"),
         (

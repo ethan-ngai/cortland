@@ -7,12 +7,14 @@ mod lyrics;
 mod music_video;
 mod response_cache;
 mod session;
+mod web_token;
 mod wire;
 
 pub use catalog::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, TokenProvider};
 pub use music_video::AppleMusicVideo;
 pub use session::MusicSession;
+pub use web_token::WebDeveloperToken;
 pub use wire::LibraryUpload;
 
 pub struct StaticTokenProvider {
