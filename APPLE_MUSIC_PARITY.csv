@@ -1,0 +1,147 @@
+commit,os,cpu,feature,authorization,provider,status,evidence,observations
+6bdcc2e3a9fb,macOS 27.3,arm64,Isolated dependency graph,None,Cortland 0.1.0,pass,Cargo tree,No optional cortland-native features
+6bdcc2e3a9fb,macOS 27.3,arm64,Isolated executables,None,Cortland 0.1.0,pass,nm and otool,Three unstripped binaries passed the legacy symbol and linkage checks
+6bdcc2e3a9fb,macOS 27.3,arm64,Isolated bundle,None,Cortland 0.1.0,pass,Ad hoc signature,"Strict verification passed. No helper, Android payload or spatial dylib"
+6bdcc2e3a9fb,macOS 27.3,arm64,Isolated desktop entry,None,Cortland 0.1.0,pass,Process test,Links without a grant fail like token mode. No legacy account actions in help
+6bdcc2e3a9fb,macOS 27.3,arm64,Isolated player entry,None,Cortland 0.1.0,pass,Process test,Manifest mode rejected session export and legacy startup commands
+6bdcc2e3a9fb,macOS 27.3,arm64,Isolated library entry,None,Cortland 0.1.0,pass,Process test,Profile paths rejected. Missing grant returned authRequired
+6bdcc2e3a9fb,macOS 27.3,arm64,Developer access,Public web developer token,Apple Music API v1,fail,Live API,Native catalog check returned HTTP 401 without subscriber credentials
+6bdcc2e3a9fb,macOS 27.3,arm64,Protected track refusal,Fixture,Cortland 0.1.0,pass,Fixture,Immediate and next track requests rejected before launching a worker
+6bdcc2e3a9fb,macOS 27.3,arm64,Library read after restart,Saved token pair,Apple Music API v1,pass,Live API,Same first personal upload in two service processes
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload tag probe,Saved token pair,Symphonia 0.5.5,pass,Live API,Explicit probe and subsequent cached read agreed. Local matching and LRCLIB disabled
+6bdcc2e3a9fb,macOS 27.3,arm64,Embedded lyrics inspection,Saved token pair,Symphonia 0.5.5,pass,Live API,Test upload had no embedded text. Library flag false
+6bdcc2e3a9fb,macOS 27.3,arm64,Direct cloud attachment,Saved token pair,Store reader,blocked,Live service,authRequired in both processes. No Store session
+6bdcc2e3a9fb,macOS 27.3,arm64,Service disconnect,Saved token pair,Cortland 0.1.0,pass,Live service,Subsequent uploadDetails refused in both processes
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload from start,Saved token pair,Symphonia 0.5.5,pass,Decoded audio,44.1 kHz through EOF. No output device
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload from midpoint,Saved token pair,Symphonia 0.5.5,pass,Decoded audio,44.1 kHz through EOF. No output device
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload near EOF,Saved token pair,Symphonia 0.5.5,pass,Decoded audio,44.1 kHz through EOF. No output device
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload handoff,Saved token pair,Symphonia 0.5.5,pass,Decoded audio,44.1 kHz through EOF. No output device
+6bdcc2e3a9fb,macOS 27.3,arm64,Signed URL replacement,Saved token pair,Symphonia 0.5.5,pass,Live API and injected denial,"Simulated 403, live replacement URL, seek and matching prefix"
+6bdcc2e3a9fb,macOS 27.3,arm64,Incompatible Atmos request,Saved token pair,Symphonia 0.5.5,pass,Live API,Rejected before publishing audio for the personal upload
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload session disposal,Saved token pair,Cortland 0.1.0,pass,Live API,Surviving consumers could no longer read cached metadata or fetch lyrics
+6bdcc2e3a9fb,macOS 27.3,arm64,Browser authorization,Public web developer token,MusicKit JS v3,blocked,None,Developer check failed
+6bdcc2e3a9fb,macOS 27.3,arm64,Browser to desktop handoff,Fresh web grant,MusicKit JS v3,blocked,None,No verified native return path
+6bdcc2e3a9fb,macOS 27.3,arm64,Library read after restart,Fresh web grant,Apple Music API v1,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Disposable library edits,Fresh web grant,Apple Music API v1,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Account switch,Fresh web grant,Apple Music API v1,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Expiry and reconnect,Fresh web grant,Apple Music API v1,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Disconnect,Fresh web grant,Apple Music API v1,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,GUI and CLI concurrency,Fresh web grant,Apple Music API v1,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload from start,Fresh web grant,Symphonia 0.5.5,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload from midpoint,Fresh web grant,Symphonia 0.5.5,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload near EOF,Fresh web grant,Symphonia 0.5.5,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Upload handoff,Fresh web grant,Symphonia 0.5.5,blocked,None,No fresh grant
+6bdcc2e3a9fb,macOS 27.3,arm64,Direct cloud attachment,Fresh web grant,Store reader,blocked,None,No verified account-bound Store authorization
+6bdcc2e3a9fb,macOS 27.3,arm64,AAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS 27.3,arm64,ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS 27.3,arm64,Hi-Res ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS 27.3,arm64,Dolby Atmos,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS 27.3,arm64,Protected live radio,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS 27.3,arm64,Music video,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS 27.3,arm64,Device output,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Gapless transitions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Output switch,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Sleep and wake,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Network loss,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Queue recovery,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Explicit restrictions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,License rejection,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Long playback,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Signed release install,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Upgrade and rollback,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Process and network inventory,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS 27.3,arm64,Apple device consent,System consent,MusicKit,blocked,None,No registered application tested
+6bdcc2e3a9fb,macOS,x86_64,Browser authorization,Public web developer token,MusicKit JS v3,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Browser to desktop handoff,Fresh web grant,MusicKit JS v3,blocked,None,No verified native return path
+6bdcc2e3a9fb,macOS,x86_64,Library read after restart,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Disposable library edits,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Account switch,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Expiry and reconnect,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Disconnect,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,GUI and CLI concurrency,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Upload from start,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Upload from midpoint,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Upload near EOF,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Upload handoff,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Direct cloud attachment,Fresh web grant,Store reader,blocked,None,No verified account-bound Store authorization
+6bdcc2e3a9fb,macOS,x86_64,AAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS,x86_64,ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS,x86_64,Hi-Res ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS,x86_64,Dolby Atmos,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS,x86_64,Protected live radio,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS,x86_64,Music video,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,macOS,x86_64,Device output,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Gapless transitions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Output switch,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Sleep and wake,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Network loss,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Queue recovery,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Explicit restrictions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,License rejection,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Long playback,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Signed release install,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Upgrade and rollback,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Process and network inventory,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,macOS,x86_64,Apple device consent,System consent,MusicKit,blocked,None,No registered application tested
+6bdcc2e3a9fb,Windows,x86_64,Browser authorization,Public web developer token,MusicKit JS v3,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Browser to desktop handoff,Fresh web grant,MusicKit JS v3,blocked,None,No verified native return path
+6bdcc2e3a9fb,Windows,x86_64,Library read after restart,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Disposable library edits,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Account switch,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Expiry and reconnect,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Disconnect,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,GUI and CLI concurrency,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Upload from start,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Upload from midpoint,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Upload near EOF,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Upload handoff,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Direct cloud attachment,Fresh web grant,Store reader,blocked,None,No verified account-bound Store authorization
+6bdcc2e3a9fb,Windows,x86_64,AAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Windows,x86_64,ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Windows,x86_64,Hi-Res ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Windows,x86_64,Dolby Atmos,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Windows,x86_64,Protected live radio,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Windows,x86_64,Music video,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Windows,x86_64,Device output,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Gapless transitions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Output switch,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Sleep and wake,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Network loss,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Queue recovery,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Explicit restrictions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,License rejection,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Long playback,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Signed release install,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Upgrade and rollback,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Windows,x86_64,Process and network inventory,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Browser authorization,Public web developer token,MusicKit JS v3,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Browser to desktop handoff,Fresh web grant,MusicKit JS v3,blocked,None,No verified native return path
+6bdcc2e3a9fb,Linux,x86_64,Library read after restart,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Disposable library edits,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Account switch,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Expiry and reconnect,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Disconnect,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,GUI and CLI concurrency,Fresh web grant,Apple Music API v1,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Upload from start,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Upload from midpoint,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Upload near EOF,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Upload handoff,Fresh web grant,Symphonia 0.5.5,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Direct cloud attachment,Fresh web grant,Store reader,blocked,None,No verified account-bound Store authorization
+6bdcc2e3a9fb,Linux,x86_64,AAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Linux,x86_64,ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Linux,x86_64,Hi-Res ALAC,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Linux,x86_64,Dolby Atmos,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Linux,x86_64,Protected live radio,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Linux,x86_64,Music video,Fresh web grant,Unavailable,blocked,None,No Android-free licensed provider in this build
+6bdcc2e3a9fb,Linux,x86_64,Device output,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Gapless transitions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Output switch,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Sleep and wake,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Network loss,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Queue recovery,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Explicit restrictions,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,License rejection,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Long playback,Fresh web grant,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Signed release install,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Upgrade and rollback,None,Cortland 0.1.0,untested,None,
+6bdcc2e3a9fb,Linux,x86_64,Process and network inventory,None,Cortland 0.1.0,untested,None,

@@ -171,6 +171,18 @@ Offer this as an optional upgrade. Verify library access, playback quality and c
 
 ## Release criteria
 
+### Clean archive audit, December 16, 2026
+
+[The parity matrix](APPLE_MUSIC_PARITY.csv) tracks commit `6bdcc2e3a9fb`. **Release blocked.** The public developer token failed the live native catalog query with HTTP 401. That diagnostic test passed because it reports either outcome. The isolated player rejects protected catalog requests before starting a worker. No fresh browser grant, licensed Android-free catalog provider or matching Store session was available.
+
+The audit used a Git archive, an empty Cargo target directory, the locked dependency graph and Rust 1.100.1 on macOS 27.3 arm64. Development and test builds omitted debug info. Formatting and workspace Clippy with warnings denied passed. The archive passed 650 workspace tests with 15 ignored. The isolated selection passed 194 tests with five ignored. The counts overlap. The isolated build used `--no-default-features --features isolated-session` for desktop, audio and services. The test selection also included `cortland-native`. The [CI isolation checks](.github/workflows/ci.yml) describe the symbol and package filters. The ad hoc signed app contained its executable, Info.plist, icon, asset catalog and signature. Its help command ran without opening a player. The browser check still requires an external Trunk build.
+
+The separate `live_token_only_upload` control used `profile-tokens` and an existing saved pair. Four decodes reached EOF at 44.1 kHz. Handoff matched a direct seek. Two fresh service processes found the same upload with local matching and LRCLIB disabled. In each, `uploadDetails` initially reported no probe, then an explicit stream probe populated the cache. The stream had no lyrics. The Store attachment required authorization. A subsequent request after disconnect failed as expected. No device output was exercised.
+
+Each matrix result applies only to its listed scope. A refusal test checks that unsupported playback stops safely. The separate format rows require successful playback. Provider versions identify the interface or dependency available to Cortland. Apple server builds are unknown. Cross-platform rows without observations remain untested unless the implementation itself lacks a required provider. Repeat the audit on a signed release candidate before promotion.
+
+### Acceptance checklist
+
 Maintain one row per feature, OS, CPU, authorization method and provider version. Record the evidence as fixture, live API, decoded audio, device output or packaged end-to-end test. Track failures and untested cells separately. A required blocked cell prevents a parity release.
 
 - [ ] Clean install on macOS Apple Silicon and Intel, Windows x64 and Linux x64. Run browser sign-in from a fresh account, cancellation, restart, expiry, account switch, disconnect and reconnect.
