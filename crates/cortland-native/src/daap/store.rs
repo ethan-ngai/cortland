@@ -206,7 +206,7 @@ pub(super) fn request(
             continue;
         }
         if !response.status().is_success() {
-            return Err(CoreError::RequestRejected(response.status().as_u16()));
+            return Err(crate::cloud::response_error(&response));
         }
         observe(&url, response.headers())?;
         return response

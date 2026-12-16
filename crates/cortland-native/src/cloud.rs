@@ -293,6 +293,28 @@ fn select(response: Response) -> CoreResult<Selected> {
     Err(CoreError::Unavailable("A stream for this library song"))
 }
 
+/// Classify an unsuccessful Apple response without consuming its body.
+/// A caller may retry a read, but must never automatically replay a write.
+pub fn response_error(response: &ureq::http::Response<ureq::Body>) -> CoreError {
+    let status = response.status().as_u16();
+    if response
+        .headers()
+        .contains_key(ureq::http::header::RETRY_AFTER)
+    {
+        return CoreError::RequestRejected(status);
+    }
+    status_error(status)
+}
+
+pub(crate) fn status_error(status: u16) -> CoreError {
+    match status {
+        408 | 500 | 502 | 503 | 504 => {
+            CoreError::Network(format!("Apple Music returned HTTP {status}"))
+        }
+        _ => CoreError::RequestRejected(status),
+    }
+}
+
 /// Only these responses from a signed media endpoint warrant resolving
 /// a fresh URL. Do not apply this policy to Store or catalog requests.
 pub fn refresh_signed_urls(error: &CoreError) -> bool {
@@ -562,16 +584,8 @@ impl CloudLibrary {
 // A single asset denial does not establish that library consent expired.
 // Keep the HTTP status for callers and never replay the playback POST.
 fn playback_response(mut response: ureq::http::Response<ureq::Body>) -> CoreResult<Selected> {
-    match response.status().as_u16() {
-        200 => {}
-        status @ (408 | 500 | 502 | 503 | 504)
-            if !response.headers().contains_key("retry-after") =>
-        {
-            return Err(CoreError::Network(format!(
-                "Apple Music returned HTTP {status}"
-            )));
-        }
-        status => return Err(CoreError::RequestRejected(status)),
+    if response.status() != 200 {
+        return Err(response_error(&response));
     }
     let result = response
         .body_mut()

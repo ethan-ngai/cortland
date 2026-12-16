@@ -172,7 +172,7 @@ fn download_with(
     };
     let mut response = get(&url)?;
     if response.status() != 200 {
-        let error = CoreError::RequestRejected(response.status().as_u16());
+        let error = crate::cloud::response_error(&response);
         if response.headers().contains_key("retry-after")
             || !crate::cloud::refresh_signed_urls(&error)
         {
@@ -185,8 +185,24 @@ fn download_with(
         };
         response = get(&fresh)?;
         if response.status() != 200 {
-            return Err(CoreError::RequestRejected(response.status().as_u16()));
+            return Err(crate::cloud::response_error(&response));
         }
+    }
+    if let Some(mime) = response
+        .headers()
+        .get(ureq::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        && [
+            "text/html",
+            "application/xhtml+xml",
+            "application/json",
+            "application/problem+json",
+        ]
+        .iter()
+        .any(|kind| mime.trim().eq_ignore_ascii_case(kind))
+    {
+        return Err(invalid());
     }
     let bytes = response
         .into_body()
@@ -194,8 +210,43 @@ fn download_with(
         .limit(LIMIT as u64)
         .read_to_vec()
         .map_err(|_| invalid())?;
-    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-    Ok((!text.trim().is_empty()).then_some(text))
+    attachment_text(bytes)
+}
+
+// Only a byte-order mark selects UTF-16. Never guess a legacy encoding or
+// replace malformed code units, which could change words and timestamps.
+fn attachment_text(bytes: Vec<u8>) -> CoreResult<Option<String>> {
+    let text = match bytes.as_slice() {
+        [0xff, 0xfe, data @ ..] | [0xfe, 0xff, data @ ..] => {
+            let (units, tail) = data.as_chunks::<2>();
+            if !tail.is_empty() {
+                return Err(invalid());
+            }
+            let decode = if bytes[0] == 0xff {
+                u16::from_le_bytes
+            } else {
+                u16::from_be_bytes
+            };
+            char::decode_utf16(units.iter().copied().map(decode))
+                .collect::<Result<String, _>>()
+                .map_err(|_| invalid())?
+        }
+        _ => String::from_utf8(bytes).map_err(|_| invalid())?,
+    };
+    let content = text.trim_start_matches('\u{feff}').trim();
+    if content.is_empty() {
+        return Ok(None);
+    }
+    if text.contains('\0')
+        || ["<!doctype html", "<html>", "<html "].iter().any(|prefix| {
+            content
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(Some(text))
 }
 
 fn invalid() -> CoreError {
@@ -207,7 +258,7 @@ fn envelope<'a>(data: &'a [u8], tag: &[u8; 4]) -> CoreResult<Fields<'a>> {
     if fields.0.iter().any(|(t, _)| *t == b"mstt") {
         let status = fields.number(b"mstt")?;
         if status != 200 {
-            return Err(CoreError::RequestRejected(
+            return Err(crate::cloud::status_error(
                 status.try_into().map_err(|_| invalid())?,
             ));
         }
@@ -363,7 +414,7 @@ mod tests {
         );
         assert!(matches!(result, Err(CoreError::RequestRejected(403))));
         assert!(download_with(|| Ok(None), |_| panic!()).unwrap().is_none());
-        for (status, retry_after) in [(403, true), (429, false), (503, false), (302, false)] {
+        for (status, retry_after) in [(403, true), (429, false), (503, true), (302, false)] {
             let mut once = Some(entry("https://store.blobstore.apple.com/lyrics"));
             let result = download_with(
                 || attachment(once.take().expect("unexpected retry")),
@@ -378,6 +429,79 @@ mod tests {
                 },
             );
             assert!(matches!(result, Err(CoreError::RequestRejected(code)) if code == status));
+        }
+    }
+
+    #[test]
+    fn temporary_store_and_download_failures_are_retryable_without_renewal() {
+        for status in [408u16, 500, 502, 503, 504] {
+            let store = attachment(field(b"mstt", &u32::from(status).to_be_bytes()));
+            assert!(store.unwrap_err().can_retry_read());
+            for renew in [false, true] {
+                let mut urls = [
+                    "https://media.apple.com/first",
+                    "https://media.apple.com/next",
+                ]
+                .into_iter();
+                let result = download_with(
+                    || attachment(entry(urls.next().unwrap())),
+                    |url| {
+                        Ok(response(
+                            if renew && url.path() == "/first" {
+                                403
+                            } else {
+                                status
+                            },
+                            b"private",
+                        ))
+                    },
+                );
+                assert!(result.unwrap_err().can_retry_read());
+                assert_eq!(urls.len(), usize::from(!renew));
+            }
+        }
+    }
+
+    #[test]
+    fn attachment_text_preserves_unicode_and_rejects_error_pages() {
+        let lyrics = "[00:01.25]霧🌧\r\n[00:03.00]Second";
+        for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes = format!("\u{feff}{lyrics}")
+                .encode_utf16()
+                .flat_map(encode)
+                .collect();
+            assert_eq!(attachment_text(bytes).unwrap().as_deref(), Some(lyrics));
+        }
+        assert!(
+            attachment_text(b"\xef\xbb\xbf  ".to_vec())
+                .unwrap()
+                .is_none()
+        );
+        for body in [
+            b"\xff\xfeX".as_slice(),
+            b"\xfe\xff\xd8\x00",
+            b"x\0",
+            b" <!DOCTYPE HTML>",
+            b"<HTML lang='en'>",
+        ] {
+            assert!(attachment_text(body.to_vec()).is_err());
+        }
+        for mime in [
+            "text/html; charset=UTF-8",
+            "application/json",
+            "application/problem+json",
+        ] {
+            let result = download_with(
+                || attachment(entry("https://media.apple.com/file")),
+                |_| {
+                    let mut reply = response(200, b"private");
+                    reply
+                        .headers_mut()
+                        .insert("content-type", mime.parse().unwrap());
+                    Ok(reply)
+                },
+            );
+            assert!(result.is_err());
         }
     }
 

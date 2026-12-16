@@ -3,6 +3,7 @@ mod cloud;
 use cortland_core::{
     AudioQuality, CoreError, CoreResult, PlaybackPreference, StereoQuality, TokenProvider,
 };
+use cortland_native::cloud::response_error;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
@@ -322,17 +323,6 @@ pub(super) fn read_for_playback<T>(
         check()?;
     }
     result
-}
-
-fn response_error(response: &Response<ureq::Body>) -> CoreError {
-    let status = response.status().as_u16();
-    if matches!(status, 408 | 500 | 502 | 503 | 504)
-        && !response.headers().contains_key(header::RETRY_AFTER)
-    {
-        CoreError::Network(format!("Apple Music returned HTTP {status}"))
-    } else {
-        CoreError::RequestRejected(status)
-    }
 }
 
 fn media_bytes(
