@@ -140,6 +140,12 @@ The regular debug desktop and audio binaries on macOS arm64 linked the Rust spat
 
 On macOS arm64, `cargo run --locked -p cortland-desktop --example joc_startup` exercised late preparation on the GPUI main loop without opening a window or using a subscriber account. Five cold launches registered JOC in 80–87 ms, verified the decoder from a background worker after releasing the preparation player and left no temporary MP4 files. The desktop now starts preparation when a catalog player opens, including after sign-in and when Atmos is initially off. Playback started before registration can still use binaural fallback. The command-line player retains its synchronous startup check.
 
+On macOS arm64, the same protected Atmos track played muted through the legacy bridge and the Rust AVFoundation renderer in two start, pause, seek and stop cycles each. Both reported 48 kHz EC-3. From first observed renderer installation to 300 ms of playback, the four measurements ranged from 529 to 685 ms with the bridge and 515 to 644 ms with Rust. The small sample and 20 ms polling interval do not establish a speed difference. Both runs required the existing licensed provider. The Rust ownership test also checked sample bytes and trim timing after overwriting the packet and dropping the renderer.
+
+A disposable Rust build held the AVFoundation clock at 48,000 frames after starting ten seconds into the same stream. The clock monitor attempted one restart. OpenJOC took over at 11,000 ms and continued after a seek to 30 seconds. Only the stall was injected. Playback was muted and the first advancing binaural position appeared about 1.6 seconds after the player entered recovery. This verifies recovery with a playback interruption.
+
+The standalone JOC fixture still stalled intermittently with a full queue. In twelve alternating cold launches, four of six stalled when the main thread serviced the default Core Foundation run loop and one of six stalled when the main thread waited on the audio worker. Each launch attempted three mute, pause and reset cycles. Keep the original wait behavior pending more hardware tests.
+
 Run the main-thread device check with `CORTLAND_TEST_JOC` pointing to OpenJOC’s 48 kHz `timestamps.ec3` fixture and `cargo run --locked -p cortland-platform --example joc`. The check deliberately fails on a persistent stall so binaural fallback cannot mask it.
 
 To repeat with OpenJOC 0.21.1's `tests/fixtures/timestamps.ec3` in `CORTLAND_TEST_JOC`, run these tests on macOS.

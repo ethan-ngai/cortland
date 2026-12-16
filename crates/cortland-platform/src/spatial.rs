@@ -124,6 +124,9 @@ impl Renderer {
         trim_start: u32,
         trim_end: u32,
     ) -> Result<CFRetained<CMSampleBuffer>, i32> {
+        if trim_start.saturating_add(trim_end) >= frames {
+            return Err(-1);
+        }
         let packet = AudioStreamPacketDescription {
             mStartOffset: 0,
             mVariableFramesInPacket: frames,
@@ -293,6 +296,44 @@ mod tests {
     }
 
     #[test]
+    fn sample_retains_packet_and_timing_after_renderer_teardown() {
+        let bytes = [0x5a; 4096];
+        let sample = {
+            let renderer = Renderer::open(JOC_48KHZ, 48000, 0.).unwrap();
+            for (frames, start, end) in [(0, 0, 0), (1536, 1024, 512), (1536, u32::MAX, 1)] {
+                assert!(renderer.sample(&bytes, frames, 0, start, end).is_err());
+            }
+            let mut packet = bytes.to_vec();
+            let sample = renderer.sample(&packet, 1536, -128, 128, 64).unwrap();
+            packet.fill(0);
+            sample
+        };
+
+        let mut copied = [0u8; 4096];
+        // SAFETY: The sample retains its data and format. The destination is
+        // writable for the entire requested range and does not alias the block.
+        let status = unsafe {
+            let data = sample.data_buffer().unwrap();
+            data.copy_data_bytes(0, copied.len(), NonNull::from(&mut copied).cast())
+        };
+        assert_eq!(status, 0);
+        assert!(copied == bytes);
+        check_trim(&sample);
+    }
+
+    fn check_trim(sample: &CMSampleBuffer) {
+        // SAFETY: Timing properties are read on the owned immutable audio sample.
+        let (start, duration) = unsafe {
+            (
+                sample.output_presentation_time_stamp(),
+                sample.output_duration(),
+            )
+        };
+        assert_eq!({ start.value }, 0);
+        assert_eq!(duration.value * 48000, 1344 * i64::from(duration.timescale));
+    }
+
+    #[test]
     #[ignore = "requires a macOS audio output and CORTLAND_TEST_JOC pointing to OpenJOC timestamps.ec3"]
     fn muted_joc_renderer_cycle() {
         let packets = std::fs::read(std::env::var_os("CORTLAND_TEST_JOC").unwrap()).unwrap();
@@ -310,15 +351,7 @@ mod tests {
         let first = renderer
             .sample(&packets[..4096], 1536, -128, 128, 64)
             .unwrap();
-        // SAFETY: Timing properties are read on the owned immutable audio sample.
-        let (start, duration) = unsafe {
-            (
-                first.output_presentation_time_stamp(),
-                first.output_duration(),
-            )
-        };
-        assert_eq!({ start.value }, 0);
-        assert_eq!(duration.value * 48000, 1344 * i64::from(duration.timescale));
+        check_trim(&first);
         assert!(renderer.ready());
         for (index, packet) in packets
             .as_chunks::<4096>()
