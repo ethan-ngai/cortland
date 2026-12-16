@@ -71,7 +71,8 @@ impl Endpoint {
         let mut builder = Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, mime)
-            .header("Referrer-Policy", "no-referrer")
+            // The Apple consent popup needs its opener's origin to return.
+            .header("Referrer-Policy", "strict-origin")
             .header(header::CACHE_CONTROL, "no-store")
             .header("X-Content-Type-Options", "nosniff")
             .header("Cross-Origin-Resource-Policy", "same-origin")
@@ -118,11 +119,12 @@ pub(super) fn serve_web(origin: String, port: u16) -> Result<(), &'static str> {
 }
 
 pub(super) fn local(
+    port: u16,
     assets: Assets,
     lifetime: Option<Duration>,
     ready: impl FnOnce(u16) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    run(0, lifetime, |port| {
+    run(port, lifetime, |port| {
         ready(port)?;
         Ok(web(format!("http://127.0.0.1:{port}"), assets))
     })
@@ -202,9 +204,18 @@ async fn accept(listener: TcpListener, endpoint: Arc<Endpoint>) -> Result<(), &'
 mod tests {
     use super::*;
     #[test]
+    fn consent_can_return_to_the_opener_without_disclosing_paths() {
+        let html = include_str!("../index.html");
+        assert!(html.contains(r#"<meta name="referrer" content="strict-origin">"#));
+        assert!(!html.contains("no-referrer"));
+        let response = endpoint(|| Ok(Bytes::new())).respond(&request());
+        assert_eq!(response.headers()["referrer-policy"], "strict-origin");
+    }
+
+    #[test]
     fn launch_failure_closes_the_bound_listener() {
         let mut address = None;
-        let result = local(Assets::default(), None, |port| {
+        let result = local(0, Assets::default(), None, |port| {
             address = Some((Ipv4Addr::LOCALHOST, port));
             assert!(std::net::TcpListener::bind(address.unwrap()).is_err());
             Err("browser unavailable")
@@ -217,12 +228,17 @@ mod tests {
     fn expiry_releases_the_listener_even_with_an_incomplete_request() {
         use std::io::{Read, Write};
         let mut connection = None;
-        local(Assets::default(), Some(Duration::from_millis(50)), |port| {
-            let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
-            connection = Some(stream);
-            Ok(())
-        })
+        local(
+            0,
+            Assets::default(),
+            Some(Duration::from_millis(50)),
+            |port| {
+                let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+                stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+                connection = Some(stream);
+                Ok(())
+            },
+        )
         .unwrap();
         let mut stream = connection.unwrap();
         stream

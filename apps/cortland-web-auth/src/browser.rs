@@ -129,16 +129,20 @@ async fn check_upload(
     }
 }
 
-async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), JsValue> {
+async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Check> {
     for check in [Check::Storefront, Check::Library] {
-        let body = request(kit, grant, generation, check.path()).await?;
-        let data = Reflect::get(&body, &"data".into())?.dyn_into::<Array>()?;
+        let body = request(kit, grant, generation, check.path())
+            .await
+            .map_err(|_| check)?;
+        let data = Reflect::get(&body, &"data".into())
+            .and_then(|v| v.dyn_into::<Array>())
+            .map_err(|_| check)?;
         if data.length() == 0 && matches!(check, Check::Library) {
             continue;
         }
         let first = data.get(0);
         if !first.is_object() {
-            return Err(JsValue::NULL);
+            return Err(check);
         }
         let field = |key: &str| {
             Reflect::get(&first, &key.into())
@@ -147,10 +151,32 @@ async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Js
                 .unwrap_or_default()
         };
         if !check.accepts(data.length(), &field("type"), &field("id")) {
-            return Err(JsValue::NULL);
+            return Err(check);
         }
     }
     Ok(())
+}
+
+// Only report recognized error categories. SDK values may contain credentials.
+fn authorization_error(error: &JsValue) -> &'static str {
+    for field in ["name", "code", "errorCode"] {
+        let value = Reflect::get(error, &field.into())
+            .ok()
+            .and_then(|value| value.as_string());
+        match value.as_deref() {
+            Some("NotAllowedError" | "POPUP_BLOCKED") => {
+                return "The browser blocked sign-in. Allow pop-ups for this site and retry.";
+            }
+            Some("AbortError" | "AUTHORIZATION_CANCELLED") => {
+                return "The sign-in window closed before Apple returned access. Try again.";
+            }
+            Some("AUTHORIZATION_ERROR") => {
+                return "MusicKit reported an authorization error. Apple did not return access to this page.";
+            }
+            _ => {}
+        }
+    }
+    "MusicKit did not return access. Check that pop-ups are allowed and retry."
 }
 
 struct Controls {
@@ -165,7 +191,13 @@ impl Controls {
     fn show(&self, message: &str, authorized: Option<bool>) {
         self.uploads.set_disabled(true);
         self.status.set_text_content(Some(message));
-        self.connect.set_disabled(authorized != Some(false));
+        self.connect.set_disabled(authorized.is_none());
+        self.connect
+            .set_text_content(Some(if authorized == Some(true) {
+                "Recheck Apple Music access"
+            } else {
+                "Continue with Apple Music"
+            }));
         self.disconnect.set_disabled(authorized != Some(true));
     }
 
@@ -203,7 +235,7 @@ impl Controls {
         let listener = Closure::<dyn FnMut()>::new(move || {
             if controls.grant.changed() {
                 controls.show(
-                    "Apple Music authorization changed. Start a fresh check.",
+                    "Apple Music access changed. Check access again.",
                     current.authorized().ok(),
                 );
             }
@@ -227,23 +259,26 @@ impl Controls {
             let controls = controls.clone();
             controls.grant.begin_change();
             controls.show("Waiting for Apple Music…", None);
-            // Open Apple consent during the button's user activation.
+            // Keep the popup in the caller's activation. A retry with an
+            // existing grant must not prompt for credentials a second time.
             let pending = if disconnect {
                 kit.unauthorize().map(|value| Promise::resolve(&value))
+            } else if kit.authorized() == Ok(true) {
+                Ok(Promise::resolve(&JsValue::UNDEFINED))
             } else {
                 kit.authorize()
             };
             spawn_local(async move {
-                let completed = match pending {
-                    Ok(promise) => JsFuture::from(promise).await.is_ok(),
-                    Err(_) => false,
+                let result = match pending {
+                    Ok(promise) => JsFuture::from(promise).await.map(|_| ()),
+                    Err(error) => Err(error),
                 };
                 let generation = controls.grant.finish_change();
                 let authorized = kit.authorized().ok();
-                let message = match (disconnect, completed, authorized) {
-                    (true, true, Some(false)) => "Disconnected.",
-                    (true, _, _) => "Could not confirm disconnection.",
-                    (false, true, Some(true)) => {
+                let message = match (disconnect, authorized) {
+                    (true, Some(false)) => "Disconnected.",
+                    (true, _) => "Could not confirm disconnection.",
+                    (false, Some(true)) => {
                         controls.show("Checking your storefront and library…", None);
                         let result = verify(&kit, &controls.grant, generation).await;
                         if !controls.grant.current(generation) {
@@ -251,18 +286,32 @@ impl Controls {
                         }
                         if kit.authorized() != Ok(true) {
                             "Apple Music access changed during verification."
-                        } else if result.is_ok() {
-                            controls.show(
-                                "Storefront and library access verified in this browser.",
-                                Some(true),
-                            );
-                            controls.uploads.set_disabled(false);
-                            return;
                         } else {
-                            "Signed in, but the storefront or library check failed."
+                            match result {
+                                Ok(()) => {
+                                    controls.show(
+                                        "Storefront and library access verified in this browser.",
+                                        Some(true),
+                                    );
+                                    controls.uploads.set_disabled(false);
+                                    return;
+                                }
+                                Err(Check::Storefront) => {
+                                    "Signed in, but Apple Music could not verify your storefront. Recheck access."
+                                }
+                                Err(Check::Library) => {
+                                    "Storefront verified, but the library check failed. Recheck access."
+                                }
+                            }
                         }
                     }
-                    _ => "Sign-in was cancelled or could not finish.",
+                    (false, None) => "Could not read Apple Music authorization. Reload this page.",
+                    (false, Some(false)) => match result {
+                        Ok(()) => {
+                            "Apple returned without an active grant. Retry when the sign-in window closes."
+                        }
+                        Err(error) => authorization_error(&error),
+                    },
                 };
                 controls.show(message, kit.authorized().ok());
             });
@@ -299,7 +348,7 @@ pub fn start() {
         controls.bind(kit.clone(), false);
         match kit.authorized() {
             Ok(true) => controls.show(
-                "An existing grant was found. Disconnect before testing fresh sign-in.",
+                "Already signed in. Recheck access to verify your storefront and library.",
                 Some(true),
             ),
             Ok(false) => controls.show("Ready to sign in.", Some(false)),

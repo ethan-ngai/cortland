@@ -16,17 +16,29 @@ pub fn run_local(
     lifetime: Option<Duration>,
     ready: impl FnOnce(u16) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    service::local(assets::Assets::load(directory)?, lifetime, ready)
+    service::local(0, assets::Assets::load(directory)?, lifetime, ready)
 }
 
 pub fn run_cli() -> Result<(), &'static str> {
-    const USAGE: &str = "Expected local DIST_DIRECTORY or serve-web HTTPS_ORIGIN PORT";
+    const USAGE: &str = "Expected local DIST_DIRECTORY [PORT] or serve-web HTTPS_ORIGIN PORT";
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
-        [command, directory] if command == "local" => run_local(directory.as_ref(), None, |port| {
-            println!("http://127.0.0.1:{port}/");
-            Ok(())
-        }),
+        [command, directory, ports @ ..] if command == "local" => {
+            let port = match ports {
+                [] => 0,
+                [port] => parse_port(port)?,
+                _ => return Err(USAGE),
+            };
+            service::local(
+                port,
+                assets::Assets::load(directory.as_ref())?,
+                None,
+                |port| {
+                    println!("http://127.0.0.1:{port}/");
+                    Ok(())
+                },
+            )
+        }
         [command, origin, port] if command == "serve-web" => {
             let origin = origin.to_str().ok_or("Expected a canonical HTTPS origin")?;
             validate_origin(origin)?;

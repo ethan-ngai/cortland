@@ -13,7 +13,7 @@ cargo run --locked -p cortland-desktop --features isolated-session -- --check-we
 
 The desktop opens your system browser and prints the loopback URL. It skips account and player startup. The server stops after 15 minutes or on Ctrl+C. Expiry closes the listener only. Disconnect in the browser to revoke the browser grant.
 
-For manual launch in a clean browser profile, run `cargo run --locked -p cortland-web-auth -- local apps/cortland-web-auth/dist` instead. Open the printed URL directly on the same device. This standalone server runs until Ctrl+C.
+For manual launch in a clean browser profile, run `cargo run --locked -p cortland-web-auth -- local apps/cortland-web-auth/dist` instead. Open the printed URL directly on the same device. This standalone server runs until Ctrl+C. To recheck the same browser origin after a restart, append the previous port to the command. If the port is busy the server fails without switching ports.
 
 Use only your own trusted Trunk output for either command. Select **Continue with Apple Music**. Enter account details only on Apple’s site. The browser verifies storefront and library access after consent. After verification, **Check personal uploads** optionally searches up to ten pages of 100 library songs. Pages overlap by one song to detect shifts. The browser rechecks the first candidate by exact library ID using the same playback identity rules as desktop. It displays only metadata field names and whether Apple returned `hasLyrics` as true, false or missing. That flag cannot establish whether a separate lyrics attachment exists. The check requests no audio, local files or third-party lyrics.
 
@@ -53,13 +53,13 @@ Serve `/music-token` as plain text without redirects and with `Cache-Control: no
 
 ## Verify
 
-Use a clean browser profile. Check popup blocking, cancellation, retry and Apple consent. A cached grant must be disconnected first. Success requires a storefront and a valid library response, including an empty library. Disconnect and reload to confirm sign-out. Record only the browser, OS, build and outcome. Keep network traces private.
+Use a clean browser profile. Check popup blocking, cancellation, retry and Apple consent. Use **Recheck Apple Music access** to validate an existing grant. Disconnect it first for a fresh consent test. Success requires a storefront and a valid library response, including an empty library. Disconnect and reload to confirm sign-out. Record only the browser, OS, build and outcome. Keep network traces private.
 
 A successful browser check leaves native access unverified. Do not copy tokens from the browser. The independent native acceptance test is documented in the [workspace README](../../README.md).
 
 ### Verification boundary
 
-The probe requests its developer token from the same origin with redirects and caching disabled. It checks one storefront and up to one library song, rejecting malformed resources and API errors. Authorization or user token changes invalidate an in-progress check and clear any earlier success. Disconnect a replacement grant before trying again.
+The probe requests its developer token from the same origin with redirects and caching disabled. It checks one storefront and up to one library song, rejecting malformed resources and API errors. Authorization or user token changes invalidate an in-progress check and clear any earlier success. Recheck access after an authorization change. The page uses `strict-origin` so the Apple consent popup can identify its opener without receiving a path or query. Avoid `no-referrer` on this page, including at a reverse proxy. See the [MusicKit popup failure report](https://developer.apple.com/forums/thread/837028).
 
 On macOS arm64, clean Chrome sessions reached the Apple sign-in form on `idmsa.apple.com` with the public token through both loopback and an HTTPS proxy. Closing the popup enabled retry and retry reopened Apple sign-in. No credentials were entered. The native storefront API rejected pairing this token with a saved native subscriber grant. The original saved pair still passed the upload decoder test.
 
