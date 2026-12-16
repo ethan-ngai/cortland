@@ -374,20 +374,76 @@ mod tests {
             .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
             .collect();
         let version = env!("CARGO_PKG_VERSION");
+        let devices = replies[0]["result"]["devices"].as_array().unwrap();
+        assert_eq!(devices[0], "default");
+        assert!(
+            devices[1..]
+                .iter()
+                .all(|id| id.as_str().unwrap().starts_with("pcm-"))
+        );
         assert_eq!(
             replies,
             [
                 json!({"id":1,"ok":true,"result":{
                     "protocol":1,"protocolVersion":1,"coreVersion":version,"version":version,
                     "formats":["automatic","stereo","lossless","hires","atmos","alac","aac"],
-                    "liveRadio":true,"devices":["default"],
-                    "capabilities":{"uploadMetadata":true,"probeUploadMetadata":true,"uploadPlayback":true,"catalogPlayback":false,"managedAccount":false,"disconnect":true}
+                    "liveRadio":true,"devices":devices,
+                    "capabilities":{"setOutputDevice":true,"uploadMetadata":true,"probeUploadMetadata":true,"uploadPlayback":true,"catalogPlayback":false,"managedAccount":false,"disconnect":true}
                 }}),
                 json!({"id":2,"ok":true,"result":null}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid","message":"Invalid request or parameters"}}),
                 json!({"id":4,"ok":false,"error":{"code":"unsupported","message":"Unsupported method"}}),
                 json!({"id":5,"ok":true,"result":true}),
             ]
+        );
+    }
+
+    #[test]
+    fn output_selection_requires_an_exact_device_request() {
+        let mut player = Player::new(crate::idle().unwrap());
+        let mut execute = |method: &str, params: &str| {
+            let request = format!(r#"{{"id":1,"method":"{method}","params":{params}}}"#);
+            player.execute(parse_request(request.as_bytes()).map_err(|_| Failure::INVALID)?)
+        };
+        for params in [
+            r#"{}"#,
+            r#"{"deviceId":null}"#,
+            r#"{"deviceId":"default","exclusive":true}"#,
+            r#"{"deviceId":"default","exclusive":null}"#,
+            r#"{"deviceId":"default","trackId":"1"}"#,
+        ] {
+            assert!(matches!(
+                execute("setOutputDevice", params),
+                Err(Failure::INVALID)
+            ));
+        }
+        assert!(matches!(
+            execute("setOutputDevice", r#"{"deviceId":"pcm-1"}"#),
+            Err(Failure {
+                code: "unavailable",
+                ..
+            })
+        ));
+        for params in [r#"{"deviceId":"default"}"#, r#"{"exclusive":false}"#] {
+            assert!(matches!(execute("state", params), Err(Failure::INVALID)));
+        }
+        assert!(matches!(
+            execute("setOutputDevice", r#"{"deviceId":"unknown"}"#),
+            Err(Failure {
+                code: "unavailable",
+                ..
+            })
+        ));
+        assert!(matches!(
+            execute("setOutputDevice", r#"{"deviceId":"default"}"#),
+            Ok(Payload::Data(serde_json::Value::Bool(true)))
+        ));
+        let Ok(Payload::Data(devices)) = execute("devices", "{}") else {
+            panic!()
+        };
+        assert_eq!(
+            devices[0],
+            serde_json::json!({"id":"default","name":"System Audio Output","active":true})
         );
     }
 
@@ -492,7 +548,7 @@ mod tests {
         assert_eq!(
             reply["capabilities"],
             serde_json::json!({
-                "uploadMetadata":false,"probeUploadMetadata":false,"uploadPlayback":false,"catalogPlayback":false,"managedAccount":false,"disconnect":true
+                "setOutputDevice":true,"uploadMetadata":false,"probeUploadMetadata":false,"uploadPlayback":false,"catalogPlayback":false,"managedAccount":false,"disconnect":true
             })
         );
         assert!(matches!(

@@ -1,6 +1,8 @@
 #[cfg(legacy_account)]
 #[path = "cortland-audio/account.rs"]
 mod account;
+#[path = "cortland-audio/outputs.rs"]
+mod outputs;
 #[path = "cortland-audio/radio.rs"]
 mod radio;
 #[path = "cortland-audio/server.rs"]
@@ -39,6 +41,10 @@ struct Request {
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Params {
+    #[serde(default, deserialize_with = "present")]
+    device_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    exclusive: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     next_track_id: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -219,6 +225,7 @@ enum Source {
 }
 
 struct Player {
+    outputs: outputs::Outputs,
     engine: NativePlaybackEngine,
     source: Source,
     #[cfg(legacy_account)]
@@ -235,6 +242,7 @@ impl Player {
         Self {
             engine,
             source: Source::Local,
+            outputs: Default::default(),
             preference: None,
             #[cfg(legacy_account)]
             account: None,
@@ -293,6 +301,7 @@ impl Player {
         let volume = self.engine.state().volume;
         let mut idle = idle()?;
         idle.set_volume(volume)?;
+        self.outputs.restore(&mut idle)?;
         self.engine.stop()?;
         self.engine = idle;
         self.source = Source::Disconnected;
@@ -308,6 +317,8 @@ impl Player {
         let account = self.account.clone().ok_or(Failure::UNSUPPORTED)?;
         let mut player = Self::managed(account)?;
         player.engine.set_volume(volume)?;
+        self.outputs.restore(&mut player.engine)?;
+        player.outputs = std::mem::take(&mut self.outputs);
         player.preference = self.preference;
         *self = player;
         Ok(())
@@ -325,6 +336,19 @@ impl Player {
     }
 
     fn execute(&mut self, request: Request) -> Result<Payload, Failure> {
+        let mut params = request.params;
+        if request.method == "setOutputDevice" {
+            let id = params.device_id.take().ok_or(Failure::INVALID)?;
+            let exclusive = params.exclusive.take().unwrap_or(false);
+            if params != Params::default() {
+                return Err(Failure::INVALID);
+            }
+            self.outputs.select(&mut self.engine, &id, exclusive)?;
+            return Ok(Payload::Data(Value::Bool(true)));
+        }
+        if params.device_id.is_some() || params.exclusive.is_some() {
+            return Err(Failure::INVALID);
+        }
         let Params {
             track_id,
             position,
@@ -332,7 +356,8 @@ impl Player {
             percent,
             station_id,
             next_track_id,
-        } = request.params;
+            ..
+        } = params;
         let method = request.method.as_str();
         let quality = quality
             .as_deref()
@@ -345,6 +370,7 @@ impl Player {
         let ack = || Payload::Data(json!(true));
         match (method, track_id, position, quality, percent, station_id) {
             ("hello", None, None, None, None, None) => {
+                self.outputs.refresh(&self.engine);
                 let mut formats: Vec<_> = self
                     .engine
                     .supported_preferences()
@@ -355,8 +381,9 @@ impl Player {
                 return Ok(Payload::Data(json!({
                     "protocol":1,"version":env!("CARGO_PKG_VERSION"),
                     "protocolVersion":1,"coreVersion":env!("CARGO_PKG_VERSION"),
-                    "formats":formats,"liveRadio":true,"devices":["default"],
+                    "formats":formats,"liveRadio":true,"devices":self.outputs.ids(),
                     "capabilities":{
+                        "setOutputDevice":true,
                         "uploadMetadata":self.stream().is_some(),
                         "probeUploadMetadata":self.stream().is_some(),
                         "uploadPlayback":self.stream().is_some(),
@@ -384,9 +411,8 @@ impl Player {
                 return Ok(Payload::Data(result.unwrap_or(Value::Null)));
             }
             ("devices", None, None, None, None, None) => {
-                return Ok(Payload::Data(
-                    json!([{"id":"default","name":"System Audio Output","active":true}]),
-                ));
+                self.outputs.refresh(&self.engine);
+                return Ok(Payload::Data(self.outputs.list()));
             }
             ("close", None, None, None, None, None) => {
                 self.closed = true;

@@ -137,7 +137,9 @@ The Rust player accepts the [Native Core v0.2.0 method set](https://github.com/I
 
 | Methods | Behavior |
 | --- | --- |
-| `hello`, `devices`, `doctor` | Capabilities, system output, helper and account presence |
+| `hello`, `doctor` | Capabilities, session-local device IDs, helper and account presence |
+| `devices` | Refresh named PCM outputs. The first entry is always `default`. Ambiguous names are omitted. `active` marks the configured route for the next stream. If it disappears, no entry is active. |
+| `setOutputDevice` | Pass `deviceId` from `devices` and optional `exclusive` (default false). Check `hello.capabilities.setOutputDevice` first. Applies to the next PCM stream without changing the OS default. Exclusive stereo requires a named device. Opening the stream can still fail. System spatial follows the OS route. |
 | `setup`, `auth` | Verify or install runtime files. Sign-in prompts on the controlling terminal, including verification codes. |
 | `session` | **Returns private developer and subscriber tokens.** Use only over a trusted private pipe. Never log responses or forward this command to a network client. |
 | `play`, `quality`, `seek` | Use `trackId`, optional `nextTrackId`, `position` in milliseconds and `quality` as applicable. Quality choices include `aac`, `stereo`, `lossless`, `hires`, `atmos` and `automatic`. Uploads play the original file by default. An explicit quality must match the decoded source or playback reports `unavailable`. Desktop catalog settings leave uploads unchanged. A hint never advances the queue. |
