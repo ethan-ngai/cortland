@@ -39,13 +39,13 @@ impl Account {
         }
     }
 
-    pub fn engine(&self) -> CoreResult<NativePlaybackEngine> {
+    pub fn stream_config(&self) -> CoreResult<Option<StreamConfig>> {
         if !self.owned()
             || check_profile(&self.profile) != ProfileStatus::Valid
             || !self.runtime.is_dir()
             || !setup::helper_path(&self.bundle).is_file()
         {
-            return Self::idle();
+            return Ok(None);
         }
         let config = StreamConfig::new(
             setup::helper_path(&self.bundle),
@@ -53,7 +53,7 @@ impl Account {
             self.profile.clone(),
             None,
         )?;
-        NativePlaybackEngine::stream(config)
+        Ok(Some(config))
     }
 
     pub fn idle() -> CoreResult<NativePlaybackEngine> {

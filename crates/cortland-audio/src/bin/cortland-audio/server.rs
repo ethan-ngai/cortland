@@ -82,7 +82,7 @@ impl Jobs {
         let id = request.id;
         if self.account.is_some() && matches!(method, "auth" | "logout" | "setup" | "session")
             || self.account == Some(AccountJob::Auth)
-                && matches!(method, "play" | "seek" | "playRadio")
+                && matches!(method, "play" | "seek" | "playRadio" | "uploadMetadata")
         {
             return Err(BUSY);
         }
@@ -270,6 +270,28 @@ mod tests {
     }
 
     #[test]
+    fn upload_metadata_is_cache_only_and_scoped_to_the_player() {
+        use cortland_apple::StaticTokenProvider;
+        use cortland_audio::streaming::StreamConfig;
+        let config = StreamConfig::uploads(Arc::new(StaticTokenProvider::new(String::new(), None)));
+        let mut player = Player::streaming(config, None).unwrap();
+        let query = || {
+            parse_request(br#"{"id":1,"method":"uploadMetadata","params":{"trackId":"i.test"}}"#)
+                .unwrap()
+        };
+        assert!(matches!(
+            player.execute(query()),
+            Ok(Payload::Data(serde_json::Value::Null))
+        ));
+        let invalid =
+            parse_request(br#"{"id":2,"method":"uploadMetadata","params":{"trackId":"1234"}}"#)
+                .unwrap();
+        assert!(matches!(player.execute(invalid), Err(Failure::INVALID)));
+        player.release().unwrap();
+        assert!(matches!(player.execute(query()), Err(Failure::UNSUPPORTED)));
+    }
+
+    #[test]
     fn auth_serializes_account_access_but_keeps_state_responsive() {
         let (tx, _rx) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -281,7 +303,15 @@ mod tests {
             tx,
         };
         let mut player = Player::new(Account::idle().unwrap(), None);
-        for method in ["play", "seek", "logout", "session", "setup", "auth"] {
+        for method in [
+            "play",
+            "seek",
+            "logout",
+            "session",
+            "setup",
+            "auth",
+            "uploadMetadata",
+        ] {
             let request = Request {
                 id: 1,
                 method: method.to_owned(),

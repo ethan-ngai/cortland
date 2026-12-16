@@ -8,7 +8,7 @@ use account::Account;
 use cortland_audio::native::{
     MediaLibrary, NativePlaybackEngine, OutputStats, SourceFormat, parse_preference,
 };
-use cortland_audio::streaming::{StreamConfig, sign_in};
+use cortland_audio::streaming::{CloudLibrary, StreamConfig, sign_in};
 use cortland_core::{
     AudioQuality, CoreError, CoreResult, PcmRate, PlaybackEngine, PlaybackPreference, PlaybackState,
 };
@@ -19,6 +19,7 @@ use std::{
     env,
     io::{self, BufReader},
     process::ExitCode,
+    sync::Arc,
     time::Duration,
 };
 
@@ -194,6 +195,7 @@ enum Quality {
 
 struct Player {
     engine: NativePlaybackEngine,
+    cloud: Option<Arc<CloudLibrary>>,
     account: Option<Account>,
     preference: Option<PlaybackPreference>,
     prepared: Option<Radio>,
@@ -206,6 +208,7 @@ impl Player {
     fn new(engine: NativePlaybackEngine, account: Option<Account>) -> Self {
         Self {
             engine,
+            cloud: None,
             preference: account.as_ref().map(|_| PlaybackPreference::HiResLossless),
             account,
             prepared: None,
@@ -215,10 +218,25 @@ impl Player {
         }
     }
 
+    fn streaming(config: StreamConfig, account: Option<Account>) -> CoreResult<Self> {
+        let cloud = config.cloud_library();
+        let mut player = Self::new(NativePlaybackEngine::stream(config)?, account);
+        player.cloud = Some(cloud);
+        Ok(player)
+    }
+
+    fn managed(account: Account) -> CoreResult<Self> {
+        match account.stream_config()? {
+            Some(config) => Self::streaming(config, Some(account)),
+            None => Ok(Self::new(Account::idle()?, Some(account))),
+        }
+    }
+
     fn release(&mut self) -> Result<(), Failure> {
         let volume = self.engine.state().volume;
         self.engine.stop()?;
         self.engine = Account::idle()?;
+        self.cloud = None;
         self.engine.set_volume(volume)?;
         self.live = false;
         self.fault = None;
@@ -228,12 +246,11 @@ impl Player {
 
     fn reopen(&mut self) -> Result<(), Failure> {
         let volume = self.engine.state().volume;
-        self.engine = self
-            .account
-            .as_ref()
-            .ok_or(Failure::UNSUPPORTED)?
-            .engine()?;
-        self.engine.set_volume(volume)?;
+        let account = self.account.clone().ok_or(Failure::UNSUPPORTED)?;
+        let mut player = Self::managed(account)?;
+        player.engine.set_volume(volume)?;
+        player.preference = self.preference;
+        *self = player;
         Ok(())
     }
 
@@ -268,8 +285,19 @@ impl Player {
                 return Ok(Payload::Data(json!({
                     "protocol":1,"version":env!("CARGO_PKG_VERSION"),
                     "protocolVersion":1,"coreVersion":env!("CARGO_PKG_VERSION"),
-                    "formats":formats,"liveRadio":true,"devices":["default"]
+                    "formats":formats,"liveRadio":true,"devices":["default"],
+                    "capabilities":{"uploadMetadata":self.cloud.is_some(),"managedAccount":self.account.is_some()}
                 })));
+            }
+            ("uploadMetadata", Some(id), None, None, None, None)
+                if cortland_core::Track::is_cloud_id(&id) =>
+            {
+                let cloud = self.cloud.as_ref().ok_or(Failure::UNSUPPORTED)?;
+                // A metadata query must never resolve a URL or open a second stream.
+                let result = cloud.cached(&id).map(
+                    |recording| json!({"playback":recording, "stream":recording.stream_tags()}),
+                );
+                return Ok(Payload::Data(result.unwrap_or(Value::Null)));
             }
             ("devices", None, None, None, None, None) => {
                 return Ok(Payload::Data(
@@ -371,9 +399,9 @@ impl Player {
                 self.engine.set_volume(percent.round() as u8)?
             }
             (
-                "hello" | "devices" | "close" | "doctor" | "setup" | "session" | "auth" | "logout"
-                | "state" | "quality" | "play" | "prepareRadio" | "playRadio" | "pause" | "resume"
-                | "stop" | "seek" | "volume",
+                "hello" | "uploadMetadata" | "devices" | "close" | "doctor" | "setup" | "session"
+                | "auth" | "logout" | "state" | "quality" | "play" | "prepareRadio" | "playRadio"
+                | "pause" | "resume" | "stop" | "seek" | "volume",
                 ..,
             ) => return Err(Failure::INVALID),
             _ => return Err(Failure::UNSUPPORTED),
@@ -474,7 +502,7 @@ fn run() -> CoreResult<()> {
         [mode] if mode == "--token-session" => {
             let session = cortland_apple::MusicSession::from_environment()?;
             let config = StreamConfig::uploads(session.tokens());
-            serve(Player::new(NativePlaybackEngine::stream(config)?, None))
+            serve(Player::streaming(config, None)?)
         }
         _ if cfg!(feature = "isolated-session") => {
             return Err(CoreError::Settings(
@@ -483,8 +511,7 @@ fn run() -> CoreResult<()> {
         }
         [mode, bundle, data] if mode == "core" => {
             let account = Account::new(bundle.as_ref(), data.as_ref());
-            let player = Player::new(account.engine()?, Some(account));
-            serve(player)
+            serve(Player::managed(account)?)
         }
         [mode, manifest] if mode == "serve" => {
             let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
@@ -492,7 +519,7 @@ fn run() -> CoreResult<()> {
         }
         [mode, profile] if mode == "uploads" => {
             let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
-            serve(Player::new(NativePlaybackEngine::stream(config)?, None))
+            serve(Player::streaming(config, None)?)
         }
         [mode, helper, runtime, profile] if mode == "stream" => {
             let config = StreamConfig::new(
@@ -501,8 +528,7 @@ fn run() -> CoreResult<()> {
                 profile.into(),
                 env::var("CORTLAND_APPLE_STOREFRONT").ok(),
             )?;
-            let engine = NativePlaybackEngine::stream(config)?;
-            serve(Player::new(engine, None))
+            serve(Player::streaming(config, None)?)
         }
         [mode, helper, runtime, profile] if mode == "auth" => {
             sign_in(helper.into(), runtime.into(), profile.into())?;
