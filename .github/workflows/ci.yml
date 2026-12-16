@@ -142,17 +142,22 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          cargo build --locked -p cortland-desktop -p cortland-audio -p cortland-services --bins --no-default-features --features isolated-session
           set -euo pipefail
-          for binary in target/debug/cortland-{desktop,audio,services}; do
-            nm "$binary" > "$RUNNER_TEMP/cortland-symbols"
-            # A stripped binary cannot establish absence of the legacy code.
-            grep -q 'cortland_apple' "$RUNNER_TEMP/cortland-symbols"
-            if grep -Eq 'cortland_native[0-9]+(runtime|auth|setup|profile|daap[0-9]+(session|store))|cortland_desktop[0-9]+(connect|profiles)|cortland_audio[0-9]+account' "$RUNNER_TEMP/cortland-symbols"; then
-              echo "$binary links legacy account or runtime code" >&2
-              exit 1
-            fi
-          done
+          check_isolated_binaries() {
+            cargo build --locked -p cortland-desktop -p cortland-audio -p cortland-services --bins --features isolated-session "$@"
+            for binary in target/debug/cortland-{desktop,audio,services}; do
+              nm "$binary" > "$RUNNER_TEMP/cortland-symbols"
+              # A stripped binary cannot establish absence of the legacy code.
+              grep -q 'cortland_apple' "$RUNNER_TEMP/cortland-symbols"
+              if grep -Eq 'cortland_native[0-9]+(runtime|auth|setup|profile|daap[0-9]+(session|store))|cortland_desktop[0-9]+(connect|profiles)|cortland_audio[0-9]+account' "$RUNNER_TEMP/cortland-symbols"; then
+                echo "$binary links legacy account or runtime code" >&2
+                exit 1
+              fi
+            done
+          }
+          # Mixed features must not link the account code compiled by default dependencies.
+          check_isolated_binaries
+          check_isolated_binaries --no-default-features
           export CORTLAND_NATIVE_CORE_DIR="$RUNNER_TEMP/missing-native-core"
           export CORTLAND_BUNDLE_NATIVE_CORE=1
           scripts/macos-cargo-runner.sh --package-only target/debug/cortland-desktop
