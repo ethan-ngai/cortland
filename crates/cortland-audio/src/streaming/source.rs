@@ -209,26 +209,15 @@ impl StreamSource {
     }
 
     fn api<T: DeserializeOwned>(&self, path: &str) -> CoreResult<Option<T>> {
-        let developer = self.tokens.developer_or_web_token()?;
         let user = self.tokens.media_user_token()?.ok_or_else(sign_in)?;
-        let mut response = self
-            .agent
-            .get(format!("{API}{path}"))
-            .header(header::AUTHORIZATION, format!("Bearer {developer}"))
-            .header("Music-User-Token", user)
-            .header(header::ORIGIN, "https://music.apple.com")
-            .call()
-            .map_err(|_| CoreError::Network("Apple Music catalog request failed".into()))?;
-        match response.status().as_u16() {
-            200 => {}
-            401 | 403 => return Err(sign_in()),
-            404 => return Ok(None),
-            _ => return Err(response_error(&response)),
-        }
-        let bytes = limited_body(&mut response, PLAYLIST_LIMIT)?;
-        let page: AppleResponse<T> = serde_json::from_slice(&bytes)
-            .map_err(|_| playback("Invalid Apple Music catalog response"))?;
-        single_record(page.data)
+        playback_record(self.tokens.as_ref(), |developer| {
+            self.agent
+                .get(format!("{API}{path}"))
+                .header(header::AUTHORIZATION, format!("Bearer {developer}"))
+                .header("Music-User-Token", user.as_str())
+                .call()
+                .map_err(|_| CoreError::Network("Apple Music catalog request failed".into()))
+        })
     }
 
     fn get_playlist(&self, url: Url) -> CoreResult<(Url, String)> {
@@ -275,6 +264,24 @@ impl StreamSource {
         }
         Err(playback("Too many Apple Music media redirects"))
     }
+}
+
+// A rejected asset or storefront lookup does not establish that library
+// access was revoked. Keep the HTTP status for the playback caller.
+fn playback_record<T: DeserializeOwned>(
+    tokens: &dyn TokenProvider,
+    send: impl FnMut(&str) -> CoreResult<Response<ureq::Body>>,
+) -> CoreResult<Option<T>> {
+    let mut response = cortland_apple::read_with_renewal(tokens, &|| true, send)?;
+    match response.status().as_u16() {
+        200 => {}
+        404 => return Ok(None),
+        _ => return Err(response_error(&response)),
+    }
+    let bytes = limited_body(&mut response, PLAYLIST_LIMIT)?;
+    let page: AppleResponse<T> = serde_json::from_slice(&bytes)
+        .map_err(|_| playback("Invalid Apple Music catalog response"))?;
+    single_record(page.data)
 }
 
 fn sign_in() -> CoreError {
@@ -824,6 +831,54 @@ mod tests {
     }
 
     use super::*;
+
+    /// Read a catalog manifest without launching the licensed runtime or audio output.
+    #[cfg(feature = "profile-tokens")]
+    #[test]
+    #[ignore = "requires CORTLAND_APPLE_PROFILE_DIR and CORTLAND_TEST_CATALOG_SONG"]
+    fn live_catalog_manifest() -> CoreResult<()> {
+        let profile = std::env::var_os("CORTLAND_APPLE_PROFILE_DIR").expect("profile directory");
+        let song = std::env::var("CORTLAND_TEST_CATALOG_SONG").expect("catalog song");
+        let tokens = cortland_native::ProfileTokens::load(std::path::Path::new(&profile))?;
+        StreamSource::new(Arc::new(tokens), None).master(&song)?;
+        Ok(())
+    }
+
+    #[test]
+    fn playback_renews_once_and_keeps_rejections_scoped_to_media() {
+        struct Rotating;
+        impl TokenProvider for Rotating {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                Ok("old".into())
+            }
+            fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
+                assert_eq!(rejected, "old");
+                Ok(Some("new".into()))
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                panic!("subscriber grant must stay fixed during renewal")
+            }
+        }
+        for status in [200, 401, 403, 404] {
+            let mut sent = Vec::new();
+            let result = playback_record::<Storefront>(&Rotating, |token| {
+                sent.push(token.to_owned());
+                let status = if token == "old" { 401 } else { status };
+                Ok(ureq::http::Response::builder()
+                    .status(status)
+                    .body(ureq::Body::builder().data(r#"{"data":[{"id":"us"}]}"#))
+                    .unwrap())
+            });
+            assert_eq!(sent, ["old", "new"]);
+            match status {
+                200 => assert_eq!(result.unwrap().unwrap().id, "us"),
+                404 => assert!(result.unwrap().is_none()),
+                _ => assert!(
+                    matches!(result, Err(CoreError::RequestRejected(code)) if code == status)
+                ),
+            }
+        }
+    }
 
     #[test]
     fn playback_resolves_only_missing_songs_and_preserves_the_equivalent_id() {

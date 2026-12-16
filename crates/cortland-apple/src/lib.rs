@@ -14,7 +14,7 @@ pub use catalog::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, TokenProvider};
 pub use lyrics::embedded::parse as parse_upload_lyrics;
 pub use music_video::AppleMusicVideo;
-pub use session::MusicSession;
+pub use session::{MusicSession, read_with_renewal};
 pub use web_token::WebDeveloperToken;
 pub use wire::LibraryUpload;
 

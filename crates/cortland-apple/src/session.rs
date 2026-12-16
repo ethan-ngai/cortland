@@ -83,7 +83,8 @@ type Response = ureq::http::Response<ureq::Body>;
 
 /// Only ordinary GET requests can repeat. A timeout-limited enrichment or
 /// cancelled search should never start a separate bundle download.
-pub(crate) fn read_with_renewal(
+/// The sender must return HTTP status responses intact and must never perform writes.
+pub fn read_with_renewal(
     tokens: &dyn TokenProvider,
     can_retry: &dyn Fn() -> bool,
     mut send: impl FnMut(&str) -> CoreResult<Response>,
