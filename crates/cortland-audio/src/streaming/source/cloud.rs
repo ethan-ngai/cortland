@@ -168,6 +168,83 @@ mod tests {
             unreachable!()
         }
     }
+
+    fn first_upload(catalog: &impl cortland_core::CatalogProvider) -> CoreResult<String> {
+        use cortland_core::{CoreError, LibraryItem, LibrarySection};
+
+        let mut cursor = None;
+        for _ in 0..10 {
+            let page = catalog.fetch_library_page(LibrarySection::Songs, cursor.as_deref())?;
+            if let Some(id) = page.items.into_iter().find_map(|item| match item {
+                LibraryItem::Song(track) if track.cloud_upload => Some(track.id),
+                _ => None,
+            }) {
+                return Ok(id);
+            }
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Err(CoreError::Unavailable(
+            "A personal upload in the first ten library pages",
+        ))
+    }
+
+    /// Exercise the real stream worker without an output device, Store
+    /// session or native helper. Never print identifiers, URLs or tags.
+    #[test]
+    #[ignore = "requires CORTLAND_APPLE_PROFILE_DIR and a personal upload"]
+    fn live_token_only_upload() -> CoreResult<()> {
+        use crate::streaming::{
+            Packet, Selection, StreamConfig, StreamEvent, StreamStartMode, WorkerWake, open,
+        };
+        use cortland_apple::AppleCatalog;
+        use cortland_core::CoreError;
+        use std::{env, path::PathBuf};
+
+        let profile =
+            PathBuf::from(env::var_os("CORTLAND_APPLE_PROFILE_DIR").expect("profile directory"));
+        let config = StreamConfig::uploads_from_profile(&profile)?;
+        let id = first_upload(&AppleCatalog::new(config.tokens(), None))?;
+        let mut reader = open(
+            &config,
+            &id,
+            Selection::test_stereo(),
+            StreamStartMode::Immediate(Duration::ZERO),
+            None,
+            WorkerWake::default(),
+        )?;
+        reader.activate();
+        let event = reader
+            .events
+            .recv_timeout(Duration::from_secs(45))
+            .expect("upload startup")?;
+        let StreamEvent::Ready(ready) = event else {
+            panic!("expected immediate playback")
+        };
+        let Packet::Audio(pcm) = reader.read()? else {
+            panic!("missing decoded upload audio")
+        };
+        assert!(!pcm.is_empty() && pcm.iter().all(|sample| sample.is_finite()));
+        drop(reader);
+
+        let cloud = config.cloud_library();
+        let recording = cloud.cached(&id).expect("upload tags");
+        let tags = recording.supplement(Default::default());
+        eprintln!(
+            "Decoded {} samples at {} Hz, embedded lyrics present = {}",
+            pcm.len(),
+            ready.format.sample_rate,
+            tags.lyrics.is_some()
+        );
+        assert!(matches!(
+            cloud.require_cloud_lyrics(&id),
+            Err(CoreError::AuthRequired(_))
+        ));
+        Ok(())
+    }
+
     #[test]
     fn one_probe_recovers_id3_lyrics_and_still_decodes_audio() {
         use cortland_native::cloud::Recording;

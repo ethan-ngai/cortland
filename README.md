@@ -193,6 +193,8 @@ The installed sign-in helper does not create this file or supply fresh device si
 
 For personal uploads alone, run `cargo run -p cortland-audio -- uploads <profile-dir>` or launch the desktop with only `CORTLAND_APPLE_PROFILE_DIR` set among the runtime variables. This uses the existing subscriber tokens and a separate desktop queue. Licensed catalog tracks require the full runtime. A new or expired session still needs sign-in.
 
+To check an existing session without launching the helper, set `CORTLAND_APPLE_PROFILE_DIR` and run `cargo test -p cortland-audio --lib live_token_only_upload -- --ignored --nocapture`. This opt-in test searches up to ten library pages for a personal upload and decodes the first audio packet without playing sound. It also checks that the separate Store lyrics service requires its own authorization. The test reuses saved tokens and does not exercise fresh sign-in.
+
 Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. The selected platform helper calls the [Native Core v0.2.0 runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
 
 On macOS, the Cargo runner embeds `native-helper` and `runtime/` from `~/Library/Application Support/Cortland/NativeCore` or `CORTLAND_NATIVE_CORE_DIR` at build time when available. Use a trusted installation containing only runtime files. The resulting app can move independently of that folder. Sign in directly on launch. Account profiles stay in Application Support.
