@@ -837,7 +837,7 @@ pub(super) fn render(
                 );
                 actions = actions.child(
                     link.accessibility_label(label)
-                        .disabled(!can_play || app.playback_pending())
+                        .disabled(!app.can_play_queue() || !can_play || app.playback_pending())
                         .child(
                             div()
                                 .px_2()

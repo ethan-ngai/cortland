@@ -33,12 +33,17 @@ pub enum TrackPlayback {
     #[default]
     Standard,
     UploadsOnly,
+    Unavailable,
 }
 
 impl TrackPlayback {
     pub fn allows(self, track: &Track) -> bool {
         track.is_playable()
-            && (self == Self::Standard || (track.cloud_upload && Track::is_cloud_id(&track.id)))
+            && match self {
+                Self::Standard => true,
+                Self::UploadsOnly => track.cloud_upload && Track::is_cloud_id(&track.id),
+                Self::Unavailable => false,
+            }
     }
 
     pub fn any(self, collection: &Collection) -> bool {

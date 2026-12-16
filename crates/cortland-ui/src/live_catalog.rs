@@ -1323,7 +1323,7 @@ impl CortlandApp {
     }
 
     pub(crate) fn can_request_collection_playback(&self, id: &str) -> bool {
-        self.can_request_collection_tracks(id, self.track_playback())
+        self.can_play_queue() && self.can_request_collection_tracks(id, self.track_playback())
     }
 
     pub(super) fn can_request_collection_tracks(&self, id: &str, scope: TrackPlayback) -> bool {

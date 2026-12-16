@@ -1883,9 +1883,11 @@ impl CortlandApp {
     }
 
     pub(crate) fn track_playback(&self) -> TrackPlayback {
-        self.live_player
-            .as_ref()
-            .map_or(TrackPlayback::Standard, |p| p.track_playback)
+        match &self.live_player {
+            Some(player) => player.track_playback,
+            None if self.live.is_some() => TrackPlayback::Unavailable,
+            None => TrackPlayback::Standard,
+        }
     }
 
     pub(crate) fn can_play_song(&self, track: &Track) -> bool {
@@ -1978,7 +1980,7 @@ impl CortlandApp {
     }
 
     pub(super) fn can_play_queue(&self) -> bool {
-        self.live.is_none() || self.live_player.is_some()
+        self.track_playback() != TrackPlayback::Unavailable
     }
 
     fn play_queue(
@@ -3273,6 +3275,7 @@ mod queue_tests {
             unmatched,
             upload,
         ];
+        assert!(super::collect_queue(super::TrackPlayback::Unavailable, &tracks).is_empty());
         let scope = super::TrackPlayback::UploadsOnly;
         let mut queue = super::collect_queue(scope, &tracks[..2]);
         assert_eq!(queue.len(), 1);
