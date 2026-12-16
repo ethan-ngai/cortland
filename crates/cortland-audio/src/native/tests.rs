@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "legacy-account"))]
 #[test]
 fn missing_runtime_account_notifies_an_idle_player_without_playback() {
     use std::os::unix::fs::PermissionsExt;

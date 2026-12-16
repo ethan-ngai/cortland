@@ -17,7 +17,7 @@ cpal = "0.16"
 m3u8-rs = "6.0.1"
 openjoc-api = "=0.21.1"
 openjoc-eac3 = "=0.21.1"
-cortland-native = { path = "../cortland-native", default-features = false, features = ["playback-runtime"] }
+cortland-native = { path = "../cortland-native", default-features = false }
 rubato = { version = "0.16.2", default-features = false }
 rusty_aac = "2.3.0"
 serde.workspace = true

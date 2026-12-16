@@ -6,7 +6,6 @@ mod source;
 
 use std::{
     collections::VecDeque,
-    path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -24,16 +23,20 @@ use openjoc_api::OpenJocSession;
 
 use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub(crate) use broadcast::open_broadcast;
+use cortland_native::ProfileTokens;
 pub use cortland_native::cloud::CloudLibrary;
 #[cfg(feature = "legacy-account")]
 pub use cortland_native::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
-use cortland_native::{PlaybackRuntime, ProfileTokens, Runtime, StreamLicense};
+#[cfg(feature = "legacy-account")]
+use cortland_native::{PlaybackRuntime, Runtime, StreamLicense};
 use decoder::PacketDecoder;
 use fragment::{Codec, FragmentSamples, Init, Sample};
 use lookahead::SegmentLookahead;
 use source::{
     MasterPlaylist, Rendition, RenditionChoice, StreamPlaylist, StreamSource, read_for_playback,
 };
+#[cfg(feature = "legacy-account")]
+use std::path::PathBuf;
 
 // Warm the software renderer's overlap and headphone filters before exposing PCM.
 const ATMOS_PREROLL: Duration = Duration::from_millis(256);
@@ -69,8 +72,16 @@ impl BinauralWarmup {
 // or retain a helper, including when preparing the next track.
 trait CatalogPlayback: Send + Sync {
     fn for_track(&self, independent: bool) -> Arc<dyn CatalogPlayback>;
-    fn prewarm(&self, wake: WorkerWake);
-    fn play(&self, producer: &mut Producer, request: CatalogRequest<'_>) -> CoreResult<()>;
+    fn prewarm(&self, on_auth_required: Box<dyn FnOnce(CoreError) + Send>);
+    fn license(&self) -> &Mutex<dyn SampleLicense>;
+}
+
+// A track owns its license across segment boundaries. The provider owns
+// authorization and the worker never receives a helper handle.
+trait SampleLicense: Send {
+    fn rebind(&mut self, cancelled: Arc<AtomicBool>);
+    fn open_key(&mut self, cancelled: &Arc<AtomicBool>, id: &str, key: &str) -> CoreResult<()>;
+    fn decrypt(&mut self, bytes: &mut [u8]) -> CoreResult<()>;
 }
 
 struct CatalogRequest<'a> {
@@ -87,43 +98,82 @@ struct CatalogRequest<'a> {
 
 struct CatalogSession<'a> {
     config: &'a StreamConfig,
-    runtime: &'a LicensedRuntime,
+    license: &'a Mutex<dyn SampleLicense>,
 }
 
+#[cfg(feature = "legacy-account")]
 struct LicensedRuntime {
     config: Runtime,
     worker: Arc<Mutex<PlaybackRuntime>>,
-    license: Mutex<StreamLicense>,
+    license: Mutex<LegacyLicense>,
 }
 
+#[cfg(feature = "legacy-account")]
+struct LegacyLicense {
+    worker: Arc<Mutex<PlaybackRuntime>>,
+    stream: StreamLicense,
+}
+
+#[cfg(feature = "legacy-account")]
+impl SampleLicense for LegacyLicense {
+    fn rebind(&mut self, cancelled: Arc<AtomicBool>) {
+        self.stream.rebind(cancelled);
+    }
+
+    fn open_key(&mut self, cancelled: &Arc<AtomicBool>, id: &str, key: &str) -> CoreResult<()> {
+        let mut worker = self
+            .worker
+            .lock()
+            .map_err(|_| failure("Apple Music runtime worker failed"))?;
+        self.stream.open_key(&mut worker, cancelled, id, key)
+    }
+
+    fn decrypt(&mut self, bytes: &mut [u8]) -> CoreResult<()> {
+        self.stream.decrypt(bytes)
+    }
+}
+
+#[cfg(feature = "legacy-account")]
 impl LicensedRuntime {
     fn new(config: Runtime) -> Self {
+        let worker = Arc::new(Mutex::new(PlaybackRuntime::new(config.clone())));
+        Self::with_worker(config, worker)
+    }
+
+    fn with_worker(config: Runtime, worker: Arc<Mutex<PlaybackRuntime>>) -> Self {
+        let license = Mutex::new(LegacyLicense {
+            worker: worker.clone(),
+            stream: StreamLicense::default(),
+        });
         Self {
-            worker: Arc::new(Mutex::new(PlaybackRuntime::new(config.clone()))),
-            license: Mutex::default(),
             config,
+            worker,
+            license,
         }
     }
 }
 
+#[cfg(feature = "legacy-account")]
 impl CatalogPlayback for LicensedRuntime {
     fn for_track(&self, independent: bool) -> Arc<dyn CatalogPlayback> {
         if independent {
             return Arc::new(Self::new(self.config.clone()));
         }
-        Arc::new(Self {
-            config: self.config.clone(),
-            worker: self.worker.clone(),
-            license: Mutex::default(),
-        })
+        Arc::new(Self::with_worker(self.config.clone(), self.worker.clone()))
     }
 
-    fn prewarm(&self, wake: WorkerWake) {
+    fn prewarm(&self, on_auth_required: Box<dyn FnOnce(CoreError) + Send>) {
         if let Ok(mut runtime) = self.worker.lock() {
-            runtime.prewarm(move |error| wake.startup_auth_required(error));
+            runtime.prewarm(on_auth_required);
         }
     }
 
+    fn license(&self) -> &Mutex<dyn SampleLicense> {
+        &self.license
+    }
+}
+
+impl dyn CatalogPlayback + '_ {
     fn play(&self, producer: &mut Producer, request: CatalogRequest<'_>) -> CoreResult<()> {
         let CatalogRequest {
             config,
@@ -138,7 +188,7 @@ impl CatalogPlayback for LicensedRuntime {
         } = request;
         let session = CatalogSession {
             config,
-            runtime: self,
+            license: self.license(),
         };
         let (media, start) = producer.prepare(config, id, selection, position, cached, track)?;
         let _ = prepared.set(media.clone());
@@ -168,6 +218,7 @@ pub struct StreamConfig {
     spare_binaural: bool,
 }
 
+#[cfg(feature = "legacy-account")]
 impl StreamConfig {
     pub fn new(
         helper: PathBuf,
@@ -213,7 +264,9 @@ impl StreamConfig {
             Some(Arc::new(LicensedRuntime::new(runtime))),
         ))
     }
+}
 
+impl StreamConfig {
     /// Stream personal uploads from an existing subscriber session without
     /// installing or launching a licensed playback runtime.
     pub fn uploads(tokens: Arc<dyn TokenProvider>) -> Self {
@@ -272,7 +325,7 @@ impl StreamConfig {
         let Some(licensed) = &self.licensed else {
             return;
         };
-        licensed.prewarm(wake);
+        licensed.prewarm(Box::new(move |error| wake.startup_auth_required(error)));
     }
 
     pub(crate) fn set_binaural_prewarm(&self, settings: Option<PlaybackSettings>) {
@@ -1145,19 +1198,7 @@ impl Producer {
                 .split(',')
                 .next()
                 .filter(|key| !key.is_empty());
-            let binary = key
-                .map(|key| {
-                    session
-                        .runtime
-                        .worker
-                        .lock()
-                        .map(|runtime| (key, runtime))
-                        .map_err(|_| failure("Apple Music runtime worker failed"))
-                })
-                .transpose()?;
-            // Preserve helper and decoder history without holding locks across media I/O.
             let mut license = session
-                .runtime
                 .license
                 .lock()
                 .map_err(|_| failure("Apple Music track worker failed"))?;
@@ -1165,8 +1206,8 @@ impl Producer {
             if first {
                 license.rebind(self.cancelled.clone());
             }
-            if let Some((key, mut binary)) = binary {
-                license.open_key(&mut binary, &self.cancelled, id, key)?;
+            if let Some(key) = key {
+                license.open_key(&self.cancelled, id, key)?;
             }
             let mut decoder = if apple_bitstream {
                 None
