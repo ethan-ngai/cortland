@@ -98,6 +98,12 @@ jobs:
           fi
           "$interpreter" scripts/check-playback-diagnostics.py "$desktop" "$audio"
 
+      - name: Check MusicKit browser bindings
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --locked -p cortland-web-auth --target wasm32-unknown-unknown -- -D warnings
+
       - name: Test isolated Apple Music entry points
         run: cargo test --locked -p cortland-desktop -p cortland-audio -p cortland-services --features isolated-session
 
