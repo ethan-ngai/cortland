@@ -57,6 +57,7 @@ async fn check_developer(window: &web_sys::Window, token: &JsValue) -> Result<u1
     options.set_headers_record_from_str_to_str(&headers);
     options.set_credentials(RequestCredentials::Omit);
     options.set_cache(RequestCache::NoStore);
+    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(8000)));
     options.set_mode(RequestMode::Cors);
     options.set_redirect(RequestRedirect::Error);
     let response: Response =
@@ -66,7 +67,7 @@ async fn check_developer(window: &web_sys::Window, token: &JsValue) -> Result<u1
     Ok(response.status())
 }
 
-async fn developer_token(window: &web_sys::Window) -> Result<JsValue, JsValue> {
+async fn developer_token(window: &web_sys::Window, refresh: bool) -> Result<JsValue, JsValue> {
     let location = window.location();
     if location.protocol()? != "https:"
         && !(location.protocol()? == "http:"
@@ -78,6 +79,12 @@ async fn developer_token(window: &web_sys::Window) -> Result<JsValue, JsValue> {
     let options = RequestInit::new();
     options.set_credentials(RequestCredentials::Omit);
     options.set_cache(RequestCache::NoStore);
+    if refresh {
+        let headers = Object::new();
+        Reflect::set(&headers, &"X-Cortland-Recheck".into(), &"1".into())?;
+        options.set_headers_record_from_str_to_str(&headers);
+        options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(8000)));
+    }
     options.set_mode(RequestMode::SameOrigin);
     options.set_redirect(RequestRedirect::Error);
     let response: Response =
@@ -103,8 +110,8 @@ async fn initialize(token: &JsValue) -> Result<MusicKit, JsValue> {
 
 // A catalog failure is independent evidence, not a definitive test of
 // personalized access. Leave consent, recheck and disconnect available.
-async fn show_developer_status(window: &web_sys::Window, token: &JsValue, status: Element) {
-    let message = match check_developer(window, token).await {
+fn show_developer_status(result: Result<u16, JsValue>, status: Element) {
+    let message = match result {
         Ok(200) => "Developer token accepted for catalog access.",
         Ok(401) => {
             "Apple rejected the developer token here (HTTP 401). Signing in again won’t fix this catalog check. Configure a developer token valid for this site, then reload."
@@ -476,18 +483,19 @@ pub fn start() {
         disconnect: element("disconnect").dyn_into().unwrap(),
     });
     spawn_local(async move {
-        let Ok(token) = developer_token(&window).await else {
+        let Ok(token) = developer_token(&window, false).await else {
             developer_status
                 .set_text_content(Some("Could not load a developer token from this server."));
             controls.show("Check the server and reload.", None);
             return;
         };
-        // MusicKit can fail to configure with a rejected developer token.
-        // Keep the independent catalog result visible even in that case.
-        let check_token = token.clone();
-        spawn_local(async move {
-            show_developer_status(&window, &check_token, developer_status).await;
-        });
+        let (token, result) = crate::probe::preflight(
+            token,
+            async |value: &JsValue| check_developer(&window, value).await,
+            async || developer_token(&window, true).await,
+        )
+        .await;
+        show_developer_status(result, developer_status);
         let Ok(kit) = initialize(&token).await else {
             controls.show(
                 "MusicKit could not start. Check developer access and reload.",

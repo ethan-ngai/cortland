@@ -23,7 +23,7 @@ use tokio::{net::TcpListener, runtime::Builder, sync::Semaphore, time::timeout};
 
 struct Endpoint {
     origin: String,
-    token: Box<dyn Fn() -> Result<Bytes, StatusCode> + Send + Sync>,
+    token: Box<dyn Fn(bool) -> Result<Bytes, StatusCode> + Send + Sync>,
     assets: Assets,
 }
 
@@ -71,7 +71,8 @@ impl Endpoint {
         if let Some(asset) = asset {
             return Ok(asset);
         }
-        (self.token)().map(|value| ("text/plain; charset=utf-8", value))
+        (self.token)(single("x-cortland-recheck", "1"))
+            .map(|value| ("text/plain; charset=utf-8", value))
     }
 
     fn respond<B>(&self, request: &Request<B>) -> Response<Full<Bytes>> {
@@ -103,7 +104,7 @@ pub(super) fn serve(issuer: crate::signer::Issuer, port: u16) -> Result<(), &'st
     run(port, None, |_| {
         Ok(Endpoint {
             origin: issuer.origin().to_owned(),
-            token: Box::new(move || {
+            token: Box::new(move |_| {
                 issuer.token(crate::signer::now().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
             }),
             assets: Assets::default(),
@@ -128,13 +129,13 @@ fn web(
     let last = std::sync::Mutex::new(None::<Arc<ServedToken>>);
     Ok(Endpoint {
         origin,
-        token: Box::new(move || {
+        token: Box::new(move |browser_rejected| {
             // Serialize reads and comparisons so concurrent page loads see
             // each rotation once, including a return to a previous token.
             let mut last = last.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             let rejected = last
                 .as_ref()
-                .filter(|t| t.rejected.load(Ordering::Relaxed))
+                .filter(|t| browser_rejected || t.rejected.load(Ordering::Relaxed))
                 .map(|t| t.value.as_str());
             let value = token
                 .get(rejected)
@@ -468,7 +469,7 @@ mod tests {
     fn endpoint(token: impl Fn() -> Result<Bytes, StatusCode> + Send + Sync + 'static) -> Endpoint {
         Endpoint {
             origin: "https://music.example:8443".into(),
-            token: Box::new(token),
+            token: Box::new(move |_| token()),
             assets: Assets::default(),
         }
     }
@@ -503,6 +504,23 @@ mod tests {
                 .unwrap();
             assert_eq!(endpoint.respond(&req).status(), StatusCode::FORBIDDEN);
         }
+    }
+
+    #[test]
+    fn browser_refresh_requires_a_same_origin_request() {
+        let endpoint = Endpoint {
+            origin: "https://music.example:8443".into(),
+            assets: Assets::default(),
+            token: Box::new(|refresh| Ok(Bytes::from(vec![u8::from(refresh)]))),
+        };
+        let mut req = request();
+        assert_eq!(endpoint.content(&req).unwrap().1.as_ref(), &[0]);
+        req.headers_mut()
+            .insert("x-cortland-recheck", "1".parse().unwrap());
+        assert_eq!(endpoint.content(&req).unwrap().1.as_ref(), &[1]);
+        req.headers_mut()
+            .insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert_eq!(endpoint.content(&req), Err(StatusCode::FORBIDDEN));
     }
 
     #[test]

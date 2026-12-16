@@ -253,3 +253,54 @@ mod tests {
         assert!(!grant.current(check));
     }
 }
+
+/// Configure MusicKit once, with the most recent developer token. Never
+/// retry a subscriber request or repeat the catalog check with the same JWT.
+pub(crate) async fn preflight<T: PartialEq, E>(
+    token: T,
+    check: impl AsyncFn(&T) -> Result<u16, E>,
+    refresh: impl AsyncFnOnce() -> Result<T, E>,
+) -> (T, Result<u16, E>) {
+    let status = check(&token).await;
+    if matches!(status, Ok(401))
+        && let Ok(next) = refresh().await
+        && next != token
+    {
+        let status = check(&next).await;
+        return (next, status);
+    }
+    (token, status)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn only_retry_rejected_catalog_access_once_after_rotation() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for (first, replacement, expected, checks) in [
+        (Ok(401), Ok(2), (2, Ok(200)), 2),
+        (Ok(401), Ok(3), (3, Ok(401)), 2),
+        (Ok(401), Ok(1), (1, Ok(401)), 1),
+        (Ok(401), Err(()), (1, Ok(401)), 1),
+        (Ok(200), Ok(2), (1, Ok(200)), 1),
+        (Ok(403), Ok(2), (1, Ok(403)), 1),
+        (Ok(429), Ok(2), (1, Ok(429)), 1),
+        (Err(()), Ok(2), (1, Err(())), 1),
+    ] {
+        let calls = Cell::new(0);
+        let outcome = runtime.block_on(preflight(
+            1,
+            async |token: &i32| {
+                calls.update(|n| n + 1);
+                if *token == 2 { Ok(200) } else { first }
+            },
+            async || {
+                assert_eq!(first, Ok(401));
+                replacement
+            },
+        ));
+        assert_eq!(outcome, expected);
+        assert_eq!(calls.get(), checks);
+    }
+}
