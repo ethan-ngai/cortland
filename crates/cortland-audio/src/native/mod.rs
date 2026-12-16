@@ -1054,8 +1054,8 @@ impl Worker {
             previous.output.pause()?;
         }
         if playing && let Err(error) = session.resume() {
-            #[cfg(target_os = "windows")]
-            if session.output.is_windows_spatial()
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            if session.output.is_spatial()
                 && let Some(selection) = self.active_selection
             {
                 let position = self
@@ -1217,8 +1217,8 @@ impl Worker {
         ready: streaming::Ready,
         _selection: Option<streaming::Selection>,
     ) -> CoreResult<Option<Session>> {
-        #[cfg(target_os = "windows")]
-        let windows_spatial = ready.output.is_windows_spatial();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let spatial = !matches!(ready.output, streaming::StreamOutput::Pcm);
         let output = match ready.output {
             streaming::StreamOutput::Pcm => {
                 if let Some(mut pcm) = self
@@ -1267,8 +1267,8 @@ impl Worker {
         };
         let output = match output {
             Ok(output) => output,
-            #[cfg(target_os = "windows")]
-            Err(_) if windows_spatial => {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Err(_) if spatial => {
                 let position = self.session.as_ref().map_or(ready.start, Session::position);
                 let selection = _selection.expect("spatial streams have a rendition selection");
                 self.retry_binaural(position, selection, Some(&reader))?;
@@ -1286,7 +1286,7 @@ impl Worker {
         .map(Some)
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     fn retry_binaural(
         &mut self,
         position: Duration,
@@ -1294,7 +1294,7 @@ impl Worker {
         previous: Option<&StreamReader>,
     ) -> CoreResult<()> {
         let Source::Streaming(config) = &self.source else {
-            unreachable!("Windows spatial audio requires a streaming source");
+            unreachable!("System spatial audio requires a streaming source");
         };
         let id = self
             .state
@@ -1319,9 +1319,9 @@ impl Worker {
             return Ok(());
         };
         let status = session.output.check_error();
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         if status.is_err()
-            && session.output.is_windows_spatial()
+            && session.output.is_spatial()
             && let (Some(id), Some(selection)) =
                 (self.state.current_track_id.clone(), self.active_selection)
         {

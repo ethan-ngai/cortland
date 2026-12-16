@@ -387,7 +387,7 @@ impl Selection {
         }
     }
 
-    #[cfg(any(test, target_os = "windows"))]
+    #[cfg(any(test, target_os = "windows", target_os = "macos"))]
     pub(crate) fn binaural_fallback(self) -> Self {
         Self {
             system_spatial: false,
@@ -459,13 +459,6 @@ pub(crate) enum StreamOutput {
     Apple(Vec<u8>),
     #[cfg(target_os = "windows")]
     Windows,
-}
-
-impl StreamOutput {
-    #[cfg(target_os = "windows")]
-    pub(crate) fn is_windows_spatial(&self) -> bool {
-        matches!(self, Self::Windows)
-    }
 }
 
 pub(crate) enum Packet {

@@ -172,7 +172,7 @@ impl Output {
     #[cfg(target_os = "macos")]
     pub(super) fn into_reusable_spatial(self) -> Option<super::macos::SpatialOutput> {
         match self {
-            Self::System(mut output) if output.check_error().is_ok() => {
+            Self::System(mut output) if output.check_progress().is_ok() => {
                 let _ = output.pause();
                 Some(output)
             }
@@ -236,14 +236,20 @@ impl Output {
         match self {
             Self::Pcm(output) => output.check_error(),
             #[cfg(target_os = "macos")]
-            Self::System(output) => output.check_error(),
+            Self::System(output) => output.check_progress(),
         }
     }
 
-    #[cfg(target_os = "windows")]
-    pub(super) fn is_windows_spatial(&self) -> bool {
-        let Self::Pcm(output) = self;
-        matches!(output._stream, PcmStream::Windows { .. })
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) fn is_spatial(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::System(_) => true,
+            #[cfg(target_os = "macos")]
+            Self::Pcm(_) => false,
+            #[cfg(target_os = "windows")]
+            Self::Pcm(output) => matches!(output._stream, PcmStream::Windows { .. }),
+        }
     }
 
     #[cfg(test)]

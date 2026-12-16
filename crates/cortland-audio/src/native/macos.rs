@@ -39,6 +39,10 @@ impl SpatialOutput {
         let rate = i32::try_from(sample_rate).map_err(|_| error("invalid sample rate"))?;
         let renderer = backend::Renderer::open(description, rate, gain(volume))
             .ok_or_else(|| error("unsupported EC-3 format"))?;
+        #[cfg(feature = "rust-spatial")]
+        if !renderer.decodes_joc() {
+            return Err(error("JOC unavailable for this sample description"));
+        }
         Ok(Self {
             renderer,
             description: description.to_vec(),
@@ -131,6 +135,15 @@ impl SpatialOutput {
 
     pub(super) fn set_gain(&self, gain: f32) {
         self.renderer.set_gain(gain);
+    }
+
+    pub(super) fn check_progress(&self) -> CoreResult<()> {
+        self.check_error()?;
+        #[cfg(feature = "rust-spatial")]
+        if self.playing && !self.renderer.advancing(self.enqueued) {
+            return Err(error("renderer clock stopped with queued audio"));
+        }
+        Ok(())
     }
 
     pub(super) fn check_error(&self) -> CoreResult<()> {
