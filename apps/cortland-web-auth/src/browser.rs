@@ -1,5 +1,5 @@
 use crate::probe::upload::{Page, Scan, Step};
-use crate::probe::{Action, Grant};
+use crate::probe::{Action, Grant, Intent};
 use cortland_core::MusicAccessCheck as Check;
 use js_sys::{Array, Object, Promise, Reflect};
 use std::rc::Rc;
@@ -100,6 +100,7 @@ async fn request(
 
 async fn check_upload(
     kit: &MusicKit,
+    status: &Element,
     grant: &Grant,
     generation: u64,
 ) -> Result<String, &'static str> {
@@ -115,11 +116,16 @@ async fn check_upload(
     };
     let mut scan = Scan::default();
     loop {
+        let number = scan.next_page_number();
+        status.set_text_content(Some(&format!(
+            "Checking personal uploads on page {number}…"
+        )));
         let page = fetch(scan.path()).await?;
         match scan.accept(page)? {
             Step::Next => continue,
             Step::Done(message) => return Ok(message.into()),
             Step::Verify(id) => {
+                status.set_text_content(Some("Verifying the upload in your library…"));
                 let page = fetch(format!(
                     "/v1/me/library/songs/{id}?include=catalog,albums,artists"
                 ))
@@ -190,7 +196,7 @@ struct Controls {
 
 impl Controls {
     fn show(&self, message: &str, authorized: Option<bool>) {
-        self.uploads.set_disabled(true);
+        self.uploads.set_disabled(authorized.is_none());
         self.status.set_text_content(Some(message));
         self.connect.set_disabled(authorized.is_none());
         self.connect
@@ -202,62 +208,38 @@ impl Controls {
         self.disconnect.set_disabled(authorized != Some(true));
     }
 
-    fn bind_uploads(self: &Rc<Self>, kit: MusicKit) {
-        let controls = self.clone();
-        let handler = Closure::<dyn FnMut()>::new(move || {
-            let controls = controls.clone();
-            let kit = kit.clone();
-            let generation = controls.grant.generation();
-            controls.show("Checking for a personal upload…", Some(true));
-            spawn_local(async move {
-                let result = check_upload(&kit, &controls.grant, generation).await;
-                if !controls.grant.current(generation) {
-                    return;
-                }
-                let authorized = kit.authorized().ok();
-                if authorized == Some(true) {
-                    controls.show(result.as_deref().unwrap_or_else(|e| e), authorized);
-                    controls.uploads.set_disabled(false);
-                } else {
-                    controls.show(
-                        "Apple Music access changed during verification.",
-                        authorized,
-                    );
-                }
-            });
-        });
-        self.uploads
-            .set_onclick(Some(handler.into_js_value().unchecked_ref()));
-    }
-
     fn check(self: &Rc<Self>, kit: MusicKit, generation: u64) {
         let controls = self.clone();
         controls.show("Checking your storefront and library…", None);
+        controls.disconnect.set_disabled(false);
         spawn_local(async move {
-            if !controls.grant.start_check(generation) {
+            let Some(intent) = controls.grant.start_check(generation) else {
                 return;
-            }
-            let result = verify(&kit, &controls.grant, generation).await;
-            let authorized = kit.authorized().ok();
+            };
+            let verification = verify(&kit, &controls.grant, generation).await;
             if !controls.grant.current(generation) {
                 return;
             }
-            let message = match (authorized, result) {
-                (Some(true), Ok(())) => {
-                    controls.show(
-                        "Storefront and library access verified in this browser.",
-                        authorized,
-                    );
-                    controls.uploads.set_disabled(false);
-                    return;
+            let result = match verification {
+                Ok(()) if intent == Intent::Uploads => {
+                    check_upload(&kit, &controls.status, &controls.grant, generation).await
                 }
-                (Some(true), Err(Check::Storefront)) => {
-                    "Signed in, but Apple Music could not verify your storefront. Recheck access."
+                Ok(()) => Ok("Storefront and library access verified in this browser.".to_owned()),
+                Err(Check::Storefront) => {
+                    Err("Signed in, but Apple Music could not verify your storefront. Try again.")
                 }
-                (Some(true), Err(Check::Library)) => {
-                    "Storefront verified, but the library check failed. Recheck access."
+                Err(Check::Library) => {
+                    Err("Storefront verified, but the library check failed. Try again.")
                 }
-                _ => "Apple Music access changed during verification.",
+            };
+            let authorized = kit.authorized().ok();
+            if !controls.grant.finish_check(generation) {
+                return;
+            }
+            let message = if authorized == Some(true) {
+                result.as_deref().unwrap_or_else(|e| e)
+            } else {
+                "Apple Music disconnected. Sign in to try again."
             };
             controls.show(message, authorized);
         });
@@ -272,7 +254,11 @@ impl Controls {
                 Action::Ignore => {}
                 Action::Verify(generation) => controls.check(current.clone(), generation),
                 Action::ShowStatus => controls.show(
-                    "Apple Music access changed. Check access again.",
+                    match authorized {
+                        Some(true) => "Signed in. Choose Check personal uploads to verify access and scan your library.",
+                        Some(false) => "Signed out. Choose Check personal uploads to sign in and scan your library.",
+                        None => "Could not read Apple Music authorization. Reload this page.",
+                    },
                     authorized,
                 ),
             }
@@ -284,17 +270,18 @@ impl Controls {
         Ok(())
     }
 
-    fn bind(self: &Rc<Self>, kit: MusicKit, disconnect: bool) {
-        let button = if disconnect {
-            &self.disconnect
-        } else {
-            &self.connect
+    fn bind(self: &Rc<Self>, kit: MusicKit, intent: Intent) {
+        let button = match intent {
+            Intent::Disconnect => &self.disconnect,
+            Intent::Connect => &self.connect,
+            Intent::Uploads => &self.uploads,
         };
+        let disconnect = intent == Intent::Disconnect;
         let controls = self.clone();
         let handler = Closure::<dyn FnMut()>::new(move || {
             let kit = kit.clone();
             let controls = controls.clone();
-            let attempt = controls.grant.begin_change(disconnect);
+            let attempt = controls.grant.begin_change(intent);
             controls.show("Waiting for Apple Music…", None);
             // Keep the popup in the caller's activation. A retry with an
             // existing grant must not prompt for credentials a second time.
@@ -361,12 +348,12 @@ pub fn start() {
             controls.show("Could not monitor authorization. Reload to retry.", None);
             return;
         }
-        controls.bind_uploads(kit.clone());
-        controls.bind(kit.clone(), true);
-        controls.bind(kit.clone(), false);
+        for intent in [Intent::Connect, Intent::Uploads, Intent::Disconnect] {
+            controls.bind(kit.clone(), intent);
+        }
         match kit.authorized() {
             Ok(true) => controls.show(
-                "Already signed in. Recheck access to verify your storefront and library.",
+                "Signed in. You can check personal uploads directly.",
                 Some(true),
             ),
             Ok(false) => controls.show("Ready to sign in.", Some(false)),

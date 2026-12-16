@@ -77,6 +77,10 @@ const CHANGED: &str = "Library changed during the check. Try again.";
 const INVALID: &str = "Unexpected library response. Try again.";
 
 impl Scan {
+    pub fn next_page_number(&self) -> usize {
+        self.pages + 1
+    }
+
     pub fn path(&self) -> String {
         format!(
             "/v1/me/library/songs?include=catalog&limit=100&offset={}",
@@ -200,8 +204,10 @@ mod tests {
         let mut first =
             json!({"data":[song("a"),song("b")],"next":"/v1/me/library/songs?offset=2"});
         let mut scan = Scan::default();
+        assert_eq!(scan.next_page_number(), 1);
         assert_eq!(scan.accept(page(first.clone())), Ok(Step::Next));
         assert!(scan.path().ends_with("offset=1"));
+        assert_eq!(scan.next_page_number(), 2);
         assert_eq!(scan.accept(page(json!({"data":[song("c")]}))), Err(CHANGED));
         for bad in [
             "https://example.org/?offset=2",

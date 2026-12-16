@@ -14,6 +14,15 @@ enum Phase {
         until_ms: f64,
     },
     Queued,
+    Checking,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Intent {
+    #[default]
+    Connect,
+    Uploads,
+    Disconnect,
 }
 
 #[derive(Debug, PartialEq)]
@@ -26,6 +35,8 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(crate) struct Grant {
     phase: Cell<Phase>,
+    intent: Cell<Intent>,
+    retried: Cell<bool>,
     generation: Cell<u64>,
 }
 
@@ -35,8 +46,10 @@ impl Grant {
         self.generation()
     }
 
-    pub fn begin_change(&self, disconnect: bool) -> u64 {
-        self.phase.set(if disconnect {
+    pub fn begin_change(&self, intent: Intent) -> u64 {
+        self.intent.set(intent);
+        self.retried.set(false);
+        self.phase.set(if intent == Intent::Disconnect {
             Phase::Disconnecting
         } else {
             Phase::Connecting
@@ -75,6 +88,11 @@ impl Grant {
             }
             // Coalesce synchronous status and token events before the first request.
             Phase::Queued if authorized == Some(true) => return Action::Ignore,
+            // Never continue a paginated scan across a grant change. Restart
+            // at storefront verification once, then leave retry to the user.
+            Phase::Checking if authorized == Some(true) && !self.retried.replace(true) => {
+                return self.queue();
+            }
             _ => {}
         }
         self.advance();
@@ -82,20 +100,28 @@ impl Grant {
         Action::ShowStatus
     }
 
-    pub fn start_check(&self, generation: u64) -> bool {
+    pub fn start_check(&self, generation: u64) -> Option<Intent> {
         if self.generation() != generation || !matches!(self.phase.get(), Phase::Queued) {
+            return None;
+        }
+        self.phase.set(Phase::Checking);
+        Some(self.intent.get())
+    }
+
+    pub fn finish_check(&self, generation: u64) -> bool {
+        if !self.current(generation) {
             return false;
         }
         self.phase.set(Phase::Idle);
         true
     }
 
-    pub fn generation(&self) -> u64 {
+    fn generation(&self) -> u64 {
         self.generation.get()
     }
 
     pub fn current(&self, generation: u64) -> bool {
-        matches!(self.phase.get(), Phase::Idle) && self.generation.get() == generation
+        matches!(self.phase.get(), Phase::Checking) && self.generation.get() == generation
     }
 }
 
@@ -106,25 +132,44 @@ mod tests {
     #[test]
     fn event_before_popup_completion_starts_only_one_check() {
         let grant = Grant::default();
-        let attempt = grant.begin_change(false);
+        let attempt = grant.begin_change(Intent::Connect);
         assert_eq!(grant.changed(Some(false), 0.), Action::Ignore);
         let Action::Verify(check) = grant.changed(Some(true), 1.) else {
             panic!()
         };
         assert_eq!(grant.changed(Some(true), 2.), Action::Ignore);
-        assert!(grant.start_check(check));
-        assert!(!grant.start_check(check));
+        assert!(grant.start_check(check).is_some());
+        assert!(grant.start_check(check).is_none());
         assert_eq!(grant.settled(attempt, Some(false), 3.), Action::Ignore);
         assert!(grant.current(check));
+        assert!(grant.finish_check(check));
         assert_eq!(grant.changed(Some(true), 4.), Action::ShowStatus);
         assert!(!grant.current(check));
+    }
+
+    #[test]
+    fn replacement_restarts_the_requested_upload_once_and_discards_old_results() {
+        let grant = Grant::default();
+        let attempt = grant.begin_change(Intent::Uploads);
+        let Action::Verify(first) = grant.settled(attempt, Some(true), 0.) else {
+            panic!()
+        };
+        assert!(matches!(grant.start_check(first), Some(Intent::Uploads)));
+        let Action::Verify(second) = grant.changed(Some(true), 1.) else {
+            panic!()
+        };
+        assert!(matches!(grant.start_check(second), Some(Intent::Uploads)));
+        assert!(!grant.finish_check(first));
+        assert!(grant.current(second));
+        assert_eq!(grant.changed(Some(true), 2.), Action::ShowStatus);
+        assert!(!grant.finish_check(second));
     }
 
     #[test]
     fn only_a_recent_return_can_resume_verification() {
         let grant = Grant::default();
         for delay in [100., 60_000.] {
-            let attempt = grant.begin_change(false);
+            let attempt = grant.begin_change(Intent::Connect);
             assert_eq!(grant.settled(attempt, Some(false), 10.), Action::ShowStatus);
             let action = grant.changed(Some(true), 10. + delay);
             assert_eq!(matches!(action, Action::Verify(_)), delay == 100.);
@@ -134,23 +179,23 @@ mod tests {
     #[test]
     fn revocation_cancels_queued_verification() {
         let grant = Grant::default();
-        let attempt = grant.begin_change(false);
+        let attempt = grant.begin_change(Intent::Connect);
         let Action::Verify(check) = grant.settled(attempt, Some(true), 0.) else {
             panic!()
         };
         assert_eq!(grant.changed(Some(false), 1.), Action::ShowStatus);
-        assert!(!grant.start_check(check));
+        assert!(grant.start_check(check).is_none());
     }
 
     #[test]
     fn disconnect_invalidates_pending_check_and_old_popup() {
         let grant = Grant::default();
-        let attempt = grant.begin_change(false);
+        let attempt = grant.begin_change(Intent::Connect);
         let Action::Verify(check) = grant.changed(Some(true), 0.) else {
             panic!()
         };
-        assert!(grant.start_check(check));
-        let disconnect = grant.begin_change(true);
+        assert!(grant.start_check(check).is_some());
+        let disconnect = grant.begin_change(Intent::Disconnect);
         assert!(!grant.current(check));
         assert_eq!(grant.changed(Some(true), 1.), Action::Ignore);
         assert_eq!(
