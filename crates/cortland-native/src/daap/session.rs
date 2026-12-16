@@ -1,6 +1,6 @@
 //! Saved Store sessions, adapted from apple-auth's client/store.cpp (see LICENSE).
 //! A Music User Token and a Store password token are distinct credentials.
-use super::{LibrarySync, Reader, Store};
+use super::{LibrarySync, Reader, ReaderProvider, Store};
 
 use cortland_core::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
@@ -357,13 +357,6 @@ pub(crate) struct ProfileSync {
     cached: Mutex<Option<Cached>>,
 }
 
-/// Load and invalidate account-bound readers without requiring a saved profile
-/// in clients that only use in-memory authorization.
-pub(crate) trait ReaderProvider: Send + Sync {
-    fn reader(&self) -> CoreResult<Option<Arc<Reader>>>;
-    fn invalidate(&self, reader: &Arc<Reader>);
-}
-
 impl ProfileSync {
     pub(crate) fn new(profile: &Path, device: Option<Arc<dyn StoreDevice>>) -> Self {
         Self {
@@ -422,7 +415,7 @@ impl ReaderProvider for ProfileSync {
             Some(provider) => provider.authorize_get(url),
             None => Ok(HeaderMap::new()),
         })?;
-        let read = Arc::new(sync.boxed());
+        let read = Arc::new(sync.shared());
         *slot = Some(Cached {
             digest,
             read: read.clone(),
@@ -586,7 +579,7 @@ mod tests {
             *sync.cached.lock().unwrap() = Some(Cached {
                 digest: Sha256::digest(b"fixture").into(),
                 read: Arc::new(Reader {
-                    store: Box::new(Unused),
+                    store: Arc::new(Unused),
                     session: 1,
                     database: 2,
                     revision: 3,

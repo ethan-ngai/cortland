@@ -332,12 +332,14 @@ pub fn is_apple_media_url(url: &Url) -> bool {
             .is_some_and(|host| host.ends_with(".apple.com") || host.ends_with(".mzstatic.com"))
 }
 
-use crate::daap::{CloudCursor, CloudPage, CloudPlaylist, CloudSong, Reader};
+use crate::daap::{
+    AttachedSync, CloudCursor, CloudPage, CloudPlaylist, CloudSong, Reader, ReaderProvider,
+};
 
 pub struct CloudLibrary {
-    sync: OnceLock<Arc<Reader>>,
+    sync: OnceLock<AttachedSync>,
     #[cfg(feature = "store-profile")]
-    profile_sync: OnceLock<Box<dyn crate::daap::ReaderProvider>>,
+    profile_sync: OnceLock<Box<dyn ReaderProvider>>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
     recent: Mutex<VecDeque<(String, Recording)>>,
@@ -388,7 +390,7 @@ impl CloudLibrary {
         sync: crate::daap::LibrarySync<S>,
     ) -> CoreResult<()> {
         self.sync
-            .set(Arc::new(sync.boxed()))
+            .set(AttachedSync::new(sync.shared()))
             .map_err(|_| CoreError::Settings("Cloud Library sync already configured".into()))
     }
 
@@ -411,15 +413,22 @@ impl CloudLibrary {
             .map_err(|_| CoreError::Settings("Cloud Library profile already configured".into()))
     }
 
-    fn sync_reader(&self) -> CoreResult<Option<Arc<Reader>>> {
-        if let Some(read) = self.sync.get() {
-            return Ok(Some(read.clone()));
+    fn reader_provider(&self) -> Option<&dyn ReaderProvider> {
+        if let Some(attached) = self.sync.get() {
+            return Some(attached);
         }
         #[cfg(feature = "store-profile")]
         if let Some(profile) = self.profile_sync.get() {
-            return profile.reader().map_err(store_error);
+            return Some(profile.as_ref());
         }
-        Ok(None)
+        None
+    }
+
+    fn sync_reader(&self) -> CoreResult<Option<Arc<Reader>>> {
+        match self.reader_provider() {
+            Some(provider) => provider.reader().map_err(store_error),
+            None => Ok(None),
+        }
     }
 
     /// Discovery must never open a profile or start a Store connection.
@@ -461,12 +470,14 @@ impl CloudLibrary {
 
     fn read_lyrics(&self, read: Arc<Reader>, recording: &Recording) -> CoreResult<Option<String>> {
         // Pin renewal to this reader and recording. Only Store responses can
-        // invalidate the profile reader, never errors from the signed download.
+        // invalidate the Store reader, never errors from the signed download.
         crate::daap::download_lyrics(|| self.with_reader(&read, |sync| sync.attachment(recording)))
     }
 
     pub fn playlists(&self, cursor: Option<CloudCursor>) -> CoreResult<CloudPage<CloudPlaylist>> {
-        self.with_reader(&self.require_sync()?, |sync| sync.playlists(cursor))
+        let reader = self.require_sync()?;
+        reader.check_playlist_cursor(cursor)?;
+        self.with_reader(&reader, |sync| sync.playlists(cursor))
     }
 
     pub fn songs(
@@ -474,7 +485,9 @@ impl CloudLibrary {
         playlist: Option<u32>,
         cursor: Option<CloudCursor>,
     ) -> CoreResult<CloudPage<CloudSong>> {
-        self.with_reader(&self.require_sync()?, |sync| sync.songs(playlist, cursor))
+        let reader = self.require_sync()?;
+        reader.check_song_cursor(playlist, cursor)?;
+        self.with_reader(&reader, |sync| sync.songs(playlist, cursor))
     }
 
     fn require_sync(&self) -> CoreResult<Arc<Reader>> {
@@ -488,13 +501,12 @@ impl CloudLibrary {
         f: impl FnOnce(&Reader) -> CoreResult<T>,
     ) -> CoreResult<T> {
         let result = f(read).map_err(store_error);
-        #[cfg(feature = "store-profile")]
         if matches!(
             result,
             Err(CoreError::AuthRequired(_) | CoreError::LibraryChanged)
-        ) && let Some(profile) = self.profile_sync.get()
+        ) && let Some(provider) = self.reader_provider()
         {
-            profile.invalidate(read);
+            provider.invalidate(read);
         }
         result
     }

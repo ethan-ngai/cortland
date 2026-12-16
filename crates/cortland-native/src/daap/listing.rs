@@ -190,17 +190,36 @@ impl<S: StoreSession> LibrarySync<S> {
         )
     }
 
+    // Reject a client cursor before allowing a server-side revision change
+    // to invalidate the shared reader for other callers.
+    pub(crate) fn check_playlist_cursor(&self, cursor: Option<CloudCursor>) -> CoreResult<()> {
+        self.offset(Source::Playlists, cursor).map(drop)
+    }
+
+    pub(crate) fn check_song_cursor(
+        &self,
+        playlist: Option<u32>,
+        cursor: Option<CloudCursor>,
+    ) -> CoreResult<()> {
+        self.offset(playlist.map_or(Source::Songs, Source::Playlist), cursor)
+            .map(drop)
+    }
+
+    fn offset(&self, source: Source, cursor: Option<CloudCursor>) -> CoreResult<u32> {
+        match cursor {
+            Some(c) if c.revision == self.revision && c.source == source => Ok(c.offset),
+            Some(_) => Err(CoreError::LibraryChanged),
+            None => Ok(0),
+        }
+    }
+
     fn page<T>(
         &self,
         source: Source,
         cursor: Option<CloudCursor>,
         item: impl Fn(Fields<'_>) -> CoreResult<T>,
     ) -> CoreResult<CloudPage<T>> {
-        let offset = match cursor {
-            Some(c) if c.revision == self.revision && c.source == source => c.offset,
-            Some(_) => return Err(CoreError::LibraryChanged),
-            None => 0,
-        };
+        let offset = self.offset(source, cursor)?;
         let (resource, root, meta) = match source {
             Source::Playlists => ("containers".to_owned(), b"aply", PLAYLIST_FIELDS),
             Source::Songs => ("items".to_owned(), b"adbs", SONG_FIELDS),

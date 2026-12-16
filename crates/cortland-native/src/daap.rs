@@ -4,17 +4,20 @@ mod listing;
 pub use listing::{CloudCursor, CloudPage, CloudPlaylist, CloudSong};
 #[cfg(feature = "store-profile")]
 mod session;
+#[cfg(feature = "store-profile")]
+pub(crate) use session::ProfileSync;
 #[cfg(feature = "legacy-account")]
 pub(crate) use session::SESSION_FILE;
 #[cfg(feature = "store-profile")]
 pub use session::{LoginStep, SavedSession, StoreDevice, StoreLogin, StoreProtocol};
 #[cfg(feature = "store-profile")]
-pub(crate) use session::{ProfileSync, ReaderProvider};
-#[cfg(feature = "store-profile")]
 mod store;
 use crate::cloud::{CloudLibrary, Recording, is_apple_media_url};
 use cortland_core::{CoreError, CoreResult};
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 #[cfg(feature = "store-profile")]
 pub use store::Store;
 use url::Url;
@@ -41,7 +44,53 @@ pub struct LibrarySync<S> {
     revision: u32,
 }
 
-pub(crate) type Reader = LibrarySync<Box<dyn StoreSession>>;
+pub(crate) type Reader = LibrarySync<Arc<dyn StoreSession>>;
+
+/// Load and invalidate account-bound readers without requiring a saved profile
+/// in clients that only use in-memory authorization.
+pub(crate) trait ReaderProvider: Send + Sync {
+    fn reader(&self) -> CoreResult<Option<Arc<Reader>>>;
+    fn invalidate(&self, reader: &Arc<Reader>);
+}
+
+/// An attached transport stays bound to one subscriber. Renew only the
+/// DAAP session and snapshot, never the underlying account authorization.
+pub(crate) struct AttachedSync {
+    store: Arc<dyn StoreSession>,
+    cached: Mutex<Option<Arc<Reader>>>,
+}
+
+impl AttachedSync {
+    pub(crate) fn new(reader: Reader) -> Self {
+        Self {
+            store: reader.store.clone(),
+            cached: Mutex::new(Some(Arc::new(reader))),
+        }
+    }
+}
+
+impl ReaderProvider for AttachedSync {
+    fn reader(&self) -> CoreResult<Option<Arc<Reader>>> {
+        let mut cached = self.cached.lock().map_err(|_| invalid())?;
+        if cached.is_none() {
+            *cached = Some(Arc::new(LibrarySync::connect(self.store.clone())?));
+        }
+        Ok(cached.clone())
+    }
+
+    fn invalidate(&self, reader: &Arc<Reader>) {
+        if let Ok(mut cached) = self.cached.lock() {
+            cached.take_if(|current| Arc::ptr_eq(current, reader));
+        }
+    }
+}
+
+impl StoreSession for Arc<dyn StoreSession> {
+    fn get(&self, path: &str, headers: &[(&str, &str)], limit: usize) -> CoreResult<Vec<u8>> {
+        (**self).get(path, headers, limit)
+    }
+}
+
 impl StoreSession for Box<dyn StoreSession> {
     fn get(&self, path: &str, headers: &[(&str, &str)], limit: usize) -> CoreResult<Vec<u8>> {
         (**self).get(path, headers, limit)
@@ -49,12 +98,12 @@ impl StoreSession for Box<dyn StoreSession> {
 }
 
 impl<S: StoreSession> LibrarySync<S> {
-    pub(crate) fn boxed(self) -> Reader
+    pub(crate) fn shared(self) -> Reader
     where
         S: 'static,
     {
         LibrarySync {
-            store: Box::new(self.store),
+            store: Arc::new(self.store),
             session: self.session,
             database: self.database,
             revision: self.revision,
@@ -526,23 +575,132 @@ mod tests {
         }
     }
 
+    struct NoMusicApi;
+    impl cortland_core::TokenProvider for NoMusicApi {
+        fn developer_or_web_token(&self) -> CoreResult<String> {
+            panic!("unexpected Music API request")
+        }
+        fn media_user_token(&self) -> CoreResult<Option<String>> {
+            panic!("unexpected subscriber request")
+        }
+    }
+    #[test]
+    fn injected_store_renews_once_after_server_changes_and_ignores_stale_cursors() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        struct Changing(Arc<AtomicUsize>);
+        impl StoreSession for Changing {
+            fn get(
+                &self,
+                path: &str,
+                headers: &[(&str, &str)],
+                limit: usize,
+            ) -> CoreResult<Vec<u8>> {
+                if path == "login" {
+                    self.0.fetch_add(1, SeqCst);
+                }
+                let revision = self.0.load(SeqCst) as u32;
+                if path.starts_with("update?") {
+                    return Ok(field(b"mupd", &field(b"musr", &revision.to_be_bytes())));
+                }
+                if path.starts_with("databases?") {
+                    assert!(path.contains(&format!("revision-number={revision}&")));
+                    return Fixture(vec![]).get(
+                        "databases?session-id=7&revision-number=9&delta=0",
+                        headers,
+                        limit,
+                    );
+                }
+                if path.starts_with("databases/1/items?") {
+                    assert!(path.contains(&format!("revision-number={revision}&")));
+                    let current = revision.max(2);
+                    return Ok(field(
+                        b"adbs",
+                        &[field(b"musr", &current.to_be_bytes()), field(b"mlcl", &[])].concat(),
+                    ));
+                }
+                Fixture(vec![]).get(path, headers, limit)
+            }
+        }
+
+        let opens = Arc::new(AtomicUsize::new(0));
+        let library = CloudLibrary::new(Arc::new(NoMusicApi));
+        library
+            .attach_sync(LibrarySync::connect(Changing(opens.clone())).unwrap())
+            .unwrap();
+        assert!(matches!(
+            library.songs(None, None),
+            Err(CoreError::LibraryChanged)
+        ));
+        assert_eq!(opens.load(SeqCst), 1);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert!(library.songs(None, None).unwrap().items.is_empty()));
+            }
+        });
+        assert_eq!(opens.load(SeqCst), 2);
+        for (revision, source) in [(1, "songs"), (2, "playlists")] {
+            let stale = serde_json::from_value(
+                serde_json::json!({"offset":1,"revision":revision,"source":source}),
+            )
+            .unwrap();
+            assert!(matches!(
+                library.songs(None, Some(stale)),
+                Err(CoreError::LibraryChanged)
+            ));
+        }
+        assert!(library.attachment_lyrics(42).unwrap().is_none());
+        assert_eq!(opens.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn late_invalidation_preserves_the_replacement_reader() {
+        let sync = LibrarySync::connect(Fixture(Vec::new())).unwrap();
+        let provider = AttachedSync::new(sync.shared());
+        let first = provider.reader().unwrap().unwrap();
+        provider.invalidate(&first);
+        let replacement = provider.reader().unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&first, &replacement));
+        provider.invalidate(&first);
+        assert!(Arc::ptr_eq(
+            &replacement,
+            &provider.reader().unwrap().unwrap()
+        ));
+    }
+
     #[test]
     fn direct_attachment_denial_requires_store_access_without_music_api_calls() {
-        struct NoMusicApi;
-        impl cortland_core::TokenProvider for NoMusicApi {
-            fn developer_or_web_token(&self) -> CoreResult<String> {
-                panic!("unexpected Music API request")
-            }
-            fn media_user_token(&self) -> CoreResult<Option<String>> {
-                panic!("unexpected subscriber request")
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        struct Denied {
+            opens: Arc<AtomicUsize>,
+            status: u32,
+        }
+        impl StoreSession for Denied {
+            fn get(
+                &self,
+                path: &str,
+                headers: &[(&str, &str)],
+                limit: usize,
+            ) -> CoreResult<Vec<u8>> {
+                if path == "login" {
+                    self.opens.fetch_add(1, SeqCst);
+                }
+                Fixture(field(b"mstt", &self.status.to_be_bytes())).get(path, headers, limit)
             }
         }
         for status in [401_u32, 403, 429] {
-            let library = CloudLibrary::new(std::sync::Arc::new(NoMusicApi));
-            let sync =
-                LibrarySync::connect(Fixture(field(b"mstt", &status.to_be_bytes()))).unwrap();
+            let library = CloudLibrary::new(Arc::new(NoMusicApi));
+            let opens = Arc::new(AtomicUsize::new(0));
+            let sync = LibrarySync::connect(Denied {
+                opens: opens.clone(),
+                status,
+            })
+            .unwrap();
             library.attach_sync(sync).unwrap();
             let error = library.attachment_lyrics(42).unwrap_err();
+            assert_eq!(opens.load(SeqCst), 1);
+            assert!(library.attachment_lyrics(42).is_err());
+            assert_eq!(opens.load(SeqCst), if status == 429 { 1 } else { 2 });
             if status == 429 {
                 assert!(matches!(error, CoreError::RequestRejected(429)));
             } else {
