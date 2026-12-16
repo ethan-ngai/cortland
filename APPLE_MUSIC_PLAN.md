@@ -75,7 +75,7 @@ On macOS arm64, the Rust player opened a personal upload using a saved Music API
 
 A separate muted macOS run prepared the same upload as its own successor four seconds before EOF. With a one-second fade, the incoming playhead measured 1.022 seconds after the queue advanced. The first ten pages yielded no second eligible upload. Two distinct live uploads still need verification. The Rust transition tests compare converted PCM sample by sample and check manual skips. Both streams must share the same source rate, but the device rate can differ.
 
-Run one of these ignored tests with a default audio device and an upload longer than four seconds in the first ten library pages. The saved control uses `CORTLAND_APPLE_PROFILE_DIR`. The isolated test requires an independently authorized session as described in the [token session instructions](README.md#apple-music-streaming).
+Run one of these ignored tests with a default audio device and an upload longer than four seconds in the library. The saved control uses `CORTLAND_APPLE_PROFILE_DIR`. The isolated test requires an independently authorized session as described in the [token session instructions](README.md#apple-music-streaming).
 
 ```sh
 cargo test -p cortland-audio --no-default-features --features profile-tokens,rust-spatial --lib live_device_saved_upload -- --ignored --nocapture

@@ -463,7 +463,8 @@ mod tests {
         use cortland_core::{CoreError, LibraryItem, LibrarySection};
 
         let mut cursor = None;
-        for _ in 0..10 {
+        let mut seen = std::collections::HashSet::new();
+        loop {
             let page = catalog.fetch_library_page(LibrarySection::Songs, cursor.as_deref())?;
             if let Some(upload) = page.items.into_iter().find_map(|item| match item {
                 LibraryItem::Song(track)
@@ -475,13 +476,14 @@ mod tests {
             }) {
                 return Ok(upload);
             }
-            cursor = page.next;
-            if cursor.is_none() {
-                break;
+            let Some(next) = page.next else { break };
+            if !seen.insert(next.clone()) {
+                return Err(CoreError::LibraryChanged);
             }
+            cursor = Some(next);
         }
         Err(CoreError::Unavailable(
-            "A personal upload longer than four seconds in the first ten library pages",
+            "A personal upload longer than four seconds",
         ))
     }
 
