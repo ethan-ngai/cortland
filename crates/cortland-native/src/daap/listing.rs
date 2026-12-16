@@ -9,6 +9,7 @@ const SONG_FIELDS: &str = concat!(
     "dmap.itemid,dmap.itemname,com.apple.itunes.cloud-id,daap.songartist,daap.songalbum,",
     "daap.songalbumartist,daap.songcomposer,daap.songgenre,daap.songcomment,daap.songgrouping,",
     "daap.songtime,daap.songyear,daap.songdateadded,daap.songdatemodified,daap.songdatereleased,",
+    "daap.songuserplaycount,daap.songuserskipcount,",
     "daap.songdateplayed,daap.songuserrating,daap.songbitrate,daap.songsamplerate,daap.songformat,",
     "daap.songtracknumber,daap.songtrackcount,daap.songdiscnumber,daap.songdisccount"
 );
@@ -51,7 +52,7 @@ pub struct CloudPlaylist {
     pub has_cover_recipe: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSong {
     pub item_id: u32,
@@ -71,6 +72,8 @@ pub struct CloudSong {
     pub modified_at: Option<u32>,
     pub released_at: Option<u32>,
     pub last_played_at: Option<u32>,
+    pub play_count: Option<u32>,
+    pub skip_count: Option<u32>,
     pub rating: Option<u8>,
     pub bit_rate: Option<u16>,
     pub sample_rate: Option<u32>,
@@ -78,6 +81,26 @@ pub struct CloudSong {
     pub track_count: Option<u16>,
     pub disc_number: Option<u16>,
     pub disc_count: Option<u16>,
+}
+
+impl CloudSong {
+    /// Only fields with matching semantics in the local tag model. Keep the
+    /// Store's numeric rating and play history available on the raw song too.
+    pub fn tags(&self) -> cortland_core::UploadMetadata {
+        let positive = |n: Option<u16>| n.filter(|&v| v != 0).map(|v| v.to_string());
+        cortland_core::UploadMetadata {
+            album_artist: self.album_artist.clone(),
+            composer: self.composer.clone(),
+            comment: self.comment.clone(),
+            grouping: self.grouping.clone(),
+            genre: self.genre.clone(),
+            release_date: positive(self.year),
+            track_number: positive(self.track_number),
+            disc_number: positive(self.disc_number),
+            rating: self.rating.filter(|&v| v <= 100).map(|v| v.to_string()),
+            ..Default::default()
+        }
+    }
 }
 
 impl Fields<'_> {
@@ -153,6 +176,8 @@ impl<S: StoreSession> LibrarySync<S> {
                     modified_at: f.integer(b"asdm"),
                     released_at: f.integer(b"asdr"),
                     last_played_at: f.integer(b"aspl"),
+                    play_count: f.integer(b"aspc"),
+                    skip_count: f.integer(b"askp"),
                     rating: f.integer(b"asur"),
                     bit_rate: f.integer(b"asbr"),
                     sample_rate: f.integer(b"assr"),
@@ -257,6 +282,11 @@ mod tests {
                         vec![
                             field(b"aeCI", &u64::MAX.to_be_bytes()),
                             field(b"ascp", b"Composer"),
+                            field(b"ascm", b"Comment"),
+                            field(b"agrp", b"Group"),
+                            field(b"aspc", &70000u32.to_be_bytes()),
+                            field(b"askp", &0u32.to_be_bytes()),
+                            field(b"asur", &[80]),
                             field(b"astm", &1234u32.to_be_bytes()),
                             field(b"asyr", &2024u16.to_be_bytes()),
                         ],
@@ -306,11 +336,18 @@ mod tests {
         assert_eq!(song.composer.as_deref(), Some("Composer"));
         assert_eq!(song.duration_ms, Some(1234));
         assert_eq!(song.year, Some(2024));
+        assert_eq!(song.play_count, Some(70000));
+        assert_eq!(song.skip_count, Some(0));
+        let tags = song.tags();
+        assert_eq!(tags.comment.as_deref(), Some("Comment"));
+        assert_eq!(tags.grouping.as_deref(), Some("Group"));
+        assert_eq!(tags.rating.as_deref(), Some("80"));
         let cursor = serde_json::to_string(&page.next).unwrap();
         let second = sync
             .songs(None, serde_json::from_str(&cursor).unwrap())
             .unwrap();
         assert!(second.next.is_none());
+        assert!(second.items[0].play_count.is_none());
         assert_eq!(second.items[0].title.as_deref(), Some("Other"));
         sync.revision += 1;
         assert!(matches!(

@@ -103,6 +103,7 @@ pub enum TagSource {
     Stream,
     Playback,
     Library,
+    CloudSong,
     CloudAttachment,
 }
 

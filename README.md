@@ -202,7 +202,7 @@ To enable playlist edits, pass `--edit-playlists` before the profile directory o
 | `cloudAttachment` | Positive numeric `cloudId` from `cloudSongs`. Reads the raw lyrics attachment without resolving playback. Preserve all 64 bits of the ID. |
 | `cloudLyrics` | Library song `id`. Returns the raw Apple Cloud Library attachment or `null` when absent. Missing Store authorization returns `authRequired`. No local or LRCLIB fallback. |
 | `libraryUpload` | Library song `id`. Returns the validated personal upload, genres, release date, copyright, favorite status and Apple’s nullable `libraryHasLyrics` flag without playback, local or third-party enrichment. |
-| `uploadDetails` | Library song `id`, optional boolean `includeCloudLyrics` (default false). Returns the exact library upload, playback metadata when available, and each resolved tag’s source. |
+| `uploadDetails` | Library song `id`, optional boolean `includeCloudLyrics` (default false) and optional `cloudSongPage`. Returns the exact library upload, playback metadata when available, and each resolved tag’s source. |
 | `cloudMetadata` | Library song `id` beginning with `i.`. Returns recording tags, audio properties, duration in milliseconds, song ID, artwork availability, playback-reporting flag and the selected asset’s MD5 when available. |
 | `cloudArtwork` | Library song `id`. Returns the original image as standard base64 or `null` if absent. Signed URLs remain private. |
 | `lyrics` | Song `id`. Timings use Rust duration objects with `secs` and `nanos`. |
@@ -212,6 +212,8 @@ Search returns `artists`, `collections`, `tracks`, ordered `topResults` with typ
 ```jsonl
 {"id":4,"method":"searchLibrary","params":{"query":"piano","cursor":{"category":"songs","source":"library","offset":10}}}
 ```
+
+To include Store metadata in `uploadDetails`, add `"cloudSongPage":{}` to the parameters. This reads one Cloud Library page. Only a unique match on that page for the playback asset’s full cloud ID contributes tags. Existing values win. Check `cloudSong.item` for the original fields, including play and skip counts when supplied. For status `more`, repeat with the returned `cloudSong.next` object as `cloudSongPage.cursor`. Start over on `libraryChanged`. A missing Store grant returns status `authRequired` without losing the library and playback fields. Lyrics attachments are requested separately.
 
 For one personal upload, request `{"id":4,"method":"uploadDetails","params":{"id":"i.example","includeCloudLyrics":true}}`. Use a real library song ID. Cortland verifies the ID and play parameters before requesting playback metadata. `resolved.tags.lyrics` preserves the original text. `parsedLyrics` uses the library duration to validate LRC, enhanced LRC and TTML. Treat `untimed` lines as display-only. Missing text returns null. No audio, artwork or third-party lyrics are downloaded by this method. A playback failure leaves the library result intact and sets `playbackError`. Check `localMatched` and `streamProbed` before interpreting absent tags. The headless library service has no decoder and does not share the audio process’s in-memory cache.
 

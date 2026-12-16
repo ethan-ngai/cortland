@@ -150,6 +150,8 @@ enum Query {
         id: String,
         #[serde(default, rename = "includeCloudLyrics")]
         include_cloud_lyrics: bool,
+        #[serde(rename = "cloudSongPage")]
+        cloud_song_page: Option<upload::SongPage>,
     },
     CloudMetadata {
         id: String,
@@ -442,7 +444,8 @@ impl Services {
             Query::UploadDetails {
                 id,
                 include_cloud_lyrics,
-            } => self.upload_details(&id, include_cloud_lyrics)?,
+                cloud_song_page,
+            } => self.upload_details(&id, include_cloud_lyrics, cloud_song_page)?,
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
             Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
         })

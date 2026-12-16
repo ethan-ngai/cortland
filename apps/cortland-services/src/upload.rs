@@ -3,10 +3,23 @@
 use super::{Services, error_code};
 use cortland_core::{CoreResult, UploadMetadata};
 use cortland_native::cloud::{Recording, ResolvedTags, TagSource};
+use cortland_native::daap::{CloudCursor, CloudPage, CloudSong};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SongPage {
+    cursor: Option<CloudCursor>,
+}
+
 impl Services {
-    pub(super) fn upload_details(&self, id: &str, include_cloud_lyrics: bool) -> CoreResult<Value> {
+    pub(super) fn upload_details(
+        &self,
+        id: &str,
+        include_cloud_lyrics: bool,
+        cloud_song_page: Option<SongPage>,
+    ) -> CoreResult<Value> {
         let library = self.catalog.library_upload(id)?;
         let local = self
             .music
@@ -18,6 +31,12 @@ impl Services {
         };
         let mut resolved =
             ResolvedTags::resolve(local.as_ref(), Some(&library.tags()), recording.as_ref());
+        let song = cloud_song(
+            &mut resolved,
+            recording.as_ref(),
+            cloud_song_page,
+            |cursor| self.cloud.songs(None, cursor),
+        );
         let attachment = attachment_status(
             &mut resolved,
             include_cloud_lyrics,
@@ -37,8 +56,40 @@ impl Services {
             "playbackError": playback_error,
             "streamProbed": resolved.stream.is_some(),
             "attachmentStatus": attachment,
+            "cloudSong": song,
             "resolved": resolved,
         }))
+    }
+}
+
+// Bound each explicit lookup to one revision-checked Store page. Never
+// expose unrelated library rows or match on the DAAP item ID or a title.
+fn cloud_song(
+    resolved: &mut ResolvedTags<'_>,
+    recording: Option<&Recording>,
+    page: Option<SongPage>,
+    read: impl FnOnce(Option<CloudCursor>) -> CoreResult<CloudPage<CloudSong>>,
+) -> Value {
+    let Some(page) = page else { return Value::Null };
+    let Some(id) = recording.and_then(|r| r.cloud_id).filter(|id| *id != 0) else {
+        return json!({"status":"unavailable"});
+    };
+    let page = match read(page.cursor) {
+        Ok(page) => page,
+        Err(error) => return json!({"status":error_code(error)}),
+    };
+    let mut matches = page
+        .items
+        .into_iter()
+        .filter(|song| song.cloud_id == Some(id));
+    match (matches.next(), matches.next()) {
+        (Some(song), None) => {
+            resolved.include(TagSource::CloudSong, &song.tags());
+            json!({"status":"present","item":song})
+        }
+        (None, _) if page.next.is_some() => json!({"status":"more","next":page.next}),
+        (None, _) => json!({"status":"notFound"}),
+        _ => json!({"status":"ambiguous"}),
     }
 }
 
@@ -80,6 +131,94 @@ mod tests {
 
     fn recording() -> Recording {
         serde_json::from_value(json!({"cloud-id":u64::MAX, "itemId":-1})).unwrap()
+    }
+
+    #[test]
+    fn only_an_exact_cloud_match_fills_missing_fields() {
+        let recording = recording();
+        let library = UploadMetadata {
+            genre: Some("Library genre".into()),
+            ..Default::default()
+        };
+        let mut resolved = ResolvedTags::resolve(None, Some(&library), Some(&recording));
+        let first = || Some(SongPage { cursor: None });
+        let other = || CloudSong {
+            item_id: u32::MAX,
+            cloud_id: Some(u64::from(u32::MAX)),
+            comment: Some("unrelated".into()),
+            ..Default::default()
+        };
+        let song = || CloudSong {
+            item_id: 17,
+            cloud_id: Some(u64::MAX),
+            comment: Some("Notes".into()),
+            genre: Some("Store genre".into()),
+            rating: Some(0),
+            play_count: Some(42),
+            ..Default::default()
+        };
+        let page = |items| {
+            Ok(CloudPage {
+                items,
+                next: None,
+                total: None,
+            })
+        };
+        for (items, status) in [
+            (vec![other()], "notFound"),
+            (vec![song(), song()], "ambiguous"),
+        ] {
+            let result = cloud_song(&mut resolved, Some(&recording), first(), |_| page(items));
+            assert_eq!(result, json!({"status":status}));
+            assert!(resolved.tags.comment.is_none());
+        }
+        let result = cloud_song(&mut resolved, Some(&recording), first(), |_| {
+            page(vec![other(), song()])
+        });
+        assert_eq!(result["status"], "present");
+        assert_eq!(result["item"]["playCount"], 42);
+        assert!(!result.to_string().contains("unrelated"));
+        assert_eq!(resolved.tags.genre.as_deref(), Some("Library genre"));
+        assert_eq!(resolved.sources["genre"], TagSource::Library);
+        assert_eq!(resolved.tags.comment.as_deref(), Some("Notes"));
+        assert_eq!(resolved.sources["comment"], TagSource::CloudSong);
+        assert_eq!(resolved.tags.rating.as_deref(), Some("0"));
+        assert!(resolved.tags.lyrics.is_none());
+    }
+
+    #[test]
+    fn store_pages_are_explicit_and_errors_do_not_imply_absence() {
+        let recording = recording();
+        let mut resolved = ResolvedTags::default();
+        let first = || Some(SongPage { cursor: None });
+        let never = |_| panic!("unexpected Store read");
+        assert!(cloud_song(&mut resolved, Some(&recording), None, never).is_null());
+        assert_eq!(
+            cloud_song(&mut resolved, None, first(), never)["status"],
+            "unavailable"
+        );
+        let next = json!({"source":"songs","offset":100,"revision":33});
+        let result = cloud_song(&mut resolved, Some(&recording), first(), |cursor| {
+            assert!(cursor.is_none());
+            Ok(CloudPage {
+                items: vec![],
+                next: Some(serde_json::from_value(next.clone()).unwrap()),
+                total: None,
+            })
+        });
+        assert_eq!(result, json!({"status":"more","next":next}));
+        for (error, code) in [
+            (CoreError::LibraryChanged, "libraryChanged"),
+            (CoreError::AuthRequired("private".into()), "authRequired"),
+        ] {
+            let page = serde_json::from_value(json!({"cursor":result["next"]})).unwrap();
+            let failure = cloud_song(&mut resolved, Some(&recording), Some(page), |cursor| {
+                assert_eq!(json!(cursor), next);
+                Err(error)
+            });
+            assert_eq!(failure, json!({"status":code}));
+        }
+        assert!(resolved.sources.is_empty());
     }
 
     #[test]
