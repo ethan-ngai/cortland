@@ -95,19 +95,27 @@ impl Recording {
             .get_or_init(|| crate::upload::embedded(probe, None).unwrap_or_default());
     }
 
+    /// None means this asset has not been probed. A completed probe can
+    /// legitimately yield no text, even for songs with a cloud attachment.
+    pub fn stream_tags(&self) -> Option<&UploadMetadata> {
+        self.embedded.get()
+    }
+
     pub fn supplement(&self, mut tags: UploadMetadata) -> UploadMetadata {
-        if let Some(embedded) = self.embedded.get() {
-            tags.lyrics = tags.lyrics.or_else(|| embedded.lyrics.clone());
-            tags.composer = tags.composer.or_else(|| embedded.composer.clone());
-            tags.release_date = tags.release_date.or_else(|| embedded.release_date.clone());
-            tags.copyright = tags.copyright.or_else(|| embedded.copyright.clone());
+        if let Some(embedded) = self.stream_tags() {
+            tags.fill_missing(embedded);
         }
-        tags.composer = tags
-            .composer
-            .or_else(|| self.composer_name.clone().filter(|s| !s.trim().is_empty()));
-        tags.release_date = tags
-            .release_date
-            .or_else(|| self.year.filter(|y| *y > 0).map(|y| y.to_string()));
+        let text = |s: &Option<String>| s.as_ref().filter(|s| !s.trim().is_empty()).cloned();
+        let number = |n: Option<u32>| n.filter(|n| *n > 0).map(|n| n.to_string());
+        tags.fill_missing(&UploadMetadata {
+            composer: text(&self.composer_name),
+            album_artist: text(&self.playlist_artist_name),
+            genre: text(&self.genre),
+            release_date: number(self.year.map(u32::from)),
+            track_number: number(self.track_number),
+            disc_number: number(self.disc_number),
+            ..Default::default()
+        });
         tags
     }
 }
@@ -447,6 +455,37 @@ mod tests {
             remember(&mut recent, key, &mut other);
             assert!(other.supplement(Default::default()).lyrics.is_none());
         }
+    }
+
+    #[test]
+    fn local_stream_and_playback_have_distinct_precedence_per_field() {
+        let recording = Recording {
+            composer_name: Some("Playback".into()),
+            year: Some(2008),
+            track_number: Some(2),
+            genre: Some("Soul".into()),
+            ..Default::default()
+        };
+        assert!(recording.stream_tags().is_none());
+        recording.embedded.get_or_init(|| UploadMetadata {
+            composer: Some("Stream".into()),
+            release_date: Some("2008-01-02".into()),
+            lyrics: Some("Embedded".into()),
+            ..Default::default()
+        });
+        let merged = recording.supplement(UploadMetadata {
+            composer: Some("Original".into()),
+            comment: Some("Private".into()),
+            ..Default::default()
+        });
+        assert_eq!(merged.composer.as_deref(), Some("Original"));
+        assert_eq!(merged.release_date.as_deref(), Some("2008-01-02"));
+        assert_eq!(merged.lyrics.as_deref(), Some("Embedded"));
+        assert_eq!(merged.genre.as_deref(), Some("Soul"));
+        assert_eq!(merged.track_number.as_deref(), Some("2"));
+        assert!(recording.stream_tags().unwrap().comment.is_none());
+        let wire = serde_json::to_string(&recording).unwrap();
+        assert!(!wire.contains("Embedded") && !wire.contains("Private"));
     }
 
     #[test]

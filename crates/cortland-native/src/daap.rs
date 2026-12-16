@@ -90,7 +90,9 @@ impl<S: StoreSession> LibrarySync<S> {
     ) -> CoreResult<cortland_core::UploadMetadata> {
         let recording = library.recording(id)?;
         let mut tags = recording.supplement(Default::default());
-        tags.lyrics = self.custom_lyrics(&recording)?;
+        if tags.lyrics.is_none() {
+            tags.lyrics = self.custom_lyrics(&recording)?;
+        }
         Ok(tags)
     }
 
@@ -147,12 +149,10 @@ impl<S: StoreSession> LibrarySync<S> {
                 continue;
             }
             let value = fields.bytes(b"mdvl")?;
-            let Some(url) = std::str::from_utf8(value)
+            let url = std::str::from_utf8(value)
                 .ok()
                 .and_then(|s| Url::parse(s).ok())
-            else {
-                continue;
-            };
+                .ok_or_else(invalid)?;
             if !is_apple_media_url(&url) || url.fragment().is_some() || found.replace(url).is_some()
             {
                 return Err(invalid());
@@ -265,6 +265,7 @@ mod tests {
         assert!(attachment(vec![]).unwrap().is_none());
         assert!(attachment([entry(url), entry(url)].concat()).is_err());
         assert!(attachment(entry("https://apple.com.example.org/lyrics")).is_err());
+        assert!(attachment(entry("invalid url")).is_err());
         assert!(attachment(field(b"junk", &entry(url))).unwrap().is_none());
     }
     #[test]

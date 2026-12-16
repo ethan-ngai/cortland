@@ -281,8 +281,36 @@ mod tests {
 
         let cloud = config.cloud_library();
         let recording = cloud.cached(&track.id).expect("upload tags");
-        let tags = recording.supplement(Default::default());
-        eprintln!("embedded lyrics present = {}", tags.lyrics.is_some());
+        let tags = recording
+            .stream_tags()
+            .expect("decoder published stream metadata");
+        // Report field availability only. Never print private values or identifiers.
+        eprintln!(
+            "library: artwork={} composer={} track={} disc={}",
+            track.artwork_url.is_some(),
+            !track.writers.is_empty(),
+            track.number > 0,
+            track.disc_number.is_some()
+        );
+        eprintln!(
+            "playback: artwork={} composer={} year={} track={} disc={} bitrate={} sampleRate={} cloudId={}",
+            recording.has_artwork,
+            recording.composer_name.is_some(),
+            recording.year.is_some(),
+            recording.track_number.is_some(),
+            recording.disc_number.is_some(),
+            recording.bit_rate.is_some(),
+            recording.sample_rate.is_some(),
+            recording.cloud_id.is_some()
+        );
+        let fields = serde_json::to_value(tags).unwrap();
+        let present: Vec<_> = fields
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, value)| (!value.is_null()).then_some(key.as_str()))
+            .collect();
+        eprintln!("stream fields: {present:?}");
         assert!(matches!(
             cloud.require_cloud_lyrics(&track.id),
             Err(CoreError::AuthRequired(_))
@@ -293,27 +321,36 @@ mod tests {
     #[test]
     fn one_probe_recovers_id3_lyrics_and_still_decodes_audio() {
         use cortland_native::cloud::Recording;
-        // ID3v2.3 preceding mono 8 kHz PCM. All frame sizes are below 128,
-        // so the tag's syncsafe size fits in the final byte.
+        // ID3v2.3 preceding mono 8 kHz PCM. Use syncsafe tag length bytes.
         let mut bytes = b"ID3\x03\0\0\0\0\0\0".to_vec();
         for (key, value) in [
             (b"USLT", b"\0eng\0[00:01.20]First".as_slice()),
             (b"TCOM", b"\0Composer"),
             (b"TYER", b"\x002025"),
             (b"TCOP", b"\0Rights"),
+            (b"TIT1", b"\0Group"),
+            (b"COMM", b"\0eng\0Note"),
+            (b"TEXT", b"\0Writer"),
+            (b"TBPM", b"\x00124"),
+            (b"TRCK", b"\x0003/12"),
+            (b"TPOS", b"\x0002"),
+            (b"TSRC", b"\0TEST123"),
         ] {
             bytes.extend_from_slice(key);
             bytes.extend_from_slice(&(value.len() as u32).to_be_bytes());
             bytes.extend_from_slice(&[0, 0]);
             bytes.extend_from_slice(value);
         }
-        bytes[9] = (bytes.len() - 10) as u8;
+        let size = bytes.len() - 10;
+        bytes[8] = (size >> 7) as u8;
+        bytes[9] = (size & 127) as u8;
         bytes.extend_from_slice(b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0");
         bytes.extend_from_slice(b"\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\x01\0\x02\0");
         let stream = MediaSourceStream::new(Box::new(io::Cursor::new(bytes)), Default::default());
         let mut probe = Decoder::probe(stream, &Hint::new()).unwrap();
         let recording = Recording::default();
         let cached = recording.clone();
+        assert!(cached.stream_tags().is_none());
         recording.observe_stream(&mut probe);
         let mut decoder = Decoder::from_probe(probe).unwrap();
         assert_eq!(decoder.read().unwrap().unwrap().len(), 2);
@@ -322,6 +359,14 @@ mod tests {
         assert_eq!(tags.composer.as_deref(), Some("Composer"));
         assert_eq!(tags.release_date.as_deref(), Some("2025"));
         assert_eq!(tags.copyright.as_deref(), Some("Rights"));
+        let stream = cached.stream_tags().unwrap();
+        assert_eq!(stream.grouping.as_deref(), Some("Group"));
+        assert_eq!(stream.comment.as_deref(), Some("Note"));
+        assert_eq!(stream.lyricist.as_deref(), Some("Writer"));
+        assert_eq!(stream.bpm.as_deref(), Some("124"));
+        assert_eq!(stream.track_number.as_deref(), Some("03/12"));
+        assert_eq!(stream.disc_number.as_deref(), Some("02"));
+        assert_eq!(stream.isrc.as_deref(), Some("TEST123"));
         assert!(
             Recording::default()
                 .supplement(Default::default())

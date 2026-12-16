@@ -120,8 +120,18 @@ pub(crate) fn embedded(
     Some(UploadMetadata {
         lyrics: value(Key::Lyrics),
         composer: value(Key::Composer),
-        release_date: value(Key::Date),
+        release_date: value(Key::ReleaseDate).or_else(|| value(Key::Date)),
         copyright: value(Key::Copyright),
+        album_artist: value(Key::AlbumArtist),
+        genre: value(Key::Genre),
+        grouping: value(Key::ContentGroup),
+        comment: value(Key::Comment),
+        lyricist: value(Key::Lyricist).or_else(|| value(Key::Writer)),
+        isrc: value(Key::IdentIsrc),
+        track_number: value(Key::TrackNumber),
+        disc_number: value(Key::DiscNumber),
+        bpm: value(Key::Bpm),
+        rating: value(Key::Rating),
     })
 }
 
@@ -157,8 +167,41 @@ impl cortland_core::UploadSource for Reader {
 
     fn cloud_lyrics(&self, track: &Track) -> cortland_core::CoreResult<Option<String>> {
         match &self.cloud {
-            Some(library) if track.cloud_upload => library.custom_lyrics(&track.id),
+            Some(library) if track.cloud_upload => library.require_cloud_lyrics(&track.id),
             _ => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cortland_core::{CoreError, CoreResult, TokenProvider, UploadSource};
+    use std::sync::Arc;
+
+    struct NoRequests;
+
+    impl TokenProvider for NoRequests {
+        fn developer_or_web_token(&self) -> CoreResult<String> {
+            panic!("missing Store authorization should not resolve playback")
+        }
+
+        fn media_user_token(&self) -> CoreResult<Option<String>> {
+            panic!("missing Store authorization should not resolve playback")
+        }
+    }
+
+    #[test]
+    fn missing_attachment_access_is_not_an_empty_lyrics_response() {
+        let cloud = Arc::new(crate::cloud::CloudLibrary::new(Arc::new(NoRequests)));
+        let reader = upload_reader(None, Some(cloud));
+        let mut track = cortland_core::sample_library().default_collection().tracks[0].clone();
+        assert!(reader.cloud_lyrics(&track).unwrap().is_none());
+        track.cloud_upload = true;
+        track.id = "i.example".into();
+        assert!(matches!(
+            reader.cloud_lyrics(&track),
+            Err(CoreError::AuthRequired(_))
+        ));
     }
 }
