@@ -23,6 +23,7 @@ pub(crate) struct WebTokens {
 /// Public client configuration only. Never reads subscriber credentials.
 #[derive(Default)]
 pub struct WebDeveloperToken {
+    supplied: Option<Developer>,
     cached: Mutex<Cache>,
 }
 
@@ -47,8 +48,24 @@ impl WebTokens {
 }
 
 impl WebDeveloperToken {
+    /// Supply an explicitly browser-visible developer token. Never replace
+    /// an expired or malformed override with a different developer's token.
+    pub fn for_origin(value: String, origin: &str) -> CoreResult<Self> {
+        let value = Zeroizing::new(value);
+        let supplied = parse_for(&value, unix_time()?, Some(origin)).ok_or_else(unavailable)?;
+        Ok(Self {
+            supplied: Some(supplied),
+            ..Self::default()
+        })
+    }
+
     pub fn get(&self) -> CoreResult<String> {
         let now = unix_time()?;
+        if let Some(token) = &self.supplied {
+            return (token.expires > now.saturating_add(SKEW))
+                .then(|| token.value.to_string())
+                .ok_or_else(unavailable);
+        }
         self.get_or_fetch(now, None, || fetch(now))
     }
 
@@ -182,16 +199,22 @@ fn developer_from_module(js: &str, now: u64) -> Option<Developer> {
 
 // Structural and freshness checks only. Apple validates the signature.
 fn parse(value: &str, now: u64) -> Option<Developer> {
+    parse_for(value, now, None)
+}
+
+fn parse_for(value: &str, now: u64, origin: Option<&str>) -> Option<Developer> {
     #[derive(Deserialize)]
     struct Header {
         alg: String,
+        kid: Option<String>,
     }
     #[derive(Deserialize)]
     struct Claims {
         iat: u64,
         exp: u64,
-        root_https_origin: Vec<String>,
-        origin: Option<serde_json::Value>,
+        iss: Option<String>,
+        root_https_origin: Option<Vec<String>>,
+        origin: Option<Vec<String>>,
     }
 
     if value.len() > 8192 {
@@ -204,12 +227,34 @@ fn parse(value: &str, now: u64) -> Option<Developer> {
     if next()?.len() != 64
         || parts.next().is_some()
         || header.alg != "ES256"
-        || claims.root_https_origin != ["apple.com"]
-        || claims.origin.is_some()
         || claims.iat > now.saturating_add(SKEW)
         || claims.exp <= now.saturating_add(SKEW)
     {
         return None;
+    }
+    match origin {
+        None => {
+            if claims.root_https_origin? != ["apple.com"] || claims.origin.is_some() {
+                return None;
+            }
+        }
+        Some(origin) => {
+            let identifier = |s: &str| {
+                s.len() == 10
+                    && s.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            };
+            if !identifier(&header.kid?)
+                || !identifier(&claims.iss?)
+                || claims.root_https_origin.is_some()
+                || claims
+                    .origin
+                    .is_some_and(|allowed| !allowed.iter().any(|v| v == origin))
+                || claims.iat >= claims.exp
+            {
+                return None;
+            }
+        }
     }
     Some(Developer {
         value: Zeroizing::new(value.into()),
@@ -253,6 +298,24 @@ mod tests {
             encode(json!({"iat":100,"exp":exp,"root_https_origin":["apple.com"]})),
             URL_SAFE_NO_PAD.encode([0; 64])
         )
+    }
+
+    #[test]
+    fn browser_override_checks_origin_lifetime_and_developer_shape() {
+        let origin = "http://127.0.0.1:59387";
+        let encode = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let token = format!(
+            "{}.{}.{}",
+            encode(json!({"alg":"ES256","kid":"ABCD123456"})),
+            encode(json!({"iss":"TEAM123456","iat":100,"exp":300,"origin":[origin]})),
+            URL_SAFE_NO_PAD.encode([0; 64])
+        );
+        assert!(parse_for(&token, 100, Some(origin)).is_some());
+        assert!(parse_for(&token, 100, Some("http://127.0.0.1:59388")).is_none());
+        assert!(parse_for(&token, 240, Some(origin)).is_none());
+        assert!(parse_for(&fixture(300), 100, Some(origin)).is_none());
+        assert!(parse_for("subscriber", 100, Some(origin)).is_none());
+        assert!(parse(&token, 100).is_none());
     }
 
     #[test]

@@ -9,6 +9,15 @@ mod signer;
 
 use std::{path::Path, time::Duration};
 
+// Never use native session credentials as a browser-visible token.
+fn browser_token() -> Result<Option<String>, &'static str> {
+    match std::env::var("CORTLAND_WEB_DEVELOPER_TOKEN") {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err("Invalid web developer token"),
+    }
+}
+
 /// Serve a generated page on a fresh IPv4 loopback listener. The callback
 /// runs after binding and must return promptly so the browser can connect.
 pub fn run_local(
@@ -16,7 +25,13 @@ pub fn run_local(
     lifetime: Option<Duration>,
     ready: impl FnOnce(u16) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    service::local(0, assets::Assets::load(directory)?, lifetime, ready)
+    service::local(
+        0,
+        assets::Assets::load(directory)?,
+        browser_token()?,
+        lifetime,
+        ready,
+    )
 }
 
 pub fn run_cli() -> Result<(), &'static str> {
@@ -32,6 +47,7 @@ pub fn run_cli() -> Result<(), &'static str> {
             service::local(
                 port,
                 assets::Assets::load(directory.as_ref())?,
+                browser_token()?,
                 None,
                 |port| {
                     println!("http://127.0.0.1:{port}/");

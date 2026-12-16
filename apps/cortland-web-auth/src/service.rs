@@ -100,9 +100,14 @@ pub(super) fn serve(issuer: crate::signer::Issuer, port: u16) -> Result<(), &'st
     })
 }
 
-fn web(origin: String, assets: Assets) -> Endpoint {
-    let token = cortland_apple::WebDeveloperToken::default();
-    Endpoint {
+fn web(origin: String, assets: Assets, supplied: Option<String>) -> Result<Endpoint, &'static str> {
+    use cortland_apple::WebDeveloperToken;
+    let token = match supplied {
+        Some(value) => WebDeveloperToken::for_origin(value, &origin)
+            .map_err(|_| "Invalid or expired web developer token for this origin")?,
+        None => WebDeveloperToken::default(),
+    };
+    Ok(Endpoint {
         origin,
         token: Box::new(move || {
             token
@@ -111,22 +116,26 @@ fn web(origin: String, assets: Assets) -> Endpoint {
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
         }),
         assets,
-    }
+    })
 }
 
 pub(super) fn serve_web(origin: String, port: u16) -> Result<(), &'static str> {
-    run(port, None, |_| Ok(web(origin, Assets::default())))
+    run(port, None, |_| {
+        web(origin, Assets::default(), crate::browser_token()?)
+    })
 }
 
 pub(super) fn local(
     port: u16,
     assets: Assets,
+    supplied: Option<String>,
     lifetime: Option<Duration>,
     ready: impl FnOnce(u16) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     run(port, lifetime, |port| {
+        let endpoint = web(format!("http://127.0.0.1:{port}"), assets, supplied)?;
         ready(port)?;
-        Ok(web(format!("http://127.0.0.1:{port}"), assets))
+        Ok(endpoint)
     })
 }
 
@@ -213,9 +222,24 @@ mod tests {
     }
 
     #[test]
+    fn invalid_browser_override_rejects_launch_before_opening_a_tab() {
+        let result = local(
+            0,
+            Assets::default(),
+            Some("private".into()),
+            None,
+            |_| panic!(),
+        );
+        assert_eq!(
+            result,
+            Err("Invalid or expired web developer token for this origin")
+        );
+    }
+
+    #[test]
     fn launch_failure_closes_the_bound_listener() {
         let mut address = None;
-        let result = local(0, Assets::default(), None, |port| {
+        let result = local(0, Assets::default(), None, None, |port| {
             address = Some((Ipv4Addr::LOCALHOST, port));
             assert!(std::net::TcpListener::bind(address.unwrap()).is_err());
             Err("browser unavailable")
@@ -231,6 +255,7 @@ mod tests {
         local(
             0,
             Assets::default(),
+            None,
             Some(Duration::from_millis(50)),
             |port| {
                 let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
@@ -269,7 +294,7 @@ mod tests {
 
     #[test]
     fn local_token_requests_require_the_original_loopback_port_and_origin() {
-        let endpoint = web("http://127.0.0.1:4321".into(), Assets::default());
+        let endpoint = web("http://127.0.0.1:4321".into(), Assets::default(), None).unwrap();
         for (host, site) in [
             ("127.0.0.1:4322", "same-origin"),
             ("localhost:4321", "same-origin"),
