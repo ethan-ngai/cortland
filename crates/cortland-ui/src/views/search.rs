@@ -216,6 +216,14 @@ impl<'a> SearchHit<'a> {
         }
     }
 
+    fn playback_unavailable(self, app: &CortlandApp) -> bool {
+        match self {
+            Self::Song(track, _) => !app.can_play_song(track),
+            Self::ArtistSong(_, song) => !app.supports_song_id(song.playback_id()),
+            _ => false,
+        }
+    }
+
     fn library_only(self) -> bool {
         matches!(self, Self::Song(track, _) if !track.is_playable())
     }
@@ -912,7 +920,7 @@ pub(crate) fn render_search_preview(
                 .take(PREVIEW_HIT_LIMIT)
                 .map(|hit| {
                     let (link, hovered, id) =
-                        hit_link(None, "preview", hit, false, theme, window, cx);
+                        hit_link(None, "preview", hit, false, app, window, cx);
                     link.h(PREVIEW_HIT_HEIGHT)
                         .flex_none()
                         .child(search_song_swipe(
@@ -1233,13 +1241,12 @@ fn search_result_item(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Link {
-    let theme = app.theme();
     let (link, hovered, id) = hit_link(
         None,
         group.title(),
         hit,
         group == SearchSection::TopResults,
-        theme,
+        app,
         window,
         cx,
     );
@@ -1485,7 +1492,7 @@ fn artwork_tile_with_layout(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Link {
-    let (link, hovered, key) = hit_link(None, group, hit, false, app.theme(), window, cx);
+    let (link, hovered, key) = hit_link(None, group, hit, false, app, window, cx);
     let play = collection_play(hit, &key, hovered, app, cx);
     let width = layout.width;
     link.w_full().child(
@@ -1776,7 +1783,7 @@ fn library_song_row(
             SearchSection::Songs.title(),
             hit,
             false,
-            theme,
+            app,
             window,
             cx,
         )
@@ -1847,7 +1854,7 @@ fn hit_link(
     group: &'static str,
     hit: SearchHit<'_>,
     card: bool,
-    theme: CortlandTheme,
+    app: &CortlandApp,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> (Link, bool, SharedString) {
@@ -1869,7 +1876,7 @@ fn hit_link(
     let click_origin = origin.clone();
     let (link, hovered) = result_link(
         key.clone(),
-        theme,
+        app.theme(),
         card,
         prefetch,
         window,
@@ -1903,9 +1910,12 @@ fn hit_link(
     } else {
         hit.title().to_owned()
     });
+    let disabled = hit.playback_unavailable(app);
     (
-        target.with_origin(origin).bind(link, cx.weak_entity()),
-        hovered,
+        target
+            .with_origin(origin)
+            .bind(link.disabled(disabled), cx.weak_entity()),
+        hovered && !disabled,
         key,
     )
 }
@@ -2077,7 +2087,7 @@ pub(crate) fn compact_song_result(
     cx: &mut Context<CortlandApp>,
 ) -> Link {
     let hit = SearchHit::Song(track, &track.id);
-    let (link, hovered, id) = hit_link(None, group, hit, false, app.theme(), window, cx);
+    let (link, hovered, id) = hit_link(None, group, hit, false, app, window, cx);
     let size = px(38.);
     link.w_full().child(
         hit_row(app, hit, size, false, (hovered, id), false, (window, cx))

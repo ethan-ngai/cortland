@@ -215,8 +215,12 @@ impl CortlandApp {
                 Some("Apple Music playback is unavailable on this device.".into());
             return;
         }
+        let mut order = collect_queue(self.track_playback(), &tracks);
+        if order.is_empty() {
+            self.playback_error = Some("No playable tracks in this station.".into());
+            return;
+        }
         self.stations.reset();
-        let mut order = collect_queue(&tracks);
         order.splice(1..1, self.take_upcoming_manual());
         self.replace_queue(order, None);
         self.stations.queue = Some(StationQueue {
@@ -260,6 +264,7 @@ impl CortlandApp {
                     return;
                 }
                 let result = result.map(|mut tracks| {
+                    tracks.retain(|track| app.can_play_song(track));
                     if app.skips_explicit() {
                         tracks.retain(|song| !song.explicit);
                     }

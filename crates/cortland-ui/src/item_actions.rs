@@ -326,11 +326,11 @@ impl CortlandApp {
             return rows;
         }
         let song = self.menu_song(target);
-        let can_use_song =
-            song.as_ref().is_some_and(Track::is_playable) && !self.is_broadcast_item(item);
+        let can_use_song = song.as_ref().is_some_and(|track| self.can_play_song(track))
+            && !self.is_broadcast_item(item);
         let can_use_collection = target
             .collection_id()
-            .is_some_and(|id| self.can_request_collection_tracks(id));
+            .is_some_and(|id| self.can_request_collection_playback(id));
         if let Some(video) = &target.music_video {
             let playing = self.music_video_playback(&video.id, cx) == MusicVideoPlayback::Playing;
             rows.extend(MenuRow::when_available(
@@ -485,7 +485,10 @@ impl CortlandApp {
         let can_append_song =
             (song.is_some() && !self.is_broadcast_item(item)) || target.music_video.is_some();
         if can_append_song || target.collection_id().is_some() {
-            let can_append = (can_append_song || can_use_collection)
+            let can_append = (can_append_song
+                || target.collection_id().is_some_and(|id| {
+                    self.can_request_collection_tracks(id, TrackPlayback::Standard)
+                }))
                 && (self.can_create_playlist()
                     || self.available_playlist_destinations().next().is_some());
             rows.extend(MenuRow::when_available(
@@ -981,7 +984,10 @@ impl CortlandApp {
             }
         } else if let Some(origin) = &target.song_origin {
             self.play_song_origin(origin, target.id(), false, cx);
-        } else if let Some(track) = self.menu_song(target).filter(Track::is_playable) {
+        } else if let Some(track) = self
+            .menu_song(target)
+            .filter(|track| self.can_play_song(track))
+        {
             self.play_single_track(track, cx);
         }
     }
@@ -992,7 +998,7 @@ impl CortlandApp {
                 && collection
                     .tracks
                     .get(index)
-                    .is_some_and(|track| track.id == song && track.is_playable())
+                    .is_some_and(|track| track.id == song && self.can_play_song(track))
         })
     }
 

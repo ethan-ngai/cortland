@@ -156,7 +156,11 @@ pub(crate) fn render_artist_stage(
     )
     .clamp(0., 1.);
     let has_songs = !artist.top_songs.is_empty();
-    let can_play_all = has_songs && app.artist_songs_complete();
+    let can_play_all = app.artist_songs_complete()
+        && artist
+            .top_songs
+            .iter()
+            .any(|song| app.supports_song_id(song.playback_id()));
     let play_opacity = spring(
         ("artist-play-ready", artist.id.clone()),
         f32::from(can_play_all),
@@ -982,9 +986,11 @@ fn render_top_song_row(
         is_playing,
         show_divider,
         theme: *theme,
-        on_play: Box::new(cx.listener(move |this, _, _, cx| {
-            this.play_song_origin(&origin, click_song.playback_id(), true, cx);
-        })),
+        on_play: app.supports_song_id(click_song.playback_id()).then(|| {
+            Box::new(cx.listener(move |this, _, _, cx| {
+                this.play_song_origin(&origin, click_song.playback_id(), true, cx);
+            })) as ClickHandler
+        }),
     }
 }
 
@@ -1190,7 +1196,7 @@ struct SpringTopSongRow {
     show_divider: bool,
     theme: CortlandTheme,
     on_menu: MenuTrigger,
-    on_play: ClickHandler,
+    on_play: Option<ClickHandler>,
 }
 
 impl RenderOnce for SpringTopSongRow {
@@ -1230,6 +1236,7 @@ impl RenderOnce for SpringTopSongRow {
             self.song.album_title.clone()
         };
 
+        let hovered = hovered && self.on_play.is_some();
         let row = div()
             .id(SharedString::from(format!("top-song-{}", self.song.id)))
             .relative()
@@ -1241,7 +1248,6 @@ impl RenderOnce for SpringTopSongRow {
             .flex()
             .items_center()
             .gap_3()
-            .cursor_pointer()
             .on_hover(move |entered, _, cx| {
                 let entered = *entered;
                 hover_st.update(cx, |h, cx| {
@@ -1252,7 +1258,9 @@ impl RenderOnce for SpringTopSongRow {
                 });
             })
             .on_mouse_down(MouseButton::Right, self.on_menu)
-            .on_click(self.on_play)
+            .when_some(self.on_play, |row, play| {
+                row.cursor_pointer().on_click(play)
+            })
             .child(SongArtwork {
                 id: format!("artist-song-{}", self.song.id).into(),
                 cover: self.cover,

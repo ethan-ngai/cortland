@@ -92,6 +92,7 @@ pub(super) struct LivePlayer {
     play_pending: usize,
     seek_pending: bool,
     volume_pending: bool,
+    pub(super) track_playback: cortland_core::TrackPlayback,
     supports_volume: bool,
     supports_settings: bool,
     pub(super) device_query: Option<fn() -> Vec<String>>,
@@ -117,6 +118,7 @@ impl LivePlayer {
             }
         }));
         let (updates, results) = async_channel::unbounded();
+        let track_playback = engine.track_playback();
         let supports_volume = engine.supports_volume();
         let supports_settings = save.is_some();
         let device_query = engine.output_device_query();
@@ -240,6 +242,7 @@ impl LivePlayer {
             play_pending: 0,
             seek_pending: false,
             volume_pending: false,
+            track_playback,
             supports_volume,
             supports_settings,
             device_query,
@@ -375,6 +378,7 @@ impl CortlandApp {
     }
 
     pub fn restore_playback(&mut self, mut session: PlaybackSession, cx: &mut Context<Self>) {
+        self.track_playback().filter_session(&mut session);
         let dropped = session
             .history
             .len()

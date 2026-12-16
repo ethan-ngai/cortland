@@ -143,7 +143,8 @@ impl CortlandApp {
         }
         let loaded = artist.top_songs.len();
         let queue = artist_queue(&artist.top_songs, |id| {
-            self.library_track(id).is_some_and(Track::is_playable)
+            self.library_track(id)
+                .is_some_and(|track| self.can_play_song(track))
         });
         let generation = self.queue_generation;
         self.play_list(queue, source, current, cx);
@@ -167,7 +168,8 @@ impl CortlandApp {
         self.playlist_queue_progress = None;
         if let Some(artist) = self.library.artist(id) {
             let mut tail = artist_queue(&artist.top_songs, |id| {
-                self.library_track(id).is_some_and(Track::is_playable)
+                self.library_track(id)
+                    .is_some_and(|track| self.can_play_song(track))
             });
             tail.retain(|row| row.source_index >= self.playlist_queue_loaded);
             let insert =

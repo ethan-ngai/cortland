@@ -72,7 +72,7 @@ use cortland_core::{
     CollectionKind, CompanionDefaultTab, CoreResult, DiscoveryPage, LibrarySection, LyricLine,
     PlaybackCollection, PlaybackEngine, PlaybackSession, PlaybackState, QueuePlacement,
     QueuedTrack, RepeatMode, SearchResultId, SidebarDefaultState, ThemePreference, Track,
-    TrackClickBehavior, sample_library,
+    TrackClickBehavior, TrackPlayback, sample_library,
 };
 use gpui_kit::{
     base::{
@@ -346,17 +346,28 @@ fn remember_search(recent: &mut Vec<String>, query: &str) {
     recent.truncate(8);
 }
 
-fn collect_queue<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Vec<QueuedTrack> {
+fn queue_rows<'a>(
+    scope: TrackPlayback,
+    tracks: impl IntoIterator<Item = &'a Track>,
+    loaded: usize,
+) -> impl Iterator<Item = QueuedTrack> {
     tracks
         .into_iter()
         .enumerate()
-        .filter(|(_, track)| track.is_playable())
+        .skip(loaded)
+        .filter(move |(_, track)| scope.allows(track))
         .map(|(source_index, track)| QueuedTrack {
             id: track.id.clone(),
             source_index,
             placement: None,
         })
-        .collect()
+}
+
+fn collect_queue<'a>(
+    scope: TrackPlayback,
+    tracks: impl IntoIterator<Item = &'a Track>,
+) -> Vec<QueuedTrack> {
+    queue_rows(scope, tracks, 0).collect()
 }
 
 #[cfg(test)]
@@ -365,10 +376,11 @@ fn append_playlist_tracks(queue: &mut Vec<QueuedTrack>, tracks: &[Track]) -> boo
         .iter()
         .filter(|entry| entry.placement.is_none())
         .count();
-    append_playlist_page(queue, tracks, loaded, 0)
+    append_playlist_page(TrackPlayback::Standard, queue, tracks, loaded, 0)
 }
 
 fn append_playlist_page(
+    scope: TrackPlayback,
     queue: &mut Vec<QueuedTrack>,
     tracks: &[Track],
     loaded: usize,
@@ -384,19 +396,7 @@ fn append_playlist_page(
         return false;
     }
     let insert_at = queue::collection_tail_start(queue).max(upcoming_start);
-    queue.splice(
-        insert_at..insert_at,
-        tracks
-            .iter()
-            .enumerate()
-            .skip(loaded)
-            .filter(|(_, track)| track.is_playable())
-            .map(|(source_index, track)| QueuedTrack {
-                id: track.id.clone(),
-                source_index,
-                placement: None,
-            }),
-    );
+    queue.splice(insert_at..insert_at, queue_rows(scope, tracks, loaded));
     true
 }
 
@@ -597,7 +597,7 @@ impl CortlandApp {
         } else {
             (HashSet::new(), HashSet::new())
         };
-        let playback_order = collect_queue(initial_tracks);
+        let playback_order = collect_queue(TrackPlayback::Standard, initial_tracks);
 
         let scrub_slider = cx.new(|_| {
             SliderState::new()
@@ -1873,7 +1873,7 @@ impl CortlandApp {
             .collection(id)
             .filter(|collection| self.can_play_collection_tracks(collection))
         {
-            let queue = collect_queue(&collection.tracks);
+            let queue = collect_queue(self.track_playback(), &collection.tracks);
             let source = self.collection_source(collection);
             self.play_collection_sequence(queue, source, None, cx);
             true
@@ -1882,8 +1882,25 @@ impl CortlandApp {
         }
     }
 
+    pub(crate) fn track_playback(&self) -> TrackPlayback {
+        self.live_player
+            .as_ref()
+            .map_or(TrackPlayback::Standard, |p| p.track_playback)
+    }
+
+    pub(crate) fn can_play_song(&self, track: &Track) -> bool {
+        self.track_playback().allows(track)
+    }
+
+    pub(crate) fn supports_song_id(&self, id: &str) -> bool {
+        self.track_playback() == TrackPlayback::Standard
+            || self
+                .library_track(id)
+                .is_some_and(|t| self.can_play_song(t))
+    }
+
     pub(crate) fn can_play_collection_tracks(&self, collection: &Collection) -> bool {
-        collection.has_playable_tracks()
+        self.track_playback().any(collection)
             && (self.collection_load_complete(&collection.id)
                 || (collection.kind == CollectionKind::Playlist
                     && !self.playback.shuffle
@@ -1891,12 +1908,12 @@ impl CortlandApp {
                         || collection
                             .tracks
                             .iter()
-                            .any(|track| track.is_playable() && !track.explicit))))
+                            .any(|track| self.can_play_song(track) && !track.explicit))))
     }
 
     pub(crate) fn can_play_collection_row(&self, collection: &Collection) -> bool {
         self.can_play_collection_tracks(collection)
-            || (collection.has_playable_tracks()
+            || (self.track_playback().any(collection)
                 && collection.kind == CollectionKind::Playlist
                 && self.app_settings().playback_behavior.track_click_behavior
                     == TrackClickBehavior::PlaySongOnly)
@@ -2001,9 +2018,9 @@ impl CortlandApp {
 
     fn shuffle_collection_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(collection) = self.library.collection(id).filter(|collection| {
-            collection.has_playable_tracks() && self.collection_load_complete(id)
+            self.track_playback().any(collection) && self.collection_load_complete(id)
         }) {
-            let queue = collect_queue(&collection.tracks);
+            let queue = collect_queue(self.track_playback(), &collection.tracks);
             let source = self.collection_source(collection);
             self.playback.shuffle = true;
             self.play_collection_sequence(queue, source, None, cx);
@@ -2025,7 +2042,10 @@ impl CortlandApp {
 
     pub(crate) fn play_active_collection_track(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(collection) = self.active_collection().filter(|collection| {
-            collection.tracks.get(index).is_some_and(Track::is_playable)
+            collection
+                .tracks
+                .get(index)
+                .is_some_and(|track| self.can_play_song(track))
                 && self.can_play_collection_row(collection)
         }) else {
             return;
@@ -2053,13 +2073,17 @@ impl CortlandApp {
         let Some(collection) = self.library.collection(collection_id) else {
             return;
         };
-        if !collection.tracks.get(index).is_some_and(Track::is_playable) {
+        if !collection
+            .tracks
+            .get(index)
+            .is_some_and(|track| self.can_play_song(track))
+        {
             return;
         }
         let source = self.collection_source(collection);
         match self.app_settings().playback_behavior.track_click_behavior {
             TrackClickBehavior::ReplaceQueue => {
-                let queue = collect_queue(&collection.tracks);
+                let queue = collect_queue(self.track_playback(), &collection.tracks);
                 self.play_collection_sequence(queue, source, Some(index), cx);
             }
             TrackClickBehavior::PlaySongOnly => {
@@ -2085,7 +2109,10 @@ impl CortlandApp {
     }
 
     pub(super) fn play_single_track(&mut self, track: Track, cx: &mut Context<Self>) {
-        let queue = collect_queue(std::iter::once(&track));
+        if !self.can_play_song(&track) {
+            return;
+        }
+        let queue = collect_queue(self.track_playback(), std::iter::once(&track));
         self.queued_track_details.insert(track.id.clone(), track);
         self.play_queue(queue, None, Some(0), cx);
     }
@@ -2133,6 +2160,7 @@ impl CortlandApp {
             .map(|index| self.playback_order[index].source_index);
         let start = self.upcoming_queue_start();
         let extended = append_playlist_page(
+            self.track_playback(),
             Arc::make_mut(&mut self.playback_order),
             &playlist.tracks,
             self.playlist_queue_loaded,
@@ -3224,17 +3252,69 @@ mod queue_tests {
     }
 
     #[test]
+    fn uploads_only_keeps_occurrences_across_catalog_only_pages() {
+        let library = sample_library();
+        let song = library.collections()[0].tracks[0].clone();
+        let mut upload = song.clone();
+        upload.id = "i.myUpload".into();
+        upload.cloud_upload = true;
+        let mut unavailable = upload.clone();
+        unavailable.unavailable = true;
+        let mut invalid = upload.clone();
+        invalid.id = "i.invalid/id".into();
+        let mut unmatched = upload.clone();
+        unmatched.cloud_upload = false;
+        let tracks = [
+            song.clone(),
+            upload.clone(),
+            song.clone(),
+            unavailable,
+            invalid,
+            unmatched,
+            upload,
+        ];
+        let scope = super::TrackPlayback::UploadsOnly;
+        let mut queue = super::collect_queue(scope, &tracks[..2]);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].source_index, 1);
+        assert!(super::append_playlist_page(
+            scope,
+            &mut queue,
+            &tracks[..6],
+            2,
+            1
+        ));
+        assert_eq!(queue.len(), 1);
+        assert!(super::append_playlist_page(
+            scope, &mut queue, &tracks, 6, 1
+        ));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[1].source_index, 6);
+        assert_eq!(queue[0].id, queue[1].id);
+        assert_eq!(reorder_playback(&mut queue, true, Some(6)), Some(0));
+        assert_eq!(queue[0].source_index, 6);
+        assert!(super::TrackPlayback::Standard.allows(&song));
+        assert!(!scope.allows(&song));
+    }
+
+    #[test]
     fn disabled_rows_preserve_source_indices_through_paging_and_shuffle() {
         let library = sample_library();
         let mut list = library.collections()[0].clone();
         list.tracks.truncate(3);
         list.tracks[0].unavailable = true;
         list.tracks[2].id = "i.local".into();
-        let mut queue = super::collect_queue(&list.tracks);
+        let mut queue = super::collect_queue(super::TrackPlayback::Standard, &list.tracks);
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].source_index, 1);
         list.tracks.push(list.tracks[1].clone());
-        assert!(super::append_playlist_page(&mut queue, &list.tracks, 3, 1));
+        assert!(super::append_playlist_page(
+            super::TrackPlayback::Standard,
+            &mut queue,
+            &list.tracks,
+            3,
+            1
+        ));
         assert_eq!(queue[1].source_index, 3);
         assert_eq!(reorder_playback(&mut queue, true, Some(3)), Some(0));
         assert_eq!(queue[0].source_index, 3);
@@ -3243,15 +3323,21 @@ mod queue_tests {
             .iter_mut()
             .for_each(|track| track.unavailable = true);
         assert!(!list.has_playable_tracks());
-        assert!(super::collect_queue(&list.tracks).is_empty());
+        assert!(super::collect_queue(super::TrackPlayback::Standard, &list.tracks).is_empty());
     }
 
     #[test]
     fn playlist_pagination_does_not_reinsert_removed_tail_occurrences() {
         let library = sample_library();
         let tracks = &library.collections()[0].tracks[..3];
-        let mut queue = super::collect_queue(tracks.iter().take(1));
-        assert!(super::append_playlist_page(&mut queue, tracks, 2, 1));
+        let mut queue = super::collect_queue(super::TrackPlayback::Standard, tracks.iter().take(1));
+        assert!(super::append_playlist_page(
+            super::TrackPlayback::Standard,
+            &mut queue,
+            tracks,
+            2,
+            1
+        ));
         assert_eq!(
             queue
                 .iter()

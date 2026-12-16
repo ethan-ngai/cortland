@@ -56,6 +56,12 @@ impl CollectionPlay {
 
 impl RenderOnce for CollectionPlay {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(app) = self.app.upgrade() {
+            let app = app.read(cx);
+            if !app.can_request_collection_playback(&self.collection) {
+                return div().id((self.key, "collection-play")).absolute();
+            }
+        }
         let focus = Self::focus_handle(self.key.clone(), window, cx);
         let key = (self.key, "collection-play");
         let revealed = self.hovered || focus.is_focused(window);

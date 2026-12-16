@@ -201,7 +201,8 @@ impl CortlandApp {
     }
 
     pub(super) fn autoplay_enabled(&self) -> bool {
-        self.app_settings().playback_behavior.autoplay_similar
+        self.track_playback() == TrackPlayback::Standard
+            && self.app_settings().playback_behavior.autoplay_similar
             && !self.autoplay.cleared
             && !self.stations.has_queue()
             && self.stations.broadcast_track().is_none()

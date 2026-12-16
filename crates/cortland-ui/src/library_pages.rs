@@ -103,11 +103,14 @@ struct PlayAll {
     generation: u64,
 }
 
-fn song_queue(hits: &[SearchHit<'_>]) -> Vec<QueuedTrack> {
-    collect_queue(hits.iter().filter_map(|hit| match hit {
-        SearchHit::Song(track, _) if hit.playback_id().is_some() => Some(*track),
-        _ => None,
-    }))
+fn song_queue(scope: TrackPlayback, hits: &[SearchHit<'_>]) -> Vec<QueuedTrack> {
+    collect_queue(
+        scope,
+        hits.iter().filter_map(|hit| match hit {
+            SearchHit::Song(track, _) if hit.playback_id().is_some() => Some(*track),
+            _ => None,
+        }),
+    )
 }
 
 fn sort_text(text: &str, ignore_articles: bool) -> String {
@@ -176,12 +179,13 @@ impl CortlandApp {
     }
 
     fn queue_selected_songs(&mut self, placement: QueuePlacement, cx: &mut Context<Self>) {
-        let ids = self.selected_songs();
-        if ids.is_empty() || self.playback_pending() {
+        if self.playback_pending() {
             return;
         }
         let before = self.playback_order.clone();
-        self.enqueue_track_ids(ids, placement, cx);
+        if !self.enqueue_track_ids(self.selected_songs(), placement, cx) {
+            return;
+        }
         self.library_pages.undo = Some(QueueUndo {
             before,
             after: Arc::downgrade(&self.playback_order),
@@ -422,7 +426,10 @@ impl CortlandApp {
             cx.notify();
             return;
         }
-        let queue = song_queue(&self.library_hits(LibrarySection::Songs));
+        let queue = song_queue(
+            self.track_playback(),
+            &self.library_hits(LibrarySection::Songs),
+        );
         if queue.is_empty() {
             self.playback_error = Some("No songs in your library are available to play.".into());
             cx.notify();
@@ -736,6 +743,7 @@ pub(super) fn render(
                     .child(format!("{} selected", selected.len())),
             );
             if app.can_play_queue() {
+                let can_queue = selected.iter().any(|id| app.supports_song_id(id));
                 for (label, placement) in [
                     (crate::labels::PLAY_NEXT.text(), QueuePlacement::Next),
                     (crate::labels::ENQUEUE.text(), QueuePlacement::Append),
@@ -749,7 +757,7 @@ pub(super) fn render(
                                 app.queue_selected_songs(placement, cx)
                             }),
                         )
-                        .disabled(selected.is_empty() || app.playback_pending()),
+                        .disabled(!can_queue || app.playback_pending()),
                     );
                 }
             }
@@ -808,6 +816,12 @@ pub(super) fn render(
                     .disabled(app.playback_pending()),
                 );
             }
+            let can_play = app.track_playback() == TrackPlayback::Standard
+                || loading
+                || load.is_some_and(|l| l.next.is_some())
+                || hits
+                    .iter()
+                    .any(|hit| matches!(hit, SearchHit::Song(song, _) if app.can_play_song(song)));
             for (label, shuffle) in [
                 (crate::labels::PLAY_ALL.text(), false),
                 (crate::labels::SHUFFLE.text(), true),
@@ -823,7 +837,7 @@ pub(super) fn render(
                 );
                 actions = actions.child(
                     link.accessibility_label(label)
-                        .disabled(app.playback_pending())
+                        .disabled(!can_play || app.playback_pending())
                         .child(
                             div()
                                 .px_2()
@@ -994,12 +1008,15 @@ mod tests {
         track.id = "42".into();
         let mut second = track.clone();
         second.id = "12".into();
-        let queue = super::song_queue(&[
-            SearchHit::Song(&track, ""),
-            SearchHit::Song(&imported, ""),
-            SearchHit::Song(&second, ""),
-            SearchHit::Song(&upload, ""),
-        ]);
+        let queue = super::song_queue(
+            super::TrackPlayback::Standard,
+            &[
+                SearchHit::Song(&track, ""),
+                SearchHit::Song(&imported, ""),
+                SearchHit::Song(&second, ""),
+                SearchHit::Song(&upload, ""),
+            ],
+        );
         assert_eq!(
             queue
                 .iter()

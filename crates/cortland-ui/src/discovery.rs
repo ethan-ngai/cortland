@@ -422,7 +422,7 @@ impl CortlandApp {
             1
         };
         // Only dedicated song shelves continue through the other cards.
-        let songs = shelf_song_queue(&items).map(|queue| {
+        let songs = shelf_song_queue(self.track_playback(), &items).map(|queue| {
             Rc::new(SongList {
                 source: cortland_core::PlaybackList {
                     id: format!("discovery:{section_key}"),
@@ -833,8 +833,9 @@ impl CortlandApp {
         } else {
             ArtworkTileLayout::Shelf
         };
+        let disabled = matches!(item, DiscoveryItem::Song(track) if !self.can_play_song(track));
         let playback = match item {
-            DiscoveryItem::Song(track) => {
+            DiscoveryItem::Song(track) if !disabled => {
                 Some((self.is_current_track(&track.id), self.playback.is_playing))
             }
             DiscoveryItem::MusicVideo(link) | DiscoveryItem::Station { link, .. } => {
@@ -978,6 +979,7 @@ impl CortlandApp {
             window,
             cx,
         )
+        .disabled(disabled)
         .when_some(menu, |link, target| target.bind(link, app.clone()))
         .when_some(
             match item {
@@ -995,7 +997,7 @@ impl CortlandApp {
     }
 }
 
-fn shelf_song_queue(items: &[&DiscoveryItem]) -> Option<Vec<QueuedTrack>> {
+fn shelf_song_queue(scope: TrackPlayback, items: &[&DiscoveryItem]) -> Option<Vec<QueuedTrack>> {
     let tracks = items
         .iter()
         .map(|item| match item {
@@ -1003,7 +1005,7 @@ fn shelf_song_queue(items: &[&DiscoveryItem]) -> Option<Vec<QueuedTrack>> {
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(collect_queue(tracks))
+    Some(collect_queue(scope, tracks))
 }
 
 fn explicit_item(item: &DiscoveryItem) -> bool {
@@ -1049,8 +1051,11 @@ mod tests {
         unavailable.unavailable = true;
         let disabled = DiscoveryItem::Song(unavailable);
         let artist = DiscoveryItem::Artist(library.artists()[0].clone());
-        assert!(shelf_song_queue(&[&song, &artist, &song]).is_none());
-        let queue = shelf_song_queue(&[&song, &disabled, &song]).unwrap();
+        assert!(
+            shelf_song_queue(super::TrackPlayback::Standard, &[&song, &artist, &song]).is_none()
+        );
+        let queue =
+            shelf_song_queue(super::TrackPlayback::Standard, &[&song, &disabled, &song]).unwrap();
         assert_eq!(queue.len(), 2);
         assert_eq!(queue[0].source_index, 0);
         assert_eq!(queue[1].source_index, 2);

@@ -84,7 +84,7 @@ pub fn render_collection_stage(
     let pending = !app.collection_tracks_ready();
     let error = app.stage_catalog_error();
     let can_play = app.can_play_collection_tracks(collection);
-    let can_shuffle = !pending && collection.has_playable_tracks();
+    let can_shuffle = !pending && app.track_playback().any(collection);
     let shuffle_t = spring(
         "collection-shuffle-ready",
         f32::from(can_shuffle),
@@ -931,6 +931,7 @@ impl TracklistRows {
         let playback = app.playback_state();
         let track = &tracks[idx];
         let playable = track.is_playable();
+        let can_play = can_play && app.can_play_song(track);
         let is_current = playable && app.is_current_track(&track.id);
         let is_playing = is_current && playback.is_playing;
         let is_fav = playable && app.is_track_favorited(&track.id);
@@ -1360,7 +1361,11 @@ impl RenderOnce for SpringTrackRow {
             .alpha(theme.row_hover.a * 0.32 * row_hover_t * (1.0 - active_t * 0.7));
         let row_bg = subtle_hover.blend(theme.row_active.alpha(theme.row_active.a * active_t));
 
-        let glyph = PlaybackGlyph::for_song(self.is_current, self.is_playing, snap.row_hovered);
+        let glyph = PlaybackGlyph::for_song(
+            self.is_current,
+            self.is_playing,
+            self.on_play.is_some() && snap.row_hovered,
+        );
         let playlist = matches!(self.leading, TrackRowLeading::Artwork { .. });
 
         // Favorite glyph size: springs smoothly in on row hover, blooms on direct hover, dips on press,

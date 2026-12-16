@@ -1266,7 +1266,7 @@ impl CortlandApp {
             && self
                 .library
                 .collection(id)
-                .is_some_and(Collection::has_playable_tracks)
+                .is_some_and(|list| self.track_playback().any(list))
         {
             self.shuffle_collection_by_id(id, cx);
             true
@@ -1322,13 +1322,17 @@ impl CortlandApp {
         }
     }
 
-    pub(super) fn can_request_collection_tracks(&self, id: &str) -> bool {
+    pub(crate) fn can_request_collection_playback(&self, id: &str) -> bool {
+        self.can_request_collection_tracks(id, self.track_playback())
+    }
+
+    pub(super) fn can_request_collection_tracks(&self, id: &str, scope: TrackPlayback) -> bool {
         if self.playlist_editor.is_deleted(id) {
             return false;
         }
         self.library
             .collection(id)
-            .is_some_and(Collection::has_playable_tracks)
+            .is_some_and(|list| scope.any(list))
             || self.live.as_ref().is_some_and(|live| {
                 !matches!(live.collections.get(id), Some(LoadState::Complete(Ok(()))))
             })

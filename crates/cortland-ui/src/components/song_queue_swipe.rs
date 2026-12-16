@@ -111,7 +111,7 @@ impl SongQueueSwipe {
         artist_song: Option<(String, ArtistTopSong)>,
         cx: &Context<CortlandApp>,
     ) -> Option<Self> {
-        if app.playback_pending() {
+        if app.playback_pending() || !app.supports_song_id(id) {
             return None;
         }
         let two_stops = app.has_manual_queue_before_source();

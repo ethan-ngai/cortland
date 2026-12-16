@@ -228,7 +228,7 @@ impl CortlandApp {
         placement: QueuePlacement,
         cx: &mut Context<Self>,
     ) {
-        if !track.is_playable() {
+        if !self.can_play_song(&track) {
             return;
         }
         let id = if self.library_track(&track.id).is_none() {
@@ -243,12 +243,13 @@ impl CortlandApp {
 
     pub(super) fn enqueue_track_ids(
         &mut self,
-        ids: Vec<String>,
+        mut ids: Vec<String>,
         placement: QueuePlacement,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        ids.retain(|id| self.supports_song_id(id));
         if ids.is_empty() {
-            return;
+            return false;
         }
         let start = self.upcoming_queue_start();
         let upcoming = &self.playback_order[start..];
@@ -295,6 +296,7 @@ impl CortlandApp {
         }
         self.prepare_playback_boundary();
         cx.notify();
+        true
     }
 
     pub(crate) fn queue_availability(&self) -> QueueAvailability {
