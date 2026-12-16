@@ -421,6 +421,12 @@ pub struct HistoryEntry {
 pub const HISTORY_LIMIT: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackList {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackSession {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<HistoryEntry>,
@@ -448,6 +454,8 @@ pub struct PlaybackSession {
     pub autoplay_cleared: bool,
     #[serde(default)]
     pub queue_collection: Option<PlaybackCollection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_list: Option<PlaybackList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station_id: Option<String>,
     pub tracks: Vec<Track>,

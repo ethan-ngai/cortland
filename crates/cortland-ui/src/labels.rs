@@ -274,7 +274,7 @@ translations! {
     WRITERS: ["Written by {}", "Écrit par {}", "Geschrieben von {}", "Composición de {}", "作詞・作曲：{}", "词曲作者：{}", "詞曲作者：{}"];
     FINDING_RELATED: ["Finding related songs", "Recherche de titres similaires", "Ähnliche Titel suchen", "Buscando canciones similares", "関連する曲を検索中", "正在查找相关歌曲", "正在尋找相關歌曲"];
     PLAYING_NEXT: ["Playing Next", "À suivre", "Als Nächstes", "A continuación", "次に再生", "接下来播放", "接著播放"];
-    LOADING_PLAYLIST: ["Loading playlist songs", "Chargement de la playlist", "Playlist wird geladen", "Cargando playlist", "プレイリストを読み込み中", "正在载入播放列表", "正在載入播放列表"];
+    LOADING_SONGS: ["Loading songs", "Chargement des titres", "Titel werden geladen", "Cargando canciones", "曲を読み込み中", "正在载入歌曲", "正在載入歌曲"];
     EMPTY_QUEUE: ["There's no music in the queue.", "La file d’attente est vide.", "Die Warteliste ist leer.", "No hay música en la cola.", "キューに曲がありません。", "队列中没有音乐。", "佇列中沒有音樂。"];
     CONTINUE_PLAYING: ["Continue Playing", "Reprendre", "Weiter mit", "Continuar con", "続けて再生", "继续播放", "繼續播放"];
     PLAYING: ["Playing", "En lecture", "Wiedergabe", "En reproducción", "再生中", "正在播放", "正在播放"];

@@ -1889,7 +1889,13 @@ impl CortlandApp {
         }
     }
 
-    fn load_artist(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn artist_songs_loading(&self, id: &str) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| matches!(live.artists.get(id), Some(LoadState::Loading)))
+    }
+
+    pub(super) fn load_artist(&mut self, id: String, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         if live.artists.contains_key(&id) {
             return;
@@ -1911,6 +1917,7 @@ impl CortlandApp {
             Self::apply_artist_page,
             move |app, result, cx| {
                 let status = result.map(|page| app.apply_artist_page(page, cx));
+                app.finish_artist_songs(&id, cx);
                 app.live
                     .as_mut()
                     .unwrap()
@@ -2310,12 +2317,16 @@ impl CortlandApp {
                 hints.insert(related.id.clone(), url.clone());
             }
         }
+        let complete_id = page.top_songs_complete.then(|| page.artist.id.clone());
         self.cache_artist(page.artist, true);
         if active {
             self.enqueue_fallback_artist_portrait();
         }
         for track in page.tracks {
             self.cache_track(track);
+        }
+        if let Some(id) = complete_id {
+            self.finish_artist_songs(&id, cx);
         }
         for collection in page.collections {
             let active = self.stage_view == StageView::Collection

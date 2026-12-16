@@ -96,8 +96,9 @@ impl LibraryLoad {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PlayAll {
+    selected: Option<String>,
     shuffle: bool,
     generation: u64,
 }
@@ -380,7 +381,28 @@ impl CortlandApp {
             .is_some_and(|load| load.play_all.is_some())
     }
 
+    pub(super) fn library_song_source(&self) -> cortland_core::PlaybackList {
+        let query = self.library_pages.query.trim();
+        cortland_core::PlaybackList {
+            id: format!("library:songs:{query}"),
+            title: if query.is_empty() {
+                "Library Songs".into()
+            } else {
+                format!("Library Songs · {query}")
+            },
+        }
+    }
+
     pub(super) fn play_library_songs(&mut self, shuffle: bool, cx: &mut Context<Self>) {
+        self.start_library_songs(shuffle, None, cx);
+    }
+
+    pub(super) fn start_library_songs(
+        &mut self,
+        shuffle: bool,
+        selected: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.stage_view != StageView::Library(LibrarySection::Songs)
             || !self.can_play_queue()
             || self.playback_pending()
@@ -392,6 +414,7 @@ impl CortlandApp {
             && (load.pending || load.next.is_some() || load.error.is_some())
         {
             load.play_all = Some(PlayAll {
+                selected,
                 shuffle,
                 generation,
             });
@@ -405,8 +428,17 @@ impl CortlandApp {
             cx.notify();
             return;
         }
+        let current = match selected {
+            Some(id) => {
+                let Some(row) = queue.iter().find(|row| row.id == id) else {
+                    return;
+                };
+                Some(row.source_index)
+            }
+            None => None,
+        };
         self.playback.shuffle = shuffle;
-        self.play_queue(queue, None, None, cx);
+        self.play_list(queue, self.library_song_source(), current, cx);
     }
 
     fn alphabetical_library(&self, section: LibrarySection) -> bool {
@@ -600,7 +632,7 @@ impl CortlandApp {
         if let Some(play) = play
             && play.generation == self.queue_generation()
         {
-            self.play_library_songs(play.shuffle, cx);
+            self.start_library_songs(play.shuffle, play.selected, cx);
         }
     }
 
@@ -993,6 +1025,7 @@ mod tests {
             request: 17,
             pending: true,
             play_all: Some(PlayAll {
+                selected: Some("chosen".into()),
                 shuffle: true,
                 generation: 4,
             }),
@@ -1009,9 +1042,10 @@ mod tests {
         assert!(matches!(
             load.play_all,
             Some(PlayAll {
+                selected: Some(ref selected),
                 shuffle: true,
                 generation: 4
-            })
+            }) if selected == "chosen"
         ));
         assert!(load.finish_page(Some("a".into())));
         assert!(!load.restart_after_change());
@@ -1025,6 +1059,7 @@ mod tests {
         use super::{LibraryLoad, PlayAll, SearchResultId};
         let mut load = LibraryLoad {
             play_all: Some(PlayAll {
+                selected: None,
                 shuffle: true,
                 generation: 1,
             }),

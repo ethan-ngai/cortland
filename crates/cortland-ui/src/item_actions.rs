@@ -624,7 +624,10 @@ impl CortlandApp {
             }
             MenuAction::Queue(QueuePlacement::AfterSource)
             | MenuAction::MoveQueue(QueuePlacement::AfterSource) => {
-                let source = self.queue_collection.as_ref()?;
+                if let Some(track) = self.queue_list_cover() {
+                    return Some(self.menu_collection_artwork(&track.id, Some(track), side, cx));
+                }
+                let source = self.queue_collection()?;
                 self.menu_collection_artwork(
                     &source.id,
                     self.queue_source_album_track(source),
@@ -976,6 +979,8 @@ impl CortlandApp {
             if self.can_play_menu_collection_row(id, *index, target.id()) {
                 self.play_collection_track(id, *index, cx);
             }
+        } else if let Some(origin) = &target.song_origin {
+            self.play_song_origin(origin, target.id(), false, cx);
         } else if let Some(track) = self.menu_song(target).filter(Track::is_playable) {
             self.play_single_track(track, cx);
         }

@@ -307,12 +307,20 @@ pub(crate) fn render_artist_stage(
         columns: artist
             .top_songs
             .chunks(3)
-            .map(|songs| {
+            .enumerate()
+            .map(|(column, songs)| {
                 div()
                     .flex()
                     .flex_col()
                     .children(songs.iter().cloned().enumerate().map(|(idx, song)| {
-                        render_top_song_row(song, idx + 1 < songs.len(), app, &theme, cx)
+                        render_top_song_row(
+                            song,
+                            column * 3 + idx,
+                            idx + 1 < songs.len(),
+                            app,
+                            &theme,
+                            cx,
+                        )
                     }))
                     .into_any_element()
             })
@@ -903,7 +911,14 @@ pub fn render_artist_section(
                 .cloned()
                 .enumerate()
                 .map(|(index, song)| {
-                    render_top_song_row(song, index + 1 < artist.top_songs.len(), app, &theme, cx)
+                    render_top_song_row(
+                        song,
+                        index,
+                        index + 1 < artist.top_songs.len(),
+                        app,
+                        &theme,
+                        cx,
+                    )
                 }),
         );
     }
@@ -930,6 +945,7 @@ pub fn render_artist_section(
 
 fn render_top_song_row(
     song: ArtistTopSong,
+    index: usize,
     show_divider: bool,
     app: &CortlandApp,
     theme: &CortlandTheme,
@@ -943,6 +959,7 @@ fn render_top_song_row(
     let click_song = song.clone();
 
     let artist_id = &app.active_artist().unwrap().id;
+    let origin = crate::app::SongOrigin::Artist(artist_id.clone(), index);
     SpringTopSongRow {
         swipe: (app.stage_view() == StageView::TopSongs)
             .then(|| {
@@ -954,7 +971,10 @@ fn render_top_song_row(
                 )
             })
             .flatten(),
-        on_menu: menu_trigger(cx.weak_entity(), MenuTarget::artist_song(artist_id, &song)),
+        on_menu: menu_trigger(
+            cx.weak_entity(),
+            MenuTarget::artist_song(artist_id, &song).with_origin(Some(origin.clone())),
+        ),
         demand: app.demand_song_release_covers(song.playback_id(), &song.album_id, cx),
         song,
         cover,
@@ -963,7 +983,7 @@ fn render_top_song_row(
         show_divider,
         theme: *theme,
         on_play: Box::new(cx.listener(move |this, _, _, cx| {
-            this.play_artist_top_song(&click_song, cx);
+            this.play_song_origin(&origin, click_song.playback_id(), true, cx);
         })),
     }
 }

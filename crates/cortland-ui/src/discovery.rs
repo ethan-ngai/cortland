@@ -421,6 +421,16 @@ impl CortlandApp {
         } else {
             1
         };
+        // Only dedicated song shelves continue through the other cards.
+        let songs = shelf_song_queue(&items).map(|queue| {
+            Rc::new(SongList {
+                source: cortland_core::PlaybackList {
+                    id: format!("discovery:{section_key}"),
+                    title: section.title.clone(),
+                },
+                queue,
+            })
+        });
         let mut columns = Vec::new();
         for (column_index, chunk) in items.chunks(rows).enumerate() {
             let column = div()
@@ -434,7 +444,12 @@ impl CortlandApp {
                     self.render_browse_card(
                         card_key,
                         Some(section),
-                        item,
+                        (
+                            item,
+                            songs.as_ref().map(|list| {
+                                SongOrigin::Shelf(list.clone(), column_index * rows + row_index)
+                            }),
+                        ),
                         size(
                             px(layout.width_for_column(column_index)),
                             px(layout.column_width),
@@ -484,7 +499,7 @@ impl CortlandApp {
         self.render_browse_card(
             card_key,
             None,
-            &DiscoveryItem::MusicVideo(video.clone()),
+            (&DiscoveryItem::MusicVideo(video.clone()), None),
             size(px(width), px(width / MUSIC_VIDEO_ASPECT)),
             window,
             cx,
@@ -517,7 +532,7 @@ impl CortlandApp {
         &self,
         card_key: String,
         section: Option<&DiscoverySection>,
-        item: &DiscoveryItem,
+        (item, origin): (&DiscoveryItem, Option<SongOrigin>),
         column: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -564,7 +579,11 @@ impl CortlandApp {
                 CortlandIcon::Songs,
                 Rc::new(cx.listener({
                     let id = track.id.clone();
-                    move |app, _, _, cx| app.play_or_toggle_track(&id, cx)
+                    let origin = origin.clone();
+                    move |app, _, _, cx| match &origin {
+                        Some(origin) => app.play_song_origin(origin, &id, true, cx),
+                        None => app.play_or_toggle_track(&id, cx),
+                    }
                 })),
             ),
             DiscoveryItem::MusicVideo(link) | DiscoveryItem::Station { link, .. } => (
@@ -861,7 +880,7 @@ impl CortlandApp {
                 Some(MenuTarget::collection(collection))
             }
             DiscoveryItem::Artist(artist) => Some(MenuTarget::artist(&artist.id)),
-            DiscoveryItem::Song(track) => Some(MenuTarget::song(&track.id)),
+            DiscoveryItem::Song(track) => Some(MenuTarget::song(&track.id).with_origin(origin)),
             DiscoveryItem::MusicVideo(video) => Some(MenuTarget::music_video(video)),
             DiscoveryItem::Station { .. } | DiscoveryItem::External { .. } => None,
         };
@@ -976,6 +995,17 @@ impl CortlandApp {
     }
 }
 
+fn shelf_song_queue(items: &[&DiscoveryItem]) -> Option<Vec<QueuedTrack>> {
+    let tracks = items
+        .iter()
+        .map(|item| match item {
+            DiscoveryItem::Song(track) => Some(track),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(collect_queue(tracks))
+}
+
 fn explicit_item(item: &DiscoveryItem) -> bool {
     match item {
         DiscoveryItem::Collection { collection, .. } => collection.is_explicit(),
@@ -1004,4 +1034,26 @@ fn discovery_message(text: impl Into<SharedString>, theme: CortlandTheme) -> Div
         .text_sm()
         .text_color(theme.text_secondary)
         .child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DiscoveryItem, sample_library, shelf_song_queue};
+
+    #[test]
+    fn only_song_shelves_form_a_source_and_preserve_occurrences() {
+        let library = sample_library();
+        let track = &library.collections()[0].tracks[0];
+        let song = DiscoveryItem::Song(track.clone());
+        let mut unavailable = track.clone();
+        unavailable.unavailable = true;
+        let disabled = DiscoveryItem::Song(unavailable);
+        let artist = DiscoveryItem::Artist(library.artists()[0].clone());
+        assert!(shelf_song_queue(&[&song, &artist, &song]).is_none());
+        let queue = shelf_song_queue(&[&song, &disabled, &song]).unwrap();
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].source_index, 0);
+        assert_eq!(queue[1].source_index, 2);
+        assert_eq!(queue[0].id, queue[1].id);
+    }
 }

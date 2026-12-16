@@ -390,6 +390,7 @@ mod tests {
             queue_stopped: false,
             autoplay_cleared: false,
             queue_collection: None,
+            queue_list: None,
             station_id: None,
             tracks: Vec::new(),
         }
@@ -557,6 +558,21 @@ mod tests {
             let restored = Checkpoints::open(path.clone()).last_saved.unwrap();
             assert_eq!(restored.playback(), Some(&saved));
         }
+    }
+
+    #[test]
+    fn named_song_list_survives_session_restore() {
+        let mut saved = playback();
+        saved.queue_list = Some(cortland_core::PlaybackList {
+            id: "artist:42".into(),
+            title: "Artist · Top Songs".into(),
+        });
+        let Session::PlaybackOnly(restored) =
+            Session::decode(&serde_json::to_vec(&saved).unwrap()).unwrap()
+        else {
+            panic!("expected playback-only session")
+        };
+        assert_eq!(restored, saved);
     }
 
     #[test]

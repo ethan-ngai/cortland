@@ -21,8 +21,8 @@ pub use model::{
     ArtistPresentation, ArtistRelated, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
     ArtworkPalette, AudioQuality, CatalogResults, Collection, CollectionKind, ConcertSchedule,
     LyricBackground, LyricLine, LyricSpan, LyricSubLine, LyricVocalist, PcmRate,
-    PlaybackCollection, PlaybackSession, PlaybackState, QueuePlacement, QueuedTrack, RepeatMode,
-    SearchResultId, Track,
+    PlaybackCollection, PlaybackList, PlaybackSession, PlaybackState, QueuePlacement, QueuedTrack,
+    RepeatMode, SearchResultId, Track,
 };
 pub use music_link::MusicLink;
 pub use playlist::{PlaylistChange, PlaylistDraft, PlaylistEntry};

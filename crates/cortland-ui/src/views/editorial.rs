@@ -163,7 +163,12 @@ pub(super) fn editorial_prose(
                     Destination::Artist((id, _)) => app.select_artist(id, cx),
                     Destination::Track((id, _)) => {
                         app.jump_to_track(id);
-                        app.play_or_toggle_track(id, cx);
+                        if let Some(index) = app
+                            .active_collection()
+                            .and_then(|album| album.tracks.iter().position(|track| track.id == *id))
+                        {
+                            app.play_active_collection_track(index, cx);
+                        }
                     }
                 }
                 app.close_notes(cx);

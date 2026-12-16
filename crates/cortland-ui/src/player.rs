@@ -266,6 +266,7 @@ struct PlaybackSessionKey {
     queue_stopped: bool,
     autoplay_cleared: bool,
     queue_collection: Option<PlaybackCollection>,
+    queue_list: Option<cortland_core::PlaybackList>,
     station_id: Option<String>,
 }
 
@@ -322,7 +323,8 @@ impl CortlandApp {
                 queue_pins,
                 queue_stopped: self.queue_stopped || self.playback.finished,
                 autoplay_cleared: self.autoplay.cleared,
-                queue_collection: self.queue_collection.clone(),
+                queue_collection: self.queue_collection().cloned(),
+                queue_list: self.queue_list().cloned(),
                 station_id: self.stations.queue_id().map(str::to_owned),
             },
             position: self.playback.position,
@@ -366,6 +368,7 @@ impl CortlandApp {
             queue_stopped: session.queue_stopped,
             autoplay_cleared: session.autoplay_cleared,
             queue_collection: session.queue_collection,
+            queue_list: session.queue_list,
             station_id: session.station_id,
             tracks,
         })
@@ -406,7 +409,12 @@ impl CortlandApp {
         let track_id = session.track_id;
         self.replace_queue(
             session.queue,
-            session.queue_collection.or(session.collection),
+            session.queue_list.map(QueueSource::List).or_else(|| {
+                session
+                    .queue_collection
+                    .or(session.collection)
+                    .map(QueueSource::Collection)
+            }),
         );
         self.queue_cursor = cursor;
         self.playback_history = Arc::new(session.history);
@@ -467,11 +475,22 @@ impl CortlandApp {
         self.playback.shuffle = session.shuffle;
         self.playback.repeat = session.repeat;
         if session.loading_playlist_queue
+            && self.live.is_some()
+            && let Some(id) = self
+                .queue_list()
+                .and_then(|list| list.id.strip_prefix("artist:"))
+                .map(str::to_owned)
+        {
+            self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
+            self.load_artist(id.clone(), cx);
+            if !self.artist_songs_loading(&id) {
+                self.finish_artist_songs(&id, cx);
+            }
+        } else if session.loading_playlist_queue
             && !session.shuffle
             && self.live.is_some()
             && let Some(source) = self
-                .queue_collection
-                .as_ref()
+                .queue_collection()
                 .filter(|source| source.kind == CollectionKind::Playlist)
         {
             let id = source.id.clone();

@@ -1954,7 +1954,7 @@ fn render_queue_body(
                 .child(autoplay_toggle),
         )
         .children(queue_loading_status(
-            crate::labels::LOADING_PLAYLIST.text(),
+            crate::labels::LOADING_SONGS.text(),
             availability == QueueAvailability::LoadingPlaylist,
             theme,
             window,

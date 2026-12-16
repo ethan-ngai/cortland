@@ -34,6 +34,7 @@ const ROW_SPRING: Spring = Spring::new(Duration::from_millis(150)).with_damping(
 pub(crate) struct MenuTarget {
     pub item: SearchResultId,
     pub queue_row: Option<(u64, usize)>,
+    pub song_origin: Option<crate::app::SongOrigin>,
     pub collection_row: Option<(String, usize)>,
     pub now_playing: bool,
     pub artist_song: Option<(String, ArtistTopSong)>,
@@ -45,6 +46,7 @@ impl MenuTarget {
         Self {
             item,
             queue_row: None,
+            song_origin: None,
             collection_row: None,
             now_playing: false,
             artist_song: None,
@@ -62,6 +64,11 @@ impl MenuTarget {
 
     pub fn song(id: &str) -> Self {
         Self::new(SearchResultId::Song(id.to_owned()))
+    }
+
+    pub fn with_origin(mut self, origin: Option<crate::app::SongOrigin>) -> Self {
+        self.song_origin = origin;
+        self
     }
 
     pub fn playing_song(id: &str) -> Self {

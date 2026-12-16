@@ -200,14 +200,10 @@ impl CortlandApp {
         }
     }
 
-    pub(super) fn replace_queue(
-        &mut self,
-        queue: Vec<QueuedTrack>,
-        source: Option<PlaybackCollection>,
-    ) {
+    pub(super) fn replace_queue(&mut self, queue: Vec<QueuedTrack>, source: Option<QueueSource>) {
         self.queue_generation = self.queue_generation.wrapping_add(1);
         self.playback_order = Arc::new(queue);
-        self.queue_collection = source;
+        self.queue_source = source;
         self.queue_cursor = None;
         self.queue_pins.clear();
         self.playlist_queue_progress = None;
@@ -384,22 +380,39 @@ impl CortlandApp {
         self.can_play_queue() && !self.playback_pending()
     }
 
+    pub(super) fn current_source_row(&self) -> Option<&QueuedTrack> {
+        let row = &self.playback_order[self.queue_index()?];
+        (row.placement.is_none() && self.history_cursor.is_none() && self.is_current_track(&row.id))
+            .then_some(row)
+    }
+
     pub(crate) fn play_after_source_title(&self) -> Option<&str> {
-        let source = self.queue_collection.as_ref()?;
+        let title = self
+            .queue_list()
+            .map(|list| list.title.as_str())
+            .or_else(|| {
+                self.queue_collection()
+                    .map(|source| self.queue_source_name(source))
+            })?;
         let has_source_tracks = self.playback_order[self.upcoming_queue_start()..]
             .iter()
             .any(|entry| entry.placement.is_none());
         let finishing_source = self.has_upcoming_tracks()
             && !self.playback.finished
             && !self.queue_stopped
-            && self
-                .playing_collection
-                .as_ref()
-                .is_some_and(|(playing, _)| playing == source);
+            && self.current_source_row().is_some();
         if !has_source_tracks && !finishing_source && self.playlist_queue_progress.is_none() {
             return None;
         }
-        Some(self.queue_source_name(source))
+        Some(title)
+    }
+
+    pub(super) fn queue_list_cover(&self) -> Option<&Track> {
+        self.queue_list()?;
+        self.playback_order
+            .iter()
+            .find(|entry| entry.placement.is_none())
+            .and_then(|entry| self.library_track(&entry.id))
     }
 
     pub(crate) fn queue_panel_source(&self) -> Option<QueuePanelSource<'_>> {
@@ -411,10 +424,20 @@ impl CortlandApp {
                 artwork_url: source.and_then(|source| source.artwork_url.as_deref()),
             });
         }
+        if let Some(list) = self.queue_list()
+            && (self.playback.repeat != RepeatMode::One || self.current_source_row().is_some())
+        {
+            let track = self.queue_list_cover()?;
+            return Some(QueuePanelSource {
+                id: &track.id,
+                title: &list.title,
+                artwork_url: track.artwork_url.as_deref(),
+            });
+        }
         let source = if self.playback.repeat == RepeatMode::One {
             self.playing_collection.as_ref().map(|(source, _)| source)
         } else {
-            self.queue_collection.as_ref()
+            self.queue_collection()
         }?;
         let artwork_url = self
             .library
