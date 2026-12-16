@@ -612,7 +612,7 @@ fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
 }
 
 fn serve(player: Player) -> CoreResult<()> {
-    #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+    #[cfg(target_os = "macos")]
     if (player.is_managed() || player.stream().is_some_and(|s| s.has_catalog_provider()))
         && env::var("CORTLAND_ATMOS_OUTPUT").as_deref() == Ok("system")
         && !cortland_platform::spatial::prepare_joc_decoder()

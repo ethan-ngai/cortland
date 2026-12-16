@@ -13,7 +13,7 @@ mod preferences;
 #[cfg(legacy_account)]
 mod profiles;
 mod session;
-#[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+#[cfg(target_os = "macos")]
 mod spatial;
 #[cfg(target_os = "windows")]
 mod windows_shortcut;
@@ -429,7 +429,7 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
         } => {
             // A player may open after sign-in, or enable native Atmos later.
             // Let GPUI run AVFoundation callbacks without nesting its event loop.
-            #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+            #[cfg(target_os = "macos")]
             if engine.track_playback() == cortland_core::TrackPlayback::Standard {
                 cx.spawn(async move |_, cx| {
                     if !spatial::prepare(cx).await {

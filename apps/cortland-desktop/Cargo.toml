@@ -43,7 +43,7 @@ libc = "0.2"
 embed-resource = "3.0.12"
 
 [features]
-default = ["legacy-account", "rust-spatial"]
+default = ["legacy-account"]
 legacy-account = ["cortland-audio/legacy-account"]
 isolated-session = ["cortland-audio/isolated-session"]
 rust-spatial = ["cortland-audio/rust-spatial"]

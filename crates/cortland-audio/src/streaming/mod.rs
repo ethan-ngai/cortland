@@ -414,15 +414,15 @@ impl StreamConfig {
     }
 
     fn apple_bitstream(&self, codec: Codec) -> bool {
-        if !self.system_spatial || !cfg!(target_os = "macos") || codec != Codec::Eac3 {
+        if !self.system_spatial || codec != Codec::Eac3 {
             return false;
         }
         // Keep preroll and packet decoding on the same path. An EC-3-only
         // system decoder would silently drop JOC objects, so use OpenJOC.
-        #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+        #[cfg(target_os = "macos")]
         return cortland_platform::spatial::has_joc_decoder();
-        #[cfg(not(all(target_os = "macos", feature = "rust-spatial")))]
-        true
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 }
 
@@ -1671,7 +1671,7 @@ mod upload_tests {
         }
     }
 
-    #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn native_output_requires_a_joc_decoder() {
         let mut config = StreamConfig::uploads(Arc::new(NoRequests));

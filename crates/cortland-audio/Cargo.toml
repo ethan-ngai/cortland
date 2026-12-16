@@ -1,6 +1,7 @@
 [package]
 name = "cortland-audio"
-links = "cortland_spatial"
+# Propagate the resolved account mode to the desktop build script.
+links = "cortland_audio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -39,19 +40,17 @@ windows = { version = "0.61", features = [
     "Win32_System_Variant",
 ] }
 
-[build-dependencies]
-cc = "1"
-
 [target.'cfg(target_os = "macos")'.dependencies]
-cortland-platform = { path = "../cortland-platform", optional = true }
+cortland-platform = { path = "../cortland-platform" }
 coreaudio-rs = { version = "0.13", default-features = false, features = ["core_audio", "audio_toolbox"] }
 
 [dev-dependencies]
 tempfile = "3"
 
 [features]
-default = ["legacy-account", "rust-spatial"]
+default = ["legacy-account"]
 profile-tokens = ["cortland-native/profile-tokens"]
 legacy-account = ["profile-tokens", "cortland-native/legacy-account"]
-isolated-session = ["rust-spatial"]
-rust-spatial = ["dep:cortland-platform"]
+isolated-session = []
+# Kept for callers using the former opt-in flag.
+rust-spatial = []

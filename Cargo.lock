@@ -1391,7 +1391,6 @@ dependencies = [
 name = "cortland-audio"
 version = "0.1.0"
 dependencies = [
- "cc",
  "coreaudio-rs",
  "cortland-apple",
  "cortland-core",

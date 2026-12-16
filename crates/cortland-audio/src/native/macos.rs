@@ -2,12 +2,7 @@
 
 use cortland_core::{CoreError, CoreResult};
 
-#[cfg(not(feature = "rust-spatial"))]
-mod legacy;
-#[cfg(feature = "rust-spatial")]
 use cortland_platform::spatial as backend;
-#[cfg(not(feature = "rust-spatial"))]
-use legacy as backend;
 
 pub(crate) struct SpatialPacket {
     pub(crate) bytes: Vec<u8>,
@@ -39,7 +34,6 @@ impl SpatialOutput {
         let rate = i32::try_from(sample_rate).map_err(|_| error("invalid sample rate"))?;
         let renderer = backend::Renderer::open(description, rate, gain(volume))
             .ok_or_else(|| error("unsupported EC-3 format"))?;
-        #[cfg(feature = "rust-spatial")]
         if !renderer.decodes_joc() {
             return Err(error("JOC unavailable for this sample description"));
         }
@@ -139,11 +133,9 @@ impl SpatialOutput {
 
     pub(super) fn check_progress(&self) -> CoreResult<()> {
         self.check_error()?;
-        #[cfg(feature = "rust-spatial")]
         if self.renderer.queue_was_flushed() {
             return Err(error("renderer discarded queued audio"));
         }
-        #[cfg(feature = "rust-spatial")]
         if self.playing && !self.renderer.advancing(self.enqueued) {
             return Err(error("renderer clock stopped with queued audio"));
         }
