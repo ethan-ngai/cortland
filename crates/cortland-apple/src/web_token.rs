@@ -73,6 +73,15 @@ impl WebDeveloperToken {
         self.get_or_fetch(unix_time, None, fetch)
     }
 
+    /// Recheck a rejected public token subject to the shared refresh interval.
+    /// A late rejection cannot evict a newer token or replace an override.
+    pub fn recheck(&self, rejected: &str) -> CoreResult<String> {
+        if self.supplied.is_some() {
+            return self.get();
+        }
+        self.get_or_fetch(unix_time, Some(rejected), fetch)
+    }
+
     fn get_or_fetch(
         &self,
         clock: impl Fn() -> CoreResult<u64>,
@@ -123,9 +132,7 @@ fn unix_time() -> CoreResult<u64> {
 
 impl TokenProvider for WebTokens {
     fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
-        let value = self
-            .developer
-            .get_or_fetch(unix_time, Some(rejected), fetch)?;
+        let value = self.developer.recheck(rejected)?;
         Ok((value != rejected).then_some(value))
     }
 

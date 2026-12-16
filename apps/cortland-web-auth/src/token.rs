@@ -64,10 +64,13 @@ impl Source {
         }
     }
 
-    pub fn get(&self) -> Result<String, &'static str> {
-        match self {
-            Self::Cached(token) => token.get(),
-            Self::File { origin, path } => read_file(path, origin)?.get(),
+    pub fn get(&self, rejected: Option<&str>) -> Result<String, &'static str> {
+        match (self, rejected) {
+            // A browser may still be authorized when the native comparison
+            // fails. Keep a fresh cached token usable during an outage.
+            (Self::Cached(token), Some(value)) => token.recheck(value).or_else(|_| token.get()),
+            (Self::Cached(token), None) => token.get(),
+            (Self::File { origin, path }, _) => read_file(path, origin)?.get(),
         }
         .map_err(|_| INVALID)
     }

@@ -10,7 +10,15 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use std::{convert::Infallible, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    net::Ipv4Addr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{net::TcpListener, runtime::Builder, sync::Semaphore, time::timeout};
 
 struct Endpoint {
@@ -103,24 +111,40 @@ pub(super) fn serve(issuer: crate::signer::Issuer, port: u16) -> Result<(), &'st
     })
 }
 
+// Bind the native result to the value actually served. A late response for a
+// previous page must never invalidate its replacement.
+struct ServedToken {
+    value: String,
+    rejected: AtomicBool,
+}
+
 fn web(
     origin: String,
     assets: Assets,
     supplied: Option<Override>,
-    on_new_token: impl Fn(&str) + Send + Sync + 'static,
+    on_new_token: impl Fn(&Arc<ServedToken>) + Send + Sync + 'static,
 ) -> Result<Endpoint, &'static str> {
     let token = Source::new(&origin, supplied)?;
-    let last = std::sync::Mutex::new(None);
+    let last = std::sync::Mutex::new(None::<Arc<ServedToken>>);
     Ok(Endpoint {
         origin,
         token: Box::new(move || {
             // Serialize reads and comparisons so concurrent page loads see
             // each rotation once, including a return to a previous token.
             let mut last = last.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            let value = token.get().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            if last.as_ref() != Some(&value) {
-                on_new_token(&value);
-                *last = Some(value.clone());
+            let rejected = last
+                .as_ref()
+                .filter(|t| t.rejected.load(Ordering::Relaxed))
+                .map(|t| t.value.as_str());
+            let value = token
+                .get(rejected)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            if last.as_ref().is_none_or(|t| t.value != value) {
+                let served = last.insert(Arc::new(ServedToken {
+                    value: value.clone(),
+                    rejected: AtomicBool::new(false),
+                }));
+                on_new_token(served);
             }
             Ok(Bytes::from(value))
         }),
@@ -134,35 +158,30 @@ pub(super) fn serve_web(origin: String, port: u16) -> Result<(), &'static str> {
     })
 }
 
-// Keep the native check off the browser request path. A slow response
-// for a previous token must not be reported as the result of a rotation.
-fn native_check() -> impl Fn(&str) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    let current = Arc::new(AtomicU64::new(0));
-    move |token| {
-        let current = current.clone();
-        let generation = current.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let developer = token.to_owned();
-        let launched = std::thread::Builder::new()
-            .name("cortland-catalog-check".into())
-            .spawn(move || {
-                let result = cortland_apple::MusicSession::check_developer_access(developer);
-                if generation != current.load(Ordering::Relaxed) {
-                    return;
-                }
-                match result {
-                    Ok(()) => eprintln!("Native catalog accepted the browser developer token."),
-                    Err(cortland_core::CoreError::DeveloperAccessDenied(status)) => {
-                        eprintln!(
-                            "Native catalog denied the browser developer token (HTTP {status})."
-                        )
+// Keep the native check off the browser request path.
+fn native_check(token: &Arc<ServedToken>) {
+    let developer = token.value.clone();
+    let current = Arc::downgrade(token);
+    let launched = std::thread::Builder::new()
+        .name("cortland-catalog-check".into())
+        .spawn(move || {
+            let result = cortland_apple::MusicSession::check_developer_access(developer);
+            let Some(token) = current.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(()) => eprintln!("Native catalog accepted the browser developer token."),
+                Err(cortland_core::CoreError::DeveloperAccessDenied(status)) => {
+                    if status == 401 {
+                        token.rejected.store(true, Ordering::Relaxed);
                     }
-                    Err(_) => eprintln!("Could not verify native catalog access."),
+                    eprintln!("Native catalog denied the browser developer token (HTTP {status}).")
                 }
-            });
-        if launched.is_err() {
-            eprintln!("Could not start the native catalog check.");
-        }
+                Err(_) => eprintln!("Could not verify native catalog access."),
+            }
+        });
+    if launched.is_err() {
+        eprintln!("Could not start the native catalog check.");
     }
 }
 
@@ -178,7 +197,7 @@ pub(super) fn local(
             format!("http://127.0.0.1:{port}"),
             assets,
             supplied,
-            native_check(),
+            native_check,
         )?;
         ready(port)?;
         Ok(endpoint)
@@ -297,12 +316,13 @@ mod tests {
         assert!(web(origin.into(), Assets::default(), provider(), |_| panic!()).is_err());
         fs::write(&path, format!("{first}\r\n")).unwrap();
         let endpoint = web(origin.into(), Assets::default(), provider(), move |token| {
-            send.send(token.to_owned()).unwrap();
+            send.send(Arc::downgrade(token)).unwrap();
         })
         .unwrap();
         assert!(received.try_recv().is_err());
         assert_eq!(endpoint.content(&request()).unwrap().1, first);
-        assert_eq!(received.try_recv().unwrap(), first);
+        let initial = received.try_recv().unwrap();
+        assert_eq!(initial.upgrade().unwrap().value, first);
 
         for invalid in [
             browser_jwt(origin, 0),
@@ -333,15 +353,18 @@ mod tests {
                 scope.spawn(|| assert_eq!(endpoint.content(&request()).unwrap().1, second));
             }
         });
-        assert_eq!(received.try_recv().unwrap(), second);
+        assert!(initial.upgrade().is_none());
+        let replacement = received.try_recv().unwrap();
+        assert_eq!(replacement.upgrade().unwrap().value, second);
         assert!(received.try_recv().is_err());
         fs::write(&path, &first).unwrap();
         assert_eq!(endpoint.content(&request()).unwrap().1, first);
-        assert_eq!(received.try_recv().unwrap(), first);
+        assert!(replacement.upgrade().is_none());
+        assert_eq!(received.try_recv().unwrap().upgrade().unwrap().value, first);
     }
 
     #[test]
-    fn fixed_origin_compares_only_the_first_served_browser_token() {
+    fn native_rejection_never_replaces_an_origin_bound_override() {
         let origin = "http://127.0.0.1:4321";
         let token = browser_jwt(origin, 600);
         let (send, received) = std::sync::mpsc::channel();
@@ -349,8 +372,9 @@ mod tests {
             origin.into(),
             Assets::default(),
             Some(Override::Inline(token.clone())),
-            move |value| {
-                send.send(value.to_owned()).unwrap();
+            move |token| {
+                token.rejected.store(true, Ordering::Relaxed);
+                send.send(token.value.clone()).unwrap();
             },
         )
         .unwrap();
