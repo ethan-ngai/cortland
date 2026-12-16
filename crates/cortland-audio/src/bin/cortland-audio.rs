@@ -303,11 +303,12 @@ impl Player {
         idle.set_volume(volume)?;
         self.outputs.restore(&mut idle)?;
         self.engine.stop()?;
-        self.engine = idle;
+        let previous = std::mem::replace(&mut self.engine, idle);
         self.source = Source::Disconnected;
         self.live = false;
         self.fault = None;
         self.prepared = None;
+        previous.shutdown()?;
         Ok(())
     }
 

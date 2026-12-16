@@ -129,6 +129,7 @@ pub struct NativePlaybackEngine {
     track_playback: cortland_core::TrackPlayback,
     format: Option<SourceFormat>,
     stats: Option<OutputStats>,
+    worker: thread::JoinHandle<()>,
     requests: Arc<Sender<Wake>>,
     // Commands borrow the engine mutably, so a single reply slot can serve every command.
     replies: Mutex<Receiver<Reply>>,
@@ -170,7 +171,7 @@ impl NativePlaybackEngine {
         };
         let initial_state = state.clone();
         // Device streams stay on this thread on platforms where CPAL streams are !Send.
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("cortland-audio".into())
             .spawn(move || {
                 Worker {
@@ -199,6 +200,7 @@ impl NativePlaybackEngine {
             })?;
         Ok(Self {
             track_playback,
+            worker,
             requests,
             replies: Mutex::new(replies),
             format: None,
@@ -264,6 +266,13 @@ impl NativePlaybackEngine {
 
     pub fn stop(&mut self) -> CoreResult<()> {
         self.request(Command::Stop)
+    }
+
+    /// Wait for the worker to release the account and device before
+    /// acknowledging a disconnect. Ordinary drops remain nonblocking.
+    pub fn shutdown(self) -> CoreResult<()> {
+        drop(self.requests);
+        self.worker.join().map_err(|_| disconnected())
     }
 
     fn request(&mut self, command: Command) -> CoreResult<()> {
