@@ -42,7 +42,33 @@ extern "C" {
     fn music(this: &Api, path: &str) -> Result<Promise, JsValue>;
 }
 
-async fn initialize(window: &web_sys::Window) -> Result<MusicKit, JsValue> {
+// A public storefront lookup can succeed with a developer token that
+// Apple rejects on catalog endpoints. Check the actual browser origin,
+// without cookies, a subscriber grant, or a user-provided search term.
+async fn check_developer(window: &web_sys::Window, token: &JsValue) -> Result<u16, JsValue> {
+    let headers = Object::new();
+    let token = token.as_string().ok_or(JsValue::NULL)?;
+    Reflect::set(
+        &headers,
+        &"Authorization".into(),
+        &format!("Bearer {token}").into(),
+    )?;
+    let options = RequestInit::new();
+    options.set_headers_record_from_str_to_str(&headers);
+    options.set_credentials(RequestCredentials::Omit);
+    options.set_cache(RequestCache::NoStore);
+    options.set_mode(RequestMode::Cors);
+    options.set_redirect(RequestRedirect::Error);
+    let response: Response = JsFuture::from(window.fetch_with_str_and_init(
+        "https://api.music.apple.com/v1/catalog/us/search?types=songs&term=music&limit=1",
+        &options,
+    ))
+    .await?
+    .dyn_into()?;
+    Ok(response.status())
+}
+
+async fn initialize(window: &web_sys::Window) -> Result<(MusicKit, JsValue), JsValue> {
     let location = window.location();
     if location.protocol()? != "https:"
         && !(location.protocol()? == "http:"
@@ -71,7 +97,24 @@ async fn initialize(window: &web_sys::Window) -> Result<MusicKit, JsValue> {
     Reflect::set(&options, &"developerToken".into(), &token)?;
     Reflect::set(&options, &"app".into(), &app)?;
     JsFuture::from(MusicKit::configure(&options)?).await?;
-    MusicKit::instance()
+    Ok((MusicKit::instance()?, token))
+}
+
+// A catalog failure is independent evidence, not a definitive test of
+// personalized access. Leave consent, recheck and disconnect available.
+async fn show_developer_status(window: &web_sys::Window, token: &JsValue, status: Element) {
+    let message = match check_developer(window, token).await {
+        Ok(200) => "Developer token accepted for catalog access.",
+        Ok(401) => {
+            "Apple rejected the developer token here (HTTP 401). This catalog check does not use your account. A different web developer token may be needed."
+        }
+        Ok(403) => {
+            "Apple denied catalog access (HTTP 403). Check the web developer token’s allowed origins."
+        }
+        Ok(429) => "Apple is rate limiting catalog checks. Try again later.",
+        _ => "Could not verify the developer token. Check your connection and reload.",
+    };
+    status.set_text_content(Some(message));
 }
 
 async fn request(
@@ -166,7 +209,10 @@ async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Ch
 
 // Only report recognized error categories. SDK values may contain credentials.
 fn authorization_error(error: &JsValue) -> &'static str {
-    for field in ["name", "code", "errorCode"] {
+    if error.as_string().as_deref() == Some("Storefront Country Code error.") {
+        return "Apple returned from sign-in but MusicKit could not validate the storefront. No browser grant was retained.";
+    }
+    for field in ["name", "code", "errorCode", "reason"] {
         let value = Reflect::get(error, &field.into())
             .ok()
             .and_then(|value| value.as_string());
@@ -196,9 +242,10 @@ struct Controls {
 
 impl Controls {
     fn show(&self, message: &str, authorized: Option<bool>) {
-        self.uploads.set_disabled(authorized.is_none());
+        let disabled = authorized.is_none();
+        self.uploads.set_disabled(disabled);
         self.status.set_text_content(Some(message));
-        self.connect.set_disabled(authorized.is_none());
+        self.connect.set_disabled(disabled);
         self.connect
             .set_text_content(Some(if authorized == Some(true) {
                 "Recheck Apple Music access"
@@ -252,6 +299,7 @@ impl Controls {
             let authorized = current.authorized().ok();
             match controls.grant.changed(authorized, js_sys::Date::now()) {
                 Action::Ignore => {}
+                Action::Confirming => controls.show("Apple returned access. Waiting for MusicKit to confirm your storefront…", None),
                 Action::Verify(generation) => controls.check(current.clone(), generation),
                 Action::ShowStatus => controls.show(
                     match authorized {
@@ -302,7 +350,7 @@ impl Controls {
                     .grant
                     .settled(attempt, authorized, js_sys::Date::now())
                 {
-                    Action::Ignore => return,
+                    Action::Ignore | Action::Confirming => return,
                     Action::Verify(generation) => return controls.check(kit, generation),
                     Action::ShowStatus => {}
                 }
@@ -329,6 +377,7 @@ pub fn start() {
     let window = web_sys::window().unwrap();
     let document = window.document().unwrap();
     let element = |id| document.get_element_by_id(id).unwrap();
+    let developer_status = element("developer-status");
     let controls = Rc::new(Controls {
         grant: Grant::default(),
         status: element("status"),
@@ -337,13 +386,17 @@ pub fn start() {
         disconnect: element("disconnect").dyn_into().unwrap(),
     });
     spawn_local(async move {
-        let Ok(kit) = initialize(&window).await else {
+        let Ok((kit, token)) = initialize(&window).await else {
+            developer_status.set_text_content(None);
             controls.show(
                 "MusicKit could not start. Check the local connection and developer token, then reload.",
                 None,
             );
             return;
         };
+        spawn_local(async move {
+            show_developer_status(&window, &token, developer_status).await;
+        });
         if controls.watch(&kit).is_err() {
             controls.show("Could not monitor authorization. Reload to retry.", None);
             return;

@@ -8,6 +8,7 @@ enum Phase {
     Idle,
     Connecting,
     Disconnecting,
+    Disconnected,
     // Allow a late SDK notification from the popup, without automatically
     // checking an unrelated grant long after the sign-in attempt ended.
     Returning {
@@ -29,6 +30,7 @@ pub(crate) enum Intent {
 pub(crate) enum Action {
     Ignore,
     ShowStatus,
+    Confirming,
     Verify(u64),
 }
 
@@ -62,8 +64,8 @@ impl Grant {
         Action::Verify(self.advance())
     }
 
-    // The popup promise and MusicKit events can arrive in either order.
-    // Only the first positive result owns this attempt.
+    // MusicKit can dispatch a positive event before its own storefront
+    // request fails. Only the settled popup can confirm that provisional grant.
     pub fn settled(&self, attempt: u64, authorized: Option<bool>, now_ms: f64) -> Action {
         if attempt != self.generation() {
             return Action::Ignore;
@@ -73,6 +75,7 @@ impl Grant {
             (Phase::Connecting, Some(false)) => self.phase.set(Phase::Returning {
                 until_ms: now_ms + 5000.0,
             }),
+            (Phase::Disconnecting, Some(false)) => self.phase.set(Phase::Disconnected),
             _ => self.phase.set(Phase::Idle),
         }
         Action::ShowStatus
@@ -81,8 +84,12 @@ impl Grant {
     pub fn changed(&self, authorized: Option<bool>, now_ms: f64) -> Action {
         match self.phase.get() {
             Phase::Disconnecting => return Action::Ignore,
-            Phase::Connecting if authorized != Some(true) => return Action::Ignore,
-            Phase::Connecting => return self.queue(),
+            Phase::Connecting if authorized == Some(true) => return Action::Confirming,
+            Phase::Connecting => return Action::Ignore,
+            // A duplicate signed-out event must not erase an error or logout confirmation.
+            Phase::Returning { .. } | Phase::Disconnected if authorized == Some(false) => {
+                return Action::Ignore;
+            }
             Phase::Returning { until_ms } if authorized == Some(true) && now_ms <= until_ms => {
                 return self.queue();
             }
@@ -134,17 +141,28 @@ mod tests {
         let grant = Grant::default();
         let attempt = grant.begin_change(Intent::Connect);
         assert_eq!(grant.changed(Some(false), 0.), Action::Ignore);
-        let Action::Verify(check) = grant.changed(Some(true), 1.) else {
+        assert_eq!(grant.changed(Some(true), 1.), Action::Confirming);
+        assert_eq!(grant.changed(Some(true), 2.), Action::Confirming);
+        let Action::Verify(check) = grant.settled(attempt, Some(true), 3.) else {
             panic!()
         };
-        assert_eq!(grant.changed(Some(true), 2.), Action::Ignore);
         assert!(grant.start_check(check).is_some());
         assert!(grant.start_check(check).is_none());
-        assert_eq!(grant.settled(attempt, Some(false), 3.), Action::Ignore);
         assert!(grant.current(check));
         assert!(grant.finish_check(check));
         assert_eq!(grant.changed(Some(true), 4.), Action::ShowStatus);
         assert!(!grant.current(check));
+    }
+
+    #[test]
+    fn failed_storefront_after_provisional_grant_preserves_popup_failure() {
+        let grant = Grant::default();
+        let attempt = grant.begin_change(Intent::Uploads);
+        assert_eq!(grant.changed(Some(true), 1.), Action::Confirming);
+        assert_eq!(grant.changed(Some(false), 2.), Action::Ignore);
+        assert_eq!(grant.settled(attempt, Some(false), 3.), Action::ShowStatus);
+        assert_eq!(grant.changed(Some(false), 4.), Action::Ignore);
+        assert!(!grant.current(attempt));
     }
 
     #[test]
@@ -191,7 +209,7 @@ mod tests {
     fn disconnect_invalidates_pending_check_and_old_popup() {
         let grant = Grant::default();
         let attempt = grant.begin_change(Intent::Connect);
-        let Action::Verify(check) = grant.changed(Some(true), 0.) else {
+        let Action::Verify(check) = grant.settled(attempt, Some(true), 0.) else {
             panic!()
         };
         assert!(grant.start_check(check).is_some());
