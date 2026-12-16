@@ -43,13 +43,20 @@ impl MusicLink {
     }
 
     pub fn is_station_id(id: &str) -> bool {
-        (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-            || id.strip_prefix("ra.").is_some_and(|tail| {
-                !tail.is_empty()
-                    && tail
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            })
+        (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) || Self::prefixed_id(id, "ra.")
+    }
+
+    pub fn is_playlist_id(id: &str) -> bool {
+        Self::prefixed_id(id, "pl.")
+    }
+
+    fn prefixed_id(id: &str, prefix: &str) -> bool {
+        id.strip_prefix(prefix).is_some_and(|tail| {
+            !tail.is_empty()
+                && tail
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
     }
 
     pub fn parse(input: &str) -> Option<Self> {
@@ -88,16 +95,7 @@ impl MusicLink {
             "music-video" if numeric(id) => Some(Self::MusicVideo(id.into())),
             "station" if Self::is_station_id(id) => Some(Self::Station(id.into())),
             "song" if numeric(id) => Some(Self::Song(id.into())),
-            "playlist"
-                if id.strip_prefix("pl.").is_some_and(|tail| {
-                    !tail.is_empty()
-                        && tail
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                }) =>
-            {
-                Some(Self::Playlist(id.into()))
-            }
+            "playlist" if Self::is_playlist_id(id) => Some(Self::Playlist(id.into())),
             _ => None,
         }
     }

@@ -176,11 +176,7 @@ impl CortlandApp {
         }
         let favorite = rating == Some(LibraryRating::Like);
         let was_favorite = matches!(item, SearchResultId::Song(id) if self.is_track_favorited(id));
-        let update = if favorite && !item.is_library_resource() {
-            LibraryUpdate::Favorite(item.clone())
-        } else {
-            LibraryUpdate::SetRating(item.clone(), rating)
-        };
+        let update = LibraryUpdate::feedback(item.clone(), rating);
         // Keep the read deduplicated until it completes, but discard its pre-write value.
         if let Some(read) = self.item_library.feedback_reads.get_mut(item) {
             *read = FeedbackRead::Superseded;

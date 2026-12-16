@@ -1,4 +1,5 @@
-//! Apple Music JSON-lines service. Playlist editing requires explicit opt-in. No sound device or runtime process.
+//! Apple Music JSON-lines service. Writes require explicit opt-in. No sound device or runtime process.
+mod library;
 mod playlist;
 mod upload;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -48,6 +49,9 @@ enum Query {
     },
     LibraryRating {
         item: SearchResultId,
+    },
+    UpdateLibrary {
+        change: library::Change,
     },
     EditablePlaylist {
         id: String,
@@ -164,6 +168,7 @@ enum Query {
 impl Query {
     fn valid(&self) -> bool {
         match self {
+            Self::UpdateLibrary { change } => change.valid(),
             Self::BeginPlaylistEdit { id } => {
                 SearchResultId::Playlist(id.clone()).is_library_resource() && id.len() > 2
             }
@@ -252,6 +257,7 @@ const METHODS: &[&str] = &[
 ];
 
 struct Services {
+    edit_library: bool,
     editor: Option<playlist::Editor>,
     catalog: AppleCatalog,
     cloud: Arc<CloudLibrary>,
@@ -284,6 +290,7 @@ impl Services {
                 Some(cloud.clone()),
             ));
         Self {
+            edit_library: false,
             editor: None,
             catalog,
             cloud,
@@ -297,6 +304,9 @@ impl Services {
         } else {
             vec!["hello", "disconnect"]
         };
+        if active.is_some_and(|service| service.edit_library) {
+            methods.push("updateLibrary");
+        }
         if active.is_some_and(|service| service.editor.is_some()) {
             methods.extend(["beginPlaylistEdit", "commitPlaylistEdit"]);
         }
@@ -342,6 +352,13 @@ impl Services {
                     LibraryRating::Like => "like",
                     LibraryRating::Dislike => "dislike",
                 }))
+            }
+            Query::UpdateLibrary { change } => {
+                if !self.edit_library {
+                    return Err(CoreError::Unavailable("Library editing"));
+                }
+                catalog.update_library(change.update())?;
+                Value::Bool(true)
             }
             Query::EditablePlaylist { id } => {
                 json!(catalog.editable_library_playlist_for_catalog(&id)?)
@@ -526,10 +543,21 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (editing, session_args) = match args.as_slice() {
-        [flag, rest @ ..] if flag == "--edit-playlists" => (true, rest),
-        args => (false, args),
-    };
+    let mut session_args = args.as_slice();
+    let mut edit_library = false;
+    let mut edit_playlists = false;
+    while let [flag, rest @ ..] = session_args {
+        if flag == "--edit-library" && !edit_library {
+            edit_library = true;
+        } else if flag == "--edit-playlists" && !edit_playlists {
+            edit_playlists = true;
+        } else if flag == "--edit-library" || flag == "--edit-playlists" {
+            return Err(io::Error::other("Duplicate edit option"));
+        } else {
+            break;
+        }
+        session_args = rest;
+    }
     let mut services = match session_args {
         [flag] if flag == "--token-session" => {
             MusicSession::from_environment().map(Services::authorized)
@@ -547,19 +575,67 @@ fn main() -> io::Result<()> {
             [profile, music] => Services::open(profile.as_ref(), Some(music.into())),
             _ => {
                 return Err(io::Error::other(
-                    "Usage: cortland-services [--edit-playlists] (--token-session | <profile-dir> [music-dir])",
+                    "Usage: cortland-services [--edit-library] [--edit-playlists] (--token-session | <profile-dir> [music-dir])",
                 ));
             }
         },
     }
     .map_err(|e| io::Error::other(error_code(e)))?;
-    services.editor = editing.then(playlist::Editor::default);
+    services.edit_library = edit_library;
+    services.editor = edit_playlists.then(playlist::Editor::default);
     serve(io::stdin().lock(), io::stdout().lock(), services.handler())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_writes_require_independent_permission_and_an_active_session() {
+        for allowed in [false, true] {
+            let tokens = Arc::new(cortland_apple::StaticTokenProvider::new(
+                String::new(),
+                None,
+            ));
+            let mut service = Services::new(
+                AppleCatalog::new(tokens.clone(), None),
+                Arc::new(CloudLibrary::new(tokens)),
+                None,
+            );
+            service.edit_library = allowed;
+            service.editor = (!allowed).then(playlist::Editor::default);
+            let input = br#"{"id":1,"method":"hello"}
+{"id":2,"method":"updateLibrary","params":{"change":{"add":{"song":"123"}}}}
+{"id":3,"method":"updateLibrary","params":{"change":{"rate":{"item":{"song":"123"}}}}}
+{"id":4,"method":"disconnect"}
+{"id":5,"method":"hello"}
+{"id":6,"method":"updateLibrary","params":{"change":{"pin":{"id":"p.list","pinned":true}}}}
+"#;
+            let mut output = Vec::new();
+            serve(input.as_slice(), &mut output, service.handler()).unwrap();
+            let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            let methods = |i: usize| replies[i]["result"]["methods"].as_array().unwrap();
+            assert_eq!(methods(0).iter().any(|m| m == "updateLibrary"), allowed);
+            assert_eq!(
+                methods(0).iter().any(|m| m == "beginPlaylistEdit"),
+                !allowed
+            );
+            assert_eq!(
+                replies[1]["error"]["code"],
+                if allowed {
+                    "authRequired"
+                } else {
+                    "unavailable"
+                }
+            );
+            assert_eq!(replies[2]["error"]["code"], "invalid");
+            assert!(!methods(4).iter().any(|m| m == "updateLibrary"));
+            assert_eq!(replies[5]["error"]["code"], "authRequired");
+        }
+    }
 
     #[test]
     fn only_explicit_opt_in_enables_playlist_edits() {

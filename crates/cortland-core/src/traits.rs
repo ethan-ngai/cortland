@@ -147,6 +147,17 @@ pub enum LibraryUpdate {
     },
 }
 
+impl LibraryUpdate {
+    /// Catalog favorites use a different endpoint from personal library ratings.
+    pub fn feedback(item: SearchResultId, rating: Option<LibraryRating>) -> Self {
+        if rating == Some(LibraryRating::Like) && !item.is_library_resource() {
+            Self::Favorite(item)
+        } else {
+            Self::SetRating(item, rating)
+        }
+    }
+}
+
 /// Receives the initialization and first media fragment from a still-loading MP4.
 pub type ArtworkVideoPreview<'a> = &'a mut dyn FnMut(&[u8]);
 

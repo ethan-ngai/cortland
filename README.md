@@ -175,6 +175,16 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 {"id":3,"method":"searchLibrary","params":{"query":"piano"}}
 ```
 
+Pass `--edit-library` before the profile directory or `--token-session` to enable `updateLibrary`. This option is independent of playlist editing. Both options may be used together. Send one change per request.
+
+```jsonl
+{"id":4,"method":"updateLibrary","params":{"change":{"add":{"album":"123"}}}}
+{"id":5,"method":"updateLibrary","params":{"change":{"rate":{"item":{"song":"i.example"},"rating":"like"}}}}
+{"id":6,"method":"updateLibrary","params":{"change":{"pin":{"id":"p.example","pinned":true}}}}
+```
+
+Use a catalog ID for additions and a personal playlist ID for pins. Feedback accepts `like`, `dislike` or `clear`. Artists support only a catalog favorite (`like`). A result of `true` means Apple accepted the request. Check `libraryContains`, `libraryRating` or `pinnedPlaylists` for the resulting state, especially after a lost reply.
+
 To enable playlist edits, pass `--edit-playlists` before the profile directory or `--token-session`. Only then does `hello` advertise both edit methods.
 
 1. Call `beginPlaylistEdit` with a library playlist ID such as `{"id":"p.example"}`. The result contains ordered `entries` and a single-use `ticket`. Beginning another edit or disconnecting discards the previous snapshot.
