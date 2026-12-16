@@ -1,5 +1,8 @@
 //! Read-only Cloud Library sync for hosts with an authenticated Apple Store
 //! transport. Music API user tokens alone do not establish a Store session.
+mod session;
+pub(crate) use session::{ProfileSync, SESSION_FILE};
+pub use session::{SavedSession, StoreProtocol};
 mod store;
 use crate::cloud::{CloudLibrary, Recording, is_apple_media_url};
 use cortland_core::{CoreError, CoreResult};
@@ -16,7 +19,7 @@ const HEADERS: &[(&str, &str)] = &[
 const LIMIT: usize = 1024 * 1024;
 
 /// The host owns Store authorization and the authenticated bag's library-daap
-/// base URL. Issue only relative GETs against that origin, reject redirects,
+/// base URL. Issue only relative GETs against that origin, reject cross-origin redirects,
 /// bound the response while reading, and propagate non-2xx status as an error.
 pub trait StoreSession: Send + Sync {
     fn get(&self, path: &str, headers: &[(&str, &str)], limit: usize) -> CoreResult<Vec<u8>>;

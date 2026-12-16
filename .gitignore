@@ -24,6 +24,7 @@ Desktop.ini
 *.pem
 *token*.json
 cookies.txt
+STORE_SESSION.plist
 
 # Local app caches & databases
 *.sqlite

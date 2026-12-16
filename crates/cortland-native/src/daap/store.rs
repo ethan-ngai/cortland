@@ -10,19 +10,37 @@ use url::Url;
 const BAG: &str = "https://init.itunes.apple.com/bag.xml?ix=5";
 const BAG_LIMIT: usize = 4 << 20;
 
+type ResponseHandler = dyn Fn(&Url, &HeaderMap) -> CoreResult<()> + Send + Sync;
+
 pub struct Store<F> {
+    observe: Box<ResponseHandler>,
     base: Url,
     agent: ureq::Agent,
     authorize: F,
 }
 
+// Some Store endpoints wrap the XML plist or return a JSON dictionary.
+fn decode(bytes: &[u8]) -> CoreResult<Value> {
+    let bytes = bytes.trim_ascii_start();
+    match bytes.first() {
+        Some(b'{') => serde_json::from_slice(bytes).map_err(|_| invalid()),
+        Some(b'<') => {
+            let xml = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+            let start = xml.find("<plist").ok_or_else(invalid)?;
+            let end = xml[start..].find("</plist>").ok_or_else(invalid)? + start + "</plist>".len();
+            Value::from_reader_xml(&bytes[start..end]).map_err(|_| invalid())
+        }
+        _ => Value::from_reader(Cursor::new(bytes)).map_err(|_| invalid()),
+    }
+}
+
 fn routing(bytes: &[u8]) -> CoreResult<Url> {
-    let root = Value::from_reader(Cursor::new(bytes)).map_err(|_| invalid())?;
+    let root = decode(bytes)?;
     let obj = root.as_dictionary().ok_or_else(invalid)?;
     let inner;
     let bag = match obj.get("bag").or_else(|| obj.get("urlBag")) {
         Some(Value::Data(bytes)) => {
-            inner = Value::from_reader(Cursor::new(bytes)).map_err(|_| invalid())?;
+            inner = decode(bytes)?;
             inner.as_dictionary().ok_or_else(invalid)?
         }
         Some(Value::Dictionary(map)) => map,
@@ -61,6 +79,13 @@ where
     /// Use a per-request Store authorizer for the same account as the
     /// library. Neither Music User Tokens nor the headers are persisted.
     pub fn discover(authorize: F) -> CoreResult<Self> {
+        Self::discover_with(authorize, |_, _| Ok(()))
+    }
+
+    pub(super) fn discover_with(
+        authorize: F,
+        observe: impl Fn(&Url, &HeaderMap) -> CoreResult<()> + Send + Sync + 'static,
+    ) -> CoreResult<Self> {
         let agent = ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(0)
@@ -69,9 +94,10 @@ where
             .build()
             .into();
         let url = Url::parse(BAG).map_err(|_| invalid())?;
-        let bytes = request(&agent, &url, authorize(&url)?, &[], BAG_LIMIT)?;
+        let bytes = request(&agent, url, &authorize, &[], BAG_LIMIT, &observe)?;
         Ok(Self {
             agent,
+            observe: Box::new(observe),
             base: routing(&bytes)?,
             authorize,
         })
@@ -99,53 +125,88 @@ where
         let url = self.endpoint(path)?;
         request(
             &self.agent,
-            &url,
-            (self.authorize)(&url)?,
+            url,
+            &self.authorize,
             headers,
             limit.min(super::LIMIT),
+            &*self.observe,
         )
     }
 }
 
+fn redirect(from: &Url, location: &str) -> CoreResult<Url> {
+    if location.len() > 8192
+        || location.contains(['\\', '#', '\r', '\n', '\t'])
+        || location.starts_with("//")
+        || !(location.starts_with('/') || location.starts_with("https://"))
+    {
+        return Err(invalid());
+    }
+    let next = from.join(location).map_err(|_| invalid())?;
+    // A redirect cannot extend the original authorization to a new server.
+    if next.origin() != from.origin() || !next.username().is_empty() || next.password().is_some() {
+        return Err(invalid());
+    }
+    Ok(next)
+}
+
 fn request(
     agent: &ureq::Agent,
-    url: &Url,
-    auth: HeaderMap,
+    mut url: Url,
+    authorize: &impl Fn(&Url) -> CoreResult<HeaderMap>,
     headers: &[(&str, &str)],
     limit: usize,
+    observe: &ResponseHandler,
 ) -> CoreResult<Vec<u8>> {
-    let mut req = agent.get(url.as_str());
-    for (name, value) in &auth {
-        if matches!(
-            *name,
-            header::HOST
-                | header::CONTENT_LENGTH
-                | header::TRANSFER_ENCODING
-                | header::ACCEPT_ENCODING
-        ) || headers.iter().any(|(k, _)| name == *k)
-        {
+    let mut redirects = 0;
+    loop {
+        let auth = authorize(&url)?;
+        let mut req = agent.get(url.as_str());
+        for (name, value) in &auth {
+            if matches!(
+                *name,
+                header::HOST
+                    | header::CONTENT_LENGTH
+                    | header::TRANSFER_ENCODING
+                    | header::ACCEPT_ENCODING
+            ) || headers.iter().any(|(k, _)| name == *k)
+            {
+                continue;
+            }
+            req = req.header(name, value);
+        }
+        for &(name, value) in headers {
+            if !super::HEADERS.contains(&(name, value)) {
+                return Err(invalid());
+            }
+            req = req.header(name, value);
+        }
+        let mut response = req
+            .call()
+            .map_err(|_| CoreError::Network("Apple Store request failed".into()))?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) && redirects < 3 {
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(invalid)?;
+            let next = redirect(&url, location)?;
+            observe(&url, response.headers())?;
+            url = next;
+            redirects += 1;
             continue;
         }
-        req = req.header(name, value);
-    }
-    for &(name, value) in headers {
-        if !super::HEADERS.contains(&(name, value)) {
-            return Err(invalid());
+        if !response.status().is_success() {
+            return Err(CoreError::RequestRejected(response.status().as_u16()));
         }
-        req = req.header(name, value);
+        observe(&url, response.headers())?;
+        return response
+            .body_mut()
+            .with_config()
+            .limit(limit as u64)
+            .read_to_vec()
+            .map_err(|_| invalid());
     }
-    let mut response = req
-        .call()
-        .map_err(|_| CoreError::Network("Apple Store request failed".into()))?;
-    if !response.status().is_success() {
-        return Err(CoreError::RequestRejected(response.status().as_u16()));
-    }
-    response
-        .body_mut()
-        .with_config()
-        .limit(limit as u64)
-        .read_to_vec()
-        .map_err(|_| invalid())
 }
 
 #[cfg(test)]
@@ -165,10 +226,41 @@ mod tests {
         encoded
     }
     #[test]
+    fn redirects_cannot_expand_authorization() {
+        let from = Url::parse(BAG).unwrap();
+        assert_eq!(redirect(&from, "/v2/bag").unwrap().path(), "/v2/bag");
+        for location in [
+            "//other.test",
+            "https://other.itunes.apple.com/route",
+            "https://user@init.itunes.apple.com/bag",
+            "http://init.itunes.apple.com/bag",
+            "/path#fragment",
+            "",
+        ] {
+            assert!(redirect(&from, location).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_json_and_wrapped_store_bags() {
+        let json =
+            br#"{"urlBag":{"library-daap":{"base-url":"https://library.itunes.apple.com/daap"}}}"#;
+        let wrapped = [
+            b"<response>".as_slice(),
+            &bag("https://library.itunes.apple.com/daap"),
+            b"</response>",
+        ]
+        .concat();
+        assert_eq!(routing(json).unwrap(), routing(&wrapped).unwrap());
+        assert!(routing(b"<plist><dict>").is_err());
+    }
+
+    #[test]
     fn pins_store_requests_to_the_authenticated_bag() {
         let base = routing(&bag("https://library.itunes.apple.com/daap")).unwrap();
         let store = Store {
             base,
+            observe: Box::new(|_, _| Ok(())),
             agent: ureq::Agent::new_with_defaults(),
             authorize: |_: &Url| -> CoreResult<HeaderMap> { panic!("must not sign") },
         };

@@ -542,6 +542,16 @@ impl PendingProfile {
         // Finish copying before the swap so any failure leaves the working profile intact.
         self.preserve("cortland-playback.json")?;
         if renewing {
+            // Keep a new device session if the sign-in provider supplied one.
+            let session = crate::daap::SESSION_FILE;
+            if !self
+                .staging
+                .join(session)
+                .try_exists()
+                .map_err(|_| auth_error("Could not check Store session"))?
+            {
+                self.preserve(session)?;
+            }
             for file in [
                 "cortland-session.json",
                 "cortland-session.playhead-v1",
@@ -682,6 +692,7 @@ mod tests {
         fs::write(target.join("cortland-playback.json"), "{}").unwrap();
         fs::write(target.join("cortland-session.json"), "queue").unwrap();
         fs::write(target.join("cortland-session.playhead-v1"), "position").unwrap();
+        fs::write(target.join(crate::daap::SESSION_FILE), "saved").unwrap();
         let conflict = PendingProfile::create_staging(&target).unwrap();
         fs::write(conflict.path().join("DEVELOPER_TOKEN"), "dev").unwrap();
         fs::write(conflict.path().join("MUSIC_TOKEN"), "music").unwrap();
@@ -700,6 +711,10 @@ mod tests {
             fs::read_to_string(target.join("DEVELOPER_TOKEN")).unwrap(),
             "dev-v2"
         );
+        assert_eq!(
+            fs::read_to_string(target.join(crate::daap::SESSION_FILE)).unwrap(),
+            "saved"
+        );
         assert!(target.join("cortland-playback.json").is_file());
         assert_eq!(
             fs::read_to_string(target.join("cortland-session.json")).unwrap(),
@@ -715,6 +730,7 @@ mod tests {
             for name in [
                 "DEVELOPER_TOKEN",
                 "MUSIC_TOKEN",
+                crate::daap::SESSION_FILE,
                 "cortland-session.json",
                 "cortland-session.playhead-v1",
                 "cortland-playback.json",
@@ -744,6 +760,7 @@ mod tests {
         fs::write(other.path().join("DEVELOPER_TOKEN"), "dev-v3").unwrap();
         fs::write(other.path().join("MUSIC_TOKEN"), "music-v3").unwrap();
         other.commit(false).unwrap();
+        assert!(!target.join(crate::daap::SESSION_FILE).exists());
         assert!(!target.join("cortland-session.json").exists());
         assert!(!target.join("cortland-session.playhead-v1").exists());
         let _ = fs::remove_dir_all(&root);

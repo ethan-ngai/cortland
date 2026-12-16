@@ -1436,6 +1436,7 @@ name = "cortland-native"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cookie",
  "cortland-core",
  "libc",
  "plist",
@@ -6236,6 +6237,7 @@ dependencies = [
  "base64 0.23.1",
  "indexmap",
  "quick-xml 0.42.0",
+ "serde",
  "time",
 ]
 

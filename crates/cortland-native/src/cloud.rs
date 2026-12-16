@@ -137,10 +137,11 @@ pub fn is_apple_media_url(url: &Url) -> bool {
             .is_some_and(|host| host.ends_with(".apple.com") || host.ends_with(".mzstatic.com"))
 }
 
-type LyricsReader = dyn Fn(&Recording) -> CoreResult<Option<String>> + Send + Sync;
+pub(crate) type LyricsReader = dyn Fn(&Recording) -> CoreResult<Option<String>> + Send + Sync;
 
 pub struct CloudLibrary {
-    lyrics: OnceLock<Box<LyricsReader>>,
+    lyrics: OnceLock<Arc<LyricsReader>>,
+    profile_sync: OnceLock<crate::daap::ProfileSync>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
     recent: Mutex<VecDeque<(String, Recording)>>,
@@ -160,6 +161,7 @@ impl CloudLibrary {
             tokens,
             recent: Mutex::default(),
             lyrics: OnceLock::new(),
+            profile_sync: OnceLock::new(),
         }
     }
 
@@ -170,15 +172,50 @@ impl CloudLibrary {
         sync: crate::daap::LibrarySync<S>,
     ) -> CoreResult<()> {
         self.lyrics
-            .set(Box::new(move |recording| sync.custom_lyrics(recording)))
+            .set(Arc::new(move |recording| sync.custom_lyrics(recording)))
             .map_err(|_| CoreError::Settings("Cloud Library sync already configured".into()))
     }
 
+    /// An explicitly attached device-backed session takes precedence.
+    pub fn attach_profile_sync(&self, profile: &std::path::Path) -> CoreResult<()> {
+        self.profile_sync
+            .set(crate::daap::ProfileSync::new(profile))
+            .map_err(|_| CoreError::Settings("Cloud Library profile already configured".into()))
+    }
+
+    fn lyrics_reader(&self) -> CoreResult<Option<Arc<LyricsReader>>> {
+        if let Some(read) = self.lyrics.get() {
+            return Ok(Some(read.clone()));
+        }
+        match self.profile_sync.get() {
+            Some(profile) => profile.reader(),
+            None => Ok(None),
+        }
+    }
+
     pub fn custom_lyrics(&self, id: &str) -> CoreResult<Option<String>> {
-        let Some(read) = self.lyrics.get() else {
+        let Some(read) = self.lyrics_reader()? else {
             return Ok(None);
         };
-        read(&self.recording(id)?)
+        self.read_attachment(id, read)
+    }
+
+    /// Diagnostic read distinguishing missing authorization from absent lyrics.
+    pub fn require_cloud_lyrics(&self, id: &str) -> CoreResult<Option<String>> {
+        let read = self
+            .lyrics_reader()?
+            .ok_or_else(|| CoreError::AuthRequired("Apple Store session required".into()))?;
+        self.read_attachment(id, read)
+    }
+
+    fn read_attachment(&self, id: &str, read: Arc<LyricsReader>) -> CoreResult<Option<String>> {
+        let result = read(&self.recording(id)?);
+        if matches!(result, Err(CoreError::RequestRejected(401 | 403)))
+            && let Some(profile) = self.profile_sync.get()
+        {
+            profile.invalidate(&read);
+        }
+        result
     }
 
     /// Does not initiate playback requests while browsing large libraries.
