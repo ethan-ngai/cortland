@@ -178,7 +178,7 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `libraryContains`, `libraryRating` | `item` holds one typed ID, for example `{"song":"123"}`. Other keys are `artist`, `album`, `playlist` and `musicVideo`. Membership requires a catalog ID. Rating returns `like`, `dislike` or null. |
 | `editablePlaylist` | Catalog playlist `id`. Returns the matching editable library playlist or null. |
 | `playlistEntries` | Editable library playlist `id`. Returns entries in playlist order, including duplicates. |
-| `albumDiscovery`, `albumPopularTracks` | Album `id`. Returns related releases, playlists and videos, or a sorted list of popular track IDs, respectively. |
+| `albumDiscovery` | Album `id`. Returns related releases, playlists and videos. |
 | `searchArtists`, `similarArtists` | Search by `query` or request similar artists by artist `id`, respectively. |
 | `artistSongCandidates` | Artist `name` and optional artist `id`. |
 | `pinnedPlaylists` | None |

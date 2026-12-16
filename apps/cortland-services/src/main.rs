@@ -66,9 +66,6 @@ enum Query {
     AlbumDiscovery {
         id: String,
     },
-    AlbumPopularTracks {
-        id: String,
-    },
     SimilarArtists {
         id: String,
     },
@@ -235,7 +232,6 @@ const METHODS: &[&str] = &[
     "playlistFeaturedArtists",
     "playlistSongCandidates",
     "albumDiscovery",
-    "albumPopularTracks",
     "similarArtists",
     "searchArtists",
     "artistSongCandidates",
@@ -340,14 +336,6 @@ impl Services {
                 json!(catalog.playlist_song_candidates(&artist_ids)?)
             }
             Query::AlbumDiscovery { id } => json!(catalog.fetch_album_discovery(&id)?),
-            Query::AlbumPopularTracks { id } => {
-                let mut tracks: Vec<_> = catalog
-                    .fetch_album_popular_tracks(&id)?
-                    .into_iter()
-                    .collect();
-                tracks.sort_unstable();
-                json!(tracks)
-            }
             Query::SimilarArtists { id } => json!(catalog.similar_artists(&id)?),
             Query::SearchArtists { query } => json!(catalog.search_artists(&query)?),
             Query::ArtistSongCandidates { id, name } => {
@@ -569,7 +557,7 @@ mod tests {
                     "personalPlaylist","playlistFolder","pinnedPlaylists","linkedMedia","startStation","stationTracks",
                     "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
                     "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
-                    "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","playlistFeaturedArtists","playlistSongCandidates","albumDiscovery","albumPopularTracks","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
+                    "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","playlistFeaturedArtists","playlistSongCandidates","albumDiscovery","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
                 ]}}),
                 json!({"id":2,"ok":false,"error":{"code":"authRequired"}}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid"}}),
