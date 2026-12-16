@@ -367,7 +367,7 @@ impl AppleCatalog {
             },
         )?;
         if response.status() != 200 {
-            return Err(response_error(response));
+            return Err(read_error(response, music_user_token.is_some()));
         }
         Ok(response.into_body())
     }
@@ -2409,6 +2409,14 @@ fn first(page: Page, id: &str) -> CoreResult<Resource> {
         .ok_or_else(|| CoreError::NotFound(id.into()))
 }
 
+fn read_error(response: ureq::http::Response<ureq::Body>, personalized: bool) -> CoreError {
+    let status = response.status().as_u16();
+    match response_error(response) {
+        CoreError::AuthRequired(_) if !personalized => CoreError::DeveloperAccessDenied(status),
+        other => other,
+    }
+}
+
 pub(crate) fn response_error(response: ureq::http::Response<ureq::Body>) -> CoreError {
     let status = response.status().as_u16();
     if matches!(status, 400 | 403 | 404 | 410 | 422 | 451)
@@ -2485,6 +2493,25 @@ pub(crate) fn map_http_error(error: ureq::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_reads_cannot_diagnose_subscriber_expiry() {
+        for status in [401, 403] {
+            let response = || {
+                ureq::http::Response::builder()
+                    .status(status)
+                    .body(ureq::Body::builder().data("".as_bytes()))
+                    .unwrap()
+            };
+            assert!(
+                matches!(read_error(response(), false), CoreError::DeveloperAccessDenied(code) if code == status)
+            );
+            assert!(matches!(
+                read_error(response(), true),
+                CoreError::AuthRequired(_)
+            ));
+        }
+    }
 
     #[test]
     fn restriction_errors_require_specific_evidence_and_redact_details() {

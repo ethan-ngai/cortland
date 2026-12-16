@@ -59,12 +59,10 @@ async fn check_developer(window: &web_sys::Window, token: &JsValue) -> Result<u1
     options.set_cache(RequestCache::NoStore);
     options.set_mode(RequestMode::Cors);
     options.set_redirect(RequestRedirect::Error);
-    let response: Response = JsFuture::from(window.fetch_with_str_and_init(
-        "https://api.music.apple.com/v1/catalog/us/search?types=songs&term=music&limit=1",
-        &options,
-    ))
-    .await?
-    .dyn_into()?;
+    let response: Response =
+        JsFuture::from(window.fetch_with_str_and_init(Check::DEVELOPER_URL, &options))
+            .await?
+            .dyn_into()?;
     Ok(response.status())
 }
 
@@ -106,7 +104,7 @@ async fn show_developer_status(window: &web_sys::Window, token: &JsValue, status
     let message = match check_developer(window, token).await {
         Ok(200) => "Developer token accepted for catalog access.",
         Ok(401) => {
-            "Apple rejected the developer token here (HTTP 401). This catalog check does not use your account. A different web developer token may be needed."
+            "Apple rejected the developer token here (HTTP 401). Signing in again won’t fix this catalog check. Restart the server with a developer token valid for this site, then reload."
         }
         Ok(403) => {
             "Apple denied catalog access (HTTP 403). Check the web developer token’s allowed origins."

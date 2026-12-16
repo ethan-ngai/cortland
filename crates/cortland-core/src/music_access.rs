@@ -7,6 +7,10 @@ pub enum MusicAccessCheck {
 }
 
 impl MusicAccessCheck {
+    /// A fixed public query. Never include cookies, personal search terms or a user token.
+    pub const DEVELOPER_URL: &'static str =
+        "https://api.music.apple.com/v1/catalog/us/search?types=songs&term=music&limit=1";
+
     pub fn path(self) -> &'static str {
         match self {
             Self::Storefront => "/v1/me/storefront",

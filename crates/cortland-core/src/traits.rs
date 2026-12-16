@@ -18,6 +18,8 @@ pub enum CoreError {
     PlaylistChanged,
     #[error("Your library changed while loading. Retry to load it from the beginning.")]
     LibraryChanged,
+    #[error("Apple Music denied developer access (HTTP {0}). Check the app’s developer token.")]
+    DeveloperAccessDenied(u16),
     #[error("authentication required: {0}")]
     AuthRequired(String),
     #[error("Apple Music declined the request (HTTP {0}).")]

@@ -384,6 +384,7 @@ fn filter_urls(value: &mut Value) {
 
 fn error_code(error: CoreError) -> &'static str {
     match error {
+        CoreError::DeveloperAccessDenied(_) => "developerAccessDenied",
         CoreError::AuthRequired(_) => "authRequired",
         CoreError::NotFound(_) => "notFound",
         CoreError::LibraryChanged => "libraryChanged",

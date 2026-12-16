@@ -40,7 +40,8 @@ impl MusicSession {
                 .join(check.path())
                 .unwrap();
             catalog.request(&url, Some(&user))
-        })?;
+        })
+        .map_err(|error| diagnose_access(error, || check_developer(&catalog)))?;
         Ok(Self { tokens, storefront })
     }
 
@@ -131,6 +132,27 @@ fn verify_access(
     let storefront = read(MusicAccessCheck::Storefront, "storefront")?;
     read(MusicAccessCheck::Library, "library")?;
     Ok(storefront)
+}
+
+fn check_developer(catalog: &AppleCatalog) -> CoreResult<()> {
+    let url = url::Url::parse(MusicAccessCheck::DEVELOPER_URL).unwrap();
+    catalog.request_with_timeout::<serde::de::IgnoredAny>(
+        &url,
+        None,
+        Some(std::time::Duration::from_secs(4)),
+    )?;
+    Ok(())
+}
+
+// A failed personalized read alone cannot identify which credential failed.
+// Keep the original error unless a separate public request proves denial.
+fn diagnose_access(error: CoreError, check: impl FnOnce() -> CoreResult<()>) -> CoreError {
+    if matches!(error, CoreError::AuthRequired(_))
+        && let Err(denied @ CoreError::DeveloperAccessDenied(_)) = check()
+    {
+        return denied;
+    }
+    error
 }
 
 fn grant_error(error: CoreError, stage: &str) -> CoreError {
@@ -243,6 +265,44 @@ mod tests {
                 assert_eq!(paths.len(), 1);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "contacts Apple Music without subscriber credentials"]
+    fn live_developer_catalog_access() -> CoreResult<()> {
+        let token = crate::WebDeveloperToken::default().get()?;
+        let catalog = AppleCatalog::new(Arc::new(StaticTokenProvider::new(token, None)), None);
+        match check_developer(&catalog) {
+            Ok(()) => println!("Catalog accepted the public web token"),
+            Err(CoreError::DeveloperAccessDenied(status)) => {
+                println!("Catalog denied developer access (HTTP {status})");
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn diagnose_only_ambiguous_auth_failures_and_preserve_inconclusive_results() {
+        let auth = || CoreError::AuthRequired("storefront".into());
+        let denied = || Err::<(), _>(CoreError::DeveloperAccessDenied(401));
+        assert!(matches!(
+            diagnose_access(auth(), denied),
+            CoreError::DeveloperAccessDenied(401)
+        ));
+        for result in [
+            Ok(()),
+            Err(CoreError::Network("offline".into())),
+            Err(CoreError::RegionUnavailable),
+        ] {
+            assert!(
+                matches!(diagnose_access(auth(), || result), CoreError::AuthRequired(stage) if stage == "storefront")
+            );
+        }
+        assert!(matches!(
+            diagnose_access(CoreError::Network("offline".into()), || panic!()),
+            CoreError::Network(_)
+        ));
     }
 
     #[test]
