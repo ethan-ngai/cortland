@@ -93,7 +93,11 @@ fn append_page(rows: &mut CatalogResults, cursor: SearchCursor, page: CatalogRes
         .artists
         .iter()
         .map(|a| SearchResultId::Artist(a.id.clone()))
-        .chain(rows.collections.iter().map(SearchResultId::collection))
+        .chain(
+            rows.collections
+                .iter()
+                .map(SearchResultId::collection_match),
+        )
         .chain(
             rows.tracks
                 .iter()
@@ -102,6 +106,11 @@ fn append_page(rows: &mut CatalogResults, cursor: SearchCursor, page: CatalogRes
         .collect();
     let previous = seen.len();
     let saved = rows.library_matches.len();
+    rows.library_matches.extend(page.library_matches);
+    if cursor.source == SearchSource::Library {
+        rows.library_matches
+            .extend(page.collections.iter().map(SearchResultId::collection));
+    }
     let mut fresh = |id: SearchResultId| {
         if cursor.source == SearchSource::Library {
             rows.library_matches.insert(id.clone());
@@ -117,7 +126,7 @@ fn append_page(rows: &mut CatalogResults, cursor: SearchCursor, page: CatalogRes
     rows.collections.extend(
         page.collections
             .into_iter()
-            .filter(|c| fresh(SearchResultId::collection(c))),
+            .filter(|c| fresh(SearchResultId::collection_match(c))),
     );
     rows.tracks.extend(
         page.tracks
@@ -267,6 +276,38 @@ mod tests {
         assert_eq!(rows.next, [songs(50), album]);
         append_page(&mut rows, songs(50), page(&["3", "4"], 75));
         assert_eq!(rows.next, [album]);
+    }
+
+    #[test]
+    fn catalog_continuation_does_not_duplicate_an_editable_library_playlist() {
+        let mut owned = sample_library().collections()[0].clone();
+        owned.kind = cortland_core::CollectionKind::Playlist;
+        owned.id = "p.mine".into();
+        owned.playlist_editable = Some(true);
+        owned.playlist_catalog_id = Some("pl.shared".into());
+        let mut public = owned.clone();
+        public.id = public.playlist_catalog_id.take().unwrap();
+        public.playlist_editable = None;
+        let cursor = SearchCursor {
+            category: SearchCategory::Playlists,
+            ..songs(25)
+        };
+        let mut rows = CatalogResults {
+            collections: vec![owned],
+            next: vec![cursor],
+            ..Default::default()
+        };
+        append_page(
+            &mut rows,
+            cursor,
+            CatalogResults {
+                collections: vec![public],
+                ..Default::default()
+            },
+        );
+        assert_eq!(rows.collections.len(), 1);
+        assert_eq!(rows.collections[0].id, "p.mine");
+        assert!(rows.collections[0].can_edit_playlist());
     }
 
     #[test]

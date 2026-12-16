@@ -220,17 +220,23 @@ fn add_library_result(found: &mut CatalogResults, mut item: Resource) {
             found.favorite_artist_ids.insert(artist.id.clone());
         }
         found.artists.push(artist);
+    } else if item.kind == "library-playlists" {
+        // Keep editable library IDs even when the playlist has a public copy.
+        if item.attributes.can_edit != Some(true)
+            && let Some(catalog) = item.take_catalog()
+        {
+            return add_catalog_result(found, catalog);
+        }
+        let playlist = item.collection(Vec::new());
+        found
+            .library_matches
+            .insert(SearchResultId::collection_match(&playlist));
+        found.library_playlist_ids.insert(playlist.id.clone());
+        found.collections.push(playlist);
     } else if let Some(catalog) = item.take_catalog() {
         add_catalog_result(found, catalog);
-    } else {
-        match item.kind.as_str() {
-            "library-albums" => found.collections.push(item.collection(Vec::new())),
-            "library-playlists" => {
-                found.library_playlist_ids.insert(item.id.clone());
-                found.collections.push(item.collection(Vec::new()));
-            }
-            _ => {}
-        }
+    } else if item.kind == "library-albums" {
+        found.collections.push(item.collection(Vec::new()));
     }
 }
 
@@ -238,6 +244,34 @@ fn add_library_result(found: &mut CatalogResults, mut item: Resource) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn editable_playlist_keeps_its_library_id_without_duplicating_a_catalog_hit() {
+        let public = json!({"type":"playlists","id":"pl.shared","attributes":{"name":"Public"}});
+        let mut catalog = CatalogResults::default();
+        add_catalog_result(
+            &mut catalog,
+            serde_json::from_value(public.clone()).unwrap(),
+        );
+        let mut library = CatalogResults::default();
+        let item = serde_json::from_value(json!({
+            "type":"library-playlists","id":"p.owned","attributes":{"name":"Personal","canEdit":true},
+            "relationships":{"catalog":{"data":[public]}}
+        })).unwrap();
+        add_library_result(&mut library, item);
+        let row = &library.collections[0];
+        assert!(row.can_edit_playlist());
+        assert_eq!(row.id, "p.owned");
+        assert_eq!(row.playlist_catalog_id.as_deref(), Some("pl.shared"));
+        assert!(library.library_playlist_ids.contains("p.owned"));
+        catalog.apply_library_prior(library);
+        assert_eq!(catalog.collections.len(), 1);
+        assert!(
+            catalog
+                .library_matches
+                .contains(&SearchResultId::Playlist("pl.shared".into()))
+        );
+    }
 
     #[test]
     fn artist_favorite_follows_catalog_identity() {

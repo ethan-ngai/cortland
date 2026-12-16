@@ -544,7 +544,8 @@ mod tests {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum SearchCategory {
     Artists,
     Albums,
@@ -552,7 +553,8 @@ pub enum SearchCategory {
     Songs,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum SearchSource {
     Ranked,
     Catalog,
@@ -560,7 +562,8 @@ pub enum SearchSource {
 }
 
 /// A provider resumes one category without storing URLs, tokens or the search term.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SearchCursor {
     pub category: SearchCategory,
     pub source: SearchSource,
@@ -579,7 +582,8 @@ pub struct CatalogResults {
     pub library_playlist_ids: HashSet<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum SearchResultId {
     Artist(String),
     Album(String),
@@ -591,18 +595,21 @@ pub enum SearchResultId {
 impl CatalogResults {
     pub fn apply_library_prior(&mut self, library: Self) {
         self.favorite_artist_ids.extend(library.favorite_artist_ids);
+        self.library_matches.extend(library.library_matches);
         for artist in library.artists {
             self.library_matches
                 .insert(SearchResultId::Artist(artist.id.clone()));
         }
+        let mut seen: HashSet<_> = self
+            .collections
+            .iter()
+            .map(SearchResultId::collection_match)
+            .collect();
         for collection in library.collections {
             self.library_matches
                 .insert(SearchResultId::collection(&collection));
             if library.library_playlist_ids.contains(&collection.id)
-                && !self
-                    .collections
-                    .iter()
-                    .any(|item| item.kind == collection.kind && item.id == collection.id)
+                && seen.insert(SearchResultId::collection_match(&collection))
             {
                 self.collections.push(collection);
             }
@@ -626,6 +633,14 @@ impl SearchResultId {
             Self::Playlist(id) => id.starts_with("p."),
             Self::Artist(id) => id.starts_with("r."),
             Self::Song(id) | Self::MusicVideo(id) => id.starts_with("i."),
+        }
+    }
+
+    /// Compare library and catalog hits without changing the resource used for edits.
+    pub fn collection_match(collection: &Collection) -> Self {
+        match &collection.playlist_catalog_id {
+            Some(id) => Self::Playlist(id.clone()),
+            None => Self::collection(collection),
         }
     }
 
