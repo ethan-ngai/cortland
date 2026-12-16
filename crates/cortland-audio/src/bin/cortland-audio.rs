@@ -193,7 +193,6 @@ enum Quality {
     },
 }
 
-#[cfg(any(test, legacy_account))]
 fn idle() -> CoreResult<NativePlaybackEngine> {
     struct SignedOut;
     impl cortland_audio::native::MediaSource for SignedOut {
@@ -210,9 +209,15 @@ struct Streaming {
     catalog: bool,
 }
 
+enum Source {
+    Local,
+    Streaming(Streaming),
+    Disconnected,
+}
+
 struct Player {
     engine: NativePlaybackEngine,
-    streaming: Option<Streaming>,
+    source: Source,
     #[cfg(legacy_account)]
     account: Option<Account>,
     preference: Option<PlaybackPreference>,
@@ -226,7 +231,7 @@ impl Player {
     fn new(engine: NativePlaybackEngine) -> Self {
         Self {
             engine,
-            streaming: None,
+            source: Source::Local,
             preference: None,
             #[cfg(legacy_account)]
             account: None,
@@ -243,8 +248,19 @@ impl Player {
             catalog: config.has_catalog_provider(),
         };
         let mut player = Self::new(NativePlaybackEngine::stream(config)?);
-        player.streaming = Some(streaming);
+        player.source = Source::Streaming(streaming);
         Ok(player)
+    }
+
+    fn stream(&self) -> Option<&Streaming> {
+        match &self.source {
+            Source::Streaming(stream) => Some(stream),
+            Source::Local | Source::Disconnected => None,
+        }
+    }
+
+    fn can_disconnect(&self) -> bool {
+        !self.is_managed() && !matches!(self.source, Source::Local)
     }
 
     fn is_managed(&self) -> bool {
@@ -264,13 +280,13 @@ impl Player {
         Ok(player)
     }
 
-    #[cfg(any(test, legacy_account))]
     fn release(&mut self) -> Result<(), Failure> {
         let volume = self.engine.state().volume;
+        let mut idle = idle()?;
+        idle.set_volume(volume)?;
         self.engine.stop()?;
-        self.engine = idle()?;
-        self.streaming = None;
-        self.engine.set_volume(volume)?;
+        self.engine = idle;
+        self.source = Source::Disconnected;
         self.live = false;
         self.fault = None;
         self.prepared = None;
@@ -332,17 +348,28 @@ impl Player {
                     "protocolVersion":1,"coreVersion":env!("CARGO_PKG_VERSION"),
                     "formats":formats,"liveRadio":true,"devices":["default"],
                     "capabilities":{
-                        "uploadMetadata":self.streaming.is_some(),
-                        "uploadPlayback":self.streaming.is_some(),
-                        "catalogPlayback":self.streaming.as_ref().is_some_and(|s| s.catalog),
-                        "managedAccount":self.is_managed()
+                        "uploadMetadata":self.stream().is_some(),
+                        "uploadPlayback":self.stream().is_some(),
+                        "catalogPlayback":self.stream().is_some_and(|s| s.catalog),
+                        "managedAccount":self.is_managed(), "disconnect":self.can_disconnect()
                     }
                 })));
+            }
+            ("disconnect", None, None, None, None, None) => {
+                if !self.can_disconnect() {
+                    return Err(Failure::UNSUPPORTED);
+                }
+                self.release()?;
+                self.preference = None;
+                return Ok(ack());
             }
             ("uploadMetadata", Some(id), None, None, None, None)
                 if cortland_core::Track::is_cloud_id(&id) =>
             {
-                let cloud = &self.streaming.as_ref().ok_or(Failure::UNSUPPORTED)?.cloud;
+                if matches!(self.source, Source::Disconnected) {
+                    return Err(CoreError::AuthRequired("Apple Music disconnected".into()).into());
+                }
+                let cloud = &self.stream().ok_or(Failure::UNSUPPORTED)?.cloud;
                 // A metadata query must never resolve a URL or open a second stream.
                 let result = cloud.cached(&id).map(|recording| {
                     let resolved =
@@ -459,9 +486,9 @@ impl Player {
                 self.engine.set_volume(percent.round() as u8)?
             }
             (
-                "hello" | "uploadMetadata" | "devices" | "close" | "doctor" | "setup" | "session"
-                | "auth" | "logout" | "state" | "quality" | "play" | "prepareRadio" | "playRadio"
-                | "pause" | "resume" | "stop" | "seek" | "volume",
+                "hello" | "disconnect" | "uploadMetadata" | "devices" | "close" | "doctor"
+                | "setup" | "session" | "auth" | "logout" | "state" | "quality" | "play"
+                | "prepareRadio" | "playRadio" | "pause" | "resume" | "stop" | "seek" | "volume",
                 ..,
             ) => return Err(Failure::INVALID),
             _ => return Err(Failure::UNSUPPORTED),
@@ -554,7 +581,7 @@ fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
 
 fn serve(player: Player) -> CoreResult<()> {
     #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
-    if (player.is_managed() || player.streaming.as_ref().is_some_and(|s| s.catalog))
+    if (player.is_managed() || player.stream().is_some_and(|s| s.catalog))
         && env::var("CORTLAND_ATMOS_OUTPUT").as_deref() == Ok("system")
         && !cortland_platform::spatial::prepare_joc_decoder()
     {

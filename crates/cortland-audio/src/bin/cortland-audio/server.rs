@@ -81,6 +81,18 @@ const BUSY: Failure = Failure {
 };
 
 impl Jobs {
+    fn new(tx: mpsc::SyncSender<Event>) -> Self {
+        Self {
+            tx,
+            #[cfg(legacy_account)]
+            account: None,
+            radio: false,
+            discard_station: false,
+            #[cfg(legacy_account)]
+            cancel: Arc::default(),
+        }
+    }
+
     fn dispatch(
         &mut self,
         player: &mut Player,
@@ -90,7 +102,11 @@ impl Jobs {
         #[cfg(legacy_account)]
         let id = request.id;
         #[cfg(legacy_account)]
-        if self.account.is_some() && matches!(method, "auth" | "logout" | "setup" | "session")
+        if self.account.is_some()
+            && matches!(
+                method,
+                "auth" | "logout" | "disconnect" | "setup" | "session"
+            )
             || self.account == Some(AccountJob::Auth)
                 && matches!(method, "play" | "seek" | "playRadio" | "uploadMetadata")
         {
@@ -150,7 +166,10 @@ impl Jobs {
             self.discard_station = false;
             return Ok(None);
         }
-        let supersedes = matches!(method, "play" | "stop" | "playRadio" | "logout");
+        let supersedes = matches!(
+            method,
+            "play" | "stop" | "playRadio" | "logout" | "disconnect"
+        );
         let payload = player.execute(request)?;
         if supersedes {
             self.discard_station = true;
@@ -172,15 +191,7 @@ pub(super) fn serve(
             let end = read(input, input_tx.clone());
             let _ = input_tx.send(Event::End(end));
         })?;
-    let mut jobs = Jobs {
-        tx,
-        #[cfg(legacy_account)]
-        account: None,
-        radio: false,
-        discard_station: false,
-        #[cfg(legacy_account)]
-        cancel: Arc::default(),
-    };
+    let mut jobs = Jobs::new(tx);
     let mut bytes = Vec::new();
     for event in rx {
         let (id, result) = match event {
@@ -306,7 +317,7 @@ mod tests {
                     "protocol":1,"protocolVersion":1,"coreVersion":version,"version":version,
                     "formats":["automatic","stereo","lossless","hires","atmos","alac","aac"],
                     "liveRadio":true,"devices":["default"],
-                    "capabilities":{"uploadMetadata":true,"uploadPlayback":true,"catalogPlayback":false,"managedAccount":false}
+                    "capabilities":{"uploadMetadata":true,"uploadPlayback":true,"catalogPlayback":false,"managedAccount":false,"disconnect":true}
                 }}),
                 json!({"id":2,"ok":true,"result":null}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid","message":"Invalid request or parameters"}}),
@@ -321,6 +332,7 @@ mod tests {
         use cortland_apple::StaticTokenProvider;
         use cortland_audio::streaming::StreamConfig;
         let config = StreamConfig::uploads(Arc::new(StaticTokenProvider::new(String::new(), None)));
+        let cache = Arc::downgrade(&config.cloud_library());
         let mut player = Player::streaming(config).unwrap();
         let query = || {
             parse_request(br#"{"id":1,"method":"uploadMetadata","params":{"trackId":"i.test"}}"#)
@@ -334,7 +346,27 @@ mod tests {
             parse_request(br#"{"id":2,"method":"uploadMetadata","params":{"trackId":"1234"}}"#)
                 .unwrap();
         assert!(matches!(player.execute(invalid), Err(Failure::INVALID)));
-        player.release().unwrap();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let mut jobs = Jobs::new(tx);
+        jobs.radio = true;
+        let malformed =
+            parse_request(br#"{"id":3,"method":"disconnect","params":{"trackId":"i.test"}}"#)
+                .unwrap();
+        assert!(matches!(
+            jobs.dispatch(&mut player, malformed),
+            Err(Failure::INVALID)
+        ));
+        assert!(!jobs.discard_station);
+        assert!(cache.upgrade().is_some());
+        for _ in 0..2 {
+            let disconnect = parse_request(br#"{"id":4,"method":"disconnect"}"#).unwrap();
+            assert!(matches!(
+                jobs.dispatch(&mut player, disconnect),
+                Ok(Some(Payload::Data(serde_json::Value::Bool(true))))
+            ));
+            assert!(jobs.discard_station);
+        }
+        assert!(cache.upgrade().is_none());
         let hello = parse_request(br#"{"id":3,"method":"hello"}"#).unwrap();
         let Ok(Payload::Data(reply)) = player.execute(hello) else {
             panic!("hello failed")
@@ -342,10 +374,13 @@ mod tests {
         assert_eq!(
             reply["capabilities"],
             serde_json::json!({
-                "uploadMetadata":false,"uploadPlayback":false,"catalogPlayback":false,"managedAccount":false
+                "uploadMetadata":false,"uploadPlayback":false,"catalogPlayback":false,"managedAccount":false,"disconnect":true
             })
         );
-        assert!(matches!(player.execute(query()), Err(Failure::UNSUPPORTED)));
+        assert!(matches!(
+            player.execute(query()),
+            Err(Failure { code: "signIn", .. })
+        ));
     }
 
     #[cfg(legacy_account)]
