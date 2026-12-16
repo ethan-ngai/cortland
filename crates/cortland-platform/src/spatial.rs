@@ -3,7 +3,7 @@
 
 mod prepare;
 mod progress;
-pub use prepare::prepare_joc_decoder;
+pub use prepare::{JocPreparation, prepare_joc_decoder};
 mod route;
 pub use route::spatial_route;
 

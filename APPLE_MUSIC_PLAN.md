@@ -121,6 +121,8 @@ The default macOS desktop and audio builds now enable `rust-spatial`. This path 
 
 The regular debug desktop and audio binaries on macOS arm64 linked the Rust spatial module without `libcortland_spatial.dylib`. A signed test bundle packaged with `CORTLAND_BUNDLE_NATIVE_CORE=0` passed 14 diagnostic checks. In a repeat muted JOC test, the existing clock completed 15 cycles across five process launches. One cycle took 2.07 seconds to reach 100 ms. Recreating the renderer and anchoring the start explicitly each stalled in two of eight launches. Neither experiment was retained. The bridge remains available for comparison with `--no-default-features --features legacy-account`. The licensed provider is unchanged.
 
+On macOS arm64, `cargo run --locked -p cortland-desktop --example joc_startup` exercised late preparation on the GPUI main loop without opening a window or using a subscriber account. Five cold launches registered JOC in 80–87 ms, verified the decoder from a background worker after releasing the preparation player and left no temporary MP4 files. The desktop now starts preparation when a catalog player opens, including after sign-in and when Atmos is initially off. Playback started before registration can still use binaural fallback. The command-line player retains its synchronous startup check.
+
 Run the main-thread device check with `CORTLAND_TEST_JOC` pointing to OpenJOC’s 48 kHz `timestamps.ec3` fixture and `cargo run --locked -p cortland-platform --example joc`. The check deliberately fails on a persistent stall so binaural fallback cannot mask it.
 
 To repeat with OpenJOC 0.21.1's `tests/fixtures/timestamps.ec3` in `CORTLAND_TEST_JOC`, run these tests on macOS.

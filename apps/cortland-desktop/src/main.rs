@@ -13,6 +13,8 @@ mod preferences;
 #[cfg(legacy_account)]
 mod profiles;
 mod session;
+#[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+mod spatial;
 #[cfg(target_os = "windows")]
 mod windows_shortcut;
 
@@ -158,16 +160,6 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
-    if matches!(&startup, Startup::Player(Services {
-        source: PlayerSource::Streaming { engine, .. }, settings, ..
-    }) if engine.track_playback() == cortland_core::TrackPlayback::Standard
-        && settings.playback.renderer == cortland_core::AtmosRenderer::Native
-        && settings.playback.atmos != cortland_core::AtmosMode::Off)
-        && !cortland_platform::spatial::prepare_joc_decoder()
-    {
-        eprintln!("System JOC decoder unavailable. Using binaural Atmos output.");
-    }
     let application = application().with_assets(CortlandAssets);
     application.on_open_urls(move |urls| {
         for url in urls {
@@ -405,6 +397,17 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
             #[cfg(legacy_account)]
             subscriber,
         } => {
+            // A player may open after sign-in, or enable native Atmos later.
+            // Let GPUI run AVFoundation callbacks without nesting its event loop.
+            #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+            if engine.track_playback() == cortland_core::TrackPlayback::Standard {
+                cx.spawn(async move |_, cx| {
+                    if !spatial::prepare(cx).await {
+                        eprintln!("System JOC decoder unavailable. Using binaural Atmos output.");
+                    }
+                })
+                .detach();
+            }
             // Uploads use the same playback settings and output worker as licensed streams.
             let app =
                 CortlandApp::with_apple_music(catalog.clone(), engine, services.settings, save, cx);

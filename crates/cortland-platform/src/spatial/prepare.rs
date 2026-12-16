@@ -6,7 +6,10 @@ use mp4_demux::{
     boxes::SampleEntry,
     mux::{Fmp4SegmentMuxer, Sample},
 };
-use objc2::{MainThreadMarker, rc::autoreleasepool};
+use objc2::{
+    MainThreadMarker,
+    rc::{Retained, autoreleasepool},
+};
 use objc2_av_foundation::{AVPlayer, AVPlayerItem, AVPlayerItemStatus};
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{NSString, NSURL};
@@ -34,42 +37,73 @@ fn initialization_segment() -> Option<Vec<u8>> {
     muxer.init_segment_bytes().ok()
 }
 
-/// Run only at process startup, before the application event loop starts.
-/// AVPlayer needs the main run loop to prepare its item. Registration is
-/// OS-dependent. A worker must still check availability before routing audio.
+/// A muted, metadata-only player scoped to the main thread. Keep this alive
+/// while the application services its run loop. Dropping it cancels setup.
+pub struct JocPreparation {
+    player: Retained<AVPlayer>,
+    item: Retained<AVPlayerItem>,
+    _file: tempfile::NamedTempFile,
+    started: Instant,
+}
+
+impl JocPreparation {
+    /// No work is necessary if the decoder is already registered. Check
+    /// `has_joc_decoder` before actual playback, even after preparation.
+    pub fn start() -> Option<Self> {
+        if !objc2::available!(macos = 12.0) || joc_registered() {
+            return None;
+        }
+        let main = MainThreadMarker::new()?;
+        let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().ok()?;
+        file.write_all(&initialization_segment()?).ok()?;
+        autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(file.path().to_str()?));
+            // SAFETY: The marker guarantees main-thread use. Both objects
+            // and the private file remain owned until item detachment.
+            let (item, player) = unsafe {
+                let item = AVPlayerItem::playerItemWithURL(&url, main);
+                let player = AVPlayer::playerWithPlayerItem(Some(&item), main);
+                player.setMuted(true);
+                (item, player)
+            };
+            Some(Self {
+                player,
+                item,
+                _file: file,
+                started: Instant::now(),
+            })
+        })
+    }
+
+    pub fn pending(&self) -> bool {
+        self.started.elapsed() < Duration::from_secs(1)
+            && !joc_registered()
+            // SAFETY: The retained item is queried on its owning main thread.
+            && autoreleasepool(|_| unsafe { self.item.status() != AVPlayerItemStatus::Failed })
+    }
+}
+
+impl Drop for JocPreparation {
+    fn drop(&mut self) {
+        // SAFETY: Detach the retained item before releasing its backing file.
+        autoreleasepool(|_| unsafe { self.player.replaceCurrentItemWithPlayerItem(None) });
+    }
+}
+
+/// For command-line players without an application event loop. Never pump a
+/// nested run loop from an active UI callback.
 pub fn prepare_joc_decoder() -> bool {
     if !objc2::available!(macos = 12.0) {
         return false;
     }
-    if !joc_registered() {
-        let Some(main) = MainThreadMarker::new() else {
-            return false;
-        };
-        autoreleasepool(|_| prepare(main));
+    if let Some(preparation) = JocPreparation::start() {
+        while preparation.pending() {
+            // SAFETY: Preparation can only start on the main thread, and
+            // Core Foundation supplies the process-lifetime default mode.
+            unsafe { CFRunLoop::run_in_mode(kCFRunLoopDefaultMode, 0.005, false) };
+        }
     }
     has_joc_decoder()
-}
-
-fn prepare(main: MainThreadMarker) -> Option<()> {
-    let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().ok()?;
-    file.write_all(&initialization_segment()?).ok()?;
-    let url = NSURL::fileURLWithPath(&NSString::from_str(file.path().to_str()?));
-    // SAFETY: The marker guarantees main-thread use. The local file lives
-    // through item detachment, and the player never receives a play request.
-    unsafe {
-        let item = AVPlayerItem::playerItemWithURL(&url, main);
-        let player = AVPlayer::playerWithPlayerItem(Some(&item), main);
-        player.setMuted(true);
-        let started = Instant::now();
-        while !joc_registered()
-            && item.status() != AVPlayerItemStatus::Failed
-            && started.elapsed() < Duration::from_secs(1)
-        {
-            CFRunLoop::run_in_mode(kCFRunLoopDefaultMode, 0.005, false);
-        }
-        player.replaceCurrentItemWithPlayerItem(None);
-    }
-    Some(())
 }
 
 #[cfg(test)]
