@@ -15,10 +15,7 @@ use std::{
     },
     time::Duration,
 };
-use symphonia::core::{
-    io::{MediaSource, MediaSourceStream},
-    probe::Hint,
-};
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use ureq::http::Response;
 use url::Url;
 
@@ -184,8 +181,9 @@ impl Producer {
         let file = CloudFile::open(source.clone(), id, self.cancelled.clone())?;
         let recording = file.recording.clone();
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut probe = Decoder::probe(stream, &Hint::new())?;
-        recording.observe_stream(&mut probe);
+        let probe = recording
+            .probe_stream(stream)
+            .map_err(|error| playback(&format!("probe upload: {error}")))?;
         let mut decoder = Decoder::from_probe(probe)?;
         let position = if handoff {
             self.await_handoff()?
@@ -287,9 +285,9 @@ mod tests {
         let samples = (0..BLOCK + 512).map(|i| i as i16).collect::<Vec<_>>();
         let source = Arc::new(Fixture::new(tagged_wave(&samples)));
         let file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
+        let recording = file.recording.clone();
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut decoder =
-            Decoder::from_probe(Decoder::probe(stream, &Hint::new()).unwrap()).unwrap();
+        let mut decoder = Decoder::from_probe(recording.probe_stream(stream).unwrap()).unwrap();
         let mut expected = samples.iter();
         while let Some(packet) = decoder.read().unwrap() {
             for sample in packet {
@@ -553,7 +551,10 @@ mod tests {
         // ID3v2.3 preceding mono 8 kHz PCM. Use syncsafe tag length bytes.
         let mut bytes = b"ID3\x03\0\0\0\0\0\0".to_vec();
         for (key, value) in [
-            (b"USLT", b"\0eng\0[00:01.20]First".as_slice()),
+            (
+                b"USLT",
+                b"\0eng\0[00:01.20]First\r\n[00:01.50]Second".as_slice(),
+            ),
             (b"TCOM", b"\0Composer"),
             (b"TYER", b"\x002025"),
             (b"TCOP", b"\0Rights"),
@@ -585,17 +586,30 @@ mod tests {
 
     #[test]
     fn one_probe_recovers_id3_lyrics_and_still_decodes_audio() {
-        let bytes = tagged_wave(&[1, 2]);
+        let bytes = tagged_wave(&vec![1; 16_000]);
         let stream = MediaSourceStream::new(Box::new(io::Cursor::new(bytes)), Default::default());
-        let mut probe = Decoder::probe(stream, &Hint::new()).unwrap();
         let recording = Recording::default();
         let cached = recording.clone();
         assert!(cached.stream_tags().is_none());
-        recording.observe_stream(&mut probe);
+        let probe = recording.probe_stream(stream).unwrap();
         let mut decoder = Decoder::from_probe(probe).unwrap();
-        assert_eq!(decoder.read().unwrap().unwrap().len(), 2);
+        let mut count = 0;
+        while let Some(samples) = decoder.read().unwrap() {
+            count += samples.len();
+        }
+        assert_eq!(count, 16_000);
         let tags = cached.supplement(Default::default());
-        assert_eq!(tags.lyrics.as_deref(), Some("[00:01.20]First"));
+        assert_eq!(
+            tags.lyrics.as_deref(),
+            Some("[00:01.20]First\r\n[00:01.50]Second")
+        );
+        let duration = cached.stream_duration().unwrap();
+        assert_eq!(duration, Duration::from_secs(2));
+        let lines = cortland_apple::parse_upload_lyrics(tags.lyrics.as_deref().unwrap(), duration);
+        assert_eq!(lines[0].start, Duration::from_millis(1200));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].end, Some(Duration::from_millis(1500)));
+        assert_eq!(lines[1].end, Some(duration));
         assert_eq!(tags.composer.as_deref(), Some("Composer"));
         assert_eq!(tags.release_date.as_deref(), Some("2025"));
         assert_eq!(tags.copyright.as_deref(), Some("Rights"));

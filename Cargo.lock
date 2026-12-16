@@ -1460,6 +1460,7 @@ dependencies = [
  "cookie",
  "cortland-core",
  "getrandom 0.4.3",
+ "id3",
  "libc",
  "libloading",
  "plist",
@@ -4222,6 +4223,17 @@ name = "icu_segmenter_data"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
+
+[[package]]
+name = "id3"
+version = "1.17.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44febd8f23d10b940f3d1e90bc197696e5b2f585fff76083129f98b114cf1f08"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "flate2",
+]
 
 [[package]]
 name = "ident_case"

@@ -76,7 +76,13 @@ pub struct Recording {
     pub gapless: Option<bool>,
     /// Shared by the decoder and metadata reader for this exact asset.
     #[serde(skip)]
-    pub(crate) embedded: Arc<OnceLock<UploadMetadata>>,
+    pub(crate) embedded: Arc<OnceLock<StreamProbe>>,
+}
+
+#[derive(Default)]
+pub(crate) struct StreamProbe {
+    tags: UploadMetadata,
+    duration: Option<Duration>,
 }
 
 // Apple sometimes changes an individual tag's wire type. An unsupported
@@ -162,16 +168,28 @@ impl Recording {
         matches!((&self.asset_md5, &other.asset_md5), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
     }
 
-    /// Reuse the decoder's probe. No second stream or signed URL is needed.
-    pub fn observe_stream(&self, probe: &mut symphonia::core::probe::ProbeResult) {
-        self.embedded
-            .get_or_init(|| crate::upload::embedded(probe, None).unwrap_or_default());
+    /// Cache tags from the same stream that will be handed to the decoder.
+    pub fn probe_stream(
+        &self,
+        source: symphonia::core::io::MediaSourceStream,
+    ) -> symphonia::core::errors::Result<symphonia::core::probe::ProbeResult> {
+        let (mut probe, lyrics) = crate::upload::probe(source)?;
+        self.embedded.get_or_init(|| StreamProbe {
+            duration: crate::upload::probe_duration(&probe),
+            tags: crate::upload::embedded(&mut probe, None, lyrics).unwrap_or_default(),
+        });
+        Ok(probe)
     }
 
     /// None means this asset has not been probed. A completed probe can
     /// legitimately yield no text, even for songs with a cloud attachment.
     pub fn stream_tags(&self) -> Option<&UploadMetadata> {
-        self.embedded.get()
+        self.embedded.get().map(|probe| &probe.tags)
+    }
+
+    /// Measured from the same media asset as the embedded tags.
+    pub fn stream_duration(&self) -> Option<Duration> {
+        self.embedded.get()?.duration
     }
 
     pub fn supplement(&self, mut tags: UploadMetadata) -> UploadMetadata {
@@ -523,11 +541,15 @@ mod tests {
         remember(&mut recent, "i.one", &mut playing);
         let mut renewed = asset(Some("ABCD"));
         remember(&mut recent, "i.one", &mut renewed);
-        playing.embedded.get_or_init(|| UploadMetadata {
-            lyrics: Some("test lyric".into()),
-            ..Default::default()
+        playing.embedded.get_or_init(|| StreamProbe {
+            tags: UploadMetadata {
+                lyrics: Some("test lyric".into()),
+                ..Default::default()
+            },
+            duration: Some(Duration::from_secs(60)),
         });
         assert_eq!(recent.len(), 1);
+        assert_eq!(renewed.stream_duration(), Some(Duration::from_secs(60)));
         assert_eq!(
             renewed.supplement(Default::default()).lyrics.as_deref(),
             Some("test lyric")
@@ -545,6 +567,7 @@ mod tests {
             let mut other = asset(hash);
             remember(&mut recent, key, &mut other);
             assert!(other.supplement(Default::default()).lyrics.is_none());
+            assert_eq!(other.stream_duration(), None);
         }
     }
 
@@ -558,11 +581,14 @@ mod tests {
             ..Default::default()
         };
         assert!(recording.stream_tags().is_none());
-        recording.embedded.get_or_init(|| UploadMetadata {
-            composer: Some("Stream".into()),
-            release_date: Some("2008-01-02".into()),
-            lyrics: Some("Embedded".into()),
-            ..Default::default()
+        recording.embedded.get_or_init(|| StreamProbe {
+            tags: UploadMetadata {
+                composer: Some("Stream".into()),
+                release_date: Some("2008-01-02".into()),
+                lyrics: Some("Embedded".into()),
+                ..Default::default()
+            },
+            duration: Some(Duration::from_secs(60)),
         });
         let merged = recording.supplement(UploadMetadata {
             composer: Some("Original".into()),
@@ -599,10 +625,13 @@ mod tests {
         };
         let resolve = || ResolvedTags::resolve(Some(&local), Some(&library), Some(&recording));
         let before = resolve();
-        recording.embedded.get_or_init(|| UploadMetadata {
-            lyrics: Some("[00:01.00]First".into()),
-            track_number: Some("02/11".into()),
-            ..Default::default()
+        recording.embedded.get_or_init(|| StreamProbe {
+            tags: UploadMetadata {
+                lyrics: Some("[00:01.00]First".into()),
+                track_number: Some("02/11".into()),
+                ..Default::default()
+            },
+            duration: Some(Duration::from_secs(60)),
         });
         assert!(before.stream.is_none());
         assert!(before.tags.lyrics.is_none());

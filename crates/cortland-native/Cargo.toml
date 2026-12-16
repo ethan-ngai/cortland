@@ -29,6 +29,7 @@ base64 = "0.22"
 cookie = "0.18"
 cortland-core.workspace = true
 getrandom = { version = "0.4", optional = true }
+id3 = { version = "1.17.6", default-features = false }
 libc = "0.2"
 libloading = { version = "0.8", optional = true }
 rpassword = { version = "7.5", optional = true }

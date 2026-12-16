@@ -1,10 +1,15 @@
 use cortland_core::{Track, UploadMetadata};
 use std::{
     fs,
+    io::{Cursor, Read},
     path::{Component, Path},
     time::Duration,
 };
-use symphonia::core::{io::MediaSourceStream, meta::StandardTagKey as Key, probe::Hint};
+use symphonia::core::{
+    io::{MediaSourceStream, SeekBuffered},
+    meta::StandardTagKey as Key,
+    probe::Hint,
+};
 
 /// Look only in the named album of a managed Music library. Never treat
 /// remote tags as paths or accept a filename alone as recording identity.
@@ -65,22 +70,59 @@ pub fn upload_metadata(music: &Path, track: &Track) -> Option<UploadMetadata> {
 
 fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
     let source = MediaSourceStream::new(Box::new(fs::File::open(path).ok()?), Default::default());
-    let mut media = symphonia::default::get_probe()
-        .format(
-            &Hint::new(),
-            source,
-            &Default::default(),
-            &Default::default(),
-        )
-        .ok()?;
-    let params = &media.format.default_track()?.codec_params;
-    let time = params.time_base?.calc_time(params.n_frames?);
-    if Duration::new(time.seconds, (time.frac * 1e9) as u32).abs_diff(track.duration)
-        > Duration::from_secs(1)
-    {
+    let (mut media, lyrics) = probe(source).ok()?;
+    if probe_duration(&media)?.abs_diff(track.duration) > Duration::from_secs(1) {
         return None;
     }
-    embedded(&mut media, Some(track))
+    embedded(&mut media, Some(track), lyrics)
+}
+
+pub(crate) fn probe(
+    mut source: MediaSourceStream,
+) -> symphonia::core::errors::Result<(symphonia::core::probe::ProbeResult, Option<String>)> {
+    let lyrics = id3_lyrics(&mut source);
+    source.seek_buffered(0);
+    let media = symphonia::default::get_probe().format(
+        &Hint::new(),
+        source,
+        &Default::default(),
+        &Default::default(),
+    )?;
+    Ok((media, lyrics))
+}
+
+// Symphonia 0.5 strips line breaks in Latin-1 USLT frames. Decode only a
+// bounded leading tag and keep its bytes buffered for the audio demuxer.
+fn id3_lyrics(source: &mut MediaSourceStream) -> Option<String> {
+    let mut header = [0; 10];
+    source.read_exact(&mut header).ok()?;
+    if !header.starts_with(b"ID3") || header[6..].iter().any(|byte| *byte >= 128) {
+        return None;
+    }
+    let size = header[6..]
+        .iter()
+        .fold(0_usize, |n, byte| (n << 7) | usize::from(*byte));
+    if size > 4 * 1024 * 1024 {
+        return None;
+    }
+    source.seek_buffered(0);
+    source.ensure_seekback_buffer(size + header.len());
+    let mut data = vec![0; size + header.len()];
+    source.read_exact(&mut data).ok()?;
+    if header[3] != 2 && !data.windows(4).any(|key| key == b"USLT") {
+        return None;
+    }
+    let tag = id3::Tag::read_from2(Cursor::new(data)).ok()?;
+    tag.lyrics()
+        .map(|entry| entry.text.trim_end_matches('\0'))
+        .find(|text| text.len() <= 256 * 1024 && !text.trim().is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) fn probe_duration(media: &symphonia::core::probe::ProbeResult) -> Option<Duration> {
+    let params = &media.format.default_track()?.codec_params;
+    let time = params.time_base?.calc_time(params.n_frames?);
+    Some(Duration::new(time.seconds, (time.frac * 1e9) as u32))
 }
 
 /// Local originals require an exact identity match. The streaming caller
@@ -88,6 +130,7 @@ fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
 pub(crate) fn embedded(
     media: &mut symphonia::core::probe::ProbeResult,
     local: Option<&Track>,
+    lyrics: Option<String>,
 ) -> Option<UploadMetadata> {
     let container = media.format.metadata();
     let external = media.metadata.get();
@@ -118,7 +161,7 @@ pub(crate) fn embedded(
         return None;
     }
     Some(UploadMetadata {
-        lyrics: value(Key::Lyrics),
+        lyrics: lyrics.or_else(|| value(Key::Lyrics)),
         composer: value(Key::Composer),
         release_date: value(Key::ReleaseDate).or_else(|| value(Key::Date)),
         copyright: value(Key::Copyright),
