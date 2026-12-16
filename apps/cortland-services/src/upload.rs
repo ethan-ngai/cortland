@@ -24,7 +24,13 @@ impl Services {
             recording.as_ref(),
             |cloud_id| self.cloud.attachment_lyrics(cloud_id),
         );
+        let lyrics = resolved
+            .tags
+            .lyrics
+            .as_deref()
+            .map(|text| cortland_apple::parse_upload_lyrics(text, library.track.duration));
         Ok(json!({
+            "parsedLyrics": lyrics,
             "library": library,
             "localMatched": local.is_some(),
             "playback": recording,

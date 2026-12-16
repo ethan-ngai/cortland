@@ -337,7 +337,10 @@ impl Player {
                 let result = cloud.cached(&id).map(|recording| {
                     let resolved =
                         cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&recording));
-                    json!({"playback":recording, "stream":resolved.stream, "resolved":resolved})
+                    let lyrics = resolved.tags.lyrics.as_deref().map(|text| {
+                        cortland_apple::parse_upload_lyrics(text, recording.stream_duration().unwrap_or_default())
+                    });
+                    json!({"playback":recording, "stream":resolved.stream, "resolved":resolved, "parsedLyrics":lyrics})
                 });
                 return Ok(Payload::Data(result.unwrap_or(Value::Null)));
             }
