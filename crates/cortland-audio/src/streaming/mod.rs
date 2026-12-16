@@ -65,17 +65,95 @@ impl BinauralWarmup {
     }
 }
 
+// Only profile startup installs a catalog backend. Uploads never construct
+// or retain a helper, including when preparing the next track.
+trait CatalogPlayback: Send + Sync {
+    fn for_track(&self, independent: bool) -> Arc<dyn CatalogPlayback>;
+    fn prewarm(&self, wake: WorkerWake);
+    fn play(&self, producer: &mut Producer, request: CatalogRequest<'_>) -> CoreResult<()>;
+}
+
+struct CatalogRequest<'a> {
+    config: &'a StreamConfig,
+    id: &'a str,
+    selection: Selection,
+    position: Duration,
+    handoff: bool,
+    cached: Option<Arc<PreparedStream>>,
+    track: &'a TrackMedia,
+    prepared: &'a OnceLock<Arc<PreparedStream>>,
+    activation: Option<Receiver<()>>,
+}
+
+struct CatalogSession<'a> {
+    config: &'a StreamConfig,
+    runtime: &'a LicensedRuntime,
+}
+
 struct LicensedRuntime {
     config: Runtime,
-    worker: Mutex<PlaybackRuntime>,
+    worker: Arc<Mutex<PlaybackRuntime>>,
+    license: Mutex<StreamLicense>,
 }
 
 impl LicensedRuntime {
     fn new(config: Runtime) -> Self {
         Self {
-            worker: Mutex::new(PlaybackRuntime::new(config.clone())),
+            worker: Arc::new(Mutex::new(PlaybackRuntime::new(config.clone()))),
+            license: Mutex::default(),
             config,
         }
+    }
+}
+
+impl CatalogPlayback for LicensedRuntime {
+    fn for_track(&self, independent: bool) -> Arc<dyn CatalogPlayback> {
+        if independent {
+            return Arc::new(Self::new(self.config.clone()));
+        }
+        Arc::new(Self {
+            config: self.config.clone(),
+            worker: self.worker.clone(),
+            license: Mutex::default(),
+        })
+    }
+
+    fn prewarm(&self, wake: WorkerWake) {
+        if let Ok(mut runtime) = self.worker.lock() {
+            runtime.prewarm(move |error| wake.startup_auth_required(error));
+        }
+    }
+
+    fn play(&self, producer: &mut Producer, request: CatalogRequest<'_>) -> CoreResult<()> {
+        let CatalogRequest {
+            config,
+            id,
+            selection,
+            position,
+            handoff,
+            cached,
+            track,
+            prepared,
+            activation,
+        } = request;
+        let session = CatalogSession {
+            config,
+            runtime: self,
+        };
+        let (media, start) = producer.prepare(config, id, selection, position, cached, track)?;
+        let _ = prepared.set(media.clone());
+        let start = if handoff {
+            producer.stage_custom_decoder(config, selection, &media)?;
+            let position = producer.await_handoff()?;
+            media.fetch_start(config, position, Some(start), &producer.cancelled)?
+        } else {
+            activation
+                .expect("immediate stream has an activation gate")
+                .recv()
+                .map_err(|_| stopped())?;
+            start
+        };
+        producer.run(&session, &media.song_id, selection, &media, start)
     }
 }
 
@@ -83,7 +161,7 @@ impl LicensedRuntime {
 pub struct StreamConfig {
     source: Arc<StreamSource>,
     lookahead: Arc<SegmentLookahead>,
-    licensed: Option<Arc<LicensedRuntime>>,
+    licensed: Option<Arc<dyn CatalogPlayback>>,
     tokens: Arc<dyn TokenProvider>,
     system_spatial: bool,
     binaural: Arc<Mutex<BinauralWarmup>>,
@@ -132,7 +210,7 @@ impl StreamConfig {
             tokens,
             storefront,
             system_spatial,
-            Some(runtime),
+            Some(Arc::new(LicensedRuntime::new(runtime))),
         ))
     }
 
@@ -146,7 +224,7 @@ impl StreamConfig {
         Ok(Self::uploads(Arc::new(ProfileTokens::load(profile)?)))
     }
 
-    fn licensed(&self) -> CoreResult<&LicensedRuntime> {
+    fn licensed(&self) -> CoreResult<&dyn CatalogPlayback> {
         self.licensed
             .as_deref()
             .ok_or(CoreError::Unavailable("Licensed catalog playback"))
@@ -156,13 +234,13 @@ impl StreamConfig {
         tokens: Arc<dyn TokenProvider>,
         storefront: Option<String>,
         system_spatial: bool,
-        runtime: Option<Runtime>,
+        runtime: Option<Arc<dyn CatalogPlayback>>,
     ) -> Self {
         let binaural_enabled = runtime.is_some() && !system_spatial;
         Self {
             source: Arc::new(StreamSource::new(tokens.clone(), storefront)),
             lookahead: Arc::default(),
-            licensed: runtime.map(LicensedRuntime::new).map(Arc::new),
+            licensed: runtime,
             tokens,
             system_spatial,
             binaural: Arc::new(Mutex::new(BinauralWarmup {
@@ -188,9 +266,7 @@ impl StreamConfig {
         let Some(licensed) = &self.licensed else {
             return;
         };
-        if let Ok(mut runtime) = licensed.worker.lock() {
-            runtime.prewarm(move |error| wake.startup_auth_required(error));
-        }
+        licensed.prewarm(wake);
     }
 
     pub(crate) fn set_binaural_prewarm(&self, settings: Option<PlaybackSettings>) {
@@ -536,19 +612,21 @@ pub(crate) fn open(
     let mut config = config.clone();
     config.system_spatial = selection.system_spatial;
     let preparing_next = matches!(mode, StreamStartMode::Next);
+    let track = previous.map_or_else(Arc::default, |reader| reader.track.clone());
     if !cloud {
-        config.licensed()?;
-    }
-    if preparing_next && !cloud {
-        // Starting a speculative helper must not block the current reader's key requests.
-        config.licensed = Some(Arc::new(LicensedRuntime::new(
-            config.licensed()?.config.clone(),
-        )));
+        // Seeks and handoffs share the track's session. Speculative playback
+        // gets an independent worker so it cannot stall the current reader.
+        let provider = config.licensed()?;
+        config.licensed = Some(
+            track
+                .playback
+                .get_or_init(|| provider.for_track(preparing_next))
+                .clone(),
+        );
     }
     let id = id.to_owned();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cached = previous.and_then(|reader| reader.prepared.get()).cloned();
-    let track = previous.map_or_else(Arc::default, |reader| reader.track.clone());
     let producer_track = track.clone();
     let (position, handoff) = match mode {
         StreamStartMode::Immediate(position) => (position, false),
@@ -585,35 +663,22 @@ pub(crate) fn open(
                     producer.play_cloud(&config.source, &id, position, handoff)
                 })()
             } else {
-                producer
-                    .prepare(&config, &id, selection, position, cached, &producer_track)
-                    .and_then(|(media, start)| {
-                        let _ = publish_prepared.set(media.clone());
-                        let start = if handoff {
-                            producer.stage_custom_decoder(&config, selection, &media)?;
-                            let position = producer.await_handoff()?;
-                            media.fetch_start(
-                                &config,
-                                position,
-                                Some(start),
-                                &producer.cancelled,
-                            )?
-                        } else {
-                            wait_for_activation
-                                .expect("immediate stream has an activation gate")
-                                .recv()
-                                .map_err(|_| stopped())?;
-                            start
-                        };
-                        producer.run(
-                            &config,
-                            &media.song_id,
+                config.licensed().and_then(|backend| {
+                    backend.play(
+                        &mut producer,
+                        CatalogRequest {
+                            config: &config,
+                            id: &id,
                             selection,
-                            &media,
-                            &producer_track,
-                            start,
-                        )
-                    })
+                            position,
+                            handoff,
+                            cached,
+                            track: &producer_track,
+                            prepared: &publish_prepared,
+                            activation: wait_for_activation,
+                        },
+                    )
+                })
             };
             match result {
                 Ok(()) => {
@@ -644,7 +709,7 @@ pub(crate) fn open(
 #[derive(Default)]
 struct TrackMedia {
     master: Mutex<Option<Arc<MasterPlaylist>>>,
-    license: Mutex<StreamLicense>,
+    playback: OnceLock<Arc<dyn CatalogPlayback>>,
 }
 
 struct PreparedStream {
@@ -980,13 +1045,13 @@ impl Producer {
 
     fn run(
         &mut self,
-        config: &StreamConfig,
+        session: &CatalogSession<'_>,
         id: &str,
         selection: Selection,
         media: &PreparedStream,
-        track: &TrackMedia,
         start: StreamStart,
     ) -> CoreResult<()> {
+        let config = session.config;
         self.check_cancelled()?;
         let PreparedStream {
             playlist,
@@ -1083,8 +1148,8 @@ impl Producer {
                 .filter(|key| !key.is_empty());
             let binary = key
                 .map(|key| {
-                    config
-                        .licensed()?
+                    session
+                        .runtime
                         .worker
                         .lock()
                         .map(|runtime| (key, runtime))
@@ -1092,7 +1157,8 @@ impl Producer {
                 })
                 .transpose()?;
             // Preserve helper and decoder history without holding locks across media I/O.
-            let mut license = track
+            let mut license = session
+                .runtime
                 .license
                 .lock()
                 .map_err(|_| failure("Apple Music track worker failed"))?;
