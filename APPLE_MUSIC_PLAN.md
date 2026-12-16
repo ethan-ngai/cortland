@@ -67,6 +67,8 @@ These checks cover linked symbols and packaging. They do not prove live browser 
 
 ### C. Prove cloud-only metadata
 
+**Saved-profile observation on macOS arm64.** One validated upload returned `hasLyrics: false`. The new `uploadDetails` read attributed genre and track and disc numbers to the library, and album artist, composer and year to playback metadata. With local files and LRCLIB excluded, the optional attachment request returned `authRequired`. The decoder had published its tag snapshot at readiness for all three playback positions. No supported embedded tags were present. This does not establish absence of an attachment.
+
 Use an account-owned upload with known custom lyrics and no catalog match. Independently compare the library response, cloud playback metadata, streamed file tags and an authorized cloud attachment. Disable local lookup and LRCLIB for the cloud proof. Check composer, artwork, release date, track and disc numbers, grouping, comments, play history, rating and audio properties where provided. Test an upload without lyrics as a negative control.
 
 Test whether there is an authorized same-account Store or equivalent cloud API available to web users. A Music User Token alone has not established that access. Preserve the distinction between unauthorized, unavailable, absent and transient failure. If a separate provider cannot be authorized without a password passing through Cortland, mark direct attachments blocked. Apple-device consent is a later independent experiment.

@@ -1,4 +1,5 @@
 //! Read-only Apple Music JSON-lines service. No sound device or runtime process.
+mod upload;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
 use cortland_core::{
@@ -131,6 +132,11 @@ enum Query {
     LibraryUpload {
         id: String,
     },
+    UploadDetails {
+        id: String,
+        #[serde(default, rename = "includeCloudLyrics")]
+        include_cloud_lyrics: bool,
+    },
     CloudMetadata {
         id: String,
     },
@@ -179,12 +185,13 @@ const METHODS: &[&str] = &[
     "similarArtists",
     "searchArtists",
     "artistSongCandidates",
+    "uploadDetails",
 ];
 
 struct Services {
     catalog: AppleCatalog,
     cloud: Arc<CloudLibrary>,
-    local_metadata: bool,
+    music: Option<std::path::PathBuf>,
 }
 
 impl Services {
@@ -206,14 +213,16 @@ impl Services {
         cloud: Arc<CloudLibrary>,
         music: Option<std::path::PathBuf>,
     ) -> Self {
-        let local_metadata = music.is_some();
         let catalog = catalog
             .with_lyrics_locale(cortland_platform::preferred_locale())
-            .with_upload_source(cortland_native::upload_reader(music, Some(cloud.clone())));
+            .with_upload_source(cortland_native::upload_reader(
+                music.clone(),
+                Some(cloud.clone()),
+            ));
         Self {
             catalog,
             cloud,
-            local_metadata,
+            music,
         }
     }
 
@@ -222,7 +231,7 @@ impl Services {
         Ok(match query {
             Query::Hello {} => {
                 json!({"version":1,"capabilities":{
-                    "localMetadata":self.local_metadata,
+                    "localMetadata":self.music.is_some(),
                     "storeReader":self.cloud.store_reader_source()
                 },"methods":METHODS})
             }
@@ -311,6 +320,10 @@ impl Services {
                     Value::String(STANDARD.encode(bytes.as_slice()))
                 }),
             Query::LibraryUpload { id } => json!(catalog.library_upload(&id)?),
+            Query::UploadDetails {
+                id,
+                include_cloud_lyrics,
+            } => self.upload_details(&id, include_cloud_lyrics)?,
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
             Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
         })
@@ -454,7 +467,7 @@ mod tests {
                     "personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks",
                     "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
                     "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
-                    "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","albumDiscovery","albumPopularTracks","similarArtists","searchArtists","artistSongCandidates"
+                    "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","albumDiscovery","albumPopularTracks","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
                 ]}}),
                 json!({"id":2,"ok":false,"error":{"code":"authRequired"}}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid"}}),
