@@ -169,17 +169,23 @@ mod tests {
         }
     }
 
-    fn first_upload(catalog: &impl cortland_core::CatalogProvider) -> CoreResult<String> {
+    fn first_upload(
+        catalog: &impl cortland_core::CatalogProvider,
+    ) -> CoreResult<cortland_core::Track> {
         use cortland_core::{CoreError, LibraryItem, LibrarySection};
 
         let mut cursor = None;
         for _ in 0..10 {
             let page = catalog.fetch_library_page(LibrarySection::Songs, cursor.as_deref())?;
-            if let Some(id) = page.items.into_iter().find_map(|item| match item {
-                LibraryItem::Song(track) if track.cloud_upload => Some(track.id),
+            if let Some(upload) = page.items.into_iter().find_map(|item| match item {
+                LibraryItem::Song(track)
+                    if track.cloud_upload && track.duration > Duration::from_secs(4) =>
+                {
+                    Some(track)
+                }
                 _ => None,
             }) {
-                return Ok(id);
+                return Ok(upload);
             }
             cursor = page.next;
             if cursor.is_none() {
@@ -187,7 +193,7 @@ mod tests {
             }
         }
         Err(CoreError::Unavailable(
-            "A personal upload in the first ten library pages",
+            "A personal upload longer than four seconds in the first ten library pages",
         ))
     }
 
@@ -223,40 +229,62 @@ mod tests {
         use cortland_core::CoreError;
 
         let config = StreamConfig::uploads(session.tokens());
-        let id = first_upload(&session.catalog())?;
-        let mut reader = open(
-            &config,
-            &id,
-            Selection::test_stereo(),
-            StreamStartMode::Immediate(Duration::ZERO),
-            None,
-            WorkerWake::default(),
-        )?;
-        reader.activate();
-        let event = reader
-            .events
-            .recv_timeout(Duration::from_secs(45))
-            .expect("upload startup")?;
-        let StreamEvent::Ready(ready) = event else {
-            panic!("expected immediate playback")
-        };
-        let Packet::Audio(pcm) = reader.read()? else {
-            panic!("missing decoded upload audio")
-        };
-        assert!(!pcm.is_empty() && pcm.iter().all(|sample| sample.is_finite()));
-        drop(reader);
+        let track = first_upload(&session.catalog())?;
+        let duration = track.duration;
+        for offset in [
+            Duration::ZERO,
+            duration / 2,
+            duration - Duration::from_secs(2),
+        ] {
+            let mut reader = open(
+                &config,
+                &track.id,
+                Selection::test_stereo(),
+                StreamStartMode::Immediate(offset),
+                None,
+                WorkerWake::default(),
+            )?;
+            reader.activate();
+            let event = reader
+                .events
+                .recv_timeout(Duration::from_secs(45))
+                .expect("upload startup")?;
+            let StreamEvent::Ready(ready) = event else {
+                panic!("expected immediate playback")
+            };
+            assert_eq!(ready.start, offset);
+            let mut count = 0_u64;
+            loop {
+                match reader
+                    .packets
+                    .recv_timeout(Duration::from_secs(45))
+                    .expect("upload stalled")?
+                {
+                    Packet::Audio(pcm) => {
+                        assert!(!pcm.is_empty() && pcm.iter().all(|sample| sample.is_finite()));
+                        count += pcm.len() as u64;
+                    }
+                    Packet::End => break,
+                    _ => panic!("unexpected upload packet"),
+                }
+            }
+            let rate = ready.format.sample_rate;
+            let samples_per_second = u64::from(rate) * u64::from(ready.format.channels);
+            assert!(count > 0 && samples_per_second > 0);
+            let decoded = Duration::from_secs_f64(count as f64 / samples_per_second as f64);
+            assert!(
+                decoded.abs_diff(duration - offset) < Duration::from_secs(1),
+                "unexpected decoded duration"
+            );
+            eprintln!("upload decoded to EOF at {rate} Hz");
+        }
 
         let cloud = config.cloud_library();
-        let recording = cloud.cached(&id).expect("upload tags");
+        let recording = cloud.cached(&track.id).expect("upload tags");
         let tags = recording.supplement(Default::default());
-        eprintln!(
-            "Decoded {} samples at {} Hz, embedded lyrics present = {}",
-            pcm.len(),
-            ready.format.sample_rate,
-            tags.lyrics.is_some()
-        );
+        eprintln!("embedded lyrics present = {}", tags.lyrics.is_some());
         assert!(matches!(
-            cloud.require_cloud_lyrics(&id),
+            cloud.require_cloud_lyrics(&track.id),
             Err(CoreError::AuthRequired(_))
         ));
         Ok(())
