@@ -2,6 +2,7 @@ mod clock;
 mod follow_stagger;
 mod pronunciation;
 mod vocal_lift;
+mod voice;
 
 use crate::{
     app::{CortlandApp, QueueAvailability, QueueSection},
@@ -196,7 +197,13 @@ pub(crate) fn render_companion_content(
         && ((app.app_settings().lyrics.highlight_mode == LyricHighlightMode::WordByWord
             && lyrics.iter().any(|line| {
                 !line.spans.is_empty()
-                    || line.background.iter().any(|bg| !bg.spans.is_empty())
+                    || line.background.iter().any(|bg| {
+                        !bg.vocal.spans.is_empty()
+                            || bg
+                                .romanization
+                                .as_ref()
+                                .is_some_and(|r| !r.spans.is_empty())
+                    })
                     || line
                         .romanization
                         .as_ref()
@@ -486,21 +493,6 @@ fn render_lyrics_body(
             .text_color(theme.text_primary)
             .when(centered, |el| el.text_center())
             .children(lyrics.iter().map(|line| {
-                let supporting = line
-                    .background
-                    .iter()
-                    .map(|sub| sub.text.as_str())
-                    .chain(
-                        line.romanization
-                            .iter()
-                            .filter(|_| settings.show_translations)
-                            .map(|sub| sub.text.as_str()),
-                    )
-                    .chain(
-                        line.translation
-                            .as_deref()
-                            .filter(|_| settings.show_translations),
-                    );
                 div()
                     .flex_none()
                     .w_full()
@@ -511,13 +503,31 @@ fn render_lyrics_body(
                         !centered && line.vocalist == LyricVocalist::Secondary,
                         |el| el.text_right(),
                     )
-                    .child(line.text.clone())
-                    .children(supporting.map(|text| {
+                    .children(voice::voices(line).map(|v| {
+                        let supporting = [
+                            (
+                                voice::Part::Reading,
+                                v.romanization.map(|r| r.text.as_str()),
+                            ),
+                            (voice::Part::Translation, v.translation),
+                        ];
                         div()
-                            .text_size(px(font_size * 0.72))
-                            .line_height(relative(1.3))
-                            .text_color(theme.text_secondary)
-                            .child(text.to_owned())
+                            .when(v.backing, |el| {
+                                el.text_size(px(font_size * v.size(voice::Part::Vocal)))
+                                    .text_color(theme.text_secondary)
+                            })
+                            .child(v.text.to_owned())
+                            .when(settings.show_translations, |el| {
+                                el.children(supporting.into_iter().filter_map(|(part, text)| {
+                                    Some(
+                                        div()
+                                            .text_size(px(font_size * v.size(part)))
+                                            .line_height(relative(1.3))
+                                            .text_color(theme.text_secondary)
+                                            .child(text?.to_owned()),
+                                    )
+                                }))
+                            })
                     }))
             }))
             .when(!writers.is_empty(), |el| {
@@ -653,68 +663,16 @@ fn render_lyrics_body(
         .clamp(0.0, 1.0);
 
         // Pre-wrap at the active font size to reserve the same slot throughout focus changes.
-        let wrap = |text: &str, size, font| {
-            (!text.is_empty()).then(|| wrap_lyric_lines(text, lyric_text_w, px(size), font, window))
-        };
-        let paired = if settings.show_translations {
-            pronunciation::wrap(line, lyric_text_w.into(), active_size, |lead, reading| {
-                let width = |text: &str, size, font: &Font| {
-                    f32::from(
-                        window
-                            .text_system()
-                            .shape_line(
-                                text.to_owned().into(),
-                                px(size),
-                                &[TextRun {
-                                    len: text.len(),
-                                    font: font.clone(),
-                                    ..Default::default()
-                                }],
-                                None,
-                            )
-                            .width,
-                    )
-                };
-                width(lead, active_size, &lyric_font).max(width(
-                    reading,
-                    active_size * pronunciation::SIZE,
-                    &subline_font,
-                ))
-            })
-        } else {
-            None
-        };
-        let wrapped_lead = if paired.is_none() {
-            wrap(&line.text, active_size, &lyric_font)
-        } else {
-            None
-        };
-        let wrapped_bg: Vec<_> = line
-            .background
-            .iter()
-            .filter_map(|bg| wrap(&bg.text, active_size * 0.68, &subline_font))
-            .collect();
-        let wrapped_rom = (paired.is_none() && settings.show_translations)
-            .then(|| {
-                line.romanization
-                    .as_ref()
-                    .and_then(|rom| wrap(&rom.text, active_size * 0.60, &subline_font))
-            })
-            .flatten();
-        let wrapped_tr = settings
-            .show_translations
-            .then(|| {
-                line.translation
-                    .as_deref()
-                    .and_then(|text| wrap(text, active_size * 0.58, &subline_font))
-            })
-            .flatten();
+        let wrapped = voice::wrap(
+            line,
+            settings.show_translations,
+            lyric_text_w,
+            active_size,
+            &lyric_font,
+            &subline_font,
+            window,
+        );
         let line_h = inactive_line_h + (active_line_h - inactive_line_h) * focus_t;
-        let subline_height = |multiplier| {
-            let inactive = inactive_line_h * multiplier;
-            let active = active_line_h * multiplier;
-            inactive + (active - inactive) * focus_t
-        };
         // Taffy adds individually snapped text rows and gaps in device pixels.
         let scale_factor = window.scale_factor();
         let device_height = |logical| f32::from(window.pixel_snap(px(logical))) * scale_factor;
@@ -728,82 +686,14 @@ fn render_lyrics_body(
             0.0
         };
         let use_sweep = word_by_word && (is_active || focus_t > 0.02 || lift_t > 0.0);
-        let mut min_height = 0.0_f32;
-        let mut slot_h = 0.0_f32;
-        if let Some(pairs) = &paired {
-            slot_h = pairs.len() as f32 * active_line_h * (1. + pronunciation::HEIGHT);
-            min_height = pairs.len() as f32
-                * (device_height(line_h) + device_height(line_h * pronunciation::HEIGHT));
-        }
-        let mut reserve = |text: &str,
-                           wrapped: &LyricWrapRanges,
-                           line_height,
-                           visible_line_height,
-                           gap,
-                           has_spans| {
-            if slot_h > 0.0 {
-                slot_h += gap;
-                min_height += device_height(gap);
-            }
-            slot_h += wrapped.len().max(1) as f32 * line_height;
-            let visible_height = device_height(visible_line_height);
-            min_height += if use_sweep && has_spans {
-                wrapped.len().max(1) as f32 * visible_height
-            } else {
-                wrapped
-                    .iter()
-                    .map(|segment| {
-                        let line_count = text[segment.clone()].split('\n').count();
-                        (line_count as f32 * visible_height).ceil()
-                    })
-                    .sum()
-            };
-        };
-        if let Some(wrapped) = &wrapped_lead {
-            reserve(
-                &line.text,
-                wrapped,
-                active_line_h,
-                line_h,
-                0.,
-                !line.spans.is_empty(),
-            );
-        }
-        for (bg, wrapped) in line
-            .background
-            .iter()
-            .filter(|bg| !bg.text.is_empty())
-            .zip(&wrapped_bg)
-        {
-            reserve(
-                &bg.text,
-                wrapped,
-                active_line_h * 0.72,
-                subline_height(0.72),
-                4.,
-                !bg.spans.is_empty(),
-            );
-        }
-        if let Some((rom, wrapped)) = line.romanization.as_ref().zip(wrapped_rom.as_ref()) {
-            reserve(
-                &rom.text,
-                wrapped,
-                active_line_h * 0.66,
-                subline_height(0.66),
-                4.,
-                !rom.spans.is_empty(),
-            );
-        }
-        if let Some((text, wrapped)) = line.translation.as_deref().zip(wrapped_tr.as_ref()) {
-            reserve(
-                text,
-                wrapped,
-                active_line_h * 0.64,
-                subline_height(0.64),
-                3.,
-                false,
-            );
-        }
+        let (mut slot_h, min_height) = voice::heights(
+            line,
+            &wrapped,
+            active_line_h,
+            line_h,
+            device_height,
+            use_sweep,
+        );
         let min_height = min_height / scale_factor;
         slot_h = slot_h.max(active_line_h);
         if follow_target == Some(LyricsFollowTarget::Line(idx)) {
@@ -851,236 +741,23 @@ fn render_lyrics_body(
                 .max(animated_alpha)
                 .clamp(0.18, 0.99);
 
-            let mut rows: Vec<AnyElement> = Vec::new();
-            if let Some((pairs, rom)) = paired.as_ref().zip(line.romanization.as_ref()) {
-                let (dim, bright) = if use_sweep {
-                    (sweep_dim, sweep_bright)
-                } else {
-                    (animated_alpha, animated_alpha)
-                };
-                for row in pairs.iter() {
-                    let mut strip = div()
-                        .flex()
-                        .w_full()
-                        .flex_none()
-                        .when(line_align == TextAlign::Center, |el| el.justify_center())
-                        .when(line_align == TextAlign::Right, |el| el.justify_end());
-                    for cell in row {
-                        let lead = render_swept_segment(
-                            &line.text,
-                            cell.lead.clone(),
-                            &line.spans,
-                            playhead,
-                            font_size,
-                            line_h,
-                            &lyric_font,
-                            TextAlign::Center,
-                            theme.lyrics_active,
-                            dim,
-                            bright,
-                            lift_t,
-                            1.,
-                            reduce_motion,
-                        );
-                        let reading = render_swept_segment(
-                            &rom.text,
-                            cell.reading.clone(),
-                            &rom.spans,
-                            playhead,
-                            font_size * pronunciation::SIZE,
-                            line_h * pronunciation::HEIGHT,
-                            &subline_font,
-                            TextAlign::Center,
-                            theme.lyrics_active,
-                            dim * 0.8,
-                            bright * 0.82,
-                            0.,
-                            0.,
-                            reduce_motion,
-                        );
-                        strip = strip.child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .ml(px(cell.gap))
-                                .w(px(cell.width))
-                                .child(lead)
-                                .child(reading),
-                        );
-                    }
-                    rows.push(strip.into_any_element());
-                }
-            }
-
-            if let Some(wrapped) = wrapped_lead {
-                let has_spans = use_sweep && !line.spans.is_empty();
-                for segment in wrapped.iter().cloned() {
-                    if has_spans {
-                        rows.push(render_swept_segment(
-                            &line.text,
-                            segment,
-                            &line.spans,
-                            playhead,
-                            font_size,
-                            line_h,
-                            &lyric_font,
-                            line_align,
-                            theme.lyrics_active,
-                            sweep_dim,
-                            sweep_bright,
-                            lift_t,
-                            1.0,
-                            reduce_motion,
-                        ));
-                    } else {
-                        rows.push(
-                            div()
-                                .whitespace_nowrap()
-                                .child(StyledText::new(line.text[segment].to_owned()))
-                                .into_any_element(),
-                        );
-                    }
-                }
-            }
-
-            let bg_active_size = active_size * 0.68;
-            let bg_active_line_h = active_line_h * 0.72;
-            let bg_inactive_size = inactive_size * 0.68;
-            let bg_inactive_line_h = inactive_line_h * 0.72;
-            let bg_font_size = bg_inactive_size + (bg_active_size - bg_inactive_size) * focus_t;
-            let bg_line_h = bg_inactive_line_h + (bg_active_line_h - bg_inactive_line_h) * focus_t;
-            let bg_gap = 4.0_f32;
-
-            for (bg, wrapped) in line
-                .background
-                .iter()
-                .filter(|bg| !bg.text.is_empty())
-                .zip(wrapped_bg)
-            {
-                let bg_has_spans = use_sweep && !bg.spans.is_empty();
-                let bg_alpha = (animated_alpha * 0.84).clamp(0.16, 0.86);
-                let bg_dim = (sweep_dim * 0.85).clamp(0.16, 0.86);
-                let bg_bright = (sweep_bright * 0.86).clamp(0.16, 0.88);
-                let bg_color = theme.lyrics_active.alpha(bg_alpha);
-
-                let mut bg_rows = div()
-                    .when(!rows.is_empty(), |el| el.pt(px(bg_gap)))
-                    .flex()
-                    .flex_col()
-                    .font(subline_font.clone())
-                    .text_size(px(bg_font_size))
-                    .line_height(px(bg_line_h))
-                    .text_color(bg_color);
-                for segment in wrapped.iter().cloned() {
-                    if bg_has_spans {
-                        bg_rows = bg_rows.child(render_swept_segment(
-                            &bg.text,
-                            segment,
-                            &bg.spans,
-                            playhead,
-                            bg_font_size,
-                            bg_line_h,
-                            &subline_font,
-                            line_align,
-                            theme.lyrics_active,
-                            bg_dim,
-                            bg_bright,
-                            lift_t,
-                            0.65,
-                            reduce_motion,
-                        ));
-                    } else {
-                        bg_rows = bg_rows.child(
-                            div()
-                                .whitespace_nowrap()
-                                .child(StyledText::new(bg.text[segment].to_owned())),
-                        );
-                    }
-                }
-                rows.push(bg_rows.into_any_element());
-            }
-
-            if let Some((rom, wrapped)) = line.romanization.as_ref().zip(wrapped_rom) {
-                let rom_active_size = active_size * 0.60;
-                let rom_active_line_h = active_line_h * 0.66;
-                let rom_inactive_size = inactive_size * 0.60;
-                let rom_inactive_line_h = inactive_line_h * 0.66;
-                let rom_font_size =
-                    rom_inactive_size + (rom_active_size - rom_inactive_size) * focus_t;
-                let rom_line_h =
-                    rom_inactive_line_h + (rom_active_line_h - rom_inactive_line_h) * focus_t;
-                let rom_gap = 4.0_f32;
-
-                let rom_has_spans = use_sweep && !rom.spans.is_empty();
-                let rom_alpha = (animated_alpha * 0.78).clamp(0.15, 0.80);
-                let rom_dim = (sweep_dim * 0.80).clamp(0.15, 0.80);
-                let rom_bright = (sweep_bright * 0.82).clamp(0.15, 0.84);
-                let mut rom_rows = div()
-                    .when(!rows.is_empty(), |el| el.pt(px(rom_gap)))
-                    .flex()
-                    .flex_col()
-                    .font(subline_font.clone())
-                    .text_size(px(rom_font_size))
-                    .line_height(px(rom_line_h))
-                    .text_color(theme.lyrics_active.alpha(rom_alpha));
-                for segment in wrapped.iter().cloned() {
-                    if rom_has_spans {
-                        rom_rows = rom_rows.child(render_swept_segment(
-                            &rom.text,
-                            segment,
-                            &rom.spans,
-                            playhead,
-                            rom_font_size,
-                            rom_line_h,
-                            &subline_font,
-                            line_align,
-                            theme.lyrics_active,
-                            rom_dim,
-                            rom_bright,
-                            lift_t,
-                            0.0,
-                            reduce_motion,
-                        ));
-                    } else {
-                        rom_rows = rom_rows.child(
-                            div()
-                                .whitespace_nowrap()
-                                .child(StyledText::new(rom.text[segment].to_owned())),
-                        );
-                    }
-                }
-                rows.push(rom_rows.into_any_element());
-            }
-
-            if let Some((translation, wrapped)) = line.translation.as_deref().zip(wrapped_tr) {
-                let tr_active_size = active_size * 0.58;
-                let tr_active_line_h = active_line_h * 0.64;
-                let tr_inactive_size = inactive_size * 0.58;
-                let tr_inactive_line_h = inactive_line_h * 0.64;
-                let tr_font_size = tr_inactive_size + (tr_active_size - tr_inactive_size) * focus_t;
-                let tr_line_h =
-                    tr_inactive_line_h + (tr_active_line_h - tr_inactive_line_h) * focus_t;
-                let tr_gap = 3.0_f32;
-                let tr_alpha = (animated_alpha * 0.72).clamp(0.14, 0.74);
-                rows.push(
-                    div()
-                        .when(!rows.is_empty(), |el| el.pt(px(tr_gap)))
-                        .flex()
-                        .flex_col()
-                        .font(subline_font.clone())
-                        .text_size(px(tr_font_size))
-                        .line_height(px(tr_line_h))
-                        .text_color(theme.lyrics_active.alpha(tr_alpha))
-                        .children(wrapped.iter().cloned().map(|segment| {
-                            div()
-                                .whitespace_nowrap()
-                                .child(StyledText::new(translation[segment].to_owned()))
-                        }))
-                        .into_any_element(),
-                );
-            }
-
+            let rows = voice::render(
+                line,
+                &wrapped,
+                font_size,
+                line_h,
+                &lyric_font,
+                &subline_font,
+                line_align,
+                theme.lyrics_active,
+                animated_alpha,
+                sweep_dim,
+                sweep_bright,
+                use_sweep,
+                lift_t,
+                playhead,
+                reduce_motion,
+            );
             div()
                 .id(SharedString::from(format!("lyric-line-{idx}")))
                 .relative()
@@ -3538,11 +3215,15 @@ mod tests {
     #[test]
     fn short_backing_vocals_do_not_cut_off_a_line_timed_lead() {
         let mut line = sample_line(0, 6000, "Lead");
-        line.background.push(cortland_core::LyricSubLine {
-            text: "Harmony".into(),
-            start: Some(Duration::ZERO),
-            end: Some(Duration::from_secs(1)),
-            spans: vec![],
+        line.background.push(cortland_core::LyricBackground {
+            romanization: None,
+            translation: None,
+            vocal: cortland_core::LyricSubLine {
+                text: "Harmony".into(),
+                start: Some(Duration::ZERO),
+                end: Some(Duration::from_secs(1)),
+                spans: vec![],
+            },
         });
         let lines = [line, sample_line(8000, 9000, "Next")];
         assert_eq!(instrumental_break_before(&lines, 1), None);

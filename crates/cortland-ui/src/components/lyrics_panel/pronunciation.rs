@@ -1,12 +1,12 @@
 //! Keep a timed reading under its source glyphs, even across line breaks.
-use super::{LyricLine, Range, Rc, group_segment_words, syllabic_script};
+use super::{Range, Rc, group_segment_words, syllabic_script, voice::Voice};
 
 pub(super) const SIZE: f32 = 0.48;
 pub(super) const HEIGHT: f32 = 0.52;
 
 pub(super) struct Pair {
     pub lead: Range<usize>,
-    pub reading: Range<usize>,
+    pub reading: Option<Range<usize>>,
     pub width: f32,
     pub gap: f32,
 }
@@ -14,18 +14,17 @@ pub(super) struct Pair {
 pub(super) type Rows = Rc<[Vec<Pair>]>;
 
 pub(super) fn wrap(
-    line: &LyricLine,
+    line: Voice<'_>,
     max_width: f32,
     size: f32,
     measure: impl Fn(&str, &str) -> f32,
 ) -> Option<Rows> {
-    let rom = line.romanization.as_ref()?;
-    if line.spans.is_empty() || line.spans.len() != rom.spans.len() || !syllabic_script(&line.text)
-    {
+    let rom = line.romanization?;
+    if line.spans.is_empty() || line.spans.len() != rom.spans.len() || !syllabic_script(line.text) {
         return None;
     }
     // Avoid breaking Latin words or guessing at unmatched backing vocals.
-    let words = group_segment_words(&line.text, 0, &line.spans);
+    let words = group_segment_words(line.text, 0, line.spans);
     if words.len() != rom.spans.len() {
         return None;
     }
@@ -67,8 +66,8 @@ pub(super) fn wrap(
         lead_end = lead.end;
         reading_end = range.end;
         row.push(Pair {
-            lead,
-            reading: range,
+            lead: lead.clone(),
+            reading: (line.text[lead.clone()] != rom.text[range.clone()]).then_some(range),
             width: cell,
             gap,
         });
@@ -96,9 +95,48 @@ pub(super) fn wrap(
 
 #[cfg(test)]
 mod tests {
+    use super::super::voice::voices;
     use super::wrap;
     use cortland_core::{LyricLine, LyricSpan, LyricSubLine};
     use std::time::Duration;
+
+    #[test]
+    fn mixed_lyrics_hide_identical_fragments_and_release_their_row_height() {
+        let mut line = super::super::tests::sample_line(0, 3000, "愛 Oh, no");
+        let spans = |ranges: [std::ops::Range<usize>; 3]| {
+            ranges
+                .into_iter()
+                .enumerate()
+                .map(|(i, range)| LyricSpan {
+                    range,
+                    start: Duration::from_secs(i as u64),
+                    end: Duration::from_secs(i as u64 + 1),
+                })
+                .collect()
+        };
+        line.spans = spans([0..3, 4..7, 8..10]);
+        line.romanization = Some(LyricSubLine {
+            text: "oi Oh, no".into(),
+            start: None,
+            end: None,
+            spans: spans([0..2, 3..6, 7..9]),
+        });
+        let pairs = wrap(voices(&line).next().unwrap(), 48., 20., |text, _| {
+            if text == "愛" { 30. } else { 20. }
+        })
+        .unwrap();
+        assert_eq!(pairs[0][0].reading, Some(0..2));
+        assert!(
+            pairs
+                .iter()
+                .flatten()
+                .skip(1)
+                .all(|pair| pair.reading.is_none())
+        );
+        let layout = super::super::voice::Layout::paired_for_test(pairs);
+        let (height, _) = super::super::voice::heights(&line, &[layout], 20., 20., |h| h, true);
+        assert_eq!(height, 40. + 20. * super::HEIGHT);
+    }
 
     #[test]
     fn wraps_as_pairs_and_falls_back_without_losing_text() {
@@ -115,13 +153,13 @@ mod tests {
             end: None,
             spans: vec![span(0..3, 0), span(4..7, 1), span(8..11, 2)],
         });
-        let layout = |line: &LyricLine| wrap(line, 44., 20., |_, _| 20.);
+        let layout = |line: &LyricLine| wrap(voices(line).next().unwrap(), 44., 20., |_, _| 20.);
         let rows = layout(&line).unwrap();
         assert_eq!(rows.len(), 2);
         let last = &rows[1][0];
         assert_eq!(&line.text[last.lead.clone()], "我");
         assert_eq!(
-            &line.romanization.as_ref().unwrap().text[last.reading.clone()],
+            &line.romanization.as_ref().unwrap().text[last.reading.clone().unwrap()],
             "ngo"
         );
         assert_eq!(last.gap, 0.);
@@ -131,7 +169,7 @@ mod tests {
         let rom = longer.romanization.as_mut().unwrap();
         rom.text.push_str(" hon");
         rom.spans.push(span(12..15, 3));
-        let balanced = wrap(&longer, 65., 20., |_, _| 20.).unwrap();
+        let balanced = wrap(voices(&longer).next().unwrap(), 65., 20., |_, _| 20.).unwrap();
         assert_eq!((balanced[0].len(), balanced[1].len()), (2, 2));
         assert_eq!(balanced[1][0].gap, 0.);
         assert!(balanced[1][1].gap > 0.);

@@ -160,6 +160,16 @@ pub struct LyricSubLine {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricBackground {
+    #[serde(flatten)]
+    pub vocal: LyricSubLine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub romanization: Option<LyricSubLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricLine {
     /// Untimed text has no seek target. A synced line can legitimately start at zero.
     #[serde(default)]
@@ -175,7 +185,7 @@ pub struct LyricLine {
     #[serde(default)]
     pub vocalist: LyricVocalist,
     #[serde(default)]
-    pub background: Vec<LyricSubLine>,
+    pub background: Vec<LyricBackground>,
     #[serde(default)]
     pub romanization: Option<LyricSubLine>,
     #[serde(default)]
@@ -188,7 +198,15 @@ impl LyricLine {
     pub fn vocal_end(&self) -> Option<Duration> {
         let lead = self.spans.iter().map(|span| span.end).max().or(self.end);
         self.background.iter().fold(lead, |end, voice| {
-            end.max(voice.spans.iter().map(|span| span.end).max().or(voice.end))
+            end.max(
+                voice
+                    .vocal
+                    .spans
+                    .iter()
+                    .map(|span| span.end)
+                    .max()
+                    .or(voice.vocal.end),
+            )
         })
     }
 }

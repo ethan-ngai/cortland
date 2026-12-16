@@ -12,7 +12,12 @@ pub(super) fn line_envelope(line: &LyricLine, playhead: Duration) -> f32 {
     let Some(last_end) = line
         .spans
         .iter()
-        .chain(line.background.iter().flat_map(|vocal| &vocal.spans))
+        .chain(line.background.iter().flat_map(|bg| {
+            bg.vocal
+                .spans
+                .iter()
+                .chain(bg.romanization.iter().flat_map(|r| &r.spans))
+        }))
         .chain(line.romanization.iter().flat_map(|vocal| &vocal.spans))
         .map(|span| span.end)
         .max()

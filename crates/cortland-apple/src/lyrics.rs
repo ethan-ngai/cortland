@@ -1,7 +1,9 @@
 pub(crate) mod embedded;
 
 use crate::catalog::{AppleCatalog, WEB_API_HOST, map_http_error};
-use cortland_core::{CoreError, CoreResult, LyricLine, LyricSpan, LyricSubLine, LyricVocalist};
+use cortland_core::{
+    CoreError, CoreResult, LyricBackground, LyricLine, LyricSpan, LyricSubLine, LyricVocalist,
+};
 use roxmltree::{Document, Node};
 use serde::Deserialize;
 use std::{
@@ -137,8 +139,8 @@ fn merge_supporting_lines(lines: &mut [LyricLine], extra: &[LyricLine]) -> bool 
                     && other
                         .background
                         .iter()
-                        .map(|b| &b.text)
-                        .eq(line.background.iter().map(|b| &b.text))
+                        .map(|b| &b.vocal.text)
+                        .eq(line.background.iter().map(|b| &b.vocal.text))
             });
         let Some(other) = matches.next() else {
             continue;
@@ -146,20 +148,42 @@ fn merge_supporting_lines(lines: &mut [LyricLine], extra: &[LyricLine]) -> bool 
         if matches.next().is_some() {
             continue;
         }
-        if line.translation.is_none() && other.translation.is_some() {
-            line.translation.clone_from(&other.translation);
-            changed = true;
+        changed |= merge_support(
+            &mut line.translation,
+            &mut line.romanization,
+            &other.translation,
+            &other.romanization,
+        );
+        for (bg, source) in line.background.iter_mut().zip(&other.background) {
+            changed |= merge_support(
+                &mut bg.translation,
+                &mut bg.romanization,
+                &source.translation,
+                &source.romanization,
+            );
         }
-        if let Some(reading) = &other.romanization
-            && line.romanization.as_ref().is_none_or(|existing| {
-                existing.spans.is_empty()
-                    && !reading.spans.is_empty()
-                    && existing.text == reading.text
-            })
-        {
-            line.romanization = Some(reading.clone());
-            changed = true;
-        }
+    }
+    changed
+}
+
+fn merge_support(
+    translation: &mut Option<String>,
+    reading: &mut Option<LyricSubLine>,
+    other_translation: &Option<String>,
+    other_reading: &Option<LyricSubLine>,
+) -> bool {
+    let mut changed = false;
+    if translation.is_none() && other_translation.is_some() {
+        translation.clone_from(other_translation);
+        changed = true;
+    }
+    if let Some(other) = other_reading
+        && reading.as_ref().is_none_or(|current| {
+            current.spans.is_empty() && !other.spans.is_empty() && current.text == other.text
+        })
+    {
+        *reading = Some(other.clone());
+        changed = true;
     }
     changed
 }
@@ -320,8 +344,8 @@ fn read_lyrics(response: LyricsResponse) -> CoreResult<Vec<LyricLine>> {
 #[derive(Default)]
 struct SupportingMetadata {
     spatial_offset_ms: Option<i32>,
-    translations: HashMap<String, String>,
-    transliterations: HashMap<String, LyricSubLine>,
+    translations: HashMap<String, VocalParts>,
+    transliterations: HashMap<String, VocalParts>,
 }
 
 fn parse_ttml(ttml: &str) -> CoreResult<Vec<LyricLine>> {
@@ -422,41 +446,24 @@ fn parse_supporting_metadata(document: &Document<'_>) -> SupportingMetadata {
                         .get_or_insert(if seconds < 0. { -ms } else { ms });
                 }
             }
-            "translation" => {
-                if !metadata.translations.is_empty() {
+            kind @ ("translation" | "transliteration") => {
+                let entries = if kind == "translation" {
+                    &mut metadata.translations
+                } else {
+                    &mut metadata.transliterations
+                };
+                if !entries.is_empty() {
                     continue;
                 }
                 for entry in node
                     .children()
                     .filter(|child| child.tag_name().name() == "text")
                 {
-                    let Some(key) = entry.attribute("for") else {
-                        continue;
-                    };
-                    let mut text = String::new();
-                    let mut spans = Vec::new();
-                    append_text(entry, &mut text, &mut spans);
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        metadata
-                            .translations
-                            .insert(key.to_owned(), trimmed.to_owned());
-                    }
-                }
-            }
-            "transliteration" => {
-                if !metadata.transliterations.is_empty() {
-                    continue;
-                }
-                for entry in node
-                    .children()
-                    .filter(|child| child.tag_name().name() == "text")
-                {
-                    let Some(key) = entry.attribute("for") else {
-                        continue;
-                    };
-                    if let Some(sub) = parse_subline(entry) {
-                        metadata.transliterations.insert(key.to_owned(), sub);
+                    if let Some(key) = entry.attribute("for") {
+                        let parts = parse_parts(entry);
+                        if parts.lead.is_some() || !parts.background.is_empty() {
+                            entries.insert(key.to_owned(), parts);
+                        }
                     }
                 }
             }
@@ -466,10 +473,41 @@ fn parse_supporting_metadata(document: &Document<'_>) -> SupportingMetadata {
     metadata
 }
 
-fn parse_subline(node: Node<'_, '_>) -> Option<LyricSubLine> {
+#[derive(Clone, Default)]
+struct VocalParts {
+    lead: Option<LyricSubLine>,
+    background: Vec<LyricSubLine>,
+}
+
+// Apple mirrors the vocal structure in each keyed localization. Keep x-bg
+// separate even when the singers overlap or a voice has no lead text.
+fn parse_parts(node: Node<'_, '_>) -> VocalParts {
     let mut text = String::new();
     let mut spans = Vec::new();
-    append_text(node, &mut text, &mut spans);
+    let mut background = Vec::new();
+    for child in node.children() {
+        if child.has_tag_name("span") && attr_local(child, "role") == Some("x-bg") {
+            let mut bg_text = String::new();
+            let mut bg_spans = Vec::new();
+            append_text(child, &mut bg_text, &mut bg_spans);
+            if let Some(sub) = finish_subline(child, bg_text, bg_spans) {
+                background.push(sub);
+            }
+        } else if !matches!(attr_local(child, "role"), Some("x-roman" | "x-translation")) {
+            append_text(child, &mut text, &mut spans);
+        }
+    }
+    VocalParts {
+        lead: finish_subline(node, text, spans),
+        background,
+    }
+}
+
+fn finish_subline(
+    node: Node<'_, '_>,
+    mut text: String,
+    spans: Vec<LyricSpan>,
+) -> Option<LyricSubLine> {
     if text.ends_with(' ') {
         text.pop();
     }
@@ -499,29 +537,11 @@ fn parse_line(
     group_agents: &HashSet<String>,
     metadata: &SupportingMetadata,
 ) -> Option<LyricLine> {
-    let mut text = String::new();
-    let mut spans = Vec::new();
-    let mut background = Vec::new();
-    let mut inline_romanization = None;
-    let mut inline_translation = None;
-
-    for child in node.children() {
-        append_line_child(
-            child,
-            &mut text,
-            &mut spans,
-            &mut background,
-            &mut inline_romanization,
-            &mut inline_translation,
-        );
-    }
-    if text.ends_with(' ') {
-        text.pop();
-    }
-    if text.is_empty() && background.is_empty() {
+    let VocalParts { lead, background } = parse_parts(node);
+    if lead.is_none() && background.is_empty() {
         return None;
     }
-
+    let (text, spans) = lead.map(|part| (part.text, part.spans)).unwrap_or_default();
     let start = time(node.attribute("begin"))
         .or_else(|| spans.iter().map(|span| span.start).min())
         .or_else(|| background.iter().filter_map(|bg| bg.start).min());
@@ -538,7 +558,12 @@ fn parse_line(
         })
         .filter(|end| *end > start);
 
-    let vocalist = match attr_local(node, "agent") {
+    // TTML permits a singer on the enclosing verse or body. A line's own
+    // assignment takes precedence, including explicit group vocals.
+    let vocalist = match node
+        .ancestors()
+        .find_map(|parent| attr_local(parent, "agent"))
+    {
         Some(agent) => {
             if group_agents.contains(agent) {
                 LyricVocalist::Primary
@@ -555,28 +580,31 @@ fn parse_line(
     };
 
     let key = attr_local(node, "key").or_else(|| attr_local(node, "id"));
-    let romanization =
-        inline_romanization.or_else(|| key.and_then(|k| metadata.transliterations.get(k).cloned()));
-    let translation =
-        inline_translation.or_else(|| key.and_then(|k| metadata.translations.get(k).cloned()));
-
-    // Mixed-language songs often echo the original lyric for entire lines.
-    // Compare the full vocal (including backing parts) before hiding a duplicate.
-    let original = if !background.is_empty() && (romanization.is_some() || translation.is_some()) {
-        let mut full = String::new();
-        append_text(node, &mut full, &mut Vec::new());
-        Some(full)
-    } else {
-        None
+    let supporting = |role, entries: &HashMap<String, VocalParts>| {
+        node.children()
+            .find(|child| attr_local(*child, "role") == Some(role))
+            .map(parse_parts)
+            .or_else(|| key.and_then(|k| entries.get(k).cloned()))
+            .unwrap_or_default()
     };
-    let repeats_source = |value: &str| {
-        let same = |other: &str| value.split_whitespace().eq(other.split_whitespace());
-        same(&text) || original.as_deref().is_some_and(same)
-    };
-    let romanization = romanization.filter(|rom| !repeats_source(&rom.text));
-    let translation = translation.filter(|tr| {
-        !repeats_source(tr) && !romanization.as_ref().is_some_and(|rom| rom.text == *tr)
-    });
+    let readings = supporting("x-roman", &metadata.transliterations);
+    let translations = supporting("x-translation", &metadata.translations);
+    let (romanization, translation) = distinct_support(&text, readings.lead, translations.lead);
+    let count = background.len();
+    let background = background
+        .into_iter()
+        .enumerate()
+        .map(|(index, vocal)| {
+            let reading = matching_part(&readings.background, &vocal, index, count);
+            let translated = matching_part(&translations.background, &vocal, index, count);
+            let (romanization, translation) = distinct_support(&vocal.text, reading, translated);
+            LyricBackground {
+                vocal,
+                romanization,
+                translation,
+            }
+        })
+        .collect();
 
     Some(LyricLine {
         untimed,
@@ -592,40 +620,38 @@ fn parse_line(
     })
 }
 
-fn append_line_child(
-    node: Node<'_, '_>,
-    text: &mut String,
-    spans: &mut Vec<LyricSpan>,
-    background: &mut Vec<LyricSubLine>,
-    romanization: &mut Option<LyricSubLine>,
-    translation: &mut Option<String>,
-) {
-    if node.has_tag_name("span") {
-        match attr_local(node, "role") {
-            Some("x-bg") => {
-                if let Some(sub) = parse_subline(node) {
-                    background.push(sub);
-                }
-                return;
-            }
-            Some("x-roman") => {
-                if romanization.is_none() {
-                    *romanization = parse_subline(node);
-                }
-                return;
-            }
-            Some("x-translation") => {
-                if translation.is_none()
-                    && let Some(sub) = parse_subline(node)
-                {
-                    *translation = Some(sub.text);
-                }
-                return;
-            }
-            _ => {}
+fn matching_part(
+    parts: &[LyricSubLine],
+    vocal: &LyricSubLine,
+    index: usize,
+    count: usize,
+) -> Option<LyricSubLine> {
+    // Prefer exact timing when the metadata reorders voices. Untimed translations
+    // follow the explicit x-bg order only when every voice is represented.
+    if vocal.start.is_some() {
+        let mut timed = parts
+            .iter()
+            .filter(|p| p.start == vocal.start && p.end == vocal.end);
+        if let Some(part) = timed.next()
+            && timed.next().is_none()
+        {
+            return Some(part.clone());
         }
     }
-    append_text(node, text, spans);
+    (parts.len() == count).then(|| parts[index].clone())
+}
+
+fn distinct_support(
+    text: &str,
+    reading: Option<LyricSubLine>,
+    translation: Option<LyricSubLine>,
+) -> (Option<LyricSubLine>, Option<String>) {
+    let repeats = |value: &str| value.split_whitespace().eq(text.split_whitespace());
+    let reading = reading.filter(|r| !repeats(&r.text));
+    let translation = translation
+        .map(|t| t.text)
+        .filter(|tr| !repeats(tr) && !reading.as_ref().is_some_and(|r| r.text == *tr));
+    (reading, translation)
 }
 
 fn append_text(node: Node<'_, '_>, text: &mut String, spans: &mut Vec<LyricSpan>) {
@@ -755,6 +781,46 @@ mod tests {
             parse_ttml_with_localizations(body, Some(&invalid)).unwrap()[0].spatial_offset_ms,
             None
         );
+    }
+
+    #[test]
+    fn supporting_text_follows_the_singer_and_backing_voice_even_when_they_overlap() {
+        let lyrics = parse_ttml(r#"<tt><head><metadata>
+            <agent type="person" id="v1"/><agent type="person" id="v2"/><agent type="group" id="both"/>
+            <transliterations><transliteration>
+            <text for="A"><span begin="1" end="3">sam</span>
+                <span role="x-bg"><span begin="2" end="4">ming</span></span>
+                <span role="x-bg"><span begin="1" end="2">oi</span></span></text>
+            <text for="B">tin<span role="x-bg">Oh</span></text>
+            </transliteration></transliterations>
+            <translations><translation><text for="A">heart<span role="x-bg">love</span><span role="x-bg">bright</span></text></translation></translations>
+            </metadata></head><body><div agent="v2">
+            <p key="A" begin="1"><span begin="1" end="3">心</span>
+                <span role="x-bg"><span begin="1" end="2">愛</span></span>
+                <span role="x-bg"><span begin="2" end="4">明</span></span></p>
+            <p key="B" agent="v1" begin="1">天<span role="x-bg">Oh</span></p>
+            <p agent="both" begin="4">Together</p>
+            </div></body></tt>"#).unwrap();
+        let [a, b, group] = lyrics.as_slice() else {
+            panic!()
+        };
+        assert_eq!(a.vocalist, LyricVocalist::Secondary);
+        assert_eq!(a.romanization.as_ref().unwrap().text, "sam");
+        assert_eq!(a.translation.as_deref(), Some("heart"));
+        assert_eq!(a.vocal_end(), Some(Duration::from_secs(4)));
+        for (bg, reading, translation) in [
+            (&a.background[0], "oi", "love"),
+            (&a.background[1], "ming", "bright"),
+        ] {
+            let rom = bg.romanization.as_ref().unwrap();
+            assert_eq!(&rom.text[rom.spans[0].range.clone()], reading);
+            assert_eq!(rom.spans[0].start, bg.vocal.spans[0].start);
+            assert_eq!(bg.translation.as_deref(), Some(translation));
+        }
+        assert_eq!(b.vocalist, LyricVocalist::Primary);
+        assert_eq!(b.romanization.as_ref().unwrap().text, "tin");
+        assert!(b.background[0].romanization.is_none());
+        assert_eq!(group.vocalist, LyricVocalist::Primary);
     }
 
     #[test]
@@ -1012,10 +1078,10 @@ mod tests {
         assert_eq!(&lyrics[0].text[lyrics[0].spans[1].range.clone()], "é");
         assert_eq!(lyrics[0].spans[1].end, Duration::from_millis(65_400));
         assert_eq!(lyrics[0].background.len(), 1);
-        assert_eq!(lyrics[0].background[0].text, "(声)");
-        assert_eq!(lyrics[0].background[0].spans.len(), 1);
+        assert_eq!(lyrics[0].background[0].vocal.text, "(声)");
+        assert_eq!(lyrics[0].background[0].vocal.spans.len(), 1);
         assert_eq!(
-            lyrics[0].background[0].start,
+            lyrics[0].background[0].vocal.start,
             Some(Duration::from_millis(65_300))
         );
         assert_eq!(
