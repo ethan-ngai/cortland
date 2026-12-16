@@ -31,6 +31,7 @@ pub struct WebDeveloperToken {
 struct Cache {
     token: Option<Developer>,
     next_recheck: u64,
+    retry_after: u64,
 }
 
 struct Developer {
@@ -60,23 +61,24 @@ impl WebDeveloperToken {
     }
 
     pub fn get(&self) -> CoreResult<String> {
-        let now = unix_time()?;
         if let Some(token) = &self.supplied {
+            let now = unix_time()?;
             return (token.expires > now.saturating_add(SKEW))
                 .then(|| token.value.to_string())
                 .ok_or_else(unavailable);
         }
-        self.get_or_fetch(now, None, || fetch(now))
+        self.get_or_fetch(unix_time, None, fetch)
     }
 
     fn get_or_fetch(
         &self,
-        now: u64,
+        clock: impl Fn() -> CoreResult<u64>,
         rejected: Option<&str>,
         load: impl FnOnce() -> CoreResult<Developer>,
     ) -> CoreResult<String> {
         // Only one caller downloads the bundle when many views open at once.
         let mut cached = self.cached.lock().map_err(|_| unavailable())?;
+        let now = clock()?;
         if let Some(token) = cached.token.as_ref()
             && token.expires > now.saturating_add(SKEW)
             && (rejected != Some(token.value.as_str()) || now < cached.next_recheck)
@@ -85,12 +87,22 @@ impl WebDeveloperToken {
         }
         // An invalid subscriber grant also yields 401. Avoid refetching the
         // same public bundle for each failed song, even if the reload fails.
-        if now < cached.next_recheck {
+        if now < cached.retry_after {
             return Err(unavailable());
         }
-        cached.next_recheck = now.saturating_add(FAILURE_BACKOFF);
-        let token = load()?;
-        cached.next_recheck = now
+        // Waiting on the lock and downloading the bundle can each outlast
+        // the failure backoff. Measure freshness again before publication.
+        let result = load();
+        let finished = clock()?;
+        let token = result
+            .and_then(|token| {
+                (token.expires > finished.saturating_add(SKEW))
+                    .then_some(token)
+                    .ok_or_else(unavailable)
+            })
+            .inspect_err(|_| cached.retry_after = finished.saturating_add(FAILURE_BACKOFF))?;
+        cached.retry_after = 0;
+        cached.next_recheck = finished
             .saturating_add(RECHECK_INTERVAL)
             .min(token.expires.saturating_sub(SKEW));
         let value = token.value.to_string();
@@ -108,10 +120,9 @@ fn unix_time() -> CoreResult<u64> {
 
 impl TokenProvider for WebTokens {
     fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
-        let now = unix_time()?;
         let value = self
             .developer
-            .get_or_fetch(now, Some(rejected), || fetch(now))?;
+            .get_or_fetch(unix_time, Some(rejected), fetch)?;
         Ok((value != rejected).then_some(value))
     }
 
@@ -128,7 +139,7 @@ fn unavailable() -> CoreError {
     CoreError::Unavailable("Apple Music web developer token")
 }
 
-fn fetch(now: u64) -> CoreResult<Developer> {
+fn fetch() -> CoreResult<Developer> {
     let agent = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
@@ -153,7 +164,7 @@ fn fetch(now: u64) -> CoreResult<Developer> {
     let page = read("/us/new")?;
     let bundle =
         read(entry_path(&page).ok_or(CoreError::Unavailable("Apple Music entry module"))?)?;
-    developer_from_module(&bundle, now).ok_or_else(unavailable)
+    developer_from_module(&bundle, unix_time()?).ok_or_else(unavailable)
 }
 
 // Restrict the asset to a single generated filename on the original host.
@@ -358,37 +369,81 @@ mod tests {
         let cache = WebDeveloperToken::default();
         let count = AtomicUsize::new(0);
         let old = cache
-            .get_or_fetch(100, None, || Ok(parse(&fixture(500), 100).unwrap()))
+            .get_or_fetch(|| Ok(100), None, || Ok(parse(&fixture(500), 100).unwrap()))
             .unwrap();
         let new = fixture(600);
         assert_eq!(
-            cache.get_or_fetch(110, Some(&old), || panic!()).unwrap(),
+            cache
+                .get_or_fetch(|| Ok(110), Some(&old), || panic!())
+                .unwrap(),
             old
         );
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
-                    let result = cache.get_or_fetch(170, Some(&old), || {
-                        count.fetch_add(1, Ordering::Relaxed);
-                        Ok(parse(&new, 170).unwrap())
-                    });
+                    let result = cache.get_or_fetch(
+                        || Ok(170),
+                        Some(&old),
+                        || {
+                            count.fetch_add(1, Ordering::Relaxed);
+                            Ok(parse(&new, 170).unwrap())
+                        },
+                    );
                     assert_eq!(result.unwrap(), new);
                 });
             }
         });
         assert_eq!(count.load(Ordering::Relaxed), 1);
         assert_eq!(
-            cache.get_or_fetch(250, Some(&old), || panic!()).unwrap(),
+            cache
+                .get_or_fetch(|| Ok(250), Some(&old), || panic!())
+                .unwrap(),
             new
         );
         assert!(
             cache
-                .get_or_fetch(250, Some(&new), || Err(unavailable()))
+                .get_or_fetch(|| Ok(250), Some(&new), || Err(unavailable()))
+                .is_err()
+        );
+        assert!(
+            cache
+                .get_or_fetch(|| Ok(251), Some(&new), || panic!())
                 .is_err()
         );
         assert_eq!(
-            cache.get_or_fetch(251, Some(&new), || panic!()).unwrap(),
+            cache.get_or_fetch(|| Ok(251), None, || panic!()).unwrap(),
             new
+        );
+    }
+
+    #[test]
+    fn slow_load_checks_expiry_and_backs_off_from_completion() {
+        let cache = WebDeveloperToken::default();
+        let now = std::cell::Cell::new(100);
+        let clock = || Ok(now.get());
+        assert!(
+            cache
+                .get_or_fetch(clock, None, || {
+                    now.set(120);
+                    Ok(parse(&fixture(180), 100).unwrap())
+                })
+                .is_err()
+        );
+        now.set(124);
+        assert!(cache.get_or_fetch(clock, None, || panic!()).is_err());
+        now.set(125);
+        let token = cache
+            .get_or_fetch(clock, None, || {
+                now.set(140);
+                Ok(parse(&fixture(500), 125).unwrap())
+            })
+            .unwrap();
+        now.set(199);
+        assert_eq!(
+            cache
+                .get_or_fetch(clock, Some(&token), || panic!())
+                .unwrap(),
+            token
         );
     }
 
@@ -397,11 +452,11 @@ mod tests {
         let cache = WebDeveloperToken::default();
         assert!(
             cache
-                .get_or_fetch(100, None, || Err(unavailable()))
+                .get_or_fetch(|| Ok(100), None, || Err(unavailable()))
                 .is_err()
         );
-        assert!(cache.get_or_fetch(101, None, || panic!()).is_err());
-        let token = cache.get_or_fetch(105, None, || Ok(parse(&fixture(300), 105).unwrap()));
+        assert!(cache.get_or_fetch(|| Ok(101), None, || panic!()).is_err());
+        let token = cache.get_or_fetch(|| Ok(105), None, || Ok(parse(&fixture(300), 105).unwrap()));
         assert_eq!(token.unwrap(), fixture(300));
     }
 
@@ -416,10 +471,14 @@ mod tests {
                     scope.spawn(|| {
                         tokens
                             .developer
-                            .get_or_fetch(now, None, || {
-                                count.fetch_add(1, Ordering::Relaxed);
-                                Ok(parse(&fixture(now + 100), now).unwrap())
-                            })
+                            .get_or_fetch(
+                                || Ok(now),
+                                None,
+                                || {
+                                    count.fetch_add(1, Ordering::Relaxed);
+                                    Ok(parse(&fixture(now + 100), now).unwrap())
+                                },
+                            )
                             .unwrap();
                     });
                 }
@@ -430,7 +489,7 @@ mod tests {
         assert!(
             tokens
                 .developer
-                .get_or_fetch(180, None, || Err(unavailable()))
+                .get_or_fetch(|| Ok(180), None, || Err(unavailable()))
                 .is_err()
         );
     }
