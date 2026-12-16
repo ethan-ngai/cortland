@@ -42,6 +42,10 @@ Keep each change independently reviewable. Start with a standalone Rust test tha
 
 Work on an opt-in build. Keep the previous release usable in a separate profile. Record OS, build, provider, authorization source, requested quality, observed output and pass/fail/blocked for every test. Keep identifiers, tokens, signed URLs, lyrics and library contents out of reports. Start with the [existing desktop acceptance matrix](TODO.md) and capture the two existing JSON-lines service contracts as golden request and response tests.
 
+**Isolated build evidence on macOS arm64.** With `isolated-session`, the desktop omits the profile and credential windows, the audio service omits account installation and credential export, and the library service omits profile startup. Only profile-backed playback installs the catalog provider. Upload playback has no runtime provider. Saved Store readers are injected separately. The three unstripped debug executables passed the symbol checks in [CI](.github/workflows/ci.yml). The regular desktop failed the same check as expected. The signed isolated bundle excluded Native Core and the Objective-C audio bridge even when packaging requested Native Core.
+
+These checks cover linked symbols and packaging. They do not prove live browser authorization, protected playback, runtime network destinations or parity on other platforms. The regular build retains the existing provider.
+
 ### A. Prove web authorization from a clean machine
 
 1. Register Cortland's MusicKit web identity and HTTPS origin. Use a short-lived, origin-restricted developer token from a minimal Rust signing service, with the signing key held outside clients and source control. For the first experiment a short-lived token signed offline suffices. The signer receives no subscriber data. Keep web and native token policies distinct.

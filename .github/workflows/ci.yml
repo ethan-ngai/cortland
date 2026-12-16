@@ -98,6 +98,34 @@ jobs:
           fi
           "$interpreter" scripts/check-playback-diagnostics.py "$desktop" "$audio"
 
+      - name: Test isolated Apple Music entry points
+        run: cargo test --locked -p cortland-desktop -p cortland-audio -p cortland-services --features isolated-session
+
+      - name: Check isolated macOS binaries and bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo build --locked -p cortland-desktop -p cortland-audio -p cortland-services --bins --features isolated-session
+          set -euo pipefail
+          for binary in target/debug/cortland-{desktop,audio,services}; do
+            nm "$binary" > "$RUNNER_TEMP/cortland-symbols"
+            # A stripped binary cannot establish absence of the legacy code.
+            grep -q 'cortland_apple' "$RUNNER_TEMP/cortland-symbols"
+            if grep -Eq 'cortland_native[0-9]+(runtime|auth|setup|profile)|cortland_desktop[0-9]+(connect|profiles)|cortland_audio[0-9]+account' "$RUNNER_TEMP/cortland-symbols"; then
+              echo "$binary links legacy account or runtime code" >&2
+              exit 1
+            fi
+          done
+          export CORTLAND_NATIVE_CORE_DIR="$RUNNER_TEMP/missing-native-core"
+          export CORTLAND_BUNDLE_NATIVE_CORE=1
+          scripts/macos-cargo-runner.sh --package-only target/debug/cortland-desktop
+          bundle=target/debug/Cortland.app
+          codesign --verify --strict "$bundle"
+          test ! -e "$bundle/Contents/Helpers/native-helper"
+          test ! -e "$bundle/Contents/Resources/AppleMusic"
+          test ! -e "$bundle/Contents/Frameworks/libcortland_spatial.dylib"
+          test -z "$(find "$bundle" -name '*.so' -print)"
+
       - name: Check keyboard sign-in against a simulated GPUI window
         run: "cargo test --locked -p cortland-desktop --features sign-in-tests connect::"
 
