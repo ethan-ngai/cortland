@@ -88,6 +88,73 @@ fn optional<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(value).ok())
 }
 
+/// Provenance follows the winning value, even when two sources agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TagSource {
+    Local,
+    Stream,
+    Playback,
+    Library,
+    CloudAttachment,
+}
+
+#[derive(Default, Serialize)]
+pub struct ResolvedTags<'a> {
+    /// One snapshot for both the raw fields and their provenance, even if
+    /// the decoder finishes its probe during response serialization.
+    #[serde(skip)]
+    pub stream: Option<&'a UploadMetadata>,
+    pub tags: UploadMetadata,
+    pub sources: std::collections::BTreeMap<&'static str, TagSource>,
+}
+
+impl<'a> ResolvedTags<'a> {
+    pub fn include(&mut self, source: TagSource, tags: &UploadMetadata) {
+        self.tags.fill_missing_with(tags, |name| {
+            self.sources.insert(name, source);
+        });
+    }
+
+    pub fn resolve(
+        local: Option<&UploadMetadata>,
+        library: Option<&UploadMetadata>,
+        recording: Option<&'a Recording>,
+    ) -> Self {
+        let stream = recording.and_then(Recording::stream_tags);
+        let mut result = Self {
+            stream,
+            ..Self::default()
+        };
+        if let Some(local) = local {
+            result.include(TagSource::Local, local);
+        }
+        supplements(stream, library, recording, |source, tags| {
+            result.include(source, tags)
+        });
+        result
+    }
+}
+
+// A library date may include the month and day. The playback response
+// often only supplies a year, so use that last.
+fn supplements(
+    stream: Option<&UploadMetadata>,
+    library: Option<&UploadMetadata>,
+    recording: Option<&Recording>,
+    mut include: impl FnMut(TagSource, &UploadMetadata),
+) {
+    if let Some(stream) = stream {
+        include(TagSource::Stream, stream);
+    }
+    if let Some(library) = library {
+        include(TagSource::Library, library);
+    }
+    if let Some(recording) = recording {
+        include(TagSource::Playback, &recording.playback_tags());
+    }
+}
+
 impl Recording {
     /// Compare two resolutions of the same library entry. Both must name a
     /// specific asset before reusing decoded tags or resuming a byte stream.
@@ -108,12 +175,16 @@ impl Recording {
     }
 
     pub fn supplement(&self, mut tags: UploadMetadata) -> UploadMetadata {
-        if let Some(embedded) = self.stream_tags() {
-            tags.fill_missing(embedded);
-        }
+        supplements(self.stream_tags(), None, Some(self), |_, other| {
+            tags.fill_missing(other)
+        });
+        tags
+    }
+
+    fn playback_tags(&self) -> UploadMetadata {
         let text = |s: &Option<String>| s.as_ref().filter(|s| !s.trim().is_empty()).cloned();
         let number = |n: Option<u32>| n.filter(|n| *n > 0).map(|n| n.to_string());
-        tags.fill_missing(&UploadMetadata {
+        UploadMetadata {
             composer: text(&self.composer_name),
             album_artist: text(&self.playlist_artist_name),
             genre: text(&self.genre),
@@ -121,8 +192,7 @@ impl Recording {
             track_number: number(self.track_number),
             disc_number: number(self.disc_number),
             ..Default::default()
-        });
-        tags
+        }
     }
 }
 
@@ -507,6 +577,47 @@ mod tests {
         assert!(recording.stream_tags().unwrap().comment.is_none());
         let wire = serde_json::to_string(&recording).unwrap();
         assert!(!wire.contains("Embedded") && !wire.contains("Private"));
+    }
+
+    #[test]
+    fn source_is_the_first_nonblank_value_and_probe_snapshots_are_consistent() {
+        let recording = Recording {
+            year: Some(2008),
+            composer_name: Some("Composer".into()),
+            playlist_artist_name: Some("Performer".into()),
+            ..Default::default()
+        };
+        let local = UploadMetadata {
+            composer: Some("Composer".into()),
+            lyrics: Some("   ".into()),
+            ..Default::default()
+        };
+        let library = UploadMetadata {
+            release_date: Some("2008-01-02".into()),
+            track_number: Some("2".into()),
+            ..Default::default()
+        };
+        let resolve = || ResolvedTags::resolve(Some(&local), Some(&library), Some(&recording));
+        let before = resolve();
+        recording.embedded.get_or_init(|| UploadMetadata {
+            lyrics: Some("[00:01.00]First".into()),
+            track_number: Some("02/11".into()),
+            ..Default::default()
+        });
+        assert!(before.stream.is_none());
+        assert!(before.tags.lyrics.is_none());
+        assert_eq!(before.sources["trackNumber"], TagSource::Library);
+        let after = resolve();
+        assert!(after.stream.is_some());
+        assert_eq!(after.tags.track_number.as_deref(), Some("02/11"));
+        assert_eq!(after.tags.release_date.as_deref(), Some("2008-01-02"));
+        assert_eq!(
+            serde_json::json!(after.sources),
+            serde_json::json!({
+                "lyrics":"stream", "composer":"local", "albumArtist":"playback",
+                "trackNumber":"stream", "releaseDate":"library"
+            })
+        );
     }
 
     #[test]

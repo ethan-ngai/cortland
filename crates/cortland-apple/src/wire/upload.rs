@@ -1,5 +1,5 @@
 use super::{Page, Resource};
-use cortland_core::{CoreError, CoreResult, Track};
+use cortland_core::{CoreError, CoreResult, Track, UploadMetadata};
 use serde::Serialize;
 
 /// Library-only evidence, before any local, playback or attachment lookup.
@@ -13,6 +13,24 @@ pub struct LibraryUpload {
     pub release_date: Option<String>,
     pub copyright: Option<String>,
     pub in_favorites: Option<bool>,
+}
+
+impl LibraryUpload {
+    /// Preserve the raw library result separately. Only real tag values
+    /// participate in the merge. In particular, hasLyrics is never text.
+    pub fn tags(&self) -> UploadMetadata {
+        let track = &self.track;
+        UploadMetadata {
+            composer: track.writers.first().cloned(),
+            release_date: self.release_date.clone(),
+            copyright: self.copyright.clone(),
+            genre: self.genres.first().cloned(),
+            isrc: track.isrc.clone(),
+            track_number: (track.number > 0).then(|| track.number.to_string()),
+            disc_number: track.disc_number.map(|n| n.to_string()),
+            ..Default::default()
+        }
+    }
 }
 
 pub(crate) fn exact_library_song(page: Page, id: &str) -> CoreResult<Resource> {
@@ -64,6 +82,10 @@ mod tests {
         item["attributes"]["hasLyrics"] = json!(false);
         let upload = read(&item, "i.test").unwrap();
         assert_eq!(upload.library_has_lyrics, Some(false));
+        let tags = upload.tags();
+        assert!(tags.lyrics.is_none());
+        assert!(tags.track_number.is_none());
+        assert_eq!(tags.genre.as_deref(), Some("Soul"));
         assert_eq!(upload.genres, ["Soul"]);
         assert_eq!(upload.release_date.as_deref(), Some("2008-01-02"));
         item["attributes"]["playParams"]["catalogId"] = json!("123");

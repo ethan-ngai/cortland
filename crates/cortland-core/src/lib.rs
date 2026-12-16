@@ -82,24 +82,33 @@ impl UploadMetadata {
     /// Fill gaps without replacing tags from a verified original. Keep
     /// tag strings intact, including track numbers such as "03/12".
     pub fn fill_missing(&mut self, other: &Self) {
-        for (field, fallback) in [
-            (&mut self.lyrics, &other.lyrics),
-            (&mut self.composer, &other.composer),
-            (&mut self.release_date, &other.release_date),
-            (&mut self.copyright, &other.copyright),
-            (&mut self.album_artist, &other.album_artist),
-            (&mut self.genre, &other.genre),
-            (&mut self.grouping, &other.grouping),
-            (&mut self.comment, &other.comment),
-            (&mut self.lyricist, &other.lyricist),
-            (&mut self.isrc, &other.isrc),
-            (&mut self.track_number, &other.track_number),
-            (&mut self.disc_number, &other.disc_number),
-            (&mut self.bpm, &other.bpm),
-            (&mut self.rating, &other.rating),
+        self.fill_missing_with(other, |_| {});
+    }
+
+    /// Report only the wire fields that actually gained a value. Whitespace
+    /// alone is not metadata, but preserve significant spacing in lyrics.
+    pub fn fill_missing_with(&mut self, other: &Self, mut filled: impl FnMut(&'static str)) {
+        for (name, field, fallback) in [
+            ("lyrics", &mut self.lyrics, &other.lyrics),
+            ("composer", &mut self.composer, &other.composer),
+            ("releaseDate", &mut self.release_date, &other.release_date),
+            ("copyright", &mut self.copyright, &other.copyright),
+            ("albumArtist", &mut self.album_artist, &other.album_artist),
+            ("genre", &mut self.genre, &other.genre),
+            ("grouping", &mut self.grouping, &other.grouping),
+            ("comment", &mut self.comment, &other.comment),
+            ("lyricist", &mut self.lyricist, &other.lyricist),
+            ("isrc", &mut self.isrc, &other.isrc),
+            ("trackNumber", &mut self.track_number, &other.track_number),
+            ("discNumber", &mut self.disc_number, &other.disc_number),
+            ("bpm", &mut self.bpm, &other.bpm),
+            ("rating", &mut self.rating, &other.rating),
         ] {
-            if field.is_none() {
-                field.clone_from(fallback);
+            if field.as_ref().is_none_or(|s| s.trim().is_empty())
+                && let Some(value) = fallback.as_ref().filter(|s| !s.trim().is_empty())
+            {
+                *field = Some(value.clone());
+                filled(name);
             }
         }
     }
