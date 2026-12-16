@@ -189,7 +189,12 @@ pub(crate) fn render_artist_stage(
     let favorite_hover = window.use_keyed_state("artist-favorite-hover", cx, |_, _| false);
     let favorite_hovered = can_favorite && *favorite_hover.read(cx);
     let stage_w = metrics.stage_w;
-    let layout = hero::HeroLayout::new(stage_w, window.rem_size(), wide_opacity);
+    let layout = hero::HeroLayout::new(
+        stage_w,
+        window.rem_size(),
+        wide_opacity,
+        wide.as_ref().map_or(0., |scene| scene.portrait_weight),
+    );
     let stage_px = layout.gutter;
     let hero_h = layout.height;
     let edge_space = layout.inset;

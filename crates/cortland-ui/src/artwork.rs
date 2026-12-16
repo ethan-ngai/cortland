@@ -261,6 +261,11 @@ pub(crate) struct HeroFraming {
 }
 
 impl HeroFraming {
+    /// From a native 16:9 banner to a square photo. Taller originals share the cap.
+    pub fn portrait_weight(width: u32, height: u32) -> f32 {
+        smootherstep(9. / 16., 1., height as f32 / width.max(1) as f32)
+    }
+
     pub fn poster(self, source: &CoverImage) -> FullscreenCover {
         let size = source.size();
         let image = image::RgbaImage::from_raw(
@@ -300,8 +305,9 @@ impl HeroFraming {
         };
         feather_fullscreen_cover(&mut edge, &strip(&soft), &strip(&diffuse), false);
         feather_fullscreen_cover(&mut pixels, &soft, &diffuse, true);
-        self.shade(&mut pixels, 0, width);
-        self.shade(&mut edge, width - edge_width, width);
+        let portrait = Self::portrait_weight(w, h);
+        self.shade(&mut pixels, 0, width, portrait);
+        self.shade(&mut edge, width - edge_width, width, portrait);
         // Source-over needs only the missing alpha at the bottom corner.
         for (row, base) in edge.rows_mut().zip(pixels.rows()) {
             for (x, (pixel, under)) in row
@@ -329,7 +335,7 @@ impl HeroFraming {
         }
     }
 
-    fn shade(self, pixels: &mut image::RgbaImage, offset: u32, full_width: u32) {
+    fn shade(self, pixels: &mut image::RgbaImage, offset: u32, full_width: u32, portrait: f32) {
         let (width, height) = pixels.dimensions();
         // Shade inside the feather's alpha so neither scrim ends in a straight line.
         let Rgba { r, g, b, a } = self.scrim.into();
@@ -338,9 +344,12 @@ impl HeroFraming {
             .map(|x| a * (1. - smootherstep(0., 0.75, (offset + x) as f32 / full_width as f32)))
             .collect();
         for (y, row) in pixels.rows_mut().enumerate() {
-            let bottom = a * smootherstep(0.32, 1., y as f32 / height as f32);
+            // Group photos can have faces across the full width above the title.
+            let v = y as f32 / height as f32;
+            let left_strength = lerp(1., smootherstep(0.4, 0.68, v), portrait);
+            let bottom = a * smootherstep(lerp(0.32, 0.5, portrait), 1., v);
             for (pixel, &shade) in row.zip(&left) {
-                let strength = lerp(shade, 1., bottom);
+                let strength = lerp(shade * left_strength, 1., bottom);
                 for (c, t) in pixel.0.iter_mut().zip(tint) {
                     *c = lerp(*c as f32, t, strength).round() as u8;
                 }
@@ -1694,6 +1703,23 @@ mod tests {
             assert_eq!(pixels[0], 0);
             assert_eq!(pixels[40 * 200 * 4], 40);
         }
+    }
+
+    #[test]
+    fn square_artist_photo_keeps_faces_lit_and_shades_the_title() {
+        let frame = HeroFraming {
+            aspect: 1.6,
+            scrim: gpui_kit::hsla(0., 0., 0., 0.82),
+        }
+        .bake(image::RgbaImage::from_pixel(
+            320,
+            320,
+            image::Rgba([200, 200, 200, 255]),
+        ));
+        let pixels = frame.image.render_image().as_bytes(0).unwrap();
+        let left = |y: usize| pixels[4 * (y * 320 + 32)];
+        assert_eq!(left(80), 200);
+        assert!(left(130) < 60);
     }
 
     #[test]

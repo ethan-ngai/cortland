@@ -28,13 +28,16 @@ pub(super) fn ramp(value: f32, start: f32, end: f32) -> f32 {
 }
 
 impl HeroLayout {
-    pub fn new(width: f32, rem: Pixels, wide: f32) -> Self {
+    pub fn new(width: f32, rem: Pixels, wide: f32, portrait: f32) -> Self {
         let regular = ramp(width, 480., 640.);
         let large = ramp(width, 680., 840.);
         let base = 268. + 36. * regular + 48. * large;
         let inset = f32::from(ARTIST_HERO_EDGE_LENGTH.to_pixels(rem)) * 0.65 * wide;
+        // Move the shared bottom feather and the title together. Bound the
+        // extra room on large displays and retain the compact layout floor.
+        let photo_height = (width * (0.45 + 0.13 * portrait)).min(500. + 150. * portrait);
         Self {
-            height: base + ((width * 0.45).min(500.) - base).max(0.) * wide + inset,
+            height: base + (photo_height - base).max(0.) * wide + inset,
             inset,
             gutter: 18. + 14. * ramp(width, 520., 680.),
             name_size: 34. + 8. * (regular + large),
@@ -53,6 +56,7 @@ struct Poster {
 
 pub(crate) struct ArtistScene {
     pub still: FullscreenCover,
+    pub(super) portrait_weight: f32,
     motion: Option<FullscreenCover>,
     opacity: f32,
     still_opacity: f32,
@@ -126,8 +130,11 @@ impl ArtistScene {
         // ticks would move the subject independently of the panel, especially
         // when buffered frames arrive after a reversal.
         let width = ViewportMetrics::from_window(window, 0., 0.).stage_w;
+        let size = source.size();
+        let portrait_weight =
+            HeroFraming::portrait_weight(size.width.0 as u32, size.height.0 as u32);
         let framing = HeroFraming {
-            aspect: width / HeroLayout::new(width, window.rem_size(), 1.).height,
+            aspect: width / HeroLayout::new(width, window.rem_size(), 1., portrait_weight).height,
             scrim: theme.artwork_scrim,
         };
         let poster = window.use_keyed_state(
@@ -195,6 +202,7 @@ impl ArtistScene {
         );
         Some(Self {
             still,
+            portrait_weight,
             motion,
             opacity,
             still_opacity,
@@ -297,7 +305,7 @@ mod tests {
             794., 800., 863., 961., 995., 1077., 1104., 1128., 1137., 1138.,
         ];
         for width in widths.into_iter().chain(widths.into_iter().rev()) {
-            let height = HeroLayout::new(width, px(16.), 1.).height;
+            let height = HeroLayout::new(width, px(16.), 1., 0.).height;
             let viewport = Bounds::new(point(px(184.), px(-39.)), size(px(width), px(height)));
             for (w, h) in [(1588, 808), (2276, 1094), (1920, 1080), (1281, 519)] {
                 let source = size(DevicePixels(w), DevicePixels(h));
@@ -334,7 +342,7 @@ mod tests {
     fn panel_motion_keeps_the_subject_at_the_same_relative_position() {
         let source = size(DevicePixels(2276), DevicePixels(1094));
         for width in [1138., 1050., 870., 794., 650., 480., 320., 860., 1138.] {
-            let height = HeroLayout::new(width, px(16.), 1.).height;
+            let height = HeroLayout::new(width, px(16.), 1., 0.).height;
             let viewport = Bounds::new(point(px(64.), px(-20.)), size(px(width), px(height)));
             let cover = HeroLayer::Cover.bounds(viewport, source, source);
             // The baked height rounds to the nearest source pixel at 2x.
@@ -346,11 +354,29 @@ mod tests {
     }
 
     #[test]
+    fn taller_sources_reveal_more_before_the_fade_without_unbounded_growth() {
+        let height = |width, h| {
+            let weight = super::HeroFraming::portrait_weight(1600, h);
+            HeroLayout::new(width, px(16.), 1., weight).height
+        };
+        assert_eq!(height(794., 800), height(794., 900));
+        assert!(height(794., 900) < height(794., 1200));
+        assert!(height(794., 1200) < height(794., 1600));
+        assert_eq!(height(794., 1600), height(794., 2400));
+        assert_eq!(height(1200., 1600), height(2400., 1600));
+        // Even with the companion open, keep the upper third of a group
+        // portrait sharp using the crop prepared at the full stage width.
+        let painted = height(1138., 1600) * 794. / 1138.;
+        assert!(painted <= height(794., 1600));
+        assert!(painted * 0.70 > 794. / 3.);
+    }
+
+    #[test]
     fn panel_resize_has_no_breakpoint_jumps() {
-        for wide in [0., 1.] {
-            let mut prev = HeroLayout::new(320., px(16.), wide);
+        for (wide, portrait) in [(0., 0.), (1., 0.), (1., 0.5), (1., 1.)] {
+            let mut prev = HeroLayout::new(320., px(16.), wide, portrait);
             for w in 321..=1440 {
-                let next = HeroLayout::new(w as f32, px(16.), wide);
+                let next = HeroLayout::new(w as f32, px(16.), wide, portrait);
                 for delta in [
                     next.height - prev.height,
                     next.portrait_width - prev.portrait_width,
