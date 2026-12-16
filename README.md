@@ -186,6 +186,8 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `search`, `searchLibrary` | Send `query`. For another page, repeat the same method and query with one object from `next` as `cursor`. Each cursor resumes one category. Keep the other cursors and replace only the one used. An empty array means no more pages for that response. |
 | `playlistFeaturedArtists` | Optional catalog playlist `id` and fallback `artistIds` array. |
 | `playlistSongCandidates` | `artistIds` array. The first three IDs seed suggestions. An empty list requests chart suggestions. |
+| `linkedMedia` | Apple Music station or music video `url`. Resolves the catalog ID and returns metadata with a canonical link. |
+| `startStation` | Station `id`. Returns `mode` as `tracks` with an initial track list, `broadcast` or `protectedStream`. No stream URL is returned and playback stays stopped. Use `stationTracks` for later batches of a track station. |
 | `album`, `artist`, `playlist`, `personalPlaylist`, `stationTracks` | `id` of the corresponding resource |
 | `playlistFolder` | Optional folder `id`. Omit for the root. |
 | `recordingAlbum` | `isrc` |

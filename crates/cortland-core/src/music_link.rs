@@ -42,6 +42,16 @@ impl MusicLink {
         format!("https://music.apple.com/{path}")
     }
 
+    pub fn is_station_id(id: &str) -> bool {
+        (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            || id.strip_prefix("ra.").is_some_and(|tail| {
+                !tail.is_empty()
+                    && tail
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+    }
+
     pub fn parse(input: &str) -> Option<Self> {
         let url = Url::parse(input.trim()).ok()?;
         if !matches!(url.scheme(), "https" | "cortland")
@@ -76,17 +86,7 @@ impl MusicLink {
             }),
             "artist" if numeric(id) => Some(Self::Artist(id.into())),
             "music-video" if numeric(id) => Some(Self::MusicVideo(id.into())),
-            "station"
-                if numeric(id)
-                    || id.strip_prefix("ra.").is_some_and(|tail| {
-                        !tail.is_empty()
-                            && tail
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                    }) =>
-            {
-                Some(Self::Station(id.into()))
-            }
+            "station" if Self::is_station_id(id) => Some(Self::Station(id.into())),
             "song" if numeric(id) => Some(Self::Song(id.into())),
             "playlist"
                 if id.strip_prefix("pl.").is_some_and(|tail| {

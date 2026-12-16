@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
 use cortland_core::{
     CatalogProvider, CollectionKind, CoreError, CoreResult, DiscoveryPage, LibraryItem,
-    LibrarySection, MusicLink, SearchResultId,
+    LibrarySection, MusicLink, SearchResultId, StationStart,
     model::{SearchCursor, SearchSource},
     traits::LibraryRating,
 };
@@ -108,6 +108,13 @@ enum Query {
         id: Option<String>,
     },
     PinnedPlaylists {},
+    LinkedMedia {
+        #[serde(deserialize_with = "media_link", rename = "url")]
+        link: MusicLink,
+    },
+    StartStation {
+        id: String,
+    },
     StationTracks {
         id: String,
     },
@@ -150,6 +157,7 @@ enum Query {
 impl Query {
     fn valid(&self) -> bool {
         match self {
+            Self::StartStation { id } => MusicLink::is_station_id(id),
             Self::Search {
                 cursor: Some(cursor),
                 ..
@@ -160,6 +168,26 @@ impl Query {
             } => cursor.offset > 0 && cursor.source == SearchSource::Library,
             _ => true,
         }
+    }
+}
+
+fn media_link<'de, D: serde::Deserializer<'de>>(input: D) -> Result<MusicLink, D::Error> {
+    let raw = String::deserialize(input)?;
+    match MusicLink::parse(&raw) {
+        Some(link @ (MusicLink::Station(_) | MusicLink::MusicVideo(_))) => Ok(link),
+        _ => Err(serde::de::Error::custom(
+            "Expected a station or music video",
+        )),
+    }
+}
+
+// Some broadcast URLs carry playback credentials. Keep all of them
+// out of persisted JSON replies, including public station responses.
+fn station_result(start: StationStart) -> Value {
+    match start {
+        StationStart::Tracks(tracks) => json!({"mode":"tracks","tracks":tracks}),
+        StationStart::Broadcast(_) => json!({"mode":"broadcast"}),
+        StationStart::ProtectedStream => json!({"mode":"protectedStream"}),
     }
 }
 
@@ -187,6 +215,8 @@ const METHODS: &[&str] = &[
     "personalPlaylist",
     "playlistFolder",
     "pinnedPlaylists",
+    "linkedMedia",
+    "startStation",
     "stationTracks",
     "recordingAlbum",
     "libraryUpload",
@@ -378,6 +408,8 @@ impl Services {
                 json!({"folders":folders, "title":page.folder_title, "playlists":page.playlists, "favoriteSongsId":page.favorite_songs_id})
             }
             Query::PinnedPlaylists {} => json!(catalog.pinned_playlists()?),
+            Query::LinkedMedia { link } => json!(catalog.linked_media(&link)?),
+            Query::StartStation { id } => station_result(catalog.start_station(&id)?),
             Query::StationTracks { id } => json!(catalog.station_tracks(&id)?),
             Query::RecordingAlbum { isrc } => json!(catalog.recording_album(&isrc)?),
             Query::CloudPlaylists { cursor } => json!(self.cloud.playlists(cursor)?),
@@ -534,7 +566,7 @@ mod tests {
                 json!({"id":1,"ok":true,"result":{"version":1,
                     "capabilities":{"sessionActive":true,"localMetadata":false,"storeReader":null},"methods":[
                     "hello","disconnect","library","search","searchLibrary","album","artist","playlist",
-                    "personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks",
+                    "personalPlaylist","playlistFolder","pinnedPlaylists","linkedMedia","startStation","stationTracks",
                     "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
                     "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
                     "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","playlistFeaturedArtists","playlistSongCandidates","albumDiscovery","albumPopularTracks","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
@@ -774,6 +806,56 @@ mod tests {
         assert_eq!(
             result["sections"][1]["url"],
             "https://music.apple.com/song/42"
+        );
+    }
+
+    #[test]
+    fn media_queries_reject_untrusted_destinations_and_hide_stream_urls() {
+        let input = br#"{"id":1,"method":"linkedMedia","params":{"url":"https://music.apple.com.evil.test/music-video/42"}}
+{"id":2,"method":"linkedMedia","params":{"url":"https://music.apple.com/album/42"}}
+{"id":3,"method":"startStation","params":{"id":"ra.42?token=private"}}
+{"id":4,"method":"linkedMedia","params":{"url":"https://music.apple.com/us/music-video/example/42?token=private"}}
+{"id":5,"method":"linkedMedia","params":{"url":"https://music.apple.com/station/ra.42"}}
+{"id":6,"method":"startStation","params":{"id":"ra.42"}}"#;
+        let mut output = Vec::new();
+        serve(input.as_slice(), &mut output, |query| match query {
+            Query::LinkedMedia { link } => Ok(json!(link.canonical_url())),
+            Query::StartStation { id } if id == "ra.42" => Ok(station_result(
+                StationStart::Broadcast("https://example.org/private".into()),
+            )),
+            _ => panic!("unexpected media request"),
+        })
+        .unwrap();
+        assert!(!String::from_utf8_lossy(&output).contains("private"));
+        let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(replies.len(), 6);
+        assert!(
+            replies[..3]
+                .iter()
+                .all(|reply| reply["error"]["code"] == "invalid")
+        );
+        assert_eq!(
+            replies[3]["result"],
+            "https://music.apple.com/music-video/42"
+        );
+        assert_eq!(
+            replies[4]["result"],
+            "https://music.apple.com/station/ra.42"
+        );
+        assert_eq!(replies[5]["result"], json!({"mode":"broadcast"}));
+        assert_eq!(
+            station_result(StationStart::ProtectedStream),
+            json!({"mode":"protectedStream"})
+        );
+        let tracks = cortland_core::sample_library().collections()[0]
+            .tracks
+            .clone();
+        assert_eq!(
+            station_result(StationStart::Tracks(tracks.clone())),
+            json!({"mode":"tracks","tracks":tracks})
         );
     }
 
