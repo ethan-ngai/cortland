@@ -280,8 +280,10 @@ impl HeroFraming {
         let mut pixels = if (width, height) == (w, h) {
             source
         } else {
-            image::imageops::crop_imm(&source, (w - width) / 2, (h - height) / 2, width, height)
-                .to_image()
+            // Apple's wide artwork can be a full-length square or portrait photo.
+            // Keep the headroom in those originals and center landscape banners.
+            let top = if h >= w { 0 } else { (h - height) / 2 };
+            image::imageops::crop_imm(&source, (w - width) / 2, top, width, height).to_image()
         };
         let sampled = image::imageops::resize(&pixels, 288, 288, FilterType::Nearest);
         let reduced = image::imageops::resize(&sampled, 96, 96, FilterType::Triangle);
@@ -1678,14 +1680,31 @@ mod tests {
     }
 
     #[test]
+    fn artist_frame_keeps_the_top_of_square_and_portrait_photos() {
+        let framing = HeroFraming {
+            aspect: 2.,
+            scrim: gpui_kit::hsla(0., 0., 0., 0.),
+        };
+        for height in [200, 300] {
+            let source =
+                image::RgbaImage::from_fn(200, height, |_, y| image::Rgba([y as u8, 0, 0, 255]));
+            let frame = framing.poster(&CoverImage::from_bgra(source));
+            let pixels = frame.image.render_image().as_bytes(0).unwrap();
+            assert_eq!(pixels.len(), 200 * 100 * 4);
+            assert_eq!(pixels[0], 0);
+            assert_eq!(pixels[40 * 200 * 4], 40);
+        }
+    }
+
+    #[test]
     fn artist_frame_crops_before_feathering_and_tracks_live_color() {
         let framing = HeroFraming {
             aspect: 2.,
             scrim: gpui_kit::hsla(0., 0., 0., 0.),
         };
         let frame = |color| {
-            framing.bake(image::RgbaImage::from_fn(200, 200, |_, y| {
-                image::Rgba(if (50..150).contains(&y) {
+            framing.bake(image::RgbaImage::from_fn(200, 160, |_, y| {
+                image::Rgba(if (30..130).contains(&y) {
                     color
                 } else {
                     [0, 255, 0, 255]
