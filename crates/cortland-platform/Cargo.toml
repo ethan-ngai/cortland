@@ -35,11 +35,15 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "NSSharingService", "NSView", "NSWindow"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVContentKeySession", "AVPlayer", "AVPlayerItem", "block2", "dispatch2", "objc2-core-media"] }
 objc2-av-kit = { version = "0.3.2", default-features = false, features = ["std", "AVPlayerView", "objc2-app-kit", "objc2-av-foundation"] }
-objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMTime"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMBlockBuffer", "CMTime"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVPixelBuffer", "CVReturn"] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["VTDecompressionProperties", "VTDecompressionSession", "VTErrors", "VTSession", "objc2-core-media", "objc2-core-video"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+mp4-demux = { package = "shiguredo_mp4", version = "2026.3" }
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
-
-[build-dependencies]
-cc = "1"
