@@ -183,7 +183,9 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `artistSongCandidates` | Artist `name` and optional artist `id`. |
 | `pinnedPlaylists` | None |
 | `library` | `section` is `recently_added`, `artists`, `albums`, or `songs`. Pass the previous `next` as `cursor` until null. Restart on `libraryChanged`. |
-| `search`, `searchLibrary` | `query` |
+| `search`, `searchLibrary` | Send `query`. For another page, repeat the same method and query with one object from `next` as `cursor`. Each cursor resumes one category. Keep the other cursors and replace only the one used. An empty array means no more pages for that response. |
+| `playlistFeaturedArtists` | Optional catalog playlist `id` and fallback `artistIds` array. |
+| `playlistSongCandidates` | `artistIds` array. The first three IDs seed suggestions. An empty list requests chart suggestions. |
 | `album`, `artist`, `playlist`, `personalPlaylist`, `stationTracks` | `id` of the corresponding resource |
 | `playlistFolder` | Optional folder `id`. Omit for the root. |
 | `recordingAlbum` | `isrc` |
@@ -196,6 +198,12 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `cloudMetadata` | Library song `id` beginning with `i.`. Returns recording tags, audio properties, duration in milliseconds, song ID, artwork availability, playback-reporting flag and the selected asset’s MD5 when available. |
 | `cloudArtwork` | Library song `id`. Returns the original image as standard base64 or `null` if absent. Signed URLs remain private. |
 | `lyrics` | Song `id`. Timings use Rust duration objects with `secs` and `nanos`. |
+
+Search returns `artists`, `collections`, `tracks`, ordered `topResults` with typed IDs, `favoriteArtistIds` and `libraryPlaylistIds`. Pages can overlap. Merge by resource type and ID, preserving the first occurrence. When a library playlist has a `playlist_catalog_id`, use it to match the public result and keep the library `id` for edits. Never send a continuation URL. For example, if library search returned the songs cursor below, request the next page with
+
+```jsonl
+{"id":4,"method":"searchLibrary","params":{"query":"piano","cursor":{"category":"songs","source":"library","offset":10}}}
+```
 
 For one personal upload, request `{"id":4,"method":"uploadDetails","params":{"id":"i.example","includeCloudLyrics":true}}`. Use a real library song ID. Cortland verifies the ID and play parameters before requesting playback metadata. `resolved.tags.lyrics` preserves the original text. `parsedLyrics` uses the library duration to validate LRC, enhanced LRC and TTML. Treat `untimed` lines as display-only. Missing text returns null. No audio, artwork or third-party lyrics are downloaded by this method. A playback failure leaves the library result intact and sets `playbackError`. Check `localMatched` and `streamProbed` before interpreting absent tags. The headless library service has no decoder and does not share the audio process’s in-memory cache.
 

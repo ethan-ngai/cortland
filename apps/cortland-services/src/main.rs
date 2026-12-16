@@ -3,8 +3,10 @@ mod upload;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
 use cortland_core::{
-    Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, DiscoveryPage, LibraryItem,
-    LibrarySection, MusicLink, SearchResultId, traits::LibraryRating,
+    CatalogProvider, CollectionKind, CoreError, CoreResult, DiscoveryPage, LibraryItem,
+    LibrarySection, MusicLink, SearchResultId,
+    model::{SearchCursor, SearchSource},
+    traits::LibraryRating,
 };
 use cortland_native::{cloud::CloudLibrary, daap::CloudCursor, protocol::read_request};
 use serde::Deserialize;
@@ -28,16 +30,6 @@ fn empty() -> Value {
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "SearchResultId", rename_all = "camelCase")]
-enum Item {
-    Artist(String),
-    Album(String),
-    Playlist(String),
-    Song(String),
-    MusicVideo(String),
-}
-
-#[derive(Deserialize)]
 #[serde(
     tag = "method",
     content = "params",
@@ -51,11 +43,9 @@ enum Query {
         page: DiscoveryPage,
     },
     LibraryContains {
-        #[serde(with = "Item")]
         item: SearchResultId,
     },
     LibraryRating {
-        #[serde(with = "Item")]
         item: SearchResultId,
     },
     EditablePlaylist {
@@ -63,6 +53,15 @@ enum Query {
     },
     PlaylistEntries {
         id: String,
+    },
+    PlaylistFeaturedArtists {
+        id: Option<String>,
+        #[serde(default, rename = "artistIds")]
+        artist_ids: Vec<String>,
+    },
+    PlaylistSongCandidates {
+        #[serde(rename = "artistIds")]
+        artist_ids: Vec<String>,
     },
     AlbumDiscovery {
         id: String,
@@ -87,9 +86,11 @@ enum Query {
     },
     Search {
         query: String,
+        cursor: Option<SearchCursor>,
     },
     SearchLibrary {
         query: String,
+        cursor: Option<SearchCursor>,
     },
     Album {
         id: String,
@@ -146,13 +147,32 @@ enum Query {
     },
 }
 
-fn artist(a: &Artist) -> Value {
-    json!({"id":a.id,"name":a.name,"genre":a.genre,"origin":a.origin,"bio":a.bio})
+impl Query {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Search {
+                cursor: Some(cursor),
+                ..
+            } => cursor.offset > 0 && cursor.source != SearchSource::Library,
+            Self::SearchLibrary {
+                cursor: Some(cursor),
+                ..
+            } => cursor.offset > 0 && cursor.source == SearchSource::Library,
+            _ => true,
+        }
+    }
 }
 
 fn search_results(results: cortland_core::CatalogResults) -> Value {
-    let artists = results.artists.iter().map(artist).collect::<Vec<_>>();
-    json!({"artists":artists,"collections":results.collections,"tracks":results.tracks})
+    let mut favorites: Vec<_> = results.favorite_artist_ids.into_iter().collect();
+    let mut playlists: Vec<_> = results.library_playlist_ids.into_iter().collect();
+    favorites.sort_unstable();
+    playlists.sort_unstable();
+    json!({
+        "artists":results.artists, "collections":results.collections, "tracks":results.tracks,
+        "next":results.next, "topResults":results.top_results,
+        "favoriteArtistIds":favorites, "libraryPlaylistIds":playlists
+    })
 }
 
 const METHODS: &[&str] = &[
@@ -182,6 +202,8 @@ const METHODS: &[&str] = &[
     "libraryRating",
     "editablePlaylist",
     "playlistEntries",
+    "playlistFeaturedArtists",
+    "playlistSongCandidates",
     "albumDiscovery",
     "albumPopularTracks",
     "similarArtists",
@@ -281,6 +303,12 @@ impl Services {
                 json!(catalog.editable_library_playlist_for_catalog(&id)?)
             }
             Query::PlaylistEntries { id } => json!(catalog.editable_entries(&id)?),
+            Query::PlaylistFeaturedArtists { id, artist_ids } => {
+                json!(catalog.playlist_featured_artists(id.as_deref(), &artist_ids)?)
+            }
+            Query::PlaylistSongCandidates { artist_ids } => {
+                json!(catalog.playlist_song_candidates(&artist_ids)?)
+            }
             Query::AlbumDiscovery { id } => json!(catalog.fetch_album_discovery(&id)?),
             Query::AlbumPopularTracks { id } => {
                 let mut tracks: Vec<_> = catalog
@@ -302,21 +330,39 @@ impl Services {
                     .into_iter()
                     .map(|item| match item {
                         LibraryItem::Song(track) => json!({"song":track}),
-                        LibraryItem::Artist {
-                            artist: a,
-                            favorite,
-                        } => json!({"artist":artist(&a),"favorite":favorite}),
+                        LibraryItem::Artist { artist, favorite } => {
+                            json!({"artist":artist,"favorite":favorite})
+                        }
                         LibraryItem::Collection(c) => json!({"collection":c}),
                     })
                     .collect::<Vec<_>>();
                 json!({"items":items,"next":page.next})
             }
-            Query::Search { query } => search_results(catalog.search(&query)?),
-            Query::SearchLibrary { query } => search_results(catalog.search_library(&query)?),
+            Query::Search {
+                query,
+                cursor: None,
+            } => search_results(catalog.search(&query)?),
+            Query::SearchLibrary {
+                query,
+                cursor: None,
+            } => search_results(catalog.search_library(&query)?),
+            Query::Search {
+                query,
+                cursor: Some(cursor),
+            }
+            | Query::SearchLibrary {
+                query,
+                cursor: Some(cursor),
+            } => {
+                let page = catalog
+                    .search_page_while(&query, cursor, &|| true)?
+                    .ok_or(CoreError::Unavailable("Search page"))?;
+                search_results(page)
+            }
             Query::Album { id } => json!(catalog.fetch_collection(&id)?),
             Query::Artist { id } => {
                 let page = catalog.fetch_artist(&id)?;
-                json!({"artist":artist(&page.artist),"collections":page.collections,"tracks":page.tracks,"topSongsComplete":page.top_songs_complete})
+                json!({"artist":page.artist,"collections":page.collections,"tracks":page.tracks,"topSongsComplete":page.top_songs_complete})
             }
             Query::Playlist { id } => {
                 json!(catalog.fetch_collection_of_kind(&id, CollectionKind::Playlist)?)
@@ -411,6 +457,7 @@ fn serve(
             serde_json::from_value(json!({"method":r.method,"params":r.params})).ok()
         });
         let response = match query
+            .filter(Query::valid)
             .ok_or("invalid")
             .and_then(|q| execute(q).map_err(error_code))
         {
@@ -490,7 +537,7 @@ mod tests {
                     "personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks",
                     "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
                     "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
-                    "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","albumDiscovery","albumPopularTracks","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
+                    "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","playlistFeaturedArtists","playlistSongCandidates","albumDiscovery","albumPopularTracks","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
                 ]}}),
                 json!({"id":2,"ok":false,"error":{"code":"authRequired"}}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid"}}),
@@ -627,6 +674,53 @@ mod tests {
         assert_eq!(
             value,
             json!({"tracks":[{"artwork_url":null,"title":"song"}]})
+        );
+    }
+
+    #[test]
+    fn search_continuations_are_scoped_numeric_and_round_trip() {
+        let input = br#"{"id":1,"method":"search","params":{"query":"a","cursor":{"source":"library","category":"songs","offset":10}}}
+{"id":2,"method":"searchLibrary","params":{"query":"a","cursor":{"source":"catalog","category":"songs","offset":25}}}
+{"id":3,"method":"search","params":{"query":"a","cursor":{"source":"ranked","category":"songs","offset":0}}}
+{"id":4,"method":"search","params":{"query":"a","cursor":{"source":"catalog","category":"songs","offset":1,"url":"private"}}}
+{"id":5,"method":"searchLibrary","params":{"query":"a","cursor":{"source":"library","category":"songs","offset":10}}}"#;
+        let mut output = Vec::new();
+        serve(input.as_slice(), &mut output, |query| {
+            let Query::SearchLibrary {
+                query,
+                cursor: Some(cursor),
+            } = query
+            else {
+                panic!("unexpected request");
+            };
+            assert_eq!(query, "a");
+            assert_eq!(cursor.offset, 10);
+            Ok(search_results(cortland_core::CatalogResults {
+                next: vec![SearchCursor {
+                    offset: 20,
+                    ..cursor
+                }],
+                favorite_artist_ids: ["z".into(), "a".into()].into(),
+                library_playlist_ids: ["p.mine".into()].into(),
+                top_results: vec![SearchResultId::Song("i.test".into())],
+                ..Default::default()
+            }))
+        })
+        .unwrap();
+        let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(replies.len(), 5);
+        assert!(replies[..4].iter().all(|r| r["error"]["code"] == "invalid"));
+        assert_eq!(
+            replies[4]["result"],
+            json!({
+                "artists":[], "collections":[], "tracks":[],
+                "next":[{"source":"library","category":"songs","offset":20}],
+                "favoriteArtistIds":["a","z"],"libraryPlaylistIds":["p.mine"],
+                "topResults":[{"song":"i.test"}]
+            })
         );
     }
 
