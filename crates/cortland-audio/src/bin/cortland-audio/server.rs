@@ -1,12 +1,10 @@
-//! One owner serializes playback and replies. At most one account job and
-//! one radio lookup run outside the command loop at any time.
-#[cfg(legacy_account)]
+//! One owner serializes playback and replies. Account changes, radio lookups
+//! and explicit upload probes each have at most one background worker.
 use super::PlaybackEngine;
 use super::{
     Failure, Params, Payload, Player, Radio, Reply, Request, failure_reply, parse_request,
     read_request,
 };
-#[cfg(legacy_account)]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -26,6 +24,10 @@ enum Event {
         id: u64,
         auth: bool,
         result: Result<(), Failure>,
+    },
+    Probe {
+        id: u64,
+        result: Result<serde_json::Value, Failure>,
     },
     Station {
         request: Request,
@@ -61,6 +63,7 @@ enum AccountJob {
 struct Jobs {
     #[cfg(legacy_account)]
     account: Option<AccountJob>,
+    probe: Option<Arc<AtomicBool>>,
     radio: bool,
     discard_station: bool,
     #[cfg(legacy_account)]
@@ -68,9 +71,10 @@ struct Jobs {
     tx: SyncSender<Event>,
 }
 
-#[cfg(legacy_account)]
 impl Drop for Jobs {
     fn drop(&mut self) {
+        self.cancel_probe();
+        #[cfg(legacy_account)]
         self.cancel.store(true, Ordering::Release);
     }
 }
@@ -86,10 +90,32 @@ impl Jobs {
             tx,
             #[cfg(legacy_account)]
             account: None,
+            probe: None,
             radio: false,
             discard_station: false,
             #[cfg(legacy_account)]
             cancel: Arc::default(),
+        }
+    }
+
+    fn cancel_probe(&self) {
+        if let Some(cancel) = &self.probe {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn finish_probe(
+        &mut self,
+        result: Result<serde_json::Value, Failure>,
+    ) -> Result<Payload, Failure> {
+        if self
+            .probe
+            .take()
+            .is_some_and(|flag| !flag.load(Ordering::Acquire))
+        {
+            result.map(Payload::Data)
+        } else {
+            Err(BUSY)
         }
     }
 
@@ -120,6 +146,7 @@ impl Jobs {
                 self.discard_station = true;
                 player.release()?;
             }
+            self.cancel_probe();
             let tx = self.tx.clone();
             let cancel = self.cancel.clone();
             thread::Builder::new()
@@ -138,6 +165,41 @@ impl Jobs {
             } else {
                 AccountJob::Setup
             });
+            return Ok(None);
+        }
+        if method == "probeUploadMetadata" {
+            #[cfg(legacy_account)]
+            if self.account.is_some() {
+                return Err(BUSY);
+            }
+            let mut params = request.params;
+            let track = params
+                .track_id
+                .take()
+                .filter(|id| cortland_core::Track::is_cloud_id(id))
+                .ok_or(Failure::INVALID)?;
+            if params != Params::default() {
+                return Err(Failure::INVALID);
+            }
+            let session = player.upload_session()?.clone();
+            if self.probe.is_some() || player.engine.state().current_track_id.is_some() {
+                return Err(BUSY);
+            }
+            let id = request.id;
+            let tx = self.tx.clone();
+            let pending = Arc::<AtomicBool>::default();
+            let cancel = pending.clone();
+            thread::Builder::new()
+                .name("cortland-upload-metadata".into())
+                .spawn(move || {
+                    let result = session
+                        .probe_upload_metadata(&track, cancel)
+                        .map(super::upload_snapshot)
+                        .map_err(Failure::from);
+                    let _ = tx.send(Event::Probe { id, result });
+                })
+                .map_err(|_| BUSY)?;
+            self.probe = Some(pending);
             return Ok(None);
         }
         if matches!(method, "prepareRadio" | "playRadio")
@@ -172,6 +234,7 @@ impl Jobs {
         );
         let payload = player.execute(request)?;
         if supersedes {
+            self.cancel_probe();
             self.discard_station = true;
         }
         Ok(Some(payload))
@@ -219,6 +282,7 @@ pub(super) fn serve(
                     result.and(restore).map(|_| Payload::Data(true.into())),
                 )
             }
+            Event::Probe { id, result } => (Some(id), jobs.finish_probe(result)),
             Event::Station { request, result } => {
                 jobs.radio = false;
                 let id = request.id;
@@ -317,7 +381,7 @@ mod tests {
                     "protocol":1,"protocolVersion":1,"coreVersion":version,"version":version,
                     "formats":["automatic","stereo","lossless","hires","atmos","alac","aac"],
                     "liveRadio":true,"devices":["default"],
-                    "capabilities":{"uploadMetadata":true,"uploadPlayback":true,"catalogPlayback":false,"managedAccount":false,"disconnect":true}
+                    "capabilities":{"uploadMetadata":true,"probeUploadMetadata":true,"uploadPlayback":true,"catalogPlayback":false,"managedAccount":false,"disconnect":true}
                 }}),
                 json!({"id":2,"ok":true,"result":null}),
                 json!({"id":3,"ok":false,"error":{"code":"invalid","message":"Invalid request or parameters"}}),
@@ -325,6 +389,60 @@ mod tests {
                 json!({"id":5,"ok":true,"result":true}),
             ]
         );
+    }
+
+    #[test]
+    fn explicit_probe_is_serialized_and_disconnect_discards_late_results() {
+        use cortland_apple::StaticTokenProvider;
+        use cortland_audio::streaming::StreamConfig;
+        let config = StreamConfig::uploads(Arc::new(StaticTokenProvider::new(String::new(), None)));
+        let mut player = Player::streaming(config).unwrap();
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut jobs = Jobs::new(tx);
+        let query = || {
+            parse_request(
+                br#"{"id":1,"method":"probeUploadMetadata","params":{"trackId":"i.test"}}"#,
+            )
+            .unwrap()
+        };
+        for invalid in [
+            r#"{"trackId":"1234"}"#,
+            r#"{"trackId":"i.test","quality":"aac"}"#,
+            r#"{}"#,
+        ] {
+            let request =
+                format!(r#"{{"id":1,"method":"probeUploadMetadata","params":{invalid}}}"#);
+            assert!(matches!(
+                jobs.dispatch(&mut player, parse_request(request.as_bytes()).unwrap()),
+                Err(Failure::INVALID)
+            ));
+        }
+        assert!(jobs.dispatch(&mut player, query()).unwrap().is_none());
+        assert!(matches!(jobs.dispatch(&mut player, query()), Err(BUSY)));
+        let state = parse_request(br#"{"id":2,"method":"state"}"#).unwrap();
+        assert!(jobs.dispatch(&mut player, state).unwrap().is_some());
+        let Event::Probe { id: 1, result } =
+            rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap()
+        else {
+            panic!()
+        };
+        assert!(matches!(
+            jobs.finish_probe(result),
+            Err(Failure { code: "signIn", .. })
+        ));
+        assert!(jobs.dispatch(&mut player, query()).unwrap().is_none());
+        let flag = jobs.probe.clone().unwrap();
+        let disconnect = parse_request(br#"{"id":3,"method":"disconnect"}"#).unwrap();
+        assert!(jobs.dispatch(&mut player, disconnect).unwrap().is_some());
+        assert!(flag.load(Ordering::Acquire));
+        assert!(matches!(
+            jobs.finish_probe(Ok(serde_json::json!({"private":true}))),
+            Err(BUSY)
+        ));
+        assert!(matches!(
+            jobs.dispatch(&mut player, query()),
+            Err(Failure { code: "signIn", .. })
+        ));
     }
 
     #[test]
@@ -374,7 +492,7 @@ mod tests {
         assert_eq!(
             reply["capabilities"],
             serde_json::json!({
-                "uploadMetadata":false,"uploadPlayback":false,"catalogPlayback":false,"managedAccount":false,"disconnect":true
+                "uploadMetadata":false,"probeUploadMetadata":false,"uploadPlayback":false,"catalogPlayback":false,"managedAccount":false,"disconnect":true
             })
         );
         assert!(matches!(
@@ -390,6 +508,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut jobs = Jobs {
             account: Some(AccountJob::Auth),
+            probe: None,
             radio: false,
             discard_station: false,
             cancel: cancel.clone(),
@@ -404,6 +523,7 @@ mod tests {
             "setup",
             "auth",
             "uploadMetadata",
+            "probeUploadMetadata",
         ] {
             let request = Request {
                 id: 1,

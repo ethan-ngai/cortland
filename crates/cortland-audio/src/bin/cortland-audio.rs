@@ -8,7 +8,7 @@ mod server;
 #[cfg(legacy_account)]
 use account::Account;
 use cortland_audio::native::{NativePlaybackEngine, OutputStats, SourceFormat, parse_preference};
-use cortland_audio::streaming::{CloudLibrary, StreamConfig};
+use cortland_audio::streaming::StreamConfig;
 use cortland_core::{
     AudioQuality, CoreError, CoreResult, PcmRate, PlaybackEngine, PlaybackPreference, PlaybackState,
 };
@@ -204,14 +204,17 @@ fn idle() -> CoreResult<NativePlaybackEngine> {
     NativePlaybackEngine::new(SignedOut)
 }
 
-struct Streaming {
-    cloud: Arc<CloudLibrary>,
-    catalog: bool,
+fn upload_snapshot(recording: cortland_native::cloud::Recording) -> Value {
+    let resolved = cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&recording));
+    let lyrics = resolved.tags.lyrics.as_deref().map(|text| {
+        cortland_apple::parse_upload_lyrics(text, recording.stream_duration().unwrap_or_default())
+    });
+    json!({"playback":recording, "stream":resolved.stream, "resolved":resolved, "parsedLyrics":lyrics})
 }
 
 enum Source {
     Local,
-    Streaming(Streaming),
+    Streaming(Arc<StreamConfig>),
     Disconnected,
 }
 
@@ -243,19 +246,25 @@ impl Player {
     }
 
     fn streaming(config: StreamConfig) -> CoreResult<Self> {
-        let streaming = Streaming {
-            cloud: config.cloud_library(),
-            catalog: config.has_catalog_provider(),
-        };
-        let mut player = Self::new(NativePlaybackEngine::stream(config)?);
-        player.source = Source::Streaming(streaming);
+        let mut player = Self::new(NativePlaybackEngine::stream(config.clone())?);
+        player.source = Source::Streaming(Arc::new(config));
         Ok(player)
     }
 
-    fn stream(&self) -> Option<&Streaming> {
+    fn stream(&self) -> Option<&Arc<StreamConfig>> {
         match &self.source {
             Source::Streaming(stream) => Some(stream),
             Source::Local | Source::Disconnected => None,
+        }
+    }
+
+    fn upload_session(&self) -> Result<&Arc<StreamConfig>, Failure> {
+        match &self.source {
+            Source::Streaming(stream) => Ok(stream),
+            Source::Local => Err(Failure::UNSUPPORTED),
+            Source::Disconnected => {
+                Err(CoreError::AuthRequired("Apple Music disconnected".into()).into())
+            }
         }
     }
 
@@ -349,8 +358,9 @@ impl Player {
                     "formats":formats,"liveRadio":true,"devices":["default"],
                     "capabilities":{
                         "uploadMetadata":self.stream().is_some(),
+                        "probeUploadMetadata":self.stream().is_some(),
                         "uploadPlayback":self.stream().is_some(),
-                        "catalogPlayback":self.stream().is_some_and(|s| s.catalog),
+                        "catalogPlayback":self.stream().is_some_and(|s| s.has_catalog_provider()),
                         "managedAccount":self.is_managed(), "disconnect":self.can_disconnect()
                     }
                 })));
@@ -366,19 +376,11 @@ impl Player {
             ("uploadMetadata", Some(id), None, None, None, None)
                 if cortland_core::Track::is_cloud_id(&id) =>
             {
-                if matches!(self.source, Source::Disconnected) {
-                    return Err(CoreError::AuthRequired("Apple Music disconnected".into()).into());
-                }
-                let cloud = &self.stream().ok_or(Failure::UNSUPPORTED)?.cloud;
-                // A metadata query must never resolve a URL or open a second stream.
-                let result = cloud.cached(&id).map(|recording| {
-                    let resolved =
-                        cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&recording));
-                    let lyrics = resolved.tags.lyrics.as_deref().map(|text| {
-                        cortland_apple::parse_upload_lyrics(text, recording.stream_duration().unwrap_or_default())
-                    });
-                    json!({"playback":recording, "stream":resolved.stream, "resolved":resolved, "parsedLyrics":lyrics})
-                });
+                let result = self
+                    .upload_session()?
+                    .cloud_library()
+                    .cached(&id)
+                    .map(upload_snapshot);
                 return Ok(Payload::Data(result.unwrap_or(Value::Null)));
             }
             ("devices", None, None, None, None, None) => {
@@ -581,7 +583,7 @@ fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
 
 fn serve(player: Player) -> CoreResult<()> {
     #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
-    if (player.is_managed() || player.stream().is_some_and(|s| s.catalog))
+    if (player.is_managed() || player.stream().is_some_and(|s| s.has_catalog_provider()))
         && env::var("CORTLAND_ATMOS_OUTPUT").as_deref() == Ok("system")
         && !cortland_platform::spatial::prepare_joc_decoder()
     {

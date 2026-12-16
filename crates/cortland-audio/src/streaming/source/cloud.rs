@@ -48,6 +48,7 @@ struct CloudFile {
     position: u64,
     offset: u64,
     bytes: Vec<u8>,
+    remaining_blocks: Option<u8>,
 }
 
 impl CloudFile {
@@ -70,12 +71,18 @@ impl CloudFile {
             position: 0,
             offset: 0,
             bytes: Vec::new(),
+            remaining_blocks: None,
         };
         file.fill()?;
         Ok(file)
     }
 
     fn fill(&mut self) -> CoreResult<()> {
+        if let Some(remaining) = &mut self.remaining_blocks {
+            *remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| playback("Upload metadata read limit reached"))?;
+        }
         let range = ByteRange {
             offset: self.position,
             length: if self.length == 0 {
@@ -171,15 +178,61 @@ impl Read for CloudFile {
     }
 }
 
+impl crate::streaming::StreamConfig {
+    /// Explicit, metadata-only request for a personal upload. Never called
+    /// while browsing. Reuse this session's decoder probe when available.
+    pub fn probe_upload_metadata(
+        &self,
+        id: &str,
+        cancelled: Arc<AtomicBool>,
+    ) -> CoreResult<Recording> {
+        if !cortland_core::Track::is_cloud_id(id) {
+            return Err(cortland_core::CoreError::Unavailable(
+                "Apple library song ID",
+            ));
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(crate::streaming::stopped());
+        }
+        if let Some(recording) = self.source.cloud.cached(id)
+            && recording.stream_tags().is_some()
+        {
+            return Ok(recording);
+        }
+        // An i.* ID alone can also refer to a catalog-backed library entry.
+        cortland_apple::AppleCatalog::new(self.tokens(), None).library_upload(id)?;
+        let file = CloudFile::open(self.source.clone(), id, cancelled)?;
+        file.metadata_only()
+    }
+}
+
+impl CloudFile {
+    fn probe(self) -> CoreResult<symphonia::core::probe::ProbeResult> {
+        let recording = self.recording.clone();
+        let stream = MediaSourceStream::new(Box::new(self), Default::default());
+        recording
+            .probe_stream(stream)
+            .map_err(|error| playback(&format!("probe upload: {error}")))
+    }
+
+    fn metadata_only(mut self) -> CoreResult<Recording> {
+        // Eight 512 KiB blocks including the first read in open(). Seeks
+        // consume the same budget, including jumps to a trailing MP4 moov.
+        self.remaining_blocks = Some(7);
+        let recording = self.recording.clone();
+        let cancelled = self.cancelled.clone();
+        self.probe()?;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(crate::streaming::stopped());
+        }
+        Ok(recording)
+    }
+}
+
 // Uploads have one source. Desktop catalog settings do not constrain it,
 // but an explicit request must match before we publish any audio.
 fn upload_decoder(file: CloudFile, choice: RenditionChoice) -> CoreResult<Decoder> {
-    let recording = file.recording.clone();
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let probe = recording
-        .probe_stream(stream)
-        .map_err(|error| playback(&format!("probe upload: {error}")))?;
-    let decoder = Decoder::from_probe(probe)?;
+    let decoder = Decoder::from_probe(file.probe()?)?;
     if let RenditionChoice::Exact(preference) = choice
         && !decoder.format().matches(preference)
     {
@@ -294,6 +347,33 @@ mod tests {
                 .unwrap();
             Ok((url.clone(), response))
         }
+    }
+
+    #[test]
+    fn explicit_probe_reads_embedded_tags_without_decoding_samples() {
+        let source = Arc::new(Fixture::new(tagged_wave(&[1; 16000])));
+        let recording = CloudFile::open(source.clone(), "i.test", Arc::default())
+            .unwrap()
+            .metadata_only()
+            .unwrap();
+        assert_eq!(recording.stream_duration(), Some(Duration::from_secs(2)));
+        let tags = recording.stream_tags().unwrap();
+        assert_eq!(tags.composer.as_deref(), Some("Composer"));
+        assert_eq!(
+            tags.lyrics.as_deref(),
+            Some("[00:01.20]First\r\n[00:01.50]Second")
+        );
+        assert_eq!(source.resolutions.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn metadata_budget_stops_before_renewal_or_another_read() {
+        let source = Arc::new(Fixture::new(vec![0; BLOCK as usize * 2]));
+        let mut file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
+        file.remaining_blocks = Some(0);
+        file.seek(SeekFrom::End(-1)).unwrap();
+        assert!(file.read_exact(&mut [0]).is_err());
+        assert_eq!(source.resolutions.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -498,7 +578,14 @@ mod tests {
             .with_upload_source(crate::upload_reader(None, Some(config.cloud_library())));
         let track = first_upload(&catalog)?;
         assert!(catalog.upload_revision(&track.id).is_none());
-        let mut previous = None;
+        let probe = config.probe_upload_metadata(&track.id, Arc::default())?;
+        assert!(probe.stream_tags().is_some());
+        let revision = catalog
+            .upload_revision(&track.id)
+            .expect("explicit metadata probe");
+        config.probe_upload_metadata(&track.id, Arc::default())?;
+        assert!(catalog.upload_revision(&track.id) == Some(revision.clone()));
+        let mut previous = Some((probe, revision));
         check_renewal(config.source.clone(), &track.id)?;
         let duration = track.duration;
         let tail = duration - Duration::from_secs(2);
