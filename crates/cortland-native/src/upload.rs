@@ -80,22 +80,40 @@ fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
     {
         return None;
     }
+    embedded(&mut media, Some(track))
+}
+
+/// Local originals require an exact identity match. The streaming caller
+/// already has the authenticated asset for this library ID.
+pub(crate) fn embedded(
+    media: &mut symphonia::core::probe::ProbeResult,
+    local: Option<&Track>,
+) -> Option<UploadMetadata> {
     let container = media.format.metadata();
     let external = media.metadata.get();
-    let revision = container
-        .current()
-        .or_else(|| external.as_ref()?.current())?;
+    let revisions = [
+        container.current(),
+        external.as_ref().and_then(|m| m.current()),
+    ];
+    let tags = || revisions.into_iter().flatten().flat_map(|r| r.tags());
     let value = |key| {
-        revision
-            .tags()
-            .iter()
-            .find(|t| t.std_key == Some(key))
-            .map(|t| t.value.to_string())
-            .filter(|s| !s.trim().is_empty())
+        tags()
+            .filter(|tag| tag.std_key == Some(key))
+            .find_map(|tag| {
+                use symphonia::core::meta::Value;
+                match &tag.value {
+                    Value::String(s) if s.len() <= 256 * 1024 && !s.trim().is_empty() => {
+                        Some(s.clone())
+                    }
+                    Value::SignedInt(_) | Value::UnsignedInt(_) => Some(tag.value.to_string()),
+                    _ => None,
+                }
+            })
     };
-    if value(Key::TrackTitle).as_ref() != Some(&track.title)
-        || value(Key::Artist).as_ref() != Some(&track.artist)
-        || value(Key::Album).as_ref() != Some(&track.album)
+    if let Some(track) = local
+        && (value(Key::TrackTitle).as_ref() != Some(&track.title)
+            || value(Key::Artist).as_ref() != Some(&track.artist)
+            || value(Key::Album).as_ref() != Some(&track.album))
     {
         return None;
     }

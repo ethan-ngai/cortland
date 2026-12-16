@@ -179,7 +179,7 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `cloudArtwork` | Library song `id`. Returns the original image as standard base64 or `null` if absent. Signed URLs remain private. |
 | `lyrics` | Song `id`. Timings use Rust duration objects with `secs` and `nanos`. |
 
-The optional Music folder enables embedded lyrics and original tags for matching uploads. The desktop checks the system Music folder. Audio always streams from Apple in upload mode. Cortland reuses metadata from the selected asset and discards signed playback URLs after use. An explicit `cloudMetadata` cache miss resolves a fresh playback URL without downloading audio. Library pagination never starts that lookup for each row.
+The optional Music folder enables embedded lyrics and original tags for matching uploads. The desktop checks the system Music folder. Audio always streams from Apple in upload mode. While decoding an upload, Cortland reads embedded lyrics, composer, date and copyright from that same stream. Matching local tags take precedence. Stream tags fill missing fields for subsequent lookups and stay in memory. Apple may omit these tags from the streamed rendition. Cortland discards signed playback URLs after use. An explicit `cloudMetadata` cache miss resolves a fresh playback URL without downloading audio. Library pagination never starts that lookup for each row.
 
 The lyrics reader supports plain text, TTML, LRC, enhanced LRC, and LRCLIB's LyricsFile YAML format. Lyrics lookup can send title, artist, album and duration to LRCLIB for missing timing or text. Apple's catalog lyrics flag does not describe custom upload attachments.
 

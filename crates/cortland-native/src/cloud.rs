@@ -74,6 +74,9 @@ pub struct Recording {
     pub date_added: Option<String>,
     #[serde(deserialize_with = "optional")]
     pub gapless: Option<bool>,
+    /// Shared by the decoder and metadata reader for this exact asset.
+    #[serde(skip)]
+    pub(crate) embedded: Arc<OnceLock<UploadMetadata>>,
 }
 
 // Apple sometimes changes an individual tag's wire type. An unsupported
@@ -86,7 +89,19 @@ fn optional<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
 }
 
 impl Recording {
+    /// Reuse the decoder's probe. No second stream or signed URL is needed.
+    pub fn observe_stream(&self, probe: &mut symphonia::core::probe::ProbeResult) {
+        self.embedded
+            .get_or_init(|| crate::upload::embedded(probe, None).unwrap_or_default());
+    }
+
     pub fn supplement(&self, mut tags: UploadMetadata) -> UploadMetadata {
+        if let Some(embedded) = self.embedded.get() {
+            tags.lyrics = tags.lyrics.or_else(|| embedded.lyrics.clone());
+            tags.composer = tags.composer.or_else(|| embedded.composer.clone());
+            tags.release_date = tags.release_date.or_else(|| embedded.release_date.clone());
+            tags.copyright = tags.copyright.or_else(|| embedded.copyright.clone());
+        }
         tags.composer = tags
             .composer
             .or_else(|| self.composer_name.clone().filter(|s| !s.trim().is_empty()));
@@ -373,19 +388,67 @@ impl CloudLibrary {
             .map_err(|_| {
                 CoreError::Network("Invalid Apple Music library playback response".into())
             })?;
-        let selected = select(result)?;
+        let mut selected = select(result)?;
         if let Ok(mut recent) = self.recent.lock() {
-            recent.retain(|(key, _)| key != id);
-            recent.push_front((id.to_owned(), selected.metadata.clone()));
-            recent.truncate(MAX_RECORDINGS);
+            remember(&mut recent, id, &mut selected.metadata);
         }
         Ok(selected)
     }
 }
 
+fn remember(recent: &mut VecDeque<(String, Recording)>, id: &str, recording: &mut Recording) {
+    // Artwork refreshes and seeks renew the signed URL. Retain a pending
+    // probe only if the same library entry still points at the same bytes.
+    if let Some(index) = recent.iter().position(|(key, _)| key == id)
+        && let Some((_, previous)) = recent.remove(index)
+        && let (Some(old), Some(new)) = (&previous.asset_md5, &recording.asset_md5)
+        && old.eq_ignore_ascii_case(new)
+    {
+        recording.embedded = previous.embedded;
+    }
+    recent.push_front((id.to_owned(), recording.clone()));
+    recent.truncate(MAX_RECORDINGS);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_probe_survives_url_renewal_only_for_the_same_library_asset() {
+        let mut recent = VecDeque::new();
+        let asset = |hash: Option<&str>| Recording {
+            asset_md5: hash.map(str::to_owned),
+            ..Default::default()
+        };
+        let mut playing = asset(Some("abcd"));
+        remember(&mut recent, "i.one", &mut playing);
+        let mut renewed = asset(Some("ABCD"));
+        remember(&mut recent, "i.one", &mut renewed);
+        playing.embedded.get_or_init(|| UploadMetadata {
+            lyrics: Some("test lyric".into()),
+            ..Default::default()
+        });
+        assert_eq!(recent.len(), 1);
+        assert_eq!(
+            renewed.supplement(Default::default()).lyrics.as_deref(),
+            Some("test lyric")
+        );
+        assert!(
+            !serde_json::to_string(&renewed)
+                .unwrap()
+                .contains("test lyric")
+        );
+        for (key, hash) in [
+            ("i.two", Some("abcd")),
+            ("i.one", Some("def0")),
+            ("i.one", None),
+        ] {
+            let mut other = asset(hash);
+            remember(&mut recent, key, &mut other);
+            assert!(other.supplement(Default::default()).lyrics.is_none());
+        }
+    }
+
     #[test]
     fn only_returns_the_selected_assets_metadata() {
         let response = serde_json::from_str(

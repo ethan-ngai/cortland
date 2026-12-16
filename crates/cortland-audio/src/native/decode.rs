@@ -14,7 +14,7 @@ use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
+use symphonia::core::probe::{Hint, ProbeResult};
 use symphonia::core::units::TimeBase;
 
 use super::StreamFormat;
@@ -45,15 +45,22 @@ impl Decoder {
     }
 
     pub(crate) fn from_source(source: MediaSourceStream, hint: &Hint) -> CoreResult<Self> {
-        let reader = symphonia::default::get_probe()
+        Self::from_probe(Self::probe(source, hint)?)
+    }
+
+    pub(crate) fn probe(source: MediaSourceStream, hint: &Hint) -> CoreResult<ProbeResult> {
+        symphonia::default::get_probe()
             .format(
                 hint,
                 source,
                 &FormatOptions::default(),
                 &MetadataOptions::default(),
             )
-            .map_err(|error| playback_error("probe media", error))?
-            .format;
+            .map_err(|error| playback_error("probe media", error))
+    }
+
+    pub(crate) fn from_probe(probe: ProbeResult) -> CoreResult<Self> {
+        let reader = probe.format;
         let (track, codec) = reader
             .default_track()
             .into_iter()

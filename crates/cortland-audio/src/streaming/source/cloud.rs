@@ -34,8 +34,7 @@ struct CloudFile {
 }
 
 impl CloudFile {
-    fn open(source: &Arc<StreamSource>, id: &str, cancelled: Arc<AtomicBool>) -> CoreResult<Self> {
-        let (url, _) = source.cloud.resolve(id)?;
+    fn open(source: &Arc<StreamSource>, url: Url, cancelled: Arc<AtomicBool>) -> CoreResult<Self> {
         let (url, response) = source.cdn_request(
             url,
             Some(ByteRange {
@@ -130,9 +129,12 @@ impl Producer {
         position: Duration,
         handoff: bool,
     ) -> CoreResult<()> {
-        let file = CloudFile::open(source, id, self.cancelled.clone())?;
+        let (url, recording) = source.cloud.resolve(id)?;
+        let file = CloudFile::open(source, url, self.cancelled.clone())?;
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut decoder = Decoder::from_source(stream, &Hint::new())?;
+        let mut probe = Decoder::probe(stream, &Hint::new())?;
+        recording.observe_stream(&mut probe);
+        let mut decoder = Decoder::from_probe(probe)?;
         let position = if handoff {
             self.await_handoff()?
         } else {
@@ -166,6 +168,46 @@ mod tests {
             unreachable!()
         }
     }
+    #[test]
+    fn one_probe_recovers_id3_lyrics_and_still_decodes_audio() {
+        use cortland_native::cloud::Recording;
+        // ID3v2.3 preceding mono 8 kHz PCM. All frame sizes are below 128,
+        // so the tag's syncsafe size fits in the final byte.
+        let mut bytes = b"ID3\x03\0\0\0\0\0\0".to_vec();
+        for (key, value) in [
+            (b"USLT", b"\0eng\0[00:01.20]First".as_slice()),
+            (b"TCOM", b"\0Composer"),
+            (b"TYER", b"\x002025"),
+            (b"TCOP", b"\0Rights"),
+        ] {
+            bytes.extend_from_slice(key);
+            bytes.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(&[0, 0]);
+            bytes.extend_from_slice(value);
+        }
+        bytes[9] = (bytes.len() - 10) as u8;
+        bytes.extend_from_slice(b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        bytes.extend_from_slice(b"\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\x01\0\x02\0");
+        let stream = MediaSourceStream::new(Box::new(io::Cursor::new(bytes)), Default::default());
+        let mut probe = Decoder::probe(stream, &Hint::new()).unwrap();
+        let recording = Recording::default();
+        let cached = recording.clone();
+        recording.observe_stream(&mut probe);
+        let mut decoder = Decoder::from_probe(probe).unwrap();
+        assert_eq!(decoder.read().unwrap().unwrap().len(), 2);
+        let tags = cached.supplement(Default::default());
+        assert_eq!(tags.lyrics.as_deref(), Some("[00:01.20]First"));
+        assert_eq!(tags.composer.as_deref(), Some("Composer"));
+        assert_eq!(tags.release_date.as_deref(), Some("2025"));
+        assert_eq!(tags.copyright.as_deref(), Some("Rights"));
+        assert!(
+            Recording::default()
+                .supplement(Default::default())
+                .lyrics
+                .is_none()
+        );
+    }
+
     #[test]
     fn buffered_upload_seeks_and_stops_at_eof() {
         let mut file = CloudFile {
