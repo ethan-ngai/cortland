@@ -1,16 +1,19 @@
 //! One owner serializes playback and replies. At most one account job and
 //! one radio lookup run outside the command loop at any time.
+#[cfg(not(feature = "isolated-session"))]
+use super::PlaybackEngine;
 use super::{
-    Failure, Params, Payload, PlaybackEngine, Player, Radio, Reply, Request, failure_reply,
-    parse_request, read_request,
+    Failure, Params, Payload, Player, Radio, Reply, Request, failure_reply, parse_request,
+    read_request,
+};
+#[cfg(not(feature = "isolated-session"))]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use std::{
     io::{self, BufRead, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender},
-    },
+    sync::mpsc::{self, SyncSender},
     thread,
 };
 
@@ -18,6 +21,7 @@ enum Event {
     Request(Request),
     Invalid(Option<u64>),
     End(io::Result<()>),
+    #[cfg(not(feature = "isolated-session"))]
     Account {
         id: u64,
         auth: bool,
@@ -47,6 +51,7 @@ fn read(mut input: impl BufRead, tx: SyncSender<Event>) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "isolated-session"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AccountJob {
     Setup,
@@ -54,13 +59,16 @@ enum AccountJob {
 }
 
 struct Jobs {
+    #[cfg(not(feature = "isolated-session"))]
     account: Option<AccountJob>,
     radio: bool,
     discard_station: bool,
+    #[cfg(not(feature = "isolated-session"))]
     cancel: Arc<AtomicBool>,
     tx: SyncSender<Event>,
 }
 
+#[cfg(not(feature = "isolated-session"))]
 impl Drop for Jobs {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
@@ -79,13 +87,16 @@ impl Jobs {
         request: Request,
     ) -> Result<Option<Payload>, Failure> {
         let method = request.method.as_str();
+        #[cfg(not(feature = "isolated-session"))]
         let id = request.id;
+        #[cfg(not(feature = "isolated-session"))]
         if self.account.is_some() && matches!(method, "auth" | "logout" | "setup" | "session")
             || self.account == Some(AccountJob::Auth)
                 && matches!(method, "play" | "seek" | "playRadio" | "uploadMetadata")
         {
             return Err(BUSY);
         }
+        #[cfg(not(feature = "isolated-session"))]
         if matches!(method, "auth" | "setup") && request.params == Params::default() {
             let account = player.account.clone().ok_or(Failure::UNSUPPORTED)?;
             let auth = method == "auth";
@@ -163,9 +174,11 @@ pub(super) fn serve(
         })?;
     let mut jobs = Jobs {
         tx,
+        #[cfg(not(feature = "isolated-session"))]
         account: None,
         radio: false,
         discard_station: false,
+        #[cfg(not(feature = "isolated-session"))]
         cancel: Arc::default(),
     };
     let mut bytes = Vec::new();
@@ -181,6 +194,7 @@ pub(super) fn serve(
                     Err(err) => (Some(id), Err(err)),
                 }
             }
+            #[cfg(not(feature = "isolated-session"))]
             Event::Account { id, auth, result } => {
                 jobs.account = None;
                 let restore =
@@ -233,8 +247,8 @@ pub(super) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Account;
     use std::io::Cursor;
+    use std::sync::Arc;
 
     #[test]
     fn handles_control_requests_and_acknowledges_close_before_eof() {
@@ -249,12 +263,7 @@ mod tests {
 {"id":8,"method":"stop"}"#[..],
         );
         let mut output = Vec::new();
-        serve(
-            input,
-            &mut output,
-            Player::new(Account::idle().unwrap(), None),
-        )
-        .unwrap();
+        serve(input, &mut output, Player::new(crate::idle().unwrap())).unwrap();
         let replies: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&output)
             .into_iter()
             .map(Result::unwrap)
@@ -276,7 +285,7 @@ mod tests {
         use serde_json::{Value, json};
 
         let config = StreamConfig::uploads(Arc::new(StaticTokenProvider::new(String::new(), None)));
-        let player = Player::streaming(config, None).unwrap();
+        let player = Player::streaming(config).unwrap();
         let requests = br#"{"id":1,"method":"hello"}
 {"id":2,"method":"uploadMetadata","params":{"trackId":"i.example"}}
 {"id":3,"method":"uploadMetadata","params":{"trackId":"42"}}
@@ -312,7 +321,7 @@ mod tests {
         use cortland_apple::StaticTokenProvider;
         use cortland_audio::streaming::StreamConfig;
         let config = StreamConfig::uploads(Arc::new(StaticTokenProvider::new(String::new(), None)));
-        let mut player = Player::streaming(config, None).unwrap();
+        let mut player = Player::streaming(config).unwrap();
         let query = || {
             parse_request(br#"{"id":1,"method":"uploadMetadata","params":{"trackId":"i.test"}}"#)
                 .unwrap()
@@ -329,6 +338,7 @@ mod tests {
         assert!(matches!(player.execute(query()), Err(Failure::UNSUPPORTED)));
     }
 
+    #[cfg(not(feature = "isolated-session"))]
     #[test]
     fn auth_serializes_account_access_but_keeps_state_responsive() {
         let (tx, _rx) = mpsc::sync_channel(1);
@@ -340,7 +350,7 @@ mod tests {
             cancel: cancel.clone(),
             tx,
         };
-        let mut player = Player::new(Account::idle().unwrap(), None);
+        let mut player = Player::new(crate::idle().unwrap());
         for method in [
             "play",
             "seek",

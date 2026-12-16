@@ -1,11 +1,8 @@
 //! Managed mode owns a single dedicated account. External desktop and
 //! uploads profiles never accept account deletion or token export commands.
 use super::{Failure, Payload};
-use cortland_audio::{
-    native::{MediaSource, NativePlaybackEngine},
-    streaming::StreamConfig,
-};
-use cortland_core::{CoreError, CoreResult, PlaybackPreference, TokenProvider};
+use cortland_audio::streaming::StreamConfig;
+use cortland_core::{CoreError, CoreResult, TokenProvider};
 use cortland_native::{ProfileStatus, ProfileTokens, check_profile, setup, sign_in_on_tty};
 use serde_json::json;
 use std::{
@@ -21,13 +18,6 @@ pub(super) struct Account {
     bundle: PathBuf,
     runtime: PathBuf,
     profile: PathBuf,
-}
-
-struct SignedOut;
-impl MediaSource for SignedOut {
-    fn resolve(&self, _: &str, _: PlaybackPreference) -> CoreResult<PathBuf> {
-        Err(CoreError::AuthRequired("Sign in to Apple Music".into()))
-    }
 }
 
 impl Account {
@@ -54,10 +44,6 @@ impl Account {
             None,
         )?;
         Ok(Some(config))
-    }
-
-    pub fn idle() -> CoreResult<NativePlaybackEngine> {
-        NativePlaybackEngine::new(SignedOut)
     }
 
     pub fn doctor(&self) -> Payload {

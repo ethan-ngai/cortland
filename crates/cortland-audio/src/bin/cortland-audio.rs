@@ -1,14 +1,14 @@
+#[cfg(not(feature = "isolated-session"))]
 #[path = "cortland-audio/account.rs"]
 mod account;
 #[path = "cortland-audio/radio.rs"]
 mod radio;
 #[path = "cortland-audio/server.rs"]
 mod server;
+#[cfg(not(feature = "isolated-session"))]
 use account::Account;
-use cortland_audio::native::{
-    MediaLibrary, NativePlaybackEngine, OutputStats, SourceFormat, parse_preference,
-};
-use cortland_audio::streaming::{CloudLibrary, StreamConfig, sign_in};
+use cortland_audio::native::{NativePlaybackEngine, OutputStats, SourceFormat, parse_preference};
+use cortland_audio::streaming::{CloudLibrary, StreamConfig};
 use cortland_core::{
     AudioQuality, CoreError, CoreResult, PcmRate, PlaybackEngine, PlaybackPreference, PlaybackState,
 };
@@ -193,9 +193,22 @@ enum Quality {
     },
 }
 
+#[cfg(any(test, not(feature = "isolated-session")))]
+fn idle() -> CoreResult<NativePlaybackEngine> {
+    struct SignedOut;
+    impl cortland_audio::native::MediaSource for SignedOut {
+        fn resolve(&self, _: &str, _: PlaybackPreference) -> CoreResult<std::path::PathBuf> {
+            Err(CoreError::AuthRequired("Sign in to Apple Music".into()))
+        }
+    }
+
+    NativePlaybackEngine::new(SignedOut)
+}
+
 struct Player {
     engine: NativePlaybackEngine,
     cloud: Option<Arc<CloudLibrary>>,
+    #[cfg(not(feature = "isolated-session"))]
     account: Option<Account>,
     preference: Option<PlaybackPreference>,
     prepared: Option<Radio>,
@@ -205,12 +218,13 @@ struct Player {
 }
 
 impl Player {
-    fn new(engine: NativePlaybackEngine, account: Option<Account>) -> Self {
+    fn new(engine: NativePlaybackEngine) -> Self {
         Self {
             engine,
             cloud: None,
-            preference: account.as_ref().map(|_| PlaybackPreference::HiResLossless),
-            account,
+            preference: None,
+            #[cfg(not(feature = "isolated-session"))]
+            account: None,
             prepared: None,
             live: false,
             closed: false,
@@ -218,24 +232,36 @@ impl Player {
         }
     }
 
-    fn streaming(config: StreamConfig, account: Option<Account>) -> CoreResult<Self> {
+    fn streaming(config: StreamConfig) -> CoreResult<Self> {
         let cloud = config.cloud_library();
-        let mut player = Self::new(NativePlaybackEngine::stream(config)?, account);
+        let mut player = Self::new(NativePlaybackEngine::stream(config)?);
         player.cloud = Some(cloud);
         Ok(player)
     }
 
-    fn managed(account: Account) -> CoreResult<Self> {
-        match account.stream_config()? {
-            Some(config) => Self::streaming(config, Some(account)),
-            None => Ok(Self::new(Account::idle()?, Some(account))),
-        }
+    fn is_managed(&self) -> bool {
+        #[cfg(not(feature = "isolated-session"))]
+        return self.account.is_some();
+        #[cfg(feature = "isolated-session")]
+        false
     }
 
+    #[cfg(not(feature = "isolated-session"))]
+    fn managed(account: Account) -> CoreResult<Self> {
+        let mut player = match account.stream_config()? {
+            Some(config) => Self::streaming(config)?,
+            None => Self::new(idle()?),
+        };
+        player.preference = Some(PlaybackPreference::HiResLossless);
+        player.account = Some(account);
+        Ok(player)
+    }
+
+    #[cfg(any(test, not(feature = "isolated-session")))]
     fn release(&mut self) -> Result<(), Failure> {
         let volume = self.engine.state().volume;
         self.engine.stop()?;
-        self.engine = Account::idle()?;
+        self.engine = idle()?;
         self.cloud = None;
         self.engine.set_volume(volume)?;
         self.live = false;
@@ -244,6 +270,7 @@ impl Player {
         Ok(())
     }
 
+    #[cfg(not(feature = "isolated-session"))]
     fn reopen(&mut self) -> Result<(), Failure> {
         let volume = self.engine.state().volume;
         let account = self.account.clone().ok_or(Failure::UNSUPPORTED)?;
@@ -286,7 +313,7 @@ impl Player {
                     "protocol":1,"version":env!("CARGO_PKG_VERSION"),
                     "protocolVersion":1,"coreVersion":env!("CARGO_PKG_VERSION"),
                     "formats":formats,"liveRadio":true,"devices":["default"],
-                    "capabilities":{"uploadMetadata":self.cloud.is_some(),"managedAccount":self.account.is_some()}
+                    "capabilities":{"uploadMetadata":self.cloud.is_some(),"managedAccount":self.is_managed()}
                 })));
             }
             ("uploadMetadata", Some(id), None, None, None, None)
@@ -308,9 +335,14 @@ impl Player {
                 self.closed = true;
                 return Ok(ack());
             }
+            #[cfg(feature = "isolated-session")]
+            ("doctor" | "session" | "logout" | "auth" | "setup", None, None, None, None, None) => {
+                return Err(Failure::UNSUPPORTED);
+            }
+            #[cfg(not(feature = "isolated-session"))]
             ("doctor" | "session" | "logout", None, None, None, None, None) => {
                 if method == "logout" {
-                    if self.account.is_none() {
+                    if !self.is_managed() {
                         return Err(Failure::UNSUPPORTED);
                     }
                     self.release()?;
@@ -326,7 +358,7 @@ impl Player {
             ("state", None, None, None, None, None) => {
                 if let Err(error) = self.engine.refresh() {
                     let failure = Failure::from(error);
-                    if self.account.is_none() {
+                    if !self.is_managed() {
                         return Err(failure);
                     }
                     self.fault = Some(failure.code);
@@ -380,8 +412,7 @@ impl Player {
                 }
                 let position = Duration::from_millis(position);
                 let state = self.engine.state();
-                if self.account.is_some() && !state.duration.is_zero() && position >= state.duration
-                {
+                if self.is_managed() && !state.duration.is_zero() && position >= state.duration {
                     return Err(Failure::INVALID);
                 }
                 if state.current_track_id.is_none() {
@@ -409,7 +440,7 @@ impl Player {
         if matches!(method, "play" | "playRadio" | "stop" | "seek") {
             self.fault = None;
         }
-        if self.account.is_some() && matches!(method, "pause" | "resume" | "stop" | "volume") {
+        if self.is_managed() && matches!(method, "pause" | "resume" | "stop" | "volume") {
             return Ok(ack());
         }
         let mut payload = state_payload(self.engine.state());
@@ -492,34 +523,42 @@ fn failure_reply(id: Option<u64>, failure: Failure) -> Reply {
     )
 }
 
-fn serve(player: Player) -> io::Result<()> {
+fn serve(player: Player) -> CoreResult<()> {
     server::serve(BufReader::new(io::stdin()), io::stdout().lock(), player)
+        .map_err(|error| CoreError::Playback(format!("Stdio playback service failed: {error}")))
 }
 
 fn run() -> CoreResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let result = match args.as_slice() {
+    match args.as_slice() {
         [mode] if mode == "--token-session" => {
             let session = cortland_apple::MusicSession::from_environment()?;
-            let config = StreamConfig::uploads(session.tokens());
-            serve(Player::streaming(config, None)?)
+            serve(Player::streaming(StreamConfig::uploads(session.tokens()))?)
         }
-        _ if cfg!(feature = "isolated-session") => {
-            return Err(CoreError::Settings(
-                "This build accepts only --token-session".into(),
-            ));
-        }
+        #[cfg(feature = "isolated-session")]
+        _ => Err(CoreError::Settings(
+            "This build accepts only --token-session".into(),
+        )),
+        #[cfg(not(feature = "isolated-session"))]
+        _ => run_profile(&args),
+    }
+}
+
+#[cfg(not(feature = "isolated-session"))]
+fn run_profile(args: &[std::ffi::OsString]) -> CoreResult<()> {
+    use cortland_audio::{native::MediaLibrary, streaming::sign_in};
+    match args {
         [mode, bundle, data] if mode == "core" => {
             let account = Account::new(bundle.as_ref(), data.as_ref());
             serve(Player::managed(account)?)
         }
         [mode, manifest] if mode == "serve" => {
             let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
-            serve(Player::new(engine, None))
+            serve(Player::new(engine))
         }
         [mode, profile] if mode == "uploads" => {
             let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
-            serve(Player::streaming(config, None)?)
+            serve(Player::streaming(config)?)
         }
         [mode, helper, runtime, profile] if mode == "stream" => {
             let config = StreamConfig::new(
@@ -528,20 +567,17 @@ fn run() -> CoreResult<()> {
                 profile.into(),
                 env::var("CORTLAND_APPLE_STOREFRONT").ok(),
             )?;
-            serve(Player::streaming(config, None)?)
+            serve(Player::streaming(config)?)
         }
         [mode, helper, runtime, profile] if mode == "auth" => {
             sign_in(helper.into(), runtime.into(), profile.into())?;
             eprintln!("Apple Music profile connected.");
-            return Ok(());
+            Ok(())
         }
-        _ => {
-            return Err(CoreError::Playback(
+        _ => Err(CoreError::Playback(
                 "Usage: cortland-audio --token-session | core <bundle-dir> <data-dir> | serve <manifest-path> | uploads <profile-dir> | <auth|stream> <native-helper> <runtime-dir> <profile-dir>".into(),
-            ));
-        }
-    };
-    result.map_err(|error| CoreError::Playback(format!("Stdio playback service failed: {error}")))
+            )),
+    }
 }
 
 fn main() -> ExitCode {
