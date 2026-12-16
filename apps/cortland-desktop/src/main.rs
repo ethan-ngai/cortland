@@ -328,6 +328,7 @@ fn streaming_services(
     profile: &Path,
     subscriber: Option<Box<AppleSetup>>,
 ) -> CoreResult<Services> {
+    config.cloud_library().attach_profile_sync(profile)?;
     let tokens = config.tokens();
     let filename = if subscriber.is_some() {
         "cortland-session.json"

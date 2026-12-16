@@ -165,6 +165,7 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `album`, `artist`, `playlist`, `personalPlaylist`, `stationTracks` | `id` of the corresponding resource |
 | `playlistFolder` | Optional folder `id`. Omit for the root. |
 | `recordingAlbum` | `isrc` |
+| `cloudLyrics` | Library song `id`. Returns the raw Apple Cloud Library attachment or `null` when absent. Missing Store authorization returns `authRequired`. No local or LRCLIB fallback. |
 | `cloudMetadata` | Library song `id` beginning with `i.`. Returns recording tags and audio properties, including duration in milliseconds when available. |
 | `lyrics` | Song `id`. Timings use Rust duration objects with `secs` and `nanos`. |
 
@@ -172,7 +173,9 @@ The optional Music folder enables embedded lyrics and original tags for matching
 
 The lyrics reader supports plain text, TTML, LRC, enhanced LRC, and LRCLIB's LyricsFile YAML format. Lyrics lookup can send title, artist, album and duration to LRCLIB for missing timing or text. Apple's catalog lyrics flag does not describe custom upload attachments.
 
-A Rust host with a Store authorizer can call `daap::Store::discover(authorize)`, then `daap::LibrarySync::connect(store)` and `cloud_library.attach_sync(sync)` for that same subscriber. The authorizer supplies headers for each exact GET URL. Store discovery accepts nested and flat library routes. The attachment fetch uses a separate client without Store headers. Missing local lyrics trigger the attachment lookup only when sync is attached. The packaged helper currently lacks this Store authorizer, so desktop and stdio use embedded tags and LRCLIB for uploads. Direct sync has fixture coverage only.
+Desktop and stdio check for an optional private `STORE_SESSION.plist` in the active subscriber profile when lyrics are requested. This is an [apple-auth Store session](https://github.com/ibratabian17/amuseic/blob/bab11f747037aa8d819f5e2da9e90becd9e079f6/vendor/apple-auth/src/client/store.cpp#L259-L303) (version 1, XML or binary, at most 1 MiB, mode 0600 on Unix). It contains credentials. Keep it private and use only a session issued for that subscriber. The apps cannot verify account identity across the two token formats. Same-account renewal retains the file. Account changes discard it.
+
+The installed sign-in helper does not create this file or supply fresh device signatures. The apps can try the saved headers alone. Apple may reject those requests. A host with device authorization can use `daap::SavedSession::from_plist(bytes)?.connect_with(protocol, guid, authorize)` and `cloud_library.attach_sync(sync)`. The callback supplies fresh device headers for each exact GET. The attachment download uses a separate client without Store headers. Direct sync has fixture coverage only.
 
 ### Apple Music streaming
 

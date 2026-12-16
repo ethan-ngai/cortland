@@ -66,6 +66,9 @@ enum Query {
     RecordingAlbum {
         isrc: String,
     },
+    CloudLyrics {
+        id: String,
+    },
     CloudMetadata {
         id: String,
     },
@@ -92,6 +95,7 @@ impl Services {
     fn open(profile: &Path, music: Option<std::path::PathBuf>) -> CoreResult<Self> {
         let tokens = Arc::new(ProfileTokens::load(profile)?);
         let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
+        cloud.attach_profile_sync(profile)?;
         let catalog = AppleCatalog::new(tokens, None)
             .with_upload_source(cortland_native::upload_reader(music, Some(cloud.clone())));
         Ok(Self { catalog, cloud })
@@ -101,7 +105,7 @@ impl Services {
         let catalog = &self.catalog;
         Ok(match query {
             Query::Hello {} => {
-                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","lyrics"]})
+                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","cloudLyrics","lyrics"]})
             }
             Query::Library { section, cursor } => {
                 let page = catalog.fetch_library_page(section, cursor.as_deref())?;
@@ -142,6 +146,7 @@ impl Services {
             Query::PinnedPlaylists {} => json!(catalog.pinned_playlists()?),
             Query::StationTracks { id } => json!(catalog.station_tracks(&id)?),
             Query::RecordingAlbum { isrc } => json!(catalog.recording_album(&isrc)?),
+            Query::CloudLyrics { id } => json!(self.cloud.require_cloud_lyrics(&id)?),
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
             Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
         })
@@ -231,6 +236,32 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_only_lyrics_distinguishes_missing_authorization_from_missing_text() {
+        let input = br#"{"id":1,"method":"cloudLyrics","params":{"id":"i.test"}}
+{"id":2,"method":"cloudLyrics","params":{"id":"i.empty"}}"#;
+        let mut output = Vec::new();
+        serve(input.as_slice(), &mut output, |query| match query {
+            Query::CloudLyrics { id } if id == "i.test" => {
+                Err(CoreError::AuthRequired("private reason".into()))
+            }
+            Query::CloudLyrics { id } if id == "i.empty" => Ok(Value::Null),
+            _ => panic!("unexpected fallback"),
+        })
+        .unwrap();
+        let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            replies,
+            [
+                json!({"id":1,"ok":false,"error":{"code":"authRequired"}}),
+                json!({"id":2,"ok":true,"result":null})
+            ]
+        );
+    }
 
     #[test]
     fn rejects_unexpected_fields_and_recovers_after_oversized_input() {
