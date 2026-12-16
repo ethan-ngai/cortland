@@ -16,18 +16,35 @@ use symphonia::core::{
 /// Look only in the named album of a managed Music library. Never treat
 /// remote tags as paths or accept a filename alone as recording identity.
 pub fn upload_metadata(music: &Path, track: &Track) -> Option<UploadMetadata> {
-    if !track.cloud_upload || track.duration.is_zero() || track.title.is_empty() {
-        return None;
-    }
-    for name in [&track.artist, &track.album] {
-        if !matches!(
+    upload_metadata_for_album(music, track, None)
+}
+
+fn folder_name(name: &str) -> bool {
+    !name.contains(['/', '\\'])
+        && matches!(
             Path::new(name).components().next(),
             Some(Component::Normal(_))
-        ) || name.contains(['/', '\\'])
-        {
-            return None;
-        }
+        )
+}
+
+/// Folder names are hints only. Require one matching original across all
+/// managed layouts, even if two artists have the same song on a compilation.
+pub fn upload_metadata_for_album(
+    music: &Path,
+    track: &Track,
+    album_artist: Option<&str>,
+) -> Option<UploadMetadata> {
+    if !track.cloud_upload
+        || track.duration.is_zero()
+        || track.title.is_empty()
+        || track.artist.is_empty()
+        || !folder_name(&track.album)
+    {
+        return None;
     }
+    let music = music.canonicalize().ok()?;
+    let mut visited = std::collections::HashSet::new();
+    let mut found = None;
     for folder in [
         "Music/Media.localized/Music",
         "Music/Media/Music",
@@ -35,39 +52,55 @@ pub fn upload_metadata(music: &Path, track: &Track) -> Option<UploadMetadata> {
         "iTunes/iTunes Media/Music",
         "",
     ] {
-        let root = music.join(folder);
-        let album = root.join(&track.artist).join(&track.album);
-        let Ok(album) = album.canonicalize() else {
+        let Ok(root) = music.join(folder).canonicalize() else {
             continue;
         };
-        if !album.starts_with(root.canonicalize().ok()?) {
+        if !root.starts_with(&music) {
             continue;
         }
-        let Ok(entries) = fs::read_dir(&album) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !entry.file_type().is_ok_and(|t| t.is_file())
-                || !path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.ends_with(&track.title))
-                || !path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
-                    matches!(
-                        s.to_ascii_lowercase().as_str(),
-                        "m4a" | "mp3" | "flac" | "wav" | "mp4"
-                    )
-                })
-            {
+        for name in [
+            Some(track.artist.as_str()),
+            album_artist,
+            Some("Compilations"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| folder_name(s))
+        {
+            let Ok(album) = root.join(name).join(&track.album).canonicalize() else {
+                continue;
+            };
+            if !album.starts_with(&root) || !visited.insert(album.clone()) {
                 continue;
             }
-            if let Some(tags) = read_tags(&path, track) {
-                return Some(tags);
+            for tags in album_tags(&album, track) {
+                if found.replace(tags).is_some() {
+                    return None;
+                }
             }
         }
     }
-    None
+    found
+}
+
+fn album_tags<'a>(album: &Path, track: &'a Track) -> impl Iterator<Item = UploadMetadata> + 'a {
+    fs::read_dir(album)
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if !entry.file_type().ok()?.is_file()
+                || !path.file_stem()?.to_str()?.ends_with(&track.title)
+                || !matches!(
+                    path.extension()?.to_str()?.to_ascii_lowercase().as_str(),
+                    "m4a" | "mp3" | "flac" | "wav" | "mp4"
+                )
+            {
+                return None;
+            }
+            read_tags(&path, track)
+        })
 }
 
 fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
@@ -76,7 +109,14 @@ fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
     if probe_duration(&media)?.abs_diff(track.duration) > Duration::from_secs(1) {
         return None;
     }
-    embedded(&mut media, Some(track), lyrics)
+    let tags = embedded(&mut media, Some(track), lyrics)?;
+    if let (Some(expected), Some(actual)) = (&track.isrc, &tags.isrc)
+        && !expected.trim().is_empty()
+        && !expected.trim().eq_ignore_ascii_case(actual.trim())
+    {
+        return None;
+    }
+    Some(tags)
 }
 
 pub(crate) fn probe(
@@ -197,15 +237,30 @@ impl cortland_core::UploadSource for Reader {
     }
 
     fn metadata(&self, track: &Track) -> Option<UploadMetadata> {
-        let local = self
-            .music
-            .as_deref()
-            .and_then(|path| upload_metadata(path, track));
-        match self
+        self.metadata_for_album(track, None)
+    }
+
+    fn metadata_for_album(
+        &self,
+        track: &Track,
+        album_artist: Option<&str>,
+    ) -> Option<UploadMetadata> {
+        let cached = self
             .cloud
             .as_ref()
-            .and_then(|library| library.cached(&track.id))
-        {
+            .and_then(|library| library.cached(&track.id));
+        let local = self.music.as_deref().and_then(|path| {
+            let artist = album_artist.or_else(|| {
+                let recording = cached.as_ref()?;
+                recording
+                    .library_tags()
+                    .and_then(|tags| tags.album_artist.as_deref())
+                    .or_else(|| recording.stream_tags()?.album_artist.as_deref())
+                    .or(recording.playlist_artist_name.as_deref())
+            });
+            upload_metadata_for_album(path, track, artist)
+        });
+        match cached {
             Some(recording) => Some(recording.supplement(local.unwrap_or_default())),
             None => local,
         }
@@ -224,6 +279,73 @@ mod tests {
     use super::*;
     use cortland_core::{CoreError, CoreResult, TokenProvider, UploadSource};
     use std::sync::Arc;
+
+    fn original() -> (Track, Vec<u8>) {
+        use id3::TagLike;
+        let mut track = cortland_core::sample_library().default_collection().tracks[0].clone();
+        track.cloud_upload = true;
+        track.id = "i.test".into();
+        track.title = "Song".into();
+        track.artist = "Guest".into();
+        track.album = "Collection".into();
+        track.duration = Duration::from_secs(2);
+        track.isrc = Some("USAAA1234567".into());
+        let mut tag = id3::Tag::new();
+        tag.set_artist(&track.artist);
+        tag.set_title(&track.title);
+        tag.set_album(&track.album);
+        tag.set_album_artist("Ensemble");
+        tag.set_text("TSRC", "USAAA1234567");
+        tag.add_frame(id3::frame::Lyrics {
+            lang: "eng".into(),
+            description: String::new(),
+            text: "[00:00.50]One\n[00:01.00]Two".into(),
+        });
+        let mut data = Vec::new();
+        tag.write_to(&mut data, id3::Version::Id3v23).unwrap();
+        let len = 32000_u32;
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&(36 + len).to_le_bytes());
+        data.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        data.extend_from_slice(b"\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data");
+        data.extend_from_slice(&len.to_le_bytes());
+        data.resize(data.len() + len as usize, 0);
+        (track, data)
+    }
+
+    #[test]
+    fn compilation_originals_require_unique_matching_tags_and_no_cloud_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut track, data) = original();
+        let root = dir.path().join("Music/Media/Music");
+        let album = root.join("Ensemble/Collection");
+        fs::create_dir_all(&album).unwrap();
+        fs::write(album.join("01 Song.wav"), &data).unwrap();
+        let reader = upload_reader(Some(dir.path().to_owned()), None);
+        assert!(reader.metadata(&track).is_none());
+        let tags = reader.metadata_for_album(&track, Some("Ensemble")).unwrap();
+        assert_eq!(tags.lyrics.as_deref(), Some("[00:00.50]One\n[00:01.00]Two"));
+        assert_eq!(tags.album_artist.as_deref(), Some("Ensemble"));
+        assert!(
+            reader
+                .metadata_for_album(&track, Some("../Ensemble"))
+                .is_none()
+        );
+        let compilation = root.join("Compilations/Collection");
+        fs::create_dir_all(&compilation).unwrap();
+        fs::write(compilation.join("01 Song.wav"), data).unwrap();
+        assert!(
+            reader
+                .metadata_for_album(&track, Some("Ensemble"))
+                .is_none()
+        );
+        assert!(reader.metadata(&track).is_some());
+        track.isrc = Some("USAAA9999999".into());
+        assert!(reader.metadata(&track).is_none());
+        track.isrc = None;
+        track.artist = "Someone Else".into();
+        assert!(reader.metadata(&track).is_none());
+    }
 
     struct NoRequests;
 

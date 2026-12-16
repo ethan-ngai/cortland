@@ -19,4 +19,4 @@ pub use auth::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in, sign_in
 pub use profile::ProfileTokens;
 #[cfg(feature = "playback-runtime")]
 pub use runtime::{PlaybackRuntime, Runtime, StreamLicense};
-pub use upload::{upload_metadata, upload_reader};
+pub use upload::{upload_metadata, upload_metadata_for_album, upload_reader};

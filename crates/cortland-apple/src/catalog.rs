@@ -189,6 +189,46 @@ impl AppleCatalog {
         self.library_song_resource(id)?.try_into()
     }
 
+    fn upload_lyrics(
+        &self,
+        track: &Track,
+        album_artist: Option<&str>,
+        publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
+    ) -> CoreResult<Vec<cortland_core::LyricLine>> {
+        // Apple's catalog hasLyrics flag says nothing about custom uploads.
+        let mut text = self
+            .upload_reader
+            .as_ref()
+            .and_then(|reader| reader.metadata_for_album(track, album_artist))
+            .and_then(|tags| tags.lyrics)
+            .filter(|s| !s.trim().is_empty());
+        let mut sync_failure = None;
+        if text.is_none()
+            && let Some(reader) = &self.upload_reader
+        {
+            match reader.cloud_lyrics(track) {
+                Ok(lyrics) => text = lyrics,
+                Err(error) => sync_failure = Some(error),
+            }
+        }
+        let mut lines = text
+            .map(|text| crate::lyrics::embedded::parse(&text, track.duration))
+            .unwrap_or_default();
+        if !lines.is_empty() {
+            if lines.iter().all(|line| line.untimed) {
+                return Ok(lines);
+            }
+            publish(&lines);
+        }
+        crate::lrclib::supplement(&self.agent, track, &mut lines);
+        if lines.is_empty()
+            && let Some(error) = sync_failure
+        {
+            return Err(error);
+        }
+        Ok(lines)
+    }
+
     fn upload_tags(&self, track: &Track) -> Option<cortland_core::UploadMetadata> {
         if !track.cloud_upload {
             return None;
@@ -979,7 +1019,12 @@ impl CatalogProvider for AppleCatalog {
 
     fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {
         if Track::is_cloud_id(track_id) {
-            let track = self.library_song_resource(track_id)?.library_song();
+            let song = self.library_song_resource(track_id)?;
+            let track = song.library_song();
+            if track.cloud_upload {
+                let upload = crate::LibraryUpload::try_from(song)?;
+                return self.upload_lyrics(&track, upload.album_artist.as_deref(), &mut |_| {});
+            }
             return self.lyrics_progressively(&track, &mut |_| {});
         }
         self.synced_lyrics(track_id, &mut |_| {})
@@ -991,39 +1036,11 @@ impl CatalogProvider for AppleCatalog {
         publish: &mut (dyn FnMut(&[cortland_core::LyricLine]) + Send),
     ) -> CoreResult<Vec<cortland_core::LyricLine>> {
         if track.is_library_only() {
-            if !track.cloud_upload {
-                return Ok(Vec::new());
-            }
-            // Apple's catalog hasLyrics flag says nothing about custom uploads.
-            let mut text = self
-                .upload_tags(track)
-                .and_then(|tags| tags.lyrics)
-                .filter(|s| !s.trim().is_empty());
-            let mut sync_failure = None;
-            if text.is_none()
-                && let Some(reader) = &self.upload_reader
-            {
-                match reader.cloud_lyrics(track) {
-                    Ok(lyrics) => text = lyrics,
-                    Err(error) => sync_failure = Some(error),
-                }
-            }
-            let mut lines = text
-                .map(|text| crate::lyrics::embedded::parse(&text, track.duration))
-                .unwrap_or_default();
-            if !lines.is_empty() {
-                if lines.iter().all(|line| line.untimed) {
-                    return Ok(lines);
-                }
-                publish(&lines);
-            }
-            crate::lrclib::supplement(&self.agent, track, &mut lines);
-            if lines.is_empty()
-                && let Some(error) = sync_failure
-            {
-                return Err(error);
-            }
-            return Ok(lines);
+            return if track.cloud_upload {
+                self.upload_lyrics(track, None, publish)
+            } else {
+                Ok(Vec::new())
+            };
         }
         let mut published = false;
         let mut apple = self.synced_lyrics(&track.id, &mut |lines| {
@@ -2572,6 +2589,16 @@ mod tests {
             fn metadata(&self, _: &Track) -> Option<cortland_core::UploadMetadata> {
                 None
             }
+            fn metadata_for_album(
+                &self,
+                _: &Track,
+                artist: Option<&str>,
+            ) -> Option<cortland_core::UploadMetadata> {
+                (artist == Some("Ensemble")).then(|| cortland_core::UploadMetadata {
+                    lyrics: Some("Original text".into()),
+                    ..Default::default()
+                })
+            }
             fn cloud_lyrics(&self, _: &Track) -> CoreResult<Option<String>> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(Some("[00:01.00]One\n[00:02.00]Two".into()))
@@ -2586,6 +2613,11 @@ mod tests {
         )
         .with_upload_source(Source(calls.clone()));
         assert!(catalog.upload_tags(&track).is_none());
+        let original = catalog
+            .upload_lyrics(&track, Some("Ensemble"), &mut |_| {})
+            .unwrap();
+        assert_eq!(original.len(), 1);
+        assert!(original[0].untimed);
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
         let lines = catalog.lyrics_progressively(&track, &mut |_| {}).unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);

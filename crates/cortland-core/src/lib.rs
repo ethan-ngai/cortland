@@ -62,6 +62,15 @@ impl Eq for UploadRevision {}
 /// lyrics request may initiate a separate Cloud Library attachment lookup.
 pub trait UploadSource: Send + Sync {
     fn metadata(&self, track: &Track) -> Option<UploadMetadata>;
+    /// A verified album relationship can locate compilation originals.
+    fn metadata_for_album(
+        &self,
+        track: &Track,
+        _album_artist: Option<&str>,
+    ) -> Option<UploadMetadata> {
+        self.metadata(track)
+    }
+
     /// Cache-only. None until the decoder has inspected the current stream.
     fn revision(&self, _id: &str) -> Option<UploadRevision> {
         None

@@ -21,10 +21,13 @@ impl Services {
         cloud_song_page: Option<SongPage>,
     ) -> CoreResult<Value> {
         let library = self.catalog.library_upload(id)?;
-        let local = self
-            .music
-            .as_deref()
-            .and_then(|path| cortland_native::upload_metadata(path, &library.track));
+        let local = self.music.as_deref().and_then(|path| {
+            cortland_native::upload_metadata_for_album(
+                path,
+                &library.track,
+                library.album_artist.as_deref(),
+            )
+        });
         let (recording, playback_error) = match self.cloud.recording(id) {
             Ok(recording) => (Some(recording), None),
             Err(error) => (None, Some(error_code(error))),
