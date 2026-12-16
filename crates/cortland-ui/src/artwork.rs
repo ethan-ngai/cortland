@@ -185,16 +185,6 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// A narrow side fade keeps the shade local to the player beside the lyrics.
-/// The longer vertical fade blends into the cover above the title.
-pub(crate) fn control_scrim(color: Hsla) -> CoverImage {
-    let Rgba { r, g, b, a } = color.into();
-    let edge = |i: u32, end: u32| smootherstep(0., 32., i.min(end - i) as f32);
-    CoverImage::from_bgra(image::RgbaImage::from_fn(320, 128, |x, y| {
-        image::Rgba([b, g, r, a * edge(x, 319) * edge(y, 127)].map(|c| (c * 255.).round() as u8))
-    }))
-}
-
 #[derive(Clone)]
 pub(crate) struct FullscreenCover {
     pub(crate) image: CoverImage,
@@ -1803,19 +1793,6 @@ mod tests {
         assert_eq!(contrast(920, 0), contrast(920, 400));
         assert!(contrast(950, 0) < 64);
         assert!(contrast(0, 950) < 64);
-    }
-
-    #[test]
-    fn fullscreen_control_scrim_covers_labels_and_fades_to_clear() {
-        let mask = control_scrim(gpui_kit::hsla(0., 0., 0., 0.68));
-        let bytes = mask.render_image().as_bytes(0).unwrap();
-        let alpha = |x: usize, y: usize| bytes[(y * 320 + x) * 4 + 3];
-        for (x, y) in [(32, 32), (287, 95), (160, 64)] {
-            assert_eq!(alpha(x, y), 173);
-        }
-        for (x, y) in [(0, 64), (319, 64), (160, 0), (160, 127)] {
-            assert_eq!(alpha(x, y), 0);
-        }
     }
 
     #[test]
