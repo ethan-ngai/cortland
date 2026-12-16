@@ -847,10 +847,8 @@ fn bundle_paths(root: &std::path::Path) -> (PathBuf, PathBuf) {
     } else {
         "linux-amd64"
     };
-    let helper = root
-        .join("build/bundle/native")
-        .join(platform)
-        .join(format!("native-helper{}", env::consts::EXE_SUFFIX));
+    let bundle = root.join("build/bundle/native").join(platform);
+    let helper = cortland_audio::native_helper_path(&bundle);
     (helper, root.join("data/runtime"))
 }
 

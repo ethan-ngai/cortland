@@ -125,6 +125,12 @@ The quality tooltip shows the source and output rates when PCM is resampled. The
 
 Run `cargo run -p cortland-audio -- core <native-bundle-dir> <private-data-dir>`. The native bundle contains the trusted platform helper. Use a dedicated private data directory. Managed mode installs checksum-pinned dependencies under `runtime/` and owns the account it creates under `session/`. Existing desktop profiles can use the separate `stream` and `uploads` modes below.
 
+On x86-64 Linux and Windows, build the Rust helper with `cargo build --release -p cortland-native --bin cortland-native-helper`. Package the resulting `cortland-native-helper` (Windows adds `.exe`) in the trusted native bundle alongside the SDK, and include its filename and SHA-256 in `manifest.json`. Managed setup verifies that hash. Desktop folder discovery and the managed player prefer this binary when present and retain compatibility with bundles containing only `native-helper`. An explicitly selected helper path remains authoritative. macOS ARM still uses the upstream wrapper loader.
+
+The Rust helper implements the [x64 host protocol](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/native/x64/native_helper.cpp) in a separate process. It loads the installed SDK for subscriber authorization and licensed playback. Use `--mode selfcheck --runtime <runtime-dir>` to check client ABI availability without opening an account. The `initialize` and `auth-preflight` modes require a disposable empty `--session` directory. Use the player or desktop for interactive sign-in.
+
+To exercise the helper without an Apple account, compile [Native Core’s synthetic SDK](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/native/x64/mock_sdk.c) as a shared library. Set `CORTLAND_TEST_X64_SDK` to that test library’s absolute path and run `cargo test -p cortland-native --test x64_helper -- --include-ignored`. This uses disposable profiles.
+
 The Rust player accepts the [Native Core v0.2.0 method set](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/docs/PROTOCOL.md) over private stdin and stdout. Use positive integer request IDs and one JSON object per line, up to 64 KiB. Match replies by ID and await dependent operations. Account and radio preparation may complete out of order. The command line and terminal prompts are specific to Cortland.
 
 | Methods | Behavior |
@@ -187,7 +193,7 @@ The installed sign-in helper does not create this file or supply fresh device si
 
 For personal uploads alone, run `cargo run -p cortland-audio -- uploads <profile-dir>` or launch the desktop with only `CORTLAND_APPLE_PROFILE_DIR` set among the runtime variables. This uses the existing subscriber tokens and a separate desktop queue. Licensed catalog tracks require the full runtime. A new or expired session still needs sign-in.
 
-Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. It runs the [Native Core v0.2.0 native helper and Apple runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
+Cortland selects a rendition, fetches and demuxes HLS audio, decodes it, and sends PCM to the device in Rust. The selected platform helper calls the [Native Core v0.2.0 runtime](https://github.com/InkCitrus/apple-music-native-core/tree/v0.2.0) for sign-in and licensed sample decryption.
 
 On macOS, the Cargo runner embeds `native-helper` and `runtime/` from `~/Library/Application Support/Cortland/NativeCore` or `CORTLAND_NATIVE_CORE_DIR` at build time when available. Use a trusted installation containing only runtime files. The resulting app can move independently of that folder. Sign in directly on launch. Account profiles stay in Application Support.
 

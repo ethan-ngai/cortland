@@ -47,12 +47,24 @@ fn failed() -> CoreError {
     CoreError::Unavailable("Verified Apple Music runtime")
 }
 
+/// Both desktop discovery and managed playback use the same host selection.
+/// A macOS ARM bundle needs the separate wrapper loader, not the x64 SDK ABI.
 pub fn helper_path(bundle: &Path) -> PathBuf {
-    bundle.join(if cfg!(windows) {
-        "native-helper.exe"
-    } else {
-        "native-helper"
-    })
+    let x64 = cfg!(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", windows)
+    ));
+    select_helper(bundle, x64, std::env::consts::EXE_SUFFIX)
+}
+
+fn select_helper(bundle: &Path, x64: bool, suffix: &str) -> PathBuf {
+    if x64 {
+        let rust = bundle.join(format!("cortland-native-helper{suffix}"));
+        if rust.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return rust;
+        }
+    }
+    bundle.join(format!("native-helper{suffix}"))
 }
 
 fn verified(bytes: &[u8], expected: &str) -> bool {
@@ -204,7 +216,7 @@ pub fn install(bundle: &Path, root: &Path) -> CoreResult<()> {
         return Err(failed());
     }
     for (name, hash) in manifest {
-        if name != helper_name {
+        if name != helper_name && !matches!(name.as_str(), "native-helper" | "native-helper.exe") {
             install_file(root, &name, &hash, || read_file(&bundle.join(&name)))?;
         }
     }
@@ -214,6 +226,19 @@ pub fn install(bundle: &Path, root: &Path) -> CoreResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn x64_prefers_the_rust_host_and_arm_keeps_its_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        for suffix in ["", ".exe"] {
+            let legacy = dir.path().join(format!("native-helper{suffix}"));
+            let rust = dir.path().join(format!("cortland-native-helper{suffix}"));
+            fs::write(&legacy, b"platform").unwrap();
+            assert_eq!(select_helper(dir.path(), true, suffix), legacy);
+            fs::write(&rust, b"rust").unwrap();
+            assert_eq!(select_helper(dir.path(), true, suffix), rust);
+            assert_eq!(select_helper(dir.path(), false, suffix), legacy);
+        }
+    }
     #[test]
     fn pins_and_atomic_install() {
         for raw in [ARM, X64] {
