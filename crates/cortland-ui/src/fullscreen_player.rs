@@ -5,7 +5,7 @@ use self::layout::FullscreenLayout;
 use super::CortlandApp;
 use crate::components::fullscreen_backdrop::FullscreenEdgeColors;
 use crate::{
-    artwork::FullscreenCover,
+    artwork::{FullscreenCover, control_scrim},
     assets::CortlandIcon,
     components::{
         audio_quality_badge::AudioQualityBadge,
@@ -366,6 +366,41 @@ impl CortlandApp {
                         })),
                 )
                 .children(motion.map(|(viewport, _)| viewport))
+                .when(
+                    !layout.portrait
+                        && layout.artwork.right() > layout.track.left()
+                        && layout.artwork.bottom() > layout.track.top(),
+                    |scene| {
+                        // Follow the animated overlap, including during a companion transition.
+                        let width = layout.track.size.width;
+                        let height = layout.controls.bottom() - layout.track.top();
+                        let overlap = ((layout.artwork.right() - layout.track.left())
+                            / (width * 0.2))
+                            .min(
+                                (layout.artwork.bottom() - layout.track.top())
+                                    / layout.track.size.height,
+                            )
+                            .min(1.);
+                        let color = theme.fullscreen_control_scrim();
+                        let mask =
+                            window.use_keyed_state("fullscreen-control-scrim", cx, |_, _| {
+                                (color, control_scrim(color))
+                            });
+                        if mask.read(cx).0 != color {
+                            mask.update(cx, |mask, _| *mask = (color, control_scrim(color)));
+                        }
+                        scene.child(
+                            img(mask.read(cx).1.clone())
+                                .absolute()
+                                .left(layout.track.left() - width * 0.125)
+                                .top(layout.track.top() - height * 0.5)
+                                .w(width * 1.25)
+                                .h(height * 2.)
+                                .object_fit(ObjectFit::Fill)
+                                .opacity(overlap * layout.artwork_opacity),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .absolute()
@@ -476,7 +511,7 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let theme = self.theme;
+        let theme = self.theme.fullscreen_controls();
         let track = self.current_track();
         let rem = window.rem_size();
         let title_size = if layout.compact {
@@ -603,7 +638,7 @@ impl CortlandApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let theme = self.theme;
+        let theme = self.theme.fullscreen_controls();
         let playback = self.playback_state();
         let quality = fade_detail(
             "fullscreen-quality",
@@ -636,6 +671,7 @@ impl CortlandApp {
                         "fullscreen-scrub",
                         layout.scrub_height,
                         if layout.portrait { 5. } else { 3. },
+                        Some(theme.scrubber_track),
                         window,
                         cx,
                     ))
@@ -654,7 +690,7 @@ impl CortlandApp {
                                 FULLSCREEN_TIME_SIZE.to_pixels(window.rem_size())
                                     * layout.text_scale,
                             )
-                            .text_color(theme.text_muted)
+                            .text_color(theme.text_secondary)
                             .child(timestamp(playback.position.as_secs()))
                             .child(timestamp(playback.duration.as_secs()))
                             .child(

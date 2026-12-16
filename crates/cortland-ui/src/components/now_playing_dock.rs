@@ -832,13 +832,14 @@ pub(crate) fn scrub_slider(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
-    scrub_slider_with_target(id, height, 3., window, cx)
+    scrub_slider_with_target(id, height, 3., None, window, cx)
 }
 
 pub(crate) fn scrub_slider_with_target(
     id: &'static str,
     height: Pixels,
     track_height: f32,
+    track_color: Option<Hsla>,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
@@ -849,15 +850,20 @@ pub(crate) fn scrub_slider_with_target(
             app,
             height,
             track_height,
+            track_color,
             interpolation: None,
         })
     });
     let scrubber = state.read(cx).clone();
     let current = scrubber.read(cx);
-    if current.height != height || current.track_height != track_height {
+    if current.height != height
+        || current.track_height != track_height
+        || current.track_color != track_color
+    {
         scrubber.update(cx, |scrubber, cx| {
             scrubber.height = height;
             scrubber.track_height = track_height;
+            scrubber.track_color = track_color;
             cx.notify();
         });
     }
@@ -868,6 +874,7 @@ struct PlaybackScrubber {
     app: WeakEntity<CortlandApp>,
     height: Pixels,
     track_height: f32,
+    track_color: Option<Hsla>,
     interpolation: Option<ScrubInterpolation>,
 }
 
@@ -951,7 +958,7 @@ impl Render for PlaybackScrubber {
                 "playback-scrub-slider",
                 app_state.scrub_slider(),
                 theme.scrubber_fill,
-                theme.scrubber_track,
+                self.track_color.unwrap_or(theme.scrubber_track),
                 theme.text_primary,
                 self.track_height,
                 self.height,

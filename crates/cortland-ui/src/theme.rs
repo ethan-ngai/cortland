@@ -299,6 +299,25 @@ fn fullscreen_field_range(mode: AppearanceMode) -> [f32; 2] {
 }
 
 impl CortlandTheme {
+    pub(crate) fn fullscreen_controls(mut self) -> Self {
+        self.text_secondary =
+            self.text_primary
+                .alpha(if self.increase_contrast { 1. } else { 0.94 });
+        self.scrubber_track =
+            self.text_primary
+                .alpha(if self.increase_contrast { 0.6 } else { 0.4 });
+        self
+    }
+
+    pub(crate) fn fullscreen_control_scrim(self) -> Hsla {
+        self.background
+            .alpha(if self.reduce_transparency || self.increase_contrast {
+                0.9
+            } else {
+                0.68
+            })
+    }
+
     pub(crate) fn fullscreen_ambient(self, artwork: [Hsla; 2]) -> [Hsla; 2] {
         if !self.ambient_backdrop {
             return [self.background; 2];
@@ -917,6 +936,15 @@ mod tests {
             assert!(contrast(theme.text_primary, theme.background) >= 7.0);
             assert!(contrast(theme.accent_text, theme.background) >= 4.5);
             assert!(contrast(theme.primary_button_bg, theme.primary_button_fg) >= 4.5);
+            let extreme = hsla(
+                0.,
+                0.,
+                if mode == AppearanceMode::Dark { 1. } else { 0. },
+                1.,
+            );
+            let surface = extreme.blend(theme.fullscreen_control_scrim());
+            let label = surface.blend(theme.fullscreen_controls().text_secondary);
+            assert!(contrast(label, surface) >= 4.5);
             let warm = hsla(0.05, 0.65, 0.5, 1.0);
             let cool = hsla(0.65, 0.65, 0.5, 1.0);
             let warm_stops = theme.sheet_stops([warm; 2]);
