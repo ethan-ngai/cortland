@@ -622,13 +622,28 @@ fn serve(player: Player) -> CoreResult<()> {
 fn run() -> CoreResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [mode, manifest] if mode == "serve" => {
+            let engine = NativePlaybackEngine::new(
+                cortland_audio::native::MediaLibrary::from_manifest(manifest)?,
+            )?;
+            serve(Player::new(engine))
+        }
+        #[cfg(all(feature = "profile-tokens", not(feature = "isolated-session")))]
+        [mode, profile] if mode == "uploads" => {
+            let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
+            serve(Player::streaming(config)?)
+        }
         [mode] if mode == "--token-session" => {
             let session = cortland_apple::MusicSession::from_environment()?;
             serve(Player::streaming(StreamConfig::uploads(session.tokens()))?)
         }
         #[cfg(not(legacy_account))]
         _ => Err(CoreError::Settings(
-            "This build accepts only --token-session".into(),
+            #[cfg(any(not(feature = "profile-tokens"), feature = "isolated-session"))]
+            "Usage: cortland-audio --token-session | serve <manifest-path>".into(),
+            #[cfg(all(feature = "profile-tokens", not(feature = "isolated-session")))]
+            "Usage: cortland-audio --token-session | serve <manifest-path> | uploads <profile-dir>"
+                .into(),
         )),
         #[cfg(legacy_account)]
         _ => run_profile(&args),
@@ -637,19 +652,11 @@ fn run() -> CoreResult<()> {
 
 #[cfg(legacy_account)]
 fn run_profile(args: &[std::ffi::OsString]) -> CoreResult<()> {
-    use cortland_audio::{native::MediaLibrary, streaming::sign_in};
+    use cortland_audio::streaming::sign_in;
     match args {
         [mode, bundle, data] if mode == "core" => {
             let account = Account::new(bundle.as_ref(), data.as_ref());
             serve(Player::managed(account)?)
-        }
-        [mode, manifest] if mode == "serve" => {
-            let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
-            serve(Player::new(engine))
-        }
-        [mode, profile] if mode == "uploads" => {
-            let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
-            serve(Player::streaming(config)?)
         }
         [mode, helper, runtime, profile] if mode == "stream" => {
             let config = StreamConfig::new(
