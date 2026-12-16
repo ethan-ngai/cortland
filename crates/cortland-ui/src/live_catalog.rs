@@ -875,6 +875,11 @@ impl CortlandApp {
         else {
             return;
         };
+        // Upload tags come from the decoder's initial probe. Avoid caching
+        // a fallback before the stream is ready. The player retries then.
+        if self.playback.is_buffering && Track::is_cloud_id(&id) {
+            return;
+        }
         if !live.lyrics.begin(&id, retry) {
             return;
         }

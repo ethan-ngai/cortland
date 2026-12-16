@@ -702,6 +702,7 @@ impl CortlandApp {
                 let became_ready = !queue_preparation_ready(&self.playback, 0)
                     && queue_preparation_ready(&state, player.play_pending);
                 let changed_track = state.current_track_id != self.playback.current_track_id;
+                let finished_buffering = self.playback.is_buffering && !state.is_buffering;
                 if !player.seek_pending
                     && (changed_track
                         || state.position != self.playback.position
@@ -775,6 +776,8 @@ impl CortlandApp {
                     self.record_playback_history();
                     if changed_track {
                         self.load_playing_artwork(cx);
+                    }
+                    if changed_track || finished_buffering {
                         self.load_playing_lyrics(false, cx);
                     }
                     if changed_track
