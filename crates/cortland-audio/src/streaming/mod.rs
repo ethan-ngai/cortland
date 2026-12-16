@@ -712,7 +712,7 @@ pub(crate) fn open(
                     if let Some(activation) = wait_for_activation {
                         activation.recv().map_err(|_| stopped())?;
                     }
-                    producer.play_cloud(&config.source, &id, position, handoff)
+                    producer.play_cloud(&config.source, &id, selection.rendition, position, handoff)
                 })()
             } else {
                 config.licensed().and_then(|backend| {

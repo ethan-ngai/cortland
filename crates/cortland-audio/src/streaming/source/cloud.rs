@@ -1,5 +1,6 @@
 use super::{
-    ByteRange, StreamSource, header, media_bytes, playback, read_for_playback, response_error,
+    ByteRange, RenditionChoice, StreamSource, header, media_bytes, playback, read_for_playback,
+    response_error,
 };
 use crate::{
     native::decode::Decoder,
@@ -170,21 +171,36 @@ impl Read for CloudFile {
     }
 }
 
+// Uploads have one source. Desktop catalog settings do not constrain it,
+// but an explicit request must match before we publish any audio.
+fn upload_decoder(file: CloudFile, choice: RenditionChoice) -> CoreResult<Decoder> {
+    let recording = file.recording.clone();
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let probe = recording
+        .probe_stream(stream)
+        .map_err(|error| playback(&format!("probe upload: {error}")))?;
+    let decoder = Decoder::from_probe(probe)?;
+    if let RenditionChoice::Exact(preference) = choice
+        && !decoder.format().matches(preference)
+    {
+        return Err(cortland_core::CoreError::Unavailable(
+            "Requested audio quality",
+        ));
+    }
+    Ok(decoder)
+}
+
 impl Producer {
     pub(in crate::streaming) fn play_cloud(
         &mut self,
         source: &Arc<StreamSource>,
         id: &str,
+        choice: RenditionChoice,
         position: Duration,
         handoff: bool,
     ) -> CoreResult<()> {
         let file = CloudFile::open(source.clone(), id, self.cancelled.clone())?;
-        let recording = file.recording.clone();
-        let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let probe = recording
-            .probe_stream(stream)
-            .map_err(|error| playback(&format!("probe upload: {error}")))?;
-        let mut decoder = Decoder::from_probe(probe)?;
+        let mut decoder = upload_decoder(file, choice)?;
         let position = if handoff {
             self.await_handoff()?
         } else {
@@ -281,13 +297,49 @@ mod tests {
     }
 
     #[test]
+    fn original_file_ignores_catalog_settings_but_honors_exact_quality() {
+        use cortland_core::{CoreError, PlaybackPreference::*, StereoQuality};
+        for (choice, accepted) in [
+            (
+                RenditionChoice::Preferred {
+                    atmos: true,
+                    quality: StereoQuality::HiResLossless,
+                },
+                true,
+            ),
+            (RenditionChoice::Exact(Automatic), true),
+            (RenditionChoice::Exact(Stereo), true),
+            (RenditionChoice::Exact(Lossless), false),
+            (RenditionChoice::Exact(HiResLossless), false),
+            (RenditionChoice::Exact(DolbyAtmos), false),
+        ] {
+            let source = Arc::new(Fixture::new(tagged_wave(&[1; 800])));
+            let file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
+            let recording = file.recording.clone();
+            let result = upload_decoder(file, choice);
+            if accepted {
+                assert!(result.unwrap().read().unwrap().is_some());
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(CoreError::Unavailable("Requested audio quality"))
+                ));
+            }
+            assert!(recording.stream_tags().is_some());
+            assert_eq!(source.resolutions.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
     fn renewal_preserves_every_decoded_sample() {
         let samples = (0..BLOCK + 512).map(|i| i as i16).collect::<Vec<_>>();
         let source = Arc::new(Fixture::new(tagged_wave(&samples)));
         let file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
-        let recording = file.recording.clone();
-        let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut decoder = Decoder::from_probe(recording.probe_stream(stream).unwrap()).unwrap();
+        let mut decoder = upload_decoder(
+            file,
+            RenditionChoice::Exact(cortland_core::PlaybackPreference::Automatic),
+        )
+        .unwrap();
         let mut expected = samples.iter();
         while let Some(packet) = decoder.read().unwrap() {
             for sample in packet {
@@ -506,6 +558,24 @@ mod tests {
             );
             eprintln!("upload decoded to EOF at {rate} Hz");
         }
+
+        // The upload decoder cannot render Atmos. Verify the worker sends
+        // an explicit failure instead of Ready or any lower-quality samples.
+        let mut rejected = open(
+            &config,
+            &track.id,
+            config.exact(cortland_core::PlaybackPreference::DolbyAtmos),
+            StreamStartMode::Immediate(Duration::ZERO),
+            None,
+            WorkerWake::default(),
+        )?;
+        rejected.activate();
+        assert!(matches!(
+            rejected.events.recv_timeout(Duration::from_secs(45)),
+            Ok(Err(CoreError::Unavailable("Requested audio quality")))
+        ));
+        assert!(rejected.packets.try_recv().is_err());
+        eprintln!("incompatible Atmos request rejected before audio");
 
         let cloud = config.cloud_library();
         let recording = cloud.cached(&track.id).expect("upload tags");

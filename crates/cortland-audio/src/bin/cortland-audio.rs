@@ -260,7 +260,6 @@ impl Player {
             Some(config) => Self::streaming(config)?,
             None => Self::new(idle()?),
         };
-        player.preference = Some(PlaybackPreference::HiResLossless);
         player.account = Some(account);
         Ok(player)
     }
@@ -287,6 +286,17 @@ impl Player {
         player.preference = self.preference;
         *self = player;
         Ok(())
+    }
+
+    fn preference_for(
+        &self,
+        id: &str,
+        requested: Option<PlaybackPreference>,
+    ) -> Option<PlaybackPreference> {
+        requested.or(self.preference).or_else(|| {
+            (self.is_managed() && !cortland_core::Track::is_cloud_id(id))
+                .then_some(PlaybackPreference::HiResLossless)
+        })
     }
 
     fn execute(&mut self, request: Request) -> Result<Payload, Failure> {
@@ -387,7 +397,7 @@ impl Player {
                 return Ok(ack());
             }
             ("play", Some(id), position, quality, None, None) if !id.trim().is_empty() => {
-                let preference = quality.or(self.preference).unwrap_or_default();
+                let preference = self.preference_for(&id, quality).unwrap_or_default();
                 if next_track_id
                     .as_ref()
                     .is_some_and(|id| id.trim().is_empty())
@@ -401,7 +411,8 @@ impl Player {
                 )?;
                 self.live = false;
                 if let Some(id) = next_track_id.filter(|next| next != &id) {
-                    self.engine.hint_next(id, preference);
+                    let next = self.preference_for(&id, quality).unwrap_or_default();
+                    self.engine.hint_next(id, next);
                 }
             }
             ("prepareRadio" | "playRadio", None, None, None, None, Some(id))
@@ -433,10 +444,10 @@ impl Player {
                 if self.is_managed() && !state.duration.is_zero() && position >= state.duration {
                     return Err(Failure::INVALID);
                 }
-                if state.current_track_id.is_none() {
+                let Some(id) = state.current_track_id.as_deref() else {
                     return Ok(state_payload(state));
-                }
-                if let Some(preference) = quality.or(self.preference) {
+                };
+                if let Some(preference) = self.preference_for(id, quality) {
                     self.engine.seek_with_preference(position, preference)?;
                 } else {
                     self.engine.seek(position)?;
@@ -619,6 +630,28 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::io::{BufReader, Cursor};
+
+    #[cfg(legacy_account)]
+    #[test]
+    fn managed_catalog_default_does_not_force_hires_on_uploads() {
+        use std::path::Path;
+        let mut player = Player::new(idle().unwrap());
+        player.account = Some(Account::new(Path::new("bundle"), Path::new("data")));
+        assert_eq!(
+            player.preference_for("42", None),
+            Some(PlaybackPreference::HiResLossless)
+        );
+        assert_eq!(player.preference_for("i.test", None), None);
+        player.preference = Some(PlaybackPreference::Stereo);
+        assert_eq!(
+            player.preference_for("i.test", None),
+            Some(PlaybackPreference::Stereo)
+        );
+        assert_eq!(
+            player.preference_for("i.test", Some(PlaybackPreference::Lossless)),
+            Some(PlaybackPreference::Lossless)
+        );
+    }
 
     #[test]
     fn reports_buffering_while_playback_is_waiting_for_audio() {
