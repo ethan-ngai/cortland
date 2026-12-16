@@ -12,11 +12,10 @@ use std::{
 use url::Url;
 use zeroize::Zeroizing;
 
-const USAGE: &str = "Expected TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH NEW_OUTPUT_PATH or serve TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH PORT";
+const USAGE: &str = "Expected local DIST_DIRECTORY, serve-web HTTPS_ORIGIN PORT, TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH NEW_OUTPUT_PATH or serve TEAM_ID KEY_ID HTTPS_ORIGIN PRIVATE_KEY_PATH PORT";
 
-pub fn run() -> Result<(), &'static str> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (serve, args) = match args.as_slice() {
+pub fn run(args: &[std::ffi::OsString]) -> Result<(), &'static str> {
+    let (serve, args) = match args {
         [command, rest @ ..] if command == "serve" => (true, rest),
         args => (false, args),
     };
@@ -33,17 +32,30 @@ pub fn run() -> Result<(), &'static str> {
         origin.to_str().ok_or(USAGE)?,
     )?;
     if serve {
-        let port = target
-            .to_str()
-            .and_then(|value| value.parse().ok())
-            .filter(|&port| port != 0)
-            .ok_or(USAGE)?;
+        let port = parse_port(target)?;
         return crate::service::serve(issuer, port);
     }
     let token = issuer.issue(now()?);
     File::create_new(target)
         .and_then(|mut file| file.write_all(token.as_bytes()))
         .map_err(|_| "Cannot write token to a new file")
+}
+
+pub(super) fn parse_port(value: &std::ffi::OsStr) -> Result<u16, &'static str> {
+    value
+        .to_str()
+        .and_then(|s| s.parse().ok())
+        .filter(|&port| port != 0)
+        .ok_or(USAGE)
+}
+
+pub(super) fn validate_origin(origin: &str) -> Result<(), &'static str> {
+    if !Url::parse(origin)
+        .is_ok_and(|url| url.scheme() == "https" && url.origin().ascii_serialization() == origin)
+    {
+        return Err("Expected a single canonical HTTPS origin without a trailing slash");
+    }
+    Ok(())
 }
 
 pub(super) fn now() -> Result<u64, &'static str> {
@@ -78,11 +90,7 @@ impl Issuer {
                 return Err("Expected a ten-character Apple identifier");
             }
         }
-        if !Url::parse(origin).is_ok_and(|url| {
-            url.scheme() == "https" && url.origin().ascii_serialization() == origin
-        }) {
-            return Err("Expected a single canonical HTTPS origin without a trailing slash");
-        }
+        validate_origin(origin)?;
         Ok(Self {
             key,
             header: BASE64.encode(json!({"alg":"ES256","kid":kid}).to_string()),

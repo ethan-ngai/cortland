@@ -2,13 +2,28 @@
 
 This tests the browser half of [the Apple Music plan](../../APPLE_MUSIC_PLAN.md). Cortland owns the Rust source. Trunk and wasm-bindgen generate the loader and browser bindings. Apple supplies [MusicKit on the Web](https://developer.apple.com/musickit/) and handles account entry. The page has no desktop callback, subscriber token export, analytics or player.
 
-## Prepare an isolated test
+## Local test without a signing key
+
+Install the `wasm32-unknown-unknown` target, Trunk and the wasm-bindgen CLI version in Cargo.lock. From the workspace root run
+
+```sh
+(cd apps/cortland-web-auth && trunk build)
+cargo run --locked -p cortland-web-auth -- local apps/cortland-web-auth/dist
+```
+
+Open the printed loopback URL directly in a clean browser profile. Select **Continue with Apple Music**. Enter account details only on Apple’s site. The browser verifies storefront and library access after consent. Disconnect when finished and stop the server with Ctrl+C. The desktop never receives the browser grant in this experiment.
+
+The local server binds an ephemeral IPv4 loopback port and serves only the generated HTML, loader, Wasm and developer-token endpoint. The Rust client downloads the public Music web entry module without subscriber credentials, resolves its Music developer token and caches it in memory. The binding and claims can change when Apple updates the site. A failed lookup stops the probe. Run `cargo test -p cortland-apple --lib live_public_developer_token -- --ignored` to check discovery against Apple’s public US storefront.
+
+For a dedicated HTTPS test origin, run `cargo run --locked -p cortland-web-auth -- serve-web "$HTTPS_ORIGIN" 8787` and use the reverse-proxy settings below. This mode checks the request origin locally. It cannot change the origin claims in Apple’s public token.
+
+## Optional comparison with a project signer
 
 Use a [registered MusicKit identity](https://developer.apple.com/help/account/configure-app-capabilities/create-a-media-identifier-and-private-key/) and a dedicated HTTPS origin. Keep the private key outside the repository, web root and app bundle. Use the team ID, key ID, canonical HTTPS origin without a trailing slash and private key path in the commands below.
 
 Install the wasm32-unknown-unknown standard library, Trunk and matching wasm-bindgen CLI. From the repository root run `(cd apps/cortland-web-auth && trunk build)`. Publish the fresh dist directory at the origin root. Disable framing and analytics. Choose one way to supply the [developer token](https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens).
 
-### Renewable tokens
+### Project-signed renewable tokens
 
 On the signing host run
 
@@ -40,4 +55,6 @@ A successful browser check leaves native access unverified. Do not copy tokens f
 
 The probe requests its developer token from the same origin with redirects and caching disabled. It checks one storefront and up to one library song, rejecting malformed resources and API errors. Authorization or user token changes invalidate an in-progress check and clear any earlier success. Disconnect a replacement grant before trying again.
 
-In disposable Chromium, the compiled Wasm initialized the Apple MusicKit v3 SDK through a local HTTPS proxy and the Rust signer with a disposable key. Two page loads sent no cookies to the signer even with a test cookie set. Apple network requests were blocked. A separate simulated SDK exercised cached grants, cancelled consent, malformed responses, API errors, revocation, token replacement, empty and populated libraries, and disconnection. Run `cargo test -p cortland-web-auth` for the Rust validation and grant lifecycle tests. Live consent, Apple API access and native handoff still require independent verification.
+On macOS arm64, clean Chrome sessions reached the Apple sign-in form on `idmsa.apple.com` with the public token through both loopback and an HTTPS proxy. Closing the popup enabled retry and retry reopened Apple sign-in. No credentials were entered. The native storefront API rejected pairing this token with a saved native subscriber grant. The original saved pair still passed the upload decoder test.
+
+In an earlier disposable Chromium test, the compiled Wasm initialized the Apple MusicKit v3 SDK through a local HTTPS proxy and the Rust signer with a disposable key. Two page loads sent no cookies to the signer even with a test cookie set. Apple network requests were blocked. A separate simulated SDK exercised cached grants, cancelled consent, malformed responses, API errors, revocation, token replacement, empty and populated libraries, and disconnection. Run `cargo test -p cortland-web-auth` for the Rust validation and grant lifecycle tests. Live consent, Apple API access and native handoff still require independent verification.

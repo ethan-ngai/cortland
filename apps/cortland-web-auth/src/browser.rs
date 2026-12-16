@@ -41,7 +41,12 @@ extern "C" {
 }
 
 async fn initialize(window: &web_sys::Window) -> Result<MusicKit, JsValue> {
-    if window.location().protocol()? != "https:" {
+    let location = window.location();
+    if location.protocol()? != "https:"
+        && !(location.protocol()? == "http:"
+            && location.hostname()? == "127.0.0.1"
+            && window.is_secure_context())
+    {
         return Err(JsValue::NULL);
     }
     let options = RequestInit::new();
@@ -196,7 +201,7 @@ pub fn start() {
     spawn_local(async move {
         let Ok(kit) = initialize(&window).await else {
             controls.show(
-                "MusicKit could not start. Check HTTPS and the developer token, then reload.",
+                "MusicKit could not start. Check the local connection and developer token, then reload.",
                 None,
             );
             return;

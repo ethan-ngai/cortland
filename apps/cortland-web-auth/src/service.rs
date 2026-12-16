@@ -1,6 +1,9 @@
-//! Loopback endpoint behind a dedicated HTTPS reverse proxy. The origin
-//! restriction is signed into the JWT. Request headers are only extra checks.
-use crate::signer::{Issuer, now};
+//! Loopback probe and optional reverse-proxy endpoint. Only custom signed
+//! tokens embed the configured origin.
+use crate::{
+    assets::Assets,
+    signer::{Issuer, now},
+};
 use http_body_util::Full;
 use hyper::{
     Method, Request, Response, StatusCode, body::Bytes, header, server::conn::http1,
@@ -15,22 +18,41 @@ use std::{
 };
 use tokio::{net::TcpListener, runtime::Builder, sync::Semaphore, time::timeout};
 
+enum Source {
+    Signed(Issuer),
+    Web {
+        origin: String,
+        token: cortland_apple::WebDeveloperToken,
+    },
+}
+
 struct Endpoint {
-    issuer: Issuer,
+    source: Source,
     recent: Mutex<Option<(u64, Bytes)>>,
+    assets: Assets,
 }
 
 impl Endpoint {
     fn new(issuer: Issuer) -> Self {
         Self {
-            issuer,
+            source: Source::Signed(issuer),
             recent: Mutex::new(None),
+            assets: Assets::default(),
         }
     }
 
     // A burst of page loads needs one signature. Never reuse a token issued
     // in the future after a clock correction.
     fn token(&self, now: u64) -> Result<Bytes, StatusCode> {
+        let issuer = match &self.source {
+            Source::Web { token, .. } => {
+                return token
+                    .get()
+                    .map(Bytes::from)
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Source::Signed(issuer) => issuer,
+        };
         let mut recent = self
             .recent
             .lock()
@@ -40,15 +62,22 @@ impl Endpoint {
         {
             return Ok(token.clone());
         }
-        let token = Bytes::from(self.issuer.issue(now));
+        let token = Bytes::from(issuer.issue(now));
         *recent = Some((now, token.clone()));
         Ok(token)
     }
 
-    fn check<B>(&self, request: &Request<B>) -> Result<(), StatusCode> {
-        if request.uri() != "/music-token" {
-            return Err(StatusCode::NOT_FOUND);
-        }
+    fn content<B>(&self, request: &Request<B>) -> Result<(&'static str, Bytes), StatusCode> {
+        let token = request.uri() == "/music-token";
+        let asset = if token {
+            None
+        } else {
+            Some(
+                self.assets
+                    .get(&request.uri().to_string())
+                    .ok_or(StatusCode::NOT_FOUND)?,
+            )
+        };
         if request.method() != Method::GET {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
@@ -57,13 +86,22 @@ impl Endpoint {
             let mut values = headers.get_all(name).iter();
             values.next().is_some_and(|v| v == expected) && values.next().is_none()
         };
-        let origin = self.issuer.origin();
-        if !single("host", origin.trim_start_matches("https://"))
-            || !single("sec-fetch-site", "same-origin")
+        let origin = match &self.source {
+            Source::Signed(issuer) => issuer.origin(),
+            Source::Web { origin, .. } => origin.as_str(),
+        };
+        let direct = request.uri() == "/" && single("sec-fetch-site", "none");
+        if !single(
+            "host",
+            origin
+                .trim_start_matches("https://")
+                .trim_start_matches("http://"),
+        ) || (!direct && !single("sec-fetch-site", "same-origin"))
             || (headers.contains_key(header::ORIGIN) && !single("origin", origin))
-            || headers.contains_key(header::COOKIE)
+            || (token && headers.contains_key(header::COOKIE))
             || headers.contains_key(header::AUTHORIZATION)
             || headers.contains_key("music-user-token")
+            || headers.contains_key("media-user-token")
         {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -72,26 +110,28 @@ impl Endpoint {
         {
             return Err(StatusCode::BAD_REQUEST);
         }
-        Ok(())
+        if let Some(asset) = asset {
+            return Ok(asset);
+        }
+        self.token(now().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
+            .map(|value| ("text/plain; charset=utf-8", value))
     }
 
     fn respond<B>(&self, request: &Request<B>) -> Response<Full<Bytes>> {
-        let result = self
-            .check(request)
-            .and_then(|()| self.token(now().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?));
-        let (status, bytes) = match result {
-            Ok(token) => (StatusCode::OK, token),
-            Err(status) => (status, Bytes::new()),
+        let (status, mime, bytes) = match self.content(request) {
+            Ok((mime, bytes)) => (StatusCode::OK, mime, bytes),
+            Err(status) => (status, "text/plain", Bytes::new()),
         };
         let mut builder = Response::builder()
             .status(status)
-            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CONTENT_TYPE, mime)
+            .header("Referrer-Policy", "no-referrer")
             .header(header::CACHE_CONTROL, "no-store")
             .header("X-Content-Type-Options", "nosniff")
             .header("Cross-Origin-Resource-Policy", "same-origin")
             .header(
                 "Content-Security-Policy",
-                "default-src 'none'; frame-ancestors 'none'",
+                "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
             );
         if status == StatusCode::METHOD_NOT_ALLOWED {
             builder = builder.header(header::ALLOW, "GET");
@@ -101,23 +141,55 @@ impl Endpoint {
 }
 
 pub(super) fn serve(issuer: Issuer, port: u16) -> Result<(), &'static str> {
+    run(port, |_| Endpoint::new(issuer))
+}
+
+fn web(origin: String, assets: Assets) -> Endpoint {
+    Endpoint {
+        source: Source::Web {
+            origin,
+            token: Default::default(),
+        },
+        recent: Mutex::default(),
+        assets,
+    }
+}
+
+pub(super) fn serve_web(origin: String, port: u16) -> Result<(), &'static str> {
+    run(port, |_| web(origin, Assets::default()))
+}
+
+pub(super) fn local(assets: Assets) -> Result<(), &'static str> {
+    run(0, |port| {
+        let origin = format!("http://127.0.0.1:{port}");
+        println!("{origin}/");
+        web(origin, assets)
+    })
+}
+
+fn run(port: u16, endpoint: impl FnOnce(u16) -> Endpoint) -> Result<(), &'static str> {
     let runtime = Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
-        .map_err(|_| "Cannot start signer")?;
+        .map_err(|_| "Cannot start token service")?;
     runtime.block_on(async move {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .await
-            .map_err(|_| "Cannot bind signer on loopback")?;
-        let endpoint = Arc::new(Endpoint::new(issuer));
+            .map_err(|_| "Cannot bind token service on loopback")?;
+        let endpoint = Arc::new(endpoint(
+            listener
+                .local_addr()
+                .map_err(|_| "Cannot read local port")?
+                .port(),
+        ));
         let slots = Arc::new(Semaphore::new(64));
         loop {
             let permit = slots
                 .clone()
                 .acquire_owned()
                 .await
-                .map_err(|_| "Signer stopped")?;
+                .map_err(|_| "Token service stopped")?;
             let (stream, _) = listener
                 .accept()
                 .await
@@ -125,15 +197,29 @@ pub(super) fn serve(issuer: Issuer, port: u16) -> Result<(), &'static str> {
             let endpoint = endpoint.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                let service = service_fn(move |request| {
-                    std::future::ready(Ok::<_, Infallible>(endpoint.respond(&request)))
+                let service = service_fn(move |request: Request<hyper::body::Incoming>| {
+                    let endpoint = endpoint.clone();
+                    let (parts, _) = request.into_parts();
+                    async move {
+                        let response = tokio::task::spawn_blocking(move || {
+                            endpoint.respond(&Request::from_parts(parts, ()))
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            Response::builder()
+                                .status(StatusCode::SERVICE_UNAVAILABLE)
+                                .body(Full::default())
+                                .unwrap()
+                        });
+                        Ok::<_, Infallible>(response)
+                    }
                 });
                 let connection = http1::Builder::new()
                     .keep_alive(false)
                     .max_buf_size(16 * 1024)
                     .serve_connection(TokioIo::new(stream), service);
                 // Discard transport errors without logging any request material.
-                let _ = timeout(Duration::from_secs(5), connection).await;
+                let _ = timeout(Duration::from_secs(35), connection).await;
             });
         }
     })
@@ -162,6 +248,24 @@ mod tests {
             .header("sec-fetch-site", "same-origin")
             .body(())
             .unwrap()
+    }
+
+    #[test]
+    fn local_token_requests_require_the_original_loopback_port_and_origin() {
+        let endpoint = web("http://127.0.0.1:4321".into(), Assets::default());
+        for (host, site) in [
+            ("127.0.0.1:4322", "same-origin"),
+            ("localhost:4321", "same-origin"),
+            ("127.0.0.1:4321", "none"),
+            ("127.0.0.1:4321", "cross-site"),
+        ] {
+            let req = Request::get("/music-token")
+                .header(header::HOST, host)
+                .header("sec-fetch-site", site)
+                .body(())
+                .unwrap();
+            assert_eq!(endpoint.respond(&req).status(), StatusCode::FORBIDDEN);
+        }
     }
 
     #[test]
@@ -208,6 +312,7 @@ mod tests {
             ("cookie", "session=private"),
             ("authorization", "Bearer private"),
             ("music-user-token", "private"),
+            ("media-user-token", "private"),
             ("content-length", "1"),
             ("transfer-encoding", "chunked"),
         ] {
