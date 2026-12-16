@@ -1,6 +1,9 @@
 //! Public AVFoundation sample-buffer output. Session state lives on one audio worker.
 #![allow(unsafe_code)]
 
+mod prepare;
+mod progress;
+pub use prepare::prepare_joc_decoder;
 mod route;
 pub use route::spatial_route;
 
@@ -26,15 +29,24 @@ use objc2_core_media::{
 };
 use std::ptr::{self, NonNull};
 
+/// ISO audio sample entry for 48 kHz, 1024 kb/s 5.1 + JOC, with a dec3 box.
+pub const JOC_48KHZ: &[u8] = b"\x00\x00\x00\x33ec-3\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\x06\0\x10\0\0\0\0\xbb\x80\0\0\0\0\0\x0fdec3\x20\0\x20\x0f\0\x01\x01";
+
+const JOC_FORMAT: u32 = u32::from_be_bytes(*b"ec+3");
+
 /// An EC-3 decoder alone can discard object metadata. Check for the JOC
 /// component before selecting native output, without registering private codecs.
 pub fn has_joc_decoder() -> bool {
+    joc_registered() && audio_format(JOC_48KHZ).is_some_and(|format| decodes_joc(&format))
+}
+
+fn joc_registered() -> bool {
     use objc2_audio_toolbox::{
         AudioComponentDescription, AudioComponentFindNext, kAudioDecoderComponentType,
     };
     let decoder = AudioComponentDescription {
         componentType: kAudioDecoderComponentType,
-        componentSubType: u32::from_be_bytes(*b"ec+3"),
+        componentSubType: JOC_FORMAT,
         componentManufacturer: 0,
         componentFlags: 0,
         componentFlagsMask: 0,
@@ -43,7 +55,30 @@ pub fn has_joc_decoder() -> bool {
     unsafe { !AudioComponentFindNext(ptr::null_mut(), NonNull::from(&decoder)).is_null() }
 }
 
+fn audio_format(description: &[u8]) -> Option<CFRetained<CMAudioFormatDescription>> {
+    let data = block(description).ok()?;
+    let mut format = ptr::null();
+    // SAFETY: The block owns the full ISO sample entry. Core Media validates
+    // the entry and transfers an owned audio description on success.
+    unsafe {
+        let status = CMAudioFormatDescriptionCreateFromBigEndianSoundDescriptionBlockBuffer(
+            None,
+            &data,
+            Some(kCMSoundDescriptionFlavor_ISOFamily),
+            NonNull::from(&mut format),
+        );
+        created(status, format.cast_mut()).ok()
+    }
+}
+
+fn decodes_joc(format: &CMAudioFormatDescription) -> bool {
+    // SAFETY: The returned list entry is borrowed only while the format is retained.
+    unsafe { objc2_core_media::CMAudioFormatDescriptionGetRichestDecodableFormat(format).as_ref() }
+        .is_some_and(|item| item.mASBD.mFormatID == JOC_FORMAT)
+}
+
 pub struct Renderer {
+    progress: progress::ClockWatch,
     clock: Retained<AVSampleBufferRenderSynchronizer>,
     audio: Retained<AVSampleBufferAudioRenderer>,
     format: CFRetained<CMAudioFormatDescription>,
@@ -55,19 +90,7 @@ impl Renderer {
         if rate <= 0 || !objc2::available!(macos = 12.0) {
             return None;
         }
-        let data = block(description).ok()?;
-        let mut format = ptr::null();
-        // SAFETY: The block owns the full ISO sample entry. Core Media validates
-        // the entry and transfers an owned audio description on success.
-        let format = unsafe {
-            let status = CMAudioFormatDescriptionCreateFromBigEndianSoundDescriptionBlockBuffer(
-                None,
-                &data,
-                Some(kCMSoundDescriptionFlavor_ISOFamily),
-                NonNull::from(&mut format),
-            );
-            created(status, format.cast_mut()).ok()?
-        };
+        let format = audio_format(description)?;
         // SAFETY: These objects are created, used and dropped on the same worker.
         // The newly created renderer has no previous synchronizer.
         autoreleasepool(|_| unsafe {
@@ -78,12 +101,19 @@ impl Renderer {
             clock.setDelaysRateChangeUntilHasSufficientMediaData(false);
             clock.addRenderer(ProtocolObject::from_ref(&*audio));
             Some(Self {
+                progress: progress::ClockWatch::default(),
                 clock,
                 audio,
                 format,
                 rate,
             })
         })
+    }
+
+    /// Core Media's selected decoder format. This cannot establish how
+    /// objects are rendered by a particular output device.
+    pub fn decodes_joc(&self) -> bool {
+        decodes_joc(&self.format)
     }
 
     fn sample(
@@ -170,7 +200,30 @@ impl Renderer {
         }
     }
 
+    /// Poll during playback only. AVFoundation can report a healthy renderer
+    /// with a full queue and a stopped clock. Retry once at the last frame.
+    pub fn advancing(&self, queued_until: i64) -> bool {
+        let frame = self.position();
+        match self
+            .progress
+            .observe(frame, queued_until, std::time::Instant::now())
+        {
+            progress::Action::Wait => true,
+            progress::Action::Restart => {
+                self.update_rate(0., Some(frame));
+                self.update_rate(1., Some(frame));
+                true
+            }
+            progress::Action::Failed => false,
+        }
+    }
+
     pub fn set_rate(&self, speed: f32, position: Option<i64>) {
+        self.progress.reset();
+        self.update_rate(speed, position);
+    }
+
+    fn update_rate(&self, speed: f32, position: Option<i64>) {
         // SAFETY: The synchronized renderer remains attached and the optional
         // anchor uses the same positive timescale as the sample timestamps.
         autoreleasepool(|_| unsafe {
@@ -232,12 +285,9 @@ mod tests {
     use objc2_core_media::CMAudioFormatDescriptionGetRichestDecodableFormat;
     use std::time::{Duration, Instant};
 
-    // ISO audio sample entry for the 48 kHz, 1024 kb/s 5.1 + JOC fixture.
-    const JOC: &[u8] = b"\x00\x00\x00\x33ec-3\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\x06\0\x10\0\0\0\0\xbb\x80\0\0\0\0\0\x0fdec3\x20\0\x20\x0f\0\x01\x01";
-
     #[test]
     fn rejects_invalid_rate_or_description() {
-        assert!(Renderer::open(JOC, 0, 0.).is_none());
+        assert!(Renderer::open(JOC_48KHZ, 0, 0.).is_none());
         assert!(Renderer::open(&[], 48000, 0.).is_none());
         assert!(Renderer::open(b"not a sample entry", 48000, 0.).is_none());
     }
@@ -247,7 +297,7 @@ mod tests {
     fn muted_joc_renderer_cycle() {
         let packets = std::fs::read(std::env::var_os("CORTLAND_TEST_JOC").unwrap()).unwrap();
         assert_eq!(packets.len(), 6 * 4096);
-        let renderer = Renderer::open(JOC, 48000, 0.).unwrap();
+        let renderer = Renderer::open(JOC_48KHZ, 48000, 0.).unwrap();
         // SAFETY: The renderer retains the audio format throughout this query.
         let richest =
             unsafe { CMAudioFormatDescriptionGetRichestDecodableFormat(&renderer.format).as_ref() }
