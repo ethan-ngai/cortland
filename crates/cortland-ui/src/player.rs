@@ -821,12 +821,8 @@ impl CortlandApp {
                 if refresh && !matches!(error, cortland_core::CoreError::PlaybackSwitch(_)) {
                     self.clear_live_playback();
                 }
-                if matches!(error, cortland_core::CoreError::AuthRequired(_))
-                    && self.account_handler.is_some()
-                {
-                    self.leave_account(AccountAction::Reconnect, cx);
-                    return;
-                }
+                // A media denial says nothing about library access. Only the
+                // notice’s explicit sign-in action may leave the current player.
                 self.playback_error = Some(error.into());
                 cx.notify();
             }
@@ -1040,7 +1036,7 @@ impl CortlandApp {
         );
         let notice = self.playback_error.as_ref()?;
         let message = match notice {
-            PlaybackNotice::SignIn => crate::labels::sign_in::REAUTH.text().to_owned(),
+            PlaybackNotice::SignIn => crate::labels::sign_in::ACCESS_DENIED.text().to_owned(),
             PlaybackNotice::Message(message) => message.clone(),
         };
         Some(
@@ -1143,6 +1139,7 @@ mod playback_notice_tests {
         ));
         for error in [
             similar,
+            CoreError::DeveloperAccessDenied(401),
             CoreError::Network("offline".into()),
             CoreError::PlaybackSwitch("format".into()),
         ] {

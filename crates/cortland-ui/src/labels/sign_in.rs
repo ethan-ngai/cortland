@@ -48,6 +48,7 @@ translations! {
     REFRESH: ["Refreshing Session", "Actualisation de la session", "Sitzung erneuern", "Renovando sesión", "セッションを更新中", "正在刷新会话", "正在更新連線階段"];
     TITLE: ["Sign in to Apple Music", "Connexion à Apple Music", "Bei Apple Music anmelden", "Inicia sesión en Apple Music", "Apple Music にサインイン", "登录 Apple Music", "登入 Apple Music"];
     CANCELING: ["Canceling...", "Annulation…", "Abbrechen…", "Cancelando…", "キャンセル中…", "正在取消…", "正在取消…"];
+    ACCESS_DENIED: ["Apple Music couldn’t authorize this request.", "Apple Music n’a pas pu autoriser cette demande.", "Apple Music konnte diese Anfrage nicht autorisieren.", "Apple Music no pudo autorizar esta solicitud.", "Apple Music はこのリクエストを承認できませんでした。", "Apple Music 无法授权此请求。", "Apple Music 無法授權此要求。"];
     REAUTH: ["Your session expired. Sign in again to continue.", "Session expirée. Reconnectez-vous pour continuer.", "Sitzung abgelaufen. Melde dich erneut an.", "La sesión ha caducado. Vuelve a iniciar sesión.", "セッションが切れました。もう一度サインインしてください。", "会话已过期。请重新登录以继续。", "連線階段已過期。請重新登入以繼續。"];
     HIDE_PASSWORD: ["Hide password", "Masquer le mot de passe", "Passwort ausblenden", "Ocultar contraseña", "パスワードを隠す", "隐藏密码", "隱藏密碼"];
     SHOW_PASSWORD: ["Show password", "Afficher le mot de passe", "Passwort anzeigen", "Mostrar contraseña", "パスワードを表示", "显示密码", "顯示密碼"];
