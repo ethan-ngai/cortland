@@ -88,12 +88,14 @@ impl Endpoint {
 
 #[cfg(feature = "project-signer")]
 pub(super) fn serve(issuer: crate::signer::Issuer, port: u16) -> Result<(), &'static str> {
-    run(port, |_| Endpoint {
-        origin: issuer.origin().to_owned(),
-        token: Box::new(move || {
-            issuer.token(crate::signer::now().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
-        }),
-        assets: Assets::default(),
+    run(port, None, |_| {
+        Ok(Endpoint {
+            origin: issuer.origin().to_owned(),
+            token: Box::new(move || {
+                issuer.token(crate::signer::now().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
+            }),
+            assets: Assets::default(),
+        })
     })
 }
 
@@ -112,18 +114,25 @@ fn web(origin: String, assets: Assets) -> Endpoint {
 }
 
 pub(super) fn serve_web(origin: String, port: u16) -> Result<(), &'static str> {
-    run(port, |_| web(origin, Assets::default()))
+    run(port, None, |_| Ok(web(origin, Assets::default())))
 }
 
-pub(super) fn local(assets: Assets) -> Result<(), &'static str> {
-    run(0, |port| {
-        let origin = format!("http://127.0.0.1:{port}");
-        println!("{origin}/");
-        web(origin, assets)
+pub(super) fn local(
+    assets: Assets,
+    lifetime: Option<Duration>,
+    ready: impl FnOnce(u16) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    run(0, lifetime, |port| {
+        ready(port)?;
+        Ok(web(format!("http://127.0.0.1:{port}"), assets))
     })
 }
 
-fn run(port: u16, endpoint: impl FnOnce(u16) -> Endpoint) -> Result<(), &'static str> {
+fn run(
+    port: u16,
+    lifetime: Option<Duration>,
+    endpoint: impl FnOnce(u16) -> Result<Endpoint, &'static str>,
+) -> Result<(), &'static str> {
     let runtime = Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -138,52 +147,94 @@ fn run(port: u16, endpoint: impl FnOnce(u16) -> Endpoint) -> Result<(), &'static
                 .local_addr()
                 .map_err(|_| "Cannot read local port")?
                 .port(),
-        ));
-        let slots = Arc::new(Semaphore::new(64));
-        loop {
-            let permit = slots
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| "Token service stopped")?;
-            let (stream, _) = listener
-                .accept()
-                .await
-                .map_err(|_| "Cannot accept connection")?;
-            let endpoint = endpoint.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                let service = service_fn(move |request: Request<hyper::body::Incoming>| {
-                    let endpoint = endpoint.clone();
-                    let (parts, _) = request.into_parts();
-                    async move {
-                        let response = tokio::task::spawn_blocking(move || {
-                            endpoint.respond(&Request::from_parts(parts, ()))
-                        })
-                        .await
-                        .unwrap_or_else(|_| {
-                            Response::builder()
-                                .status(StatusCode::SERVICE_UNAVAILABLE)
-                                .body(Full::default())
-                                .unwrap()
-                        });
-                        Ok::<_, Infallible>(response)
-                    }
-                });
-                let connection = http1::Builder::new()
-                    .keep_alive(false)
-                    .max_buf_size(16 * 1024)
-                    .serve_connection(TokioIo::new(stream), service);
-                // Discard transport errors without logging any request material.
-                let _ = timeout(Duration::from_secs(35), connection).await;
-            });
+        )?);
+        let serve = accept(listener, endpoint);
+        match lifetime {
+            Some(duration) => timeout(duration, serve).await.unwrap_or(Ok(())),
+            None => serve.await,
         }
     })
+}
+
+async fn accept(listener: TcpListener, endpoint: Arc<Endpoint>) -> Result<(), &'static str> {
+    let slots = Arc::new(Semaphore::new(64));
+    loop {
+        let permit = slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| "Token service stopped")?;
+        let (stream, _) = listener
+            .accept()
+            .await
+            .map_err(|_| "Cannot accept connection")?;
+        let endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let service = service_fn(move |request: Request<hyper::body::Incoming>| {
+                let endpoint = endpoint.clone();
+                let (parts, _) = request.into_parts();
+                async move {
+                    let response = tokio::task::spawn_blocking(move || {
+                        endpoint.respond(&Request::from_parts(parts, ()))
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        Response::builder()
+                            .status(StatusCode::SERVICE_UNAVAILABLE)
+                            .body(Full::default())
+                            .unwrap()
+                    });
+                    Ok::<_, Infallible>(response)
+                }
+            });
+            let connection = http1::Builder::new()
+                .keep_alive(false)
+                .max_buf_size(16 * 1024)
+                .serve_connection(TokioIo::new(stream), service);
+            // Discard transport errors without logging any request material.
+            let _ = timeout(Duration::from_secs(35), connection).await;
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_failure_closes_the_bound_listener() {
+        let mut address = None;
+        let result = local(Assets::default(), None, |port| {
+            address = Some((Ipv4Addr::LOCALHOST, port));
+            assert!(std::net::TcpListener::bind(address.unwrap()).is_err());
+            Err("browser unavailable")
+        });
+        assert_eq!(result, Err("browser unavailable"));
+        assert!(std::net::TcpListener::bind(address.unwrap()).is_ok());
+    }
+
+    #[test]
+    fn expiry_releases_the_listener_even_with_an_incomplete_request() {
+        use std::io::{Read, Write};
+        let mut connection = None;
+        local(Assets::default(), Some(Duration::from_millis(50)), |port| {
+            let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+            connection = Some(stream);
+            Ok(())
+        })
+        .unwrap();
+        let mut stream = connection.unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        match stream.read(&mut [0]) {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected connection closure, got {other:?}"),
+        }
+    }
+
     fn endpoint(token: impl Fn() -> Result<Bytes, StatusCode> + Send + Sync + 'static) -> Endpoint {
         Endpoint {
             origin: "https://music.example:8443".into(),
