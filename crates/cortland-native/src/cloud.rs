@@ -1,16 +1,15 @@
 //! Subscriber-scoped library playback. Only metadata is cached. A fresh
 //! signed URL is acquired for each playback and is never part of a DTO.
+mod cache;
 use cortland_core::{CoreError, CoreResult, TokenProvider, Track, UploadMetadata};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use url::Url;
 
 const PLAYBACK: &str = "https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback";
-const MAX_RECORDINGS: usize = 64;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -342,7 +341,7 @@ pub struct CloudLibrary {
     profile_sync: OnceLock<Box<dyn ReaderProvider>>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
-    recent: Mutex<VecDeque<(String, Recording)>>,
+    recordings: cache::RecordingCache,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -376,7 +375,7 @@ impl CloudLibrary {
         Self {
             agent,
             tokens,
-            recent: Mutex::default(),
+            recordings: Default::default(),
             sync: OnceLock::new(),
             #[cfg(feature = "store-profile")]
             profile_sync: OnceLock::new(),
@@ -513,29 +512,19 @@ impl CloudLibrary {
 
     /// Does not initiate playback requests while browsing large libraries.
     pub fn cached(&self, id: &str) -> Option<Recording> {
-        self.recent
-            .lock()
-            .ok()?
-            .iter()
-            .find(|(key, _)| key == id)
-            .map(|(_, metadata)| metadata.clone())
+        self.recordings.cached(id)
     }
 
     pub(crate) fn revision(&self, id: &str) -> Option<cortland_core::UploadRevision> {
-        let recent = self.recent.lock().ok()?;
-        let (_, recording) = recent.iter().find(|(key, _)| key == id)?;
-        Some(recording.embedded.get()?.revision.clone())
+        self.recordings.revision(id)
     }
 
     pub fn recording(&self, id: &str) -> CoreResult<Recording> {
-        if let Some(metadata) = self.cached(id) {
-            return Ok(metadata);
-        }
-        self.resolve(id).map(|(_, metadata)| metadata)
+        self.recordings.metadata(id, || self.fetch(id))
     }
 
     pub fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
-        let selected = self.selected(id, None)?;
+        let selected = self.recordings.playback(id, || self.fetch(id))?;
         Ok((selected.url, selected.metadata))
     }
 
@@ -546,7 +535,11 @@ impl CloudLibrary {
         id: &str,
         library: UploadMetadata,
     ) -> CoreResult<(Url, Recording)> {
-        let selected = self.selected(id, Some(Arc::new(library)))?;
+        let selected = self.recordings.playback(id, || {
+            let mut selected = self.fetch(id)?;
+            selected.metadata.library = Some(Arc::new(library));
+            Ok(selected)
+        })?;
         Ok((selected.url, selected.metadata))
     }
 
@@ -557,13 +550,14 @@ impl CloudLibrary {
         id: &str,
         catalog: &dyn cortland_core::CatalogProvider,
     ) -> CoreResult<Option<Arc<Vec<u8>>>> {
-        self.selected(id, None)?
+        self.recordings
+            .artwork(id, || self.fetch(id))?
             .artwork
             .map(|url| catalog.artwork_exact(url.as_str()))
             .transpose()
     }
 
-    fn selected(&self, id: &str, library: Option<Arc<UploadMetadata>>) -> CoreResult<Selected> {
+    fn fetch(&self, id: &str) -> CoreResult<Selected> {
         if !Track::is_cloud_id(id) {
             return Err(CoreError::Unavailable("Apple library song ID"));
         }
@@ -584,12 +578,7 @@ impl CloudLibrary {
             .map_err(|_| {
                 CoreError::Network("Apple Music library playback request failed".into())
             })?;
-        let mut selected = playback_response(response)?;
-        selected.metadata.library = library;
-        if let Ok(mut recent) = self.recent.lock() {
-            remember(&mut recent, id, &mut selected.metadata);
-        }
-        Ok(selected)
+        playback_response(response)
     }
 }
 
@@ -606,22 +595,6 @@ fn playback_response(mut response: ureq::http::Response<ureq::Body>) -> CoreResu
         .read_json()
         .map_err(|_| CoreError::Network("Invalid Apple Music library playback response".into()))?;
     select(result)
-}
-
-fn remember(recent: &mut VecDeque<(String, Recording)>, id: &str, recording: &mut Recording) {
-    // Artwork refreshes and seeks renew the signed URL. Retain a pending
-    // probe only if the same library entry still points at the same bytes.
-    if let Some(index) = recent.iter().position(|(key, _)| key == id)
-        && let Some((_, previous)) = recent.remove(index)
-        && previous.same_asset(recording)
-    {
-        recording.embedded = previous.embedded;
-        if recording.library.is_none() {
-            recording.library = previous.library;
-        }
-    }
-    recent.push_front((id.to_owned(), recording.clone()));
-    recent.truncate(MAX_RECORDINGS);
 }
 
 #[cfg(test)]
@@ -650,65 +623,6 @@ mod tests {
                 .unwrap();
             assert!(matches!(playback_response(response),
                 Err(CoreError::RequestRejected(code)) if code == status));
-        }
-    }
-
-    #[test]
-    fn a_probe_survives_url_renewal_only_for_the_same_library_asset() {
-        let mut recent = VecDeque::new();
-        let asset = |hash: Option<&str>| Recording {
-            asset_md5: hash.map(str::to_owned),
-            ..Default::default()
-        };
-        let mut playing = asset(Some("abcd"));
-        playing.library = Some(Arc::new(UploadMetadata {
-            album_artist: Some("Library artist".into()),
-            ..Default::default()
-        }));
-        remember(&mut recent, "i.one", &mut playing);
-        let mut renewed = asset(Some("ABCD"));
-        remember(&mut recent, "i.one", &mut renewed);
-        playing.embedded.get_or_init(|| StreamProbe {
-            tags: UploadMetadata {
-                lyrics: Some("test lyric".into()),
-                ..Default::default()
-            },
-            duration: Some(Duration::from_secs(60)),
-            ..Default::default()
-        });
-        assert_eq!(recent.len(), 1);
-        let tags = ResolvedTags::resolve(None, None, Some(&renewed));
-        assert_eq!(tags.sources["albumArtist"], TagSource::Library);
-        assert_eq!(tags.tags.album_artist.as_deref(), Some("Library artist"));
-        assert!(
-            !serde_json::to_string(&renewed)
-                .unwrap()
-                .contains("Library artist")
-        );
-        let original = &playing.embedded.get().unwrap().revision;
-        assert!(original == &renewed.embedded.get().unwrap().revision);
-        assert_eq!(renewed.stream_duration(), Some(Duration::from_secs(60)));
-        assert_eq!(
-            renewed.supplement(Default::default()).lyrics.as_deref(),
-            Some("test lyric")
-        );
-        assert!(
-            !serde_json::to_string(&renewed)
-                .unwrap()
-                .contains("test lyric")
-        );
-        for (key, hash) in [
-            ("i.two", Some("abcd")),
-            ("i.one", Some("def0")),
-            ("i.one", None),
-        ] {
-            let mut other = asset(hash);
-            remember(&mut recent, key, &mut other);
-            assert!(other.supplement(Default::default()).lyrics.is_none());
-            assert_eq!(other.stream_duration(), None);
-            assert!(other.library_tags().is_none());
-            let replacement = other.embedded.get_or_init(StreamProbe::default);
-            assert!(original != &replacement.revision);
         }
     }
 
