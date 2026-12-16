@@ -259,6 +259,8 @@ const METHODS: &[&str] = &[
 ];
 
 struct Services {
+    // Dropped together with this connection on disconnect or EOF.
+    _session: Option<MusicSession>,
     edit_library: bool,
     editor: Option<playlist::Editor>,
     catalog: AppleCatalog,
@@ -277,7 +279,11 @@ impl Services {
 
     fn authorized(session: MusicSession) -> Self {
         let cloud = Arc::new(CloudLibrary::new(session.tokens()));
-        Self::new(session.catalog(), cloud, None)
+        let services = Self::new(session.catalog(), cloud, None);
+        Self {
+            _session: Some(session),
+            ..services
+        }
     }
 
     fn new(
@@ -292,6 +298,7 @@ impl Services {
                 Some(cloud.clone()),
             ));
         Self {
+            _session: None,
             edit_library: false,
             editor: None,
             catalog,

@@ -2,11 +2,57 @@
 //! No profile lookup, credential prompt, or implicit account selection.
 use crate::{AppleCatalog, StaticTokenProvider};
 use cortland_core::{CoreError, CoreResult, MusicAccessCheck, TokenProvider};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use zeroize::Zeroize;
 
+/// Keep the session alive for the lifetime of the player or service.
+/// Dropping it cuts off credential access for all derived clients.
+#[must_use]
 pub struct MusicSession {
-    tokens: Arc<dyn TokenProvider>,
+    tokens: Arc<SessionTokens>,
     storefront: String,
+}
+
+struct SessionTokens(Mutex<Option<Arc<dyn TokenProvider>>>);
+
+impl SessionTokens {
+    fn read<T: Zeroize>(
+        &self,
+        read: impl FnOnce(&dyn TokenProvider) -> CoreResult<T>,
+    ) -> CoreResult<T> {
+        let disconnected = || CoreError::AuthRequired("Apple Music disconnected".into());
+        // Renewal can involve network IO. Never hold the lock across it or
+        // let a late result start another request after the owner has gone.
+        let provider = self.0.lock().unwrap().clone().ok_or_else(disconnected)?;
+        let mut result = read(provider.as_ref());
+        if self.0.lock().unwrap().is_none() {
+            if let Ok(value) = &mut result {
+                value.zeroize();
+            }
+            return Err(disconnected());
+        }
+        result
+    }
+}
+
+impl TokenProvider for SessionTokens {
+    fn developer_or_web_token(&self) -> CoreResult<String> {
+        self.read(|provider| provider.developer_or_web_token())
+    }
+
+    fn media_user_token(&self) -> CoreResult<Option<String>> {
+        self.read(|provider| provider.media_user_token())
+    }
+
+    fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
+        self.read(|provider| provider.refresh_developer_token(rejected))
+    }
+}
+
+impl Drop for MusicSession {
+    fn drop(&mut self) {
+        self.tokens.0.lock().unwrap().take();
+    }
 }
 
 impl MusicSession {
@@ -52,7 +98,14 @@ impl MusicSession {
             catalog.request(&url, Some(&user))
         })
         .map_err(|error| diagnose_access(error, || check_developer(&catalog)))?;
-        Ok(Self { tokens, storefront })
+        Ok(Self::validated(tokens, storefront))
+    }
+
+    fn validated(tokens: Arc<dyn TokenProvider>, storefront: String) -> Self {
+        Self {
+            tokens: Arc::new(SessionTokens(Mutex::new(Some(tokens)))),
+            storefront,
+        }
     }
 
     /// An explicit developer override is authoritative even when malformed.
@@ -66,6 +119,7 @@ impl MusicSession {
         }
     }
 
+    /// A scoped client handle. Cloning it never extends the session.
     pub fn tokens(&self) -> Arc<dyn TokenProvider> {
         self.tokens.clone()
     }
@@ -202,6 +256,101 @@ fn missing_grant() -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_session_releases_credentials_even_with_live_consumers() {
+        let original = Arc::new(StaticTokenProvider::new("dev".into(), Some("one".into())));
+        let weak = Arc::downgrade(&original);
+        let first = MusicSession::validated(original, "us".into());
+        let second = MusicSession::validated(
+            Arc::new(StaticTokenProvider::new("dev".into(), Some("two".into()))),
+            "us".into(),
+        );
+        let worker = first.tokens();
+        let catalog = first.catalog();
+        assert_eq!(worker.media_user_token().unwrap().as_deref(), Some("one"));
+        assert_eq!(worker.developer_or_web_token().unwrap(), "dev");
+        drop(first);
+        assert!(weak.upgrade().is_none());
+        assert!(matches!(
+            worker.media_user_token(),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            worker.developer_or_web_token(),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            worker.refresh_developer_token("dev"),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            catalog.library_upload("i.test"),
+            Err(CoreError::AuthRequired(_))
+        ));
+        assert_eq!(
+            second.tokens().media_user_token().unwrap().as_deref(),
+            Some("two")
+        );
+    }
+
+    #[test]
+    fn disconnect_during_renewal_suppresses_the_retry() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct Refresh {
+            started: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl TokenProvider for Refresh {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                Ok("initial".into())
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                unreachable!()
+            }
+            fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
+                assert_eq!(rejected, "initial");
+                self.started.send(()).unwrap();
+                self.resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                Ok(Some("replacement".into()))
+            }
+        }
+
+        let (started, refreshing) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let session = MusicSession::validated(
+            Arc::new(Refresh {
+                started,
+                resume: Mutex::new(wait),
+            }),
+            "us".into(),
+        );
+        let worker = session.tokens();
+        let job = std::thread::spawn(move || {
+            read_with_renewal(worker.as_ref(), &|| true, |token| {
+                assert_eq!(token, "initial", "retry after disconnect");
+                Ok(ureq::http::Response::builder()
+                    .status(401)
+                    .body(ureq::Body::builder().data("".as_bytes()))
+                    .unwrap())
+            })
+            .map(drop)
+        });
+        refreshing.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(session);
+        resume.send(()).unwrap();
+        assert!(matches!(
+            job.join().unwrap(),
+            Err(CoreError::AuthRequired(_))
+        ));
+    }
 
     #[test]
     fn only_retry_an_active_unauthorized_read_with_a_changed_token_once() {

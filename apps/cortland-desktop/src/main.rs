@@ -292,6 +292,7 @@ impl Services {
         let (settings, settings_path) = standalone_settings()?;
         let session_path = settings_path.with_file_name("demo-session.json").into();
         Ok(Self {
+            grant: None,
             source: PlayerSource::Demo,
             settings,
             settings_path,
@@ -309,12 +310,13 @@ fn standalone_settings() -> CoreResult<(AppSettings, PathBuf)> {
 // legacy profile settings, native runtime or local media manifest.
 fn token_startup() -> CoreResult<Startup> {
     let session = MusicSession::from_environment()?;
-    token_player(
+    let mut services = token_player(
         session.tokens(),
         session.storefront().to_owned(),
         standalone_settings()?,
-    )
-    .map(Startup::Player)
+    )?;
+    services.grant = Some(session);
+    Ok(Startup::Player(services))
 }
 
 fn token_player(
@@ -364,6 +366,7 @@ fn stream_player(
     let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
     engine.set_output_settings(&settings.output)?;
     Ok(Services {
+        grant: None,
         source: PlayerSource::Streaming {
             catalog,
             engine: Box::new(engine),
@@ -392,6 +395,7 @@ enum PlayerSource {
 }
 
 pub(crate) struct Services {
+    grant: Option<MusicSession>,
     source: PlayerSource,
     settings: AppSettings,
     settings_path: PathBuf,
@@ -399,6 +403,9 @@ pub(crate) struct Services {
 }
 
 fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp {
+    if let Some(session) = services.grant {
+        cx.on_release(move |_, _| drop(session)).detach();
+    }
     let path = services.settings_path;
     let save = move |settings| preferences::save_app_settings(&path, &settings);
     match services.source {

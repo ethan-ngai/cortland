@@ -426,6 +426,7 @@ pub(super) fn configure_services() -> CoreResult<Startup> {
     let session_path: Arc<Path> =
         external_session_path(&settings_path, engine.is_some(), &identity).into();
     Ok(Startup::Player(Services {
+        grant: None,
         source: PlayerSource::Catalog {
             catalog: session_catalog(
                 provider,

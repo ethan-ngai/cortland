@@ -225,6 +225,7 @@ enum Source {
 }
 
 struct Player {
+    session: Option<cortland_apple::MusicSession>,
     outputs: outputs::Outputs,
     engine: NativePlaybackEngine,
     source: Source,
@@ -242,6 +243,7 @@ impl Player {
         Self {
             engine,
             source: Source::Local,
+            session: None,
             outputs: Default::default(),
             preference: None,
             #[cfg(legacy_account)]
@@ -304,6 +306,7 @@ impl Player {
         self.outputs.restore(&mut idle)?;
         self.engine.stop()?;
         let previous = std::mem::replace(&mut self.engine, idle);
+        self.session = None;
         self.source = Source::Disconnected;
         self.live = false;
         self.fault = None;
@@ -636,7 +639,9 @@ fn run() -> CoreResult<()> {
         }
         [mode] if mode == "--token-session" => {
             let session = cortland_apple::MusicSession::from_environment()?;
-            serve(Player::streaming(StreamConfig::uploads(session.tokens()))?)
+            let mut player = Player::streaming(StreamConfig::uploads(session.tokens()))?;
+            player.session = Some(session);
+            serve(player)
         }
         #[cfg(not(legacy_account))]
         _ => Err(CoreError::Settings(
