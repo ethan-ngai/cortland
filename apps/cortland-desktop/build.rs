@@ -1,11 +1,10 @@
 use std::env;
 
 fn main() {
-    // Isolation takes precedence when Cargo unifies features across targets.
-    let legacy_account = cfg!(all(
-        feature = "legacy-account",
-        not(feature = "isolated-session")
-    ));
+    // Only expose profile entry points when the audio dependency also
+    // compiled them. Another workspace target can request isolated audio.
+    let legacy_account = cfg!(feature = "legacy-account")
+        && env::var("DEP_CORTLAND_SPATIAL_LEGACY_ACCOUNT").as_deref() == Ok("true");
     println!("cargo::rustc-check-cfg=cfg(legacy_account)");
     if legacy_account {
         println!("cargo::rustc-cfg=legacy_account");

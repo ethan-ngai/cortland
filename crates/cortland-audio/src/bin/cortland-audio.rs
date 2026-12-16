@@ -629,7 +629,7 @@ fn run() -> CoreResult<()> {
             )?;
             serve(Player::new(engine))
         }
-        #[cfg(all(feature = "profile-tokens", not(feature = "isolated-session")))]
+        #[cfg(profile_tokens)]
         [mode, profile] if mode == "uploads" => {
             let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
             serve(Player::streaming(config)?)
@@ -640,9 +640,9 @@ fn run() -> CoreResult<()> {
         }
         #[cfg(not(legacy_account))]
         _ => Err(CoreError::Settings(
-            #[cfg(any(not(feature = "profile-tokens"), feature = "isolated-session"))]
+            #[cfg(not(profile_tokens))]
             "Usage: cortland-audio --token-session | serve <manifest-path>".into(),
-            #[cfg(all(feature = "profile-tokens", not(feature = "isolated-session")))]
+            #[cfg(profile_tokens)]
             "Usage: cortland-audio --token-session | serve <manifest-path> | uploads <profile-dir>"
                 .into(),
         )),

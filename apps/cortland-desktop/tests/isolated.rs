@@ -1,4 +1,4 @@
-#![cfg(feature = "isolated-session")]
+#![cfg(not(legacy_account))]
 
 use std::process::Command;
 

@@ -23,13 +23,13 @@ use openjoc_api::OpenJocSession;
 
 use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub(crate) use broadcast::open_broadcast;
-#[cfg(feature = "profile-tokens")]
+#[cfg(profile_tokens)]
 use cortland_native::ProfileTokens;
 pub use cortland_native::cloud::CloudLibrary;
 use cortland_native::cloud::refresh_signed_urls;
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 pub use cortland_native::{AuthStage, ProfileStatus, SignIn, check_profile, sign_in};
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 use cortland_native::{PlaybackRuntime, Runtime, StreamLicense};
 use decoder::PacketDecoder;
 use fragment::{Codec, FragmentSamples, Init, Sample};
@@ -37,7 +37,7 @@ use lookahead::SegmentLookahead;
 use source::{
     MasterPlaylist, Rendition, RenditionChoice, StreamPlaylist, StreamSource, read_for_playback,
 };
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 use std::path::PathBuf;
 
 // Warm the software renderer's overlap and headphone filters before exposing PCM.
@@ -103,20 +103,20 @@ struct CatalogSession<'a> {
     license: &'a Mutex<dyn SampleLicense>,
 }
 
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 struct LicensedRuntime {
     config: Runtime,
     worker: Arc<Mutex<PlaybackRuntime>>,
     license: Mutex<LegacyLicense>,
 }
 
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 struct LegacyLicense {
     worker: Arc<Mutex<PlaybackRuntime>>,
     stream: StreamLicense,
 }
 
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 impl SampleLicense for LegacyLicense {
     fn rebind(&mut self, cancelled: Arc<AtomicBool>) {
         self.stream.rebind(cancelled);
@@ -135,7 +135,7 @@ impl SampleLicense for LegacyLicense {
     }
 }
 
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 impl LicensedRuntime {
     fn new(config: Runtime) -> Self {
         let worker = Arc::new(Mutex::new(PlaybackRuntime::new(config.clone())));
@@ -155,7 +155,7 @@ impl LicensedRuntime {
     }
 }
 
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 impl CatalogPlayback for LicensedRuntime {
     fn for_track(&self, independent: bool) -> Arc<dyn CatalogPlayback> {
         if independent {
@@ -220,7 +220,7 @@ pub struct StreamConfig {
     spare_binaural: bool,
 }
 
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 impl StreamConfig {
     pub fn new(
         helper: PathBuf,
@@ -275,7 +275,7 @@ impl StreamConfig {
         Self::with_tokens(tokens, None, false, None)
     }
 
-    #[cfg(feature = "profile-tokens")]
+    #[cfg(profile_tokens)]
     pub fn uploads_from_profile(profile: &std::path::Path) -> CoreResult<Self> {
         Ok(Self::uploads(Arc::new(ProfileTokens::load(profile)?)))
     }

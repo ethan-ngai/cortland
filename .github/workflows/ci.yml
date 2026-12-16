@@ -126,6 +126,18 @@ jobs:
           fi
           cargo test "${packages[@]}" -p cortland-native "${flags[@]}"
 
+      - name: Check isolation when desktop defaults and isolated audio are combined
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p cortland-desktop -p cortland-audio --features cortland-audio/isolated-session --test isolated
+          target/debug/cortland-desktop --help > "$RUNNER_TEMP/mixed-help"
+          grep -q -- '--token-session' "$RUNNER_TEMP/mixed-help"
+          if grep -q -- '--connect' "$RUNNER_TEMP/mixed-help"; then
+            echo "Desktop exposed profile sign-in with isolated audio"
+            exit 1
+          fi
+
       - name: Check isolated macOS binaries and bundle
         if: runner.os == 'macOS'
         shell: bash

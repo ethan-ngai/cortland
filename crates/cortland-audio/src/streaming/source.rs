@@ -825,7 +825,7 @@ mod tests {
     use super::*;
 
     /// Read a catalog manifest without launching the licensed runtime or audio output.
-    #[cfg(feature = "profile-tokens")]
+    #[cfg(profile_tokens)]
     #[test]
     #[ignore = "requires CORTLAND_APPLE_PROFILE_DIR and CORTLAND_TEST_CATALOG_SONG"]
     fn live_catalog_manifest() -> CoreResult<()> {

@@ -523,7 +523,7 @@ mod tests {
         ))
     }
 
-    #[cfg(feature = "profile-tokens")]
+    #[cfg(profile_tokens)]
     fn saved_session() -> CoreResult<cortland_apple::MusicSession> {
         use cortland_core::TokenProvider;
         use cortland_native::ProfileTokens;
@@ -538,14 +538,14 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "profile-tokens")]
+    #[cfg(profile_tokens)]
     #[test]
     #[ignore = "requires CORTLAND_APPLE_PROFILE_DIR and a personal upload"]
     fn live_token_only_upload() -> CoreResult<()> {
         check_upload(saved_session()?)
     }
 
-    #[cfg(feature = "profile-tokens")]
+    #[cfg(profile_tokens)]
     #[test]
     #[ignore = "requires a saved session, a personal upload and a default output device"]
     fn live_device_saved_upload() -> CoreResult<()> {
@@ -621,7 +621,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "profile-tokens")]
+    #[cfg(profile_tokens)]
     #[test]
     #[ignore = "requires a saved subscriber grant and live Apple Music access"]
     fn live_web_developer_upload() -> CoreResult<()> {

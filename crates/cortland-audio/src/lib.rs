@@ -1,4 +1,4 @@
-#[cfg(feature = "legacy-account")]
+#[cfg(legacy_account)]
 pub use cortland_native::setup::helper_path as native_helper_path;
 pub use cortland_native::{upload_metadata, upload_reader};
 pub mod native;
