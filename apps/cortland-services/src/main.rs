@@ -4,14 +4,11 @@ use cortland_apple::{AppleCatalog, MusicSession};
 use cortland_core::{
     Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, LibraryItem, LibrarySection,
 };
-use cortland_native::{
-    ProfileTokens, cloud::CloudLibrary, daap::CloudCursor, protocol::read_request,
-};
+use cortland_native::{cloud::CloudLibrary, daap::CloudCursor, protocol::read_request};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Write},
-    path::Path,
     sync::Arc,
 };
 
@@ -112,8 +109,9 @@ struct Services {
 }
 
 impl Services {
-    fn open(profile: &Path, music: Option<std::path::PathBuf>) -> CoreResult<Self> {
-        let tokens = Arc::new(ProfileTokens::load(profile)?);
+    #[cfg(not(feature = "isolated-session"))]
+    fn open(profile: &std::path::Path, music: Option<std::path::PathBuf>) -> CoreResult<Self> {
+        let tokens = Arc::new(cortland_native::ProfileTokens::load(profile)?);
         let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
         cloud.attach_profile_sync(profile)?;
         Ok(Self::new(AppleCatalog::new(tokens, None), cloud, music))
@@ -270,11 +268,15 @@ fn main() -> io::Result<()> {
         [flag, _] if flag == "--token-session" => {
             return Err(io::Error::other("Unexpected token session argument"));
         }
-        _ if cfg!(feature = "isolated-session") => {
+        #[cfg(feature = "isolated-session")]
+        _ => {
             return Err(io::Error::other("This build accepts only --token-session"));
         }
-        [profile] => Services::open(Path::new(profile), None),
-        [profile, music] => Services::open(Path::new(profile), Some(music.into())),
+        #[cfg(not(feature = "isolated-session"))]
+        [profile] => Services::open(profile.as_ref(), None),
+        #[cfg(not(feature = "isolated-session"))]
+        [profile, music] => Services::open(profile.as_ref(), Some(music.into())),
+        #[cfg(not(feature = "isolated-session"))]
         _ => {
             return Err(io::Error::other(
                 "Usage: cortland-services --token-session | <profile-dir> [music-dir]",

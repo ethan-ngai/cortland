@@ -204,7 +204,7 @@ use crate::daap::{CloudCursor, CloudPage, CloudPlaylist, CloudSong, Reader};
 
 pub struct CloudLibrary {
     sync: OnceLock<Arc<Reader>>,
-    profile_sync: OnceLock<crate::daap::ProfileSync>,
+    profile_sync: OnceLock<Box<dyn crate::daap::ReaderProvider>>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
     recent: Mutex<VecDeque<(String, Recording)>>,
@@ -252,7 +252,7 @@ impl CloudLibrary {
         device: Option<Arc<dyn crate::daap::StoreDevice>>,
     ) -> CoreResult<()> {
         self.profile_sync
-            .set(crate::daap::ProfileSync::new(profile, device))
+            .set(Box::new(crate::daap::ProfileSync::new(profile, device)))
             .map_err(|_| CoreError::Settings("Cloud Library profile already configured".into()))
     }
 

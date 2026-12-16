@@ -357,6 +357,13 @@ pub(crate) struct ProfileSync {
     cached: Mutex<Option<Cached>>,
 }
 
+/// Load and invalidate account-bound readers without requiring a saved profile
+/// in clients that only use in-memory authorization.
+pub(crate) trait ReaderProvider: Send + Sync {
+    fn reader(&self) -> CoreResult<Option<Arc<Reader>>>;
+    fn invalidate(&self, reader: &Arc<Reader>);
+}
+
 impl ProfileSync {
     pub(crate) fn new(profile: &Path, device: Option<Arc<dyn StoreDevice>>) -> Self {
         Self {
@@ -365,8 +372,10 @@ impl ProfileSync {
             cached: Mutex::default(),
         }
     }
+}
 
-    pub(crate) fn invalidate(&self, reader: &Arc<Reader>) {
+impl ReaderProvider for ProfileSync {
+    fn invalidate(&self, reader: &Arc<Reader>) {
         if let Ok(mut cached) = self.cached.lock()
             && cached
                 .as_ref()
@@ -376,7 +385,7 @@ impl ProfileSync {
         }
     }
 
-    pub(crate) fn reader(&self) -> CoreResult<Option<Arc<Reader>>> {
+    fn reader(&self) -> CoreResult<Option<Arc<Reader>>> {
         let mut slot = self.cached.lock().map_err(|_| invalid())?;
         let file = match crate::auth::open_profile_file(&self.path) {
             Ok(file) => file,

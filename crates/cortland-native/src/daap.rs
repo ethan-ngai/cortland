@@ -4,7 +4,7 @@ mod listing;
 pub use listing::{CloudCursor, CloudPage, CloudPlaylist, CloudSong};
 mod session;
 pub use session::{LoginStep, SavedSession, StoreDevice, StoreLogin, StoreProtocol};
-pub(crate) use session::{ProfileSync, SESSION_FILE};
+pub(crate) use session::{ProfileSync, ReaderProvider, SESSION_FILE};
 mod store;
 use crate::cloud::{CloudLibrary, Recording, is_apple_media_url};
 use cortland_core::{CoreError, CoreResult};
