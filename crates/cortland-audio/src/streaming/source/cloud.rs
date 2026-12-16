@@ -1,11 +1,12 @@
 use super::{
-    ByteRange, MediaResource, StreamSource, header, media_bytes, playback, response_error,
+    ByteRange, StreamSource, header, media_bytes, playback, read_for_playback, response_error,
 };
 use crate::{
     native::decode::Decoder,
     streaming::{Emission, Producer},
 };
 use cortland_core::CoreResult;
+use cortland_native::cloud::Recording;
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{
@@ -18,14 +19,32 @@ use symphonia::core::{
     io::{MediaSource, MediaSourceStream},
     probe::Hint,
 };
+use ureq::http::Response;
 use url::Url;
 
 const BLOCK: u64 = 512 * 1024;
 
+trait UploadSource: Send + Sync {
+    fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)>;
+    fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)>;
+}
+
+impl UploadSource for StreamSource {
+    fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
+        self.cloud.resolve(id)
+    }
+
+    fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)> {
+        self.cdn_request(url.clone(), Some(range))
+    }
+}
+
 // Keep only one range in memory, including for long uploads and seeks near EOF.
 struct CloudFile {
-    source: Arc<StreamSource>,
-    url: Arc<Url>,
+    source: Arc<dyn UploadSource>,
+    id: Box<str>,
+    recording: Recording,
+    url: Url,
     cancelled: Arc<AtomicBool>,
     length: u64,
     position: u64,
@@ -34,39 +53,83 @@ struct CloudFile {
 }
 
 impl CloudFile {
-    fn open(source: &Arc<StreamSource>, url: Url, cancelled: Arc<AtomicBool>) -> CoreResult<Self> {
-        let (url, response) = source.cdn_request(
-            url,
-            Some(ByteRange {
-                offset: 0,
-                length: BLOCK,
-            }),
-        )?;
-        if !response.status().is_success() {
-            return Err(response_error(&response));
+    fn open(
+        source: Arc<dyn UploadSource>,
+        id: &str,
+        cancelled: Arc<AtomicBool>,
+    ) -> CoreResult<Self> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(crate::streaming::stopped());
         }
-        let length = response
-            .headers()
-            .get(header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok()?.split_once('/')?.1.parse::<u64>().ok())
-            .filter(|&n| n > 0)
-            .ok_or_else(|| playback("Missing library asset length"))?;
-        let bytes = media_bytes(
-            response,
-            Some(ByteRange {
-                offset: 0,
-                length: length.min(BLOCK),
-            }),
-        )?;
-        Ok(Self {
-            source: source.clone(),
-            url: Arc::new(url),
+        let (url, recording) = source.resolve(id)?;
+        let mut file = Self {
+            source,
+            id: id.into(),
+            recording,
+            url,
             cancelled,
-            length,
+            length: 0,
             position: 0,
             offset: 0,
-            bytes,
-        })
+            bytes: Vec::new(),
+        };
+        file.fill()?;
+        Ok(file)
+    }
+
+    fn fill(&mut self) -> CoreResult<()> {
+        let range = ByteRange {
+            offset: self.position,
+            length: if self.length == 0 {
+                BLOCK
+            } else {
+                BLOCK.min(self.length - self.position)
+            },
+        };
+        let fetch = |url: &Url| {
+            read_for_playback(&self.cancelled, || {
+                let (final_url, response) = self.source.range(url, range)?;
+                if !response.status().is_success() {
+                    return Err(response_error(&response));
+                }
+                let length = response
+                    .headers()
+                    .get(header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok()?.split_once('/')?.1.parse::<u64>().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| playback("Missing library asset length"))?;
+                if self.length != 0 && self.length != length {
+                    return Err(playback("Library asset length changed during playback"));
+                }
+                let bytes = media_bytes(
+                    response,
+                    Some(ByteRange {
+                        length: range.length.min(length),
+                        ..range
+                    }),
+                )?;
+                Ok((final_url, length, bytes))
+            })
+        };
+        let (url, length, bytes) = match fetch(&self.url) {
+            Err(error) if crate::streaming::refresh_signed_urls(&error) => {
+                // Resolve only the failed entry. Never send a subscriber token
+                // to the CDN, and never splice a different upload into a decoder.
+                let (url, recording) = self.source.resolve(&self.id)?;
+                if self.length != 0 && !self.recording.same_asset(&recording) {
+                    return Err(playback("Could not verify the renewed library asset"));
+                }
+                let block = fetch(&url)?;
+                self.recording = recording;
+                block
+            }
+            other => other?,
+        };
+        self.url = url;
+        self.length = length;
+        self.bytes = bytes;
+        self.offset = self.position;
+        Ok(())
     }
 }
 
@@ -100,18 +163,7 @@ impl Read for CloudFile {
             return Err(io::Error::other("Playback stopped"));
         }
         if !(self.offset..self.offset + self.bytes.len() as u64).contains(&self.position) {
-            let range = ByteRange {
-                offset: self.position,
-                length: BLOCK.min(self.length - self.position),
-            };
-            self.bytes = super::read_for_playback(&self.cancelled, || {
-                self.source.fetch_once(&MediaResource {
-                    url: self.url.clone(),
-                    byte_range: Some(range),
-                })
-            })
-            .map_err(io::Error::other)?;
-            self.offset = self.position;
+            self.fill().map_err(io::Error::other)?;
         }
         let count = self.bytes[(self.position - self.offset) as usize..]
             .as_ref()
@@ -129,8 +181,8 @@ impl Producer {
         position: Duration,
         handoff: bool,
     ) -> CoreResult<()> {
-        let (url, recording) = source.cloud.resolve(id)?;
-        let file = CloudFile::open(source, url, self.cancelled.clone())?;
+        let file = CloudFile::open(source.clone(), id, self.cancelled.clone())?;
+        let recording = file.recording.clone();
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
         let mut probe = Decoder::probe(stream, &Hint::new())?;
         recording.observe_stream(&mut probe);
@@ -159,13 +211,119 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct NoCredentials;
-    impl cortland_core::TokenProvider for NoCredentials {
-        fn developer_or_web_token(&self) -> CoreResult<String> {
-            unreachable!()
+    use std::sync::atomic::AtomicUsize;
+
+    const HASH: &str = "abcdef1234567890abcdef1234567890";
+
+    struct Fixture {
+        bytes: Vec<u8>,
+        resolutions: AtomicUsize,
+        renewed_hash: Option<&'static str>,
+        renewed_status: u16,
+        length_change: u64,
+    }
+
+    impl Fixture {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes,
+                resolutions: AtomicUsize::new(0),
+                renewed_hash: Some(HASH),
+                renewed_status: 206,
+                length_change: 0,
+            }
         }
-        fn media_user_token(&self) -> CoreResult<Option<String>> {
-            unreachable!()
+    }
+
+    impl UploadSource for Fixture {
+        fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
+            assert_eq!(id, "i.test");
+            let generation = self.resolutions.fetch_add(1, Ordering::Relaxed);
+            assert!(generation < 2);
+            let mut recording = Recording::default();
+            recording.asset_md5 = if generation == 0 {
+                Some(HASH)
+            } else {
+                self.renewed_hash
+            }
+            .map(str::to_owned);
+            Ok((
+                Url::parse(&format!("https://store.blobstore.apple.com/{generation}")).unwrap(),
+                recording,
+            ))
+        }
+
+        fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)> {
+            let renewed = url.path() == "/1";
+            let status = if renewed {
+                self.renewed_status
+            } else if range.offset == 0 {
+                206
+            } else {
+                403
+            };
+            let length = self.bytes.len() as u64;
+            let end = range.end()?.min(length - 1);
+            let total = if renewed {
+                length + self.length_change
+            } else {
+                length
+            };
+            let bytes = self.bytes[range.offset as usize..=end as usize].to_vec();
+            let response = Response::builder()
+                .status(status)
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {}-{end}/{total}", range.offset),
+                )
+                .body(ureq::Body::builder().data(bytes))
+                .unwrap();
+            Ok((url.clone(), response))
+        }
+    }
+
+    #[test]
+    fn renewal_preserves_every_decoded_sample() {
+        let samples = (0..BLOCK + 512).map(|i| i as i16).collect::<Vec<_>>();
+        let source = Arc::new(Fixture::new(tagged_wave(&samples)));
+        let file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut decoder =
+            Decoder::from_probe(Decoder::probe(stream, &Hint::new()).unwrap()).unwrap();
+        let mut expected = samples.iter();
+        while let Some(packet) = decoder.read().unwrap() {
+            for sample in packet {
+                assert_eq!(*sample, f32::from(*expected.next().unwrap()) / 32768.0);
+            }
+        }
+        assert!(expected.next().is_none());
+        assert_eq!(source.resolutions.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn unsafe_or_repeated_renewal_fails_without_advancing_the_reader() {
+        for (hash, status, change) in [
+            (None, 206, 0),
+            (Some("0123456789abcdef0123456789abcdef"), 206, 0),
+            (Some(HASH), 206, 1),
+            (Some(HASH), 403, 0),
+        ] {
+            let source = Arc::new(Fixture {
+                renewed_hash: hash,
+                renewed_status: status,
+                length_change: change,
+                ..Fixture::new(vec![42; BLOCK as usize + 4])
+            });
+            let mut file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
+            file.seek(SeekFrom::End(-2)).unwrap();
+            let mut buf = [0; 2];
+            assert!(file.read(&mut buf).is_err());
+            assert_eq!(buf, [0; 2]);
+            assert_eq!(file.stream_position().unwrap(), BLOCK + 2);
+            file.rewind().unwrap();
+            file.read_exact(&mut buf).unwrap();
+            assert_eq!(buf, [42; 2]);
+            assert_eq!(source.resolutions.load(Ordering::Relaxed), 2);
         }
     }
 
@@ -222,6 +380,48 @@ mod tests {
         check_upload(cortland_apple::MusicSession::from_environment()?)
     }
 
+    // Only the rejection is synthetic. Both playback resolutions and
+    // the byte ranges before and after expiry come from Apple.
+    struct ExpireOnce {
+        source: Arc<StreamSource>,
+        expired: AtomicBool,
+    }
+
+    impl UploadSource for ExpireOnce {
+        fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
+            self.source.resolve(id)
+        }
+
+        fn range(&self, url: &Url, range: ByteRange) -> CoreResult<(Url, Response<ureq::Body>)> {
+            if range.offset > 0 && !self.expired.swap(true, Ordering::Relaxed) {
+                return Err(cortland_core::CoreError::RequestRejected(403));
+            }
+            self.source.range(url, range)
+        }
+    }
+
+    fn check_renewal(source: Arc<StreamSource>, id: &str) -> CoreResult<()> {
+        let source = Arc::new(ExpireOnce {
+            source,
+            expired: AtomicBool::new(false),
+        });
+        let mut file = CloudFile::open(source.clone(), id, Arc::default())?;
+        if file.length < BLOCK + 64 || file.recording.asset_md5.is_none() {
+            eprintln!("renewal skipped for short or unidentified upload");
+            return Ok(());
+        }
+        let prefix = file.bytes[..64].to_vec();
+        file.seek(SeekFrom::End(-64)).unwrap();
+        let mut buf = [0; 64];
+        file.read_exact(&mut buf).unwrap();
+        assert!(source.expired.load(Ordering::Relaxed));
+        file.rewind().unwrap();
+        file.read_exact(&mut buf).unwrap();
+        assert!(prefix == buf);
+        eprintln!("renewal: simulated rejection, live seek and prefix match");
+        Ok(())
+    }
+
     fn check_upload(session: cortland_apple::MusicSession) -> CoreResult<()> {
         use crate::streaming::{
             Packet, Selection, StreamConfig, StreamEvent, StreamStartMode, WorkerWake, open,
@@ -230,6 +430,7 @@ mod tests {
 
         let config = StreamConfig::uploads(session.tokens());
         let track = first_upload(&session.catalog())?;
+        check_renewal(config.source.clone(), &track.id)?;
         let duration = track.duration;
         for offset in [
             Duration::ZERO,
@@ -293,7 +494,7 @@ mod tests {
             track.disc_number.is_some()
         );
         eprintln!(
-            "playback: artwork={} composer={} year={} track={} disc={} bitrate={} sampleRate={} cloudId={}",
+            "playback: artwork={} composer={} year={} track={} disc={} bitrate={} sampleRate={} cloudId={} assetHash={}",
             recording.has_artwork,
             recording.composer_name.is_some(),
             recording.year.is_some(),
@@ -301,7 +502,8 @@ mod tests {
             recording.disc_number.is_some(),
             recording.bit_rate.is_some(),
             recording.sample_rate.is_some(),
-            recording.cloud_id.is_some()
+            recording.cloud_id.is_some(),
+            recording.asset_md5.is_some()
         );
         let fields = serde_json::to_value(tags).unwrap();
         let present: Vec<_> = fields
@@ -318,9 +520,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn one_probe_recovers_id3_lyrics_and_still_decodes_audio() {
-        use cortland_native::cloud::Recording;
+    fn tagged_wave(samples: &[i16]) -> Vec<u8> {
         // ID3v2.3 preceding mono 8 kHz PCM. Use syncsafe tag length bytes.
         let mut bytes = b"ID3\x03\0\0\0\0\0\0".to_vec();
         for (key, value) in [
@@ -344,8 +544,19 @@ mod tests {
         let size = bytes.len() - 10;
         bytes[8] = (size >> 7) as u8;
         bytes[9] = (size & 127) as u8;
-        bytes.extend_from_slice(b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0");
-        bytes.extend_from_slice(b"\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\x01\0\x02\0");
+        let length = std::mem::size_of_val(samples) as u32;
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + length).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        bytes.extend_from_slice(b"\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data");
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        bytes
+    }
+
+    #[test]
+    fn one_probe_recovers_id3_lyrics_and_still_decodes_audio() {
+        let bytes = tagged_wave(&[1, 2]);
         let stream = MediaSourceStream::new(Box::new(io::Cursor::new(bytes)), Default::default());
         let mut probe = Decoder::probe(stream, &Hint::new()).unwrap();
         let recording = Recording::default();
@@ -377,15 +588,12 @@ mod tests {
 
     #[test]
     fn buffered_upload_seeks_and_stops_at_eof() {
-        let mut file = CloudFile {
-            source: Arc::new(StreamSource::new(Arc::new(NoCredentials), None)),
-            url: Arc::new(Url::parse("https://store.blobstore.apple.com/song").unwrap()),
-            cancelled: Arc::default(),
-            length: 8,
-            position: 4,
-            offset: 4,
-            bytes: vec![1, 2, 3, 4],
-        };
+        let mut file = CloudFile::open(
+            Arc::new(Fixture::new(vec![0, 0, 0, 0, 1, 2, 3, 4])),
+            "i.test",
+            Arc::default(),
+        )
+        .unwrap();
         file.seek(SeekFrom::End(-2)).unwrap();
         let mut buf = [0; 4];
         assert_eq!(file.read(&mut buf).unwrap(), 2);

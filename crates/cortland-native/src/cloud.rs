@@ -89,6 +89,12 @@ fn optional<'de, T: serde::de::DeserializeOwned, D: serde::Deserializer<'de>>(
 }
 
 impl Recording {
+    /// Compare two resolutions of the same library entry. Both must name a
+    /// specific asset before reusing decoded tags or resuming a byte stream.
+    pub fn same_asset(&self, other: &Self) -> bool {
+        matches!((&self.asset_md5, &other.asset_md5), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+    }
+
     /// Reuse the decoder's probe. No second stream or signed URL is needed.
     pub fn observe_stream(&self, probe: &mut symphonia::core::probe::ProbeResult) {
         self.embedded
@@ -409,8 +415,7 @@ fn remember(recent: &mut VecDeque<(String, Recording)>, id: &str, recording: &mu
     // probe only if the same library entry still points at the same bytes.
     if let Some(index) = recent.iter().position(|(key, _)| key == id)
         && let Some((_, previous)) = recent.remove(index)
-        && let (Some(old), Some(new)) = (&previous.asset_md5, &recording.asset_md5)
-        && old.eq_ignore_ascii_case(new)
+        && previous.same_asset(recording)
     {
         recording.embedded = previous.embedded;
     }
