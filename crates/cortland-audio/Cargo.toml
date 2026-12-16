@@ -50,7 +50,7 @@ coreaudio-rs = { version = "0.13", default-features = false, features = ["core_a
 tempfile = "3"
 
 [features]
-default = ["legacy-account"]
+default = ["legacy-account", "rust-spatial"]
 profile-tokens = ["cortland-native/profile-tokens"]
 legacy-account = ["profile-tokens", "cortland-native/legacy-account"]
 isolated-session = ["rust-spatial"]

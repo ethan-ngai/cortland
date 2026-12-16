@@ -90,7 +90,15 @@ jobs:
           desktop=target/debug/cortland-desktop
           audio=target/debug/cortland-audio
           if [[ "$RUNNER_OS" == macOS ]]; then
+            for binary in "$desktop" "$audio"; do
+              otool -L "$binary" > "$RUNNER_TEMP/audio-dependencies"
+              if grep -Fq "libcortland_spatial.dylib" "$RUNNER_TEMP/audio-dependencies"; then
+                echo "Default build linked the legacy audio bridge" >&2
+                exit 1
+              fi
+            done
             desktop="$(scripts/macos-cargo-runner.sh --package-only "$desktop")"
+            test ! -e target/debug/Cortland.app/Contents/Frameworks/libcortland_spatial.dylib
           elif [[ "$RUNNER_OS" == Windows ]]; then
             interpreter=python
             desktop+=.exe
