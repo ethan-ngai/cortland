@@ -49,6 +49,9 @@ impl WebTokens {
 }
 
 impl WebDeveloperToken {
+    /// Maximum encoded size of a browser developer JWT.
+    pub const MAX_BYTES: usize = 8192;
+
     /// Supply an explicitly browser-visible developer token. Never replace
     /// an expired or malformed override with a different developer's token.
     pub fn for_origin(value: String, origin: &str) -> CoreResult<Self> {
@@ -228,7 +231,7 @@ fn parse_for(value: &str, now: u64, origin: Option<&str>) -> Option<Developer> {
         origin: Option<Vec<String>>,
     }
 
-    if value.len() > 8192 {
+    if value.len() > WebDeveloperToken::MAX_BYTES {
         return None;
     }
     let mut parts = value.split('.');

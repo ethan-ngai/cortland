@@ -6,17 +6,9 @@ mod assets;
 mod service;
 #[cfg(feature = "project-signer")]
 mod signer;
+mod token;
 
 use std::{path::Path, time::Duration};
-
-// Never use native session credentials as a browser-visible token.
-fn browser_token() -> Result<Option<String>, &'static str> {
-    match std::env::var("CORTLAND_WEB_DEVELOPER_TOKEN") {
-        Ok(value) => Ok(Some(value)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(_) => Err("Invalid web developer token"),
-    }
-}
 
 /// Serve a generated page on an IPv4 loopback listener. The callback
 /// runs after binding and must return promptly so the browser can connect.
@@ -29,7 +21,7 @@ pub fn run_local(
     service::local(
         port.map(parse_port).transpose()?.unwrap_or(0),
         assets::Assets::load(directory)?,
-        browser_token()?,
+        token::configured()?,
         lifetime,
         ready,
     )

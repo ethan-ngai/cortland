@@ -1,6 +1,9 @@
 //! Loopback probe and optional reverse-proxy endpoint. Only custom signed
 //! tokens embed the configured origin.
-use crate::assets::Assets;
+use crate::{
+    assets::Assets,
+    token::{self, Override, Source},
+};
 use http_body_util::Full;
 use hyper::{
     Method, Request, Response, StatusCode, body::Bytes, header, server::conn::http1,
@@ -103,21 +106,22 @@ pub(super) fn serve(issuer: crate::signer::Issuer, port: u16) -> Result<(), &'st
 fn web(
     origin: String,
     assets: Assets,
-    supplied: Option<String>,
-    on_first_token: impl Fn(&str) + Send + Sync + 'static,
+    supplied: Option<Override>,
+    on_new_token: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<Endpoint, &'static str> {
-    use cortland_apple::WebDeveloperToken;
-    let token = match supplied {
-        Some(value) => WebDeveloperToken::for_origin(value, &origin)
-            .map_err(|_| "Invalid or expired web developer token for this origin")?,
-        None => WebDeveloperToken::default(),
-    };
-    let first = std::sync::Once::new();
+    let token = Source::new(&origin, supplied)?;
+    let last = std::sync::Mutex::new(None);
     Ok(Endpoint {
         origin,
         token: Box::new(move || {
+            // Serialize reads and comparisons so concurrent page loads see
+            // each rotation once, including a return to a previous token.
+            let mut last = last.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             let value = token.get().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            first.call_once(|| on_first_token(&value));
+            if last.as_ref() != Some(&value) {
+                on_new_token(&value);
+                *last = Some(value.clone());
+            }
             Ok(Bytes::from(value))
         }),
         assets,
@@ -126,34 +130,46 @@ fn web(
 
 pub(super) fn serve_web(origin: String, port: u16) -> Result<(), &'static str> {
     run(port, None, |_| {
-        web(origin, Assets::default(), crate::browser_token()?, |_| {})
+        web(origin, Assets::default(), token::configured()?, |_| {})
     })
 }
 
-// Compare the first browser token only. A blocked native request must
-// never delay MusicKit startup or change the browser's authorization state.
-fn compare_native_access(token: &str) {
-    let developer = token.to_owned();
-    let launched = std::thread::Builder::new()
-        .name("cortland-catalog-check".into())
-        .spawn(
-            move || match cortland_apple::MusicSession::check_developer_access(developer) {
-                Ok(()) => eprintln!("Native catalog accepted the browser developer token."),
-                Err(cortland_core::CoreError::DeveloperAccessDenied(status)) => {
-                    eprintln!("Native catalog denied the browser developer token (HTTP {status}).")
+// Keep the native check off the browser request path. A slow response
+// for a previous token must not be reported as the result of a rotation.
+fn native_check() -> impl Fn(&str) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let current = Arc::new(AtomicU64::new(0));
+    move |token| {
+        let current = current.clone();
+        let generation = current.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let developer = token.to_owned();
+        let launched = std::thread::Builder::new()
+            .name("cortland-catalog-check".into())
+            .spawn(move || {
+                let result = cortland_apple::MusicSession::check_developer_access(developer);
+                if generation != current.load(Ordering::Relaxed) {
+                    return;
                 }
-                Err(_) => eprintln!("Could not verify native catalog access."),
-            },
-        );
-    if launched.is_err() {
-        eprintln!("Could not start the native catalog check.");
+                match result {
+                    Ok(()) => eprintln!("Native catalog accepted the browser developer token."),
+                    Err(cortland_core::CoreError::DeveloperAccessDenied(status)) => {
+                        eprintln!(
+                            "Native catalog denied the browser developer token (HTTP {status})."
+                        )
+                    }
+                    Err(_) => eprintln!("Could not verify native catalog access."),
+                }
+            });
+        if launched.is_err() {
+            eprintln!("Could not start the native catalog check.");
+        }
     }
 }
 
 pub(super) fn local(
     port: u16,
     assets: Assets,
-    supplied: Option<String>,
+    supplied: Option<Override>,
     lifetime: Option<Duration>,
     ready: impl FnOnce(u16) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
@@ -162,7 +178,7 @@ pub(super) fn local(
             format!("http://127.0.0.1:{port}"),
             assets,
             supplied,
-            compare_native_access,
+            native_check(),
         )?;
         ready(port)?;
         Ok(endpoint)
@@ -251,30 +267,88 @@ mod tests {
         assert_eq!(response.headers()["referrer-policy"], "strict-origin");
     }
 
-    #[test]
-    fn fixed_origin_compares_only_the_first_served_browser_token() {
+    fn browser_jwt(origin: &str, lifetime: u64) -> String {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        use std::sync::mpsc;
-
-        let origin = "http://127.0.0.1:4321";
         let encode = |v: serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let token = format!(
+        format!(
             "{}.{}.{}",
             encode(serde_json::json!({"alg":"ES256","kid":"ABCD123456"})),
             encode(
-                serde_json::json!({"iss":"TEAM123456","iat":now,"exp":now+600,"origin":[origin]})
+                serde_json::json!({"iss":"TEAM123456","iat":now,"exp":now+lifetime,"origin":[origin]})
             ),
             URL_SAFE_NO_PAD.encode([0; 64])
+        )
+    }
+
+    #[test]
+    fn rotation_revalidates_before_serving_and_compares_each_new_token_once() {
+        use std::fs;
+        let origin = "https://music.example:8443";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let first = browser_jwt(origin, 600);
+        let second = browser_jwt(origin, 1200);
+        let provider = || Some(Override::File(path.clone()));
+        let (send, received) = std::sync::mpsc::channel();
+        assert!(web(origin.into(), Assets::default(), provider(), |_| panic!()).is_err());
+        fs::write(&path, format!("{first}\r\n")).unwrap();
+        let endpoint = web(origin.into(), Assets::default(), provider(), move |token| {
+            send.send(token.to_owned()).unwrap();
+        })
+        .unwrap();
+        assert!(received.try_recv().is_err());
+        assert_eq!(endpoint.content(&request()).unwrap().1, first);
+        assert_eq!(received.try_recv().unwrap(), first);
+
+        for invalid in [
+            browser_jwt(origin, 0),
+            browser_jwt("https://other.example", 600),
+            format!("{first}\n{second}"),
+            format!("{first}\n\n"),
+            "x".repeat(8195),
+            "subscriber".into(),
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert_eq!(
+                endpoint.content(&request()),
+                Err(StatusCode::SERVICE_UNAVAILABLE)
+            );
+        }
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            endpoint.content(&request()),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
         );
-        let (send, received) = mpsc::channel();
+        assert!(received.try_recv().is_err());
+
+        let next = dir.path().join("next");
+        fs::write(&next, format!("{second}\n")).unwrap();
+        fs::rename(next, &path).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert_eq!(endpoint.content(&request()).unwrap().1, second));
+            }
+        });
+        assert_eq!(received.try_recv().unwrap(), second);
+        assert!(received.try_recv().is_err());
+        fs::write(&path, &first).unwrap();
+        assert_eq!(endpoint.content(&request()).unwrap().1, first);
+        assert_eq!(received.try_recv().unwrap(), first);
+    }
+
+    #[test]
+    fn fixed_origin_compares_only_the_first_served_browser_token() {
+        let origin = "http://127.0.0.1:4321";
+        let token = browser_jwt(origin, 600);
+        let (send, received) = std::sync::mpsc::channel();
         let endpoint = web(
             origin.into(),
             Assets::default(),
-            Some(token.clone()),
+            Some(Override::Inline(token.clone())),
             move |value| {
                 send.send(value.to_owned()).unwrap();
             },
@@ -295,7 +369,7 @@ mod tests {
             web(
                 "http://127.0.0.1:4322".into(),
                 Assets::default(),
-                Some(token),
+                Some(Override::Inline(token)),
                 |_| panic!()
             )
             .is_err()
@@ -317,7 +391,7 @@ mod tests {
         let result = local(
             0,
             Assets::default(),
-            Some("private".into()),
+            Some(Override::Inline("private".into())),
             None,
             |_| panic!(),
         );

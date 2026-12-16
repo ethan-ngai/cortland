@@ -36,3 +36,4 @@ zeroize = { version = "1", optional = true }
 
 [dev-dependencies]
 base64 = "0.22"
+tempfile = "3"

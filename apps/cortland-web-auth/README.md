@@ -21,7 +21,7 @@ Use only your own trusted Trunk output for either command. Select **Continue wit
 
 By default the local server binds an ephemeral IPv4 loopback port and serves only the generated HTML, loader, Wasm and developer-token endpoint. The Rust client downloads the public Music web entry module without subscriber credentials, resolves its Music developer token and caches it in memory. The binding and claims can change when Apple updates the site. A failed lookup stops the probe. Run `cargo test -p cortland-apple --lib live_public_developer_token -- --ignored` to check discovery against Apple’s public US storefront.
 
-On the first successful local token fetch, the launcher checks the same developer token against the same catalog query with the native Rust client. The terminal reports only the outcome. Compare it with the developer status on the page. The native request includes neither a browser origin nor subscriber credentials. The comparison runs once per launch and does not block sign-in. Even if both checks pass, subscriber consent and permission to use a grant in the desktop app still require separate verification.
+On the first successful local token fetch, the launcher checks the same developer token against the same catalog query with the native Rust client. The terminal reports only the outcome. Compare it with the developer status on the page. The native request includes neither a browser origin nor subscriber credentials. The comparison repeats when the served developer token changes. It runs in the background and discards late results after rotation. Even if both checks pass, subscriber consent and permission to use a grant in the desktop app still require separate verification.
 
 For a dedicated HTTPS test origin, run `cargo run --locked -p cortland-web-auth -- serve-web "$HTTPS_ORIGIN" 8787` and use the reverse-proxy settings below. This mode checks the request origin locally. It cannot change the origin claims in Apple’s public token.
 
@@ -29,7 +29,21 @@ For a dedicated HTTPS test origin, run `cargo run --locked -p cortland-web-auth 
 
 The page checks developer access independently of MusicKit initialization, so its result remains visible even if MusicKit fails to start. It requests a fixed public catalog query from the actual browser origin without cookies or subscriber credentials. An HTTP 401 here is independent of the Apple Account sign-in. The page still permits consent, rechecking and disconnection so the two results can be compared.
 
-For `local` or `serve-web`, the host accepts an optional `CORTLAND_WEB_DEVELOPER_TOKEN` environment variable. Only use an Apple Music developer JWT intended for distribution to web clients. Site visitors can read it. Never use a private key, Music User Token or native account credentials. The host checks the token shape, lifetime and any explicit origin list before launching. Apple verifies the signature. An invalid override fails without falling back to the public token. Restart the host to rotate the override. For an origin-bound token, use the fixed port form of `local` or the configured HTTPS origin of `serve-web`.
+Use a [developer JWT](https://developer.apple.com/documentation/applemusicapi/generating-developer-tokens) intended for distribution to web clients. Site visitors can read it. Never use a private key, Music User Token or native account credentials. For an origin-bound token, use the exact scheme, hostname and port listed in its origin claim. Apple verifies the signature.
+
+For `local`, desktop `--check-web-access` and `serve-web`, configure at most one of these options.
+
+- `CORTLAND_WEB_DEVELOPER_TOKEN_FILE` points to a regular file containing one browser developer JWT with an optional final LF or CRLF. Keep the file outside the repository and web root. To rotate, atomically replace the file and reload the page on the same origin.
+- `CORTLAND_WEB_DEVELOPER_TOKEN` supplies the browser developer JWT directly. Restart the host to rotate it.
+
+For example, with a token valid for `http://127.0.0.1:59387`, run
+
+```sh
+CORTLAND_WEB_DEVELOPER_TOKEN_FILE="$HOME/.config/cortland/web-developer.jwt" \
+  cargo run --locked -p cortland-web-auth -- local apps/cortland-web-auth/dist 59387
+```
+
+The host checks token format, lifetime and any explicit origin list before launching. It reopens the configured file for each developer token request. Missing, invalid or expired replacements return HTTP 503 until a valid file is restored. Neither override falls back to the public token. Without either option the host still tries Apple's public Music web token, which failed the catalog check on the loopback origin.
 
 ## Optional comparison with a project signer
 
@@ -67,7 +81,7 @@ A successful browser check leaves native access unverified. Do not copy tokens f
 
 ### Verification boundary
 
-The probe requests its developer token from the same origin with redirects and caching disabled. It checks one storefront and up to one library song, rejecting malformed resources and API errors. The page waits for MusicKit to finish authorization, including its own storefront check. An early positive event is provisional. A duplicate signed-out event preserves the failure message. If the popup returns before the grant, the page accepts a late event for five seconds. After that, select Recheck to verify access. Authorization or user token changes during a request invalidate the check and clear any earlier success. If MusicKit still reports authorization, the page retries an interrupted check once from the beginning, discarding all previous pages. You can always start a new check after a change. The page uses `strict-origin` so the Apple consent popup can identify its opener without receiving a path or query. Avoid `no-referrer` on this page, including at a reverse proxy. See the [MusicKit popup failure report](https://developer.apple.com/forums/thread/837028).
+The probe requests its developer token from the same origin with redirects and caching disabled. It checks one storefront and up to one library song, rejecting malformed resources and API errors. The page waits for MusicKit to finish authorization, including its own storefront check. If that check fails, the page can display an HTTP error when the browser exposes [a single matching response status](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceResourceTiming/responseStatus) for the storefront request during this attempt. An early positive event is provisional. A duplicate signed-out event preserves the failure message. If the popup returns before the grant, the page accepts a late event for five seconds. After that, select Recheck to verify access. Authorization or user token changes during a request invalidate the check and clear any earlier success. If MusicKit still reports authorization, the page retries an interrupted check once from the beginning, discarding all previous pages. You can always start a new check after a change. The page uses `strict-origin` so the Apple consent popup can identify its opener without receiving a path or query. Avoid `no-referrer` on this page, including at a reverse proxy. See the [MusicKit popup failure report](https://developer.apple.com/forums/thread/837028).
 
 On macOS arm64, clean Chrome sessions reached the Apple sign-in form on `idmsa.apple.com` with the public token through both loopback and an HTTPS proxy. Closing the popup enabled retry and retry reopened Apple sign-in. No credentials were entered. The native storefront API rejected pairing this token with a saved native subscriber grant. The original saved pair still passed the upload decoder test.
 
