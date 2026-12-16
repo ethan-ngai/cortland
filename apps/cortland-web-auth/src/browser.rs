@@ -142,6 +142,25 @@ async fn request(
     Ok(body)
 }
 
+// MusicKit can retain a grant after a personalized request fails. Use only
+// its numeric response status. Error messages may contain account details.
+fn request_error(error: &JsValue, fallback: &'static str) -> &'static str {
+    let status = Reflect::get(error, &"data".into())
+        .and_then(|data| Reflect::get(&data, &"status".into()))
+        .ok()
+        .and_then(|value| value.as_f64());
+    match status {
+        Some(401.) => {
+            "Apple rejected this request (HTTP 401). Check developer access before signing in again."
+        }
+        Some(403.) => {
+            "Apple denied this request (HTTP 403). Check subscription and app permissions."
+        }
+        Some(429.) => "Apple is rate limiting requests (HTTP 429). Try again later.",
+        _ => fallback,
+    }
+}
+
 async fn check_upload(
     kit: &MusicKit,
     status: &Element,
@@ -151,7 +170,9 @@ async fn check_upload(
     let fetch = async |path: String| -> Result<Page, &'static str> {
         let body = request(kit, grant, generation, &path)
             .await
-            .map_err(|_| "Apple Music library request failed. Try again.")?;
+            .map_err(|error| {
+                request_error(&error, "Apple Music library request failed. Try again.")
+            })?;
         let json = js_sys::JSON::stringify(&body)
             .ok()
             .and_then(|v| v.as_string())
@@ -171,7 +192,7 @@ async fn check_upload(
             Step::Verify(id) => {
                 status.set_text_content(Some("Verifying the upload in your library…"));
                 let page = fetch(format!(
-                    "/v1/me/library/songs/{id}?include=catalog,albums,artists"
+                    "/v1/me/library/songs/{id}?include=catalog,albums,artists&extend=inFavorites"
                 ))
                 .await?;
                 return page.report(&id);
@@ -180,20 +201,29 @@ async fn check_upload(
     }
 }
 
-async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Check> {
-    for check in [Check::Storefront, Check::Library] {
+async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), &'static str> {
+    for (check, fallback) in [
+        (
+            Check::Storefront,
+            "Signed in, but Apple Music could not verify your storefront. Try again.",
+        ),
+        (
+            Check::Library,
+            "Storefront verified, but the library check failed. Try again.",
+        ),
+    ] {
         let body = request(kit, grant, generation, check.path())
             .await
-            .map_err(|_| check)?;
+            .map_err(|error| request_error(&error, fallback))?;
         let data = Reflect::get(&body, &"data".into())
             .and_then(|v| v.dyn_into::<Array>())
-            .map_err(|_| check)?;
+            .map_err(|_| fallback)?;
         if data.length() == 0 && check.accepts(0, "", "") {
             continue;
         }
         let first = data.get(0);
         if !first.is_object() {
-            return Err(check);
+            return Err(fallback);
         }
         let field = |key: &str| {
             Reflect::get(&first, &key.into())
@@ -202,7 +232,7 @@ async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Ch
                 .unwrap_or_default()
         };
         if !check.accepts(data.length() as usize, &field("type"), &field("id")) {
-            return Err(check);
+            return Err(fallback);
         }
     }
     Ok(())
@@ -329,12 +359,7 @@ impl Controls {
                     check_upload(&kit, &controls.status, &controls.grant, generation).await
                 }
                 Ok(()) => Ok("Storefront and library access verified in this browser.".to_owned()),
-                Err(Check::Storefront) => {
-                    Err("Signed in, but Apple Music could not verify your storefront. Try again.")
-                }
-                Err(Check::Library) => {
-                    Err("Storefront verified, but the library check failed. Try again.")
-                }
+                Err(message) => Err(message),
             };
             let authorized = kit.authorized().ok();
             if !controls.grant.finish_check(generation) {

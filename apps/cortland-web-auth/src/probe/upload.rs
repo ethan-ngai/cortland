@@ -264,12 +264,14 @@ mod tests {
     #[test]
     fn exact_upload_report_never_includes_values_or_infers_lyrics() {
         let mut data = json!({"data":[{"id":"i.private","type":"library-songs","attributes":{
-            "name":"secret","playParams":{"id":"i.private","kind":"song","isLibrary":true}
+            "name":"secret","inFavorites":false,"playParams":{"id":"i.private","kind":"song","isLibrary":true}
         }}]});
         for flag in [Value::Null, json!(true), json!(false)] {
             data["data"][0]["attributes"]["hasLyrics"] = flag.clone();
             let result = page(data.clone());
             let report = result.report("i.private").unwrap();
+            assert!(report.contains("inFavorites"));
+            assert!(!report.contains("inFavorites: false"));
             assert!(report.contains(if flag.is_null() {
                 "missing"
             } else if flag == true {
