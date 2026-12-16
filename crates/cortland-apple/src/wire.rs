@@ -2,8 +2,8 @@ mod upload;
 use crate::artwork_motion::Motion;
 use cortland_core::{
     AlbumDetails, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
-    ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink, PlaylistFolder,
-    PlaylistPage, SearchResultId, Track,
+    ArtworkPalette, AudioQuality, Collection, CollectionKind, DiscoveryLink, LibraryPlayback,
+    PlaylistFolder, PlaylistPage, SearchResultId, Track,
 };
 use serde::Deserialize;
 use std::{
@@ -105,7 +105,7 @@ pub(crate) struct Attributes {
     composer_name: Option<String>,
     has_lyrics: Option<bool>,
     audio_variants: Vec<String>,
-    play_params: Option<PlayParameters>,
+    play_params: Option<LibraryPlayback>,
 }
 
 #[derive(Deserialize)]
@@ -114,17 +114,6 @@ pub(crate) struct LocalizedText {
     pub(crate) string: String,
     #[serde(rename = "contentIds", default)]
     pub(crate) content_ids: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PlayParameters {
-    id: Option<String>,
-    kind: Option<String>,
-    #[serde(default)]
-    is_library: bool,
-    catalog_id: Option<String>,
-    global_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -593,14 +582,13 @@ impl Resource {
     }
 
     fn has_cloud_playback(&self) -> bool {
-        self.kind == "library-songs"
-            && Track::is_cloud_id(&self.id)
-            && self.catalog_id_ref().is_none_or(str::is_empty)
-            && self.attributes.play_params.as_ref().is_some_and(|params| {
-                params.is_library
-                    && params.kind.as_deref() == Some("song")
-                    && params.id.as_deref() == Some(self.id.as_str())
-            })
+        self.attributes.play_params.as_ref().is_some_and(|params| {
+            params.identifies_upload(
+                &self.kind,
+                &self.id,
+                self.related("catalog").next().is_some(),
+            )
+        })
     }
 
     pub(crate) fn library_song(&self) -> Track {

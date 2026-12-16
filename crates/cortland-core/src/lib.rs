@@ -37,7 +37,7 @@ pub use settings::{
     SidebarVisibility, StartupBehavior, StereoQuality, StorageSettings, ThemePreference,
     TrackClickBehavior,
 };
-pub use track_playback::TrackPlayback;
+pub use track_playback::{LibraryPlayback, TrackPlayback};
 pub use traits::{
     CatalogProvider, CoreError, CoreResult, LibraryUpdate, PlaybackEngine, PlaybackPreference,
     PlaylistDetails, PlaylistEdits, PlaylistPreview, SecretStore, TokenProvider,
