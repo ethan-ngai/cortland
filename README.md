@@ -145,7 +145,10 @@ The Rust player accepts the [Native Core v0.2.0 method set](https://github.com/I
 | `uploadMetadata` | Pass an upload’s `trackId` to read the player’s private in-memory cache. Check `hello.capabilities.uploadMetadata` first. A null result means no cached recording. Within a result, `playback` holds Apple asset metadata and `stream` stays null until probed. The same snapshot supplies `resolved.tags` and `resolved.sources` for stream and playback fields. When the stream duration is known, `parsedLyrics` includes validated timing or untimed lines. An empty lyrics field after probing says nothing about cloud attachments. No extra stream is opened. |
 | `prepareRadio`, `playRadio` | Use `stationId` for one of Apple's six public broadcasts. Preparation verifies decoded audio and stays reusable for 20 seconds. Live seeking is unsupported. |
 | `pause`, `resume`, `volume`, `state`, `stop` | Volume accepts `percent` from 0 to 100. State reports available source format, output rate and PCM queue health. Queue counts are in output frames. |
+| `disconnect` | When `hello.capabilities.disconnect` is true, stop playback and release the streaming session and upload cache. Upload metadata reads then return `signIn`. Public radio remains available. Restart the process to reconnect. |
 | `logout`, `close` | Logout removes only the managed session directory. Close exits without deleting it. |
+
+Send `disconnect` separately to each service. Repeating it is safe. It leaves saved profiles, inherited environment variables and browser consent unchanged.
 
 For a public radio check, send each line after receiving the preceding reply.
 
@@ -169,7 +172,8 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 
 | Method | Parameters |
 | --- | --- |
-| `hello` | None. In `capabilities`, `localMetadata` reports a configured Music folder and `storeReader` is `null` (no provider), `profile` (lazy profile lookup) or `attached` (injected reader). Discovery never opens a Store session. Cloud songs, playlists and attachments can still return `authRequired`. |
+| `disconnect` | Release this service’s catalog, caches and Store reader. Only `hello` and `disconnect` remain available. Other valid requests return `authRequired`. Restart the process to reconnect. |
+| `hello` | None. `capabilities.sessionActive` reports whether the session is still loaded. In `capabilities`, `localMetadata` reports a configured Music folder and `storeReader` is `null` (no provider), `profile` (lazy profile lookup) or `attached` (injected reader). Discovery never opens a Store session. Cloud songs, playlists and attachments can still return `authRequired`. |
 | `discovery` | `page` is `Home`, `New`, `Radio` or `MadeForYou`. Returns sections, `account_required` and `incomplete`. Motion URLs are omitted. |
 | `libraryContains`, `libraryRating` | `item` holds one typed ID, for example `{"song":"123"}`. Other keys are `artist`, `album`, `playlist` and `musicVideo`. Membership requires a catalog ID. Rating returns `like`, `dislike` or null. |
 | `editablePlaylist` | Catalog playlist `id`. Returns the matching editable library playlist or null. |
