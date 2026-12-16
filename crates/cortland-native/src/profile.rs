@@ -6,12 +6,37 @@ use cortland_core::{CoreError, CoreResult, TokenProvider};
 use serde::Deserialize;
 use std::{
     fs,
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::RwLock,
     time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+
+// Operate on the opened file so a link swapped in during sign-in cannot
+// redirect a checkpoint copy or permission change to an unrelated file.
+pub(super) fn open_profile_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.nlink() != 1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(file)
+}
 
 const TOKEN_LIMIT: u64 = 64 * 1024;
 const TOKEN_EXPIRY_SKEW_SECS: u64 = 60;
@@ -101,7 +126,7 @@ impl ProfileTokens {
         }
 
         let mut value = Zeroizing::new(String::new());
-        let file = super::auth::open_profile_file(&path).map_err(|_| sign_in())?;
+        let file = open_profile_file(&path).map_err(|_| sign_in())?;
         // A renewal can replace the profile between the cache lookup and open.
         // Only cache bytes under the stamp of the handle they were read from.
         let stamp = FileStamp::from_metadata(&file.metadata().map_err(|_| sign_in())?)?;

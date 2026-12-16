@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 pub(crate) fn connection_path() -> CoreResult<PathBuf> {
     Ok(config_dir()?.join("apple-music.json"))
 }

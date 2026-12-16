@@ -3,8 +3,10 @@
 mod listing;
 pub use listing::{CloudCursor, CloudPage, CloudPlaylist, CloudSong};
 mod session;
+#[cfg(feature = "legacy-account")]
+pub(crate) use session::SESSION_FILE;
 pub use session::{LoginStep, SavedSession, StoreDevice, StoreLogin, StoreProtocol};
-pub(crate) use session::{ProfileSync, ReaderProvider, SESSION_FILE};
+pub(crate) use session::{ProfileSync, ReaderProvider};
 mod store;
 use crate::cloud::{CloudLibrary, Recording, is_apple_media_url};
 use cortland_core::{CoreError, CoreResult};

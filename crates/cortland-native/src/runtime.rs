@@ -52,6 +52,7 @@ impl Runtime {
         &self.profile
     }
 
+    #[cfg(feature = "legacy-account")]
     pub(crate) fn auth_command_for(&self, profile: &Path) -> Command {
         let mut command = Command::new(&self.helper);
         #[cfg(target_os = "macos")]

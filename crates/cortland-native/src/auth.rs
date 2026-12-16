@@ -16,7 +16,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::{
-    profile::ProfileTokens,
+    profile::{ProfileTokens, open_profile_file},
     runtime::{Runtime, read_event},
 };
 
@@ -587,31 +587,6 @@ impl Drop for PendingProfile {
             let _ = fs::remove_dir_all(&self.staging);
         }
     }
-}
-
-// Operate on the opened file so a link swapped in during sign-in cannot
-// redirect a checkpoint copy or permission change to an unrelated file.
-pub(super) fn open_profile_file(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if metadata.nlink() != 1 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-    }
-    Ok(file)
 }
 
 fn create_private_dir(path: &Path) -> CoreResult<()> {

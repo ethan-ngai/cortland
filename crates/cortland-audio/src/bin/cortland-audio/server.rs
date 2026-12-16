@@ -1,12 +1,12 @@
 //! One owner serializes playback and replies. At most one account job and
 //! one radio lookup run outside the command loop at any time.
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 use super::PlaybackEngine;
 use super::{
     Failure, Params, Payload, Player, Radio, Reply, Request, failure_reply, parse_request,
     read_request,
 };
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -21,7 +21,7 @@ enum Event {
     Request(Request),
     Invalid(Option<u64>),
     End(io::Result<()>),
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     Account {
         id: u64,
         auth: bool,
@@ -51,7 +51,7 @@ fn read(mut input: impl BufRead, tx: SyncSender<Event>) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AccountJob {
     Setup,
@@ -59,16 +59,16 @@ enum AccountJob {
 }
 
 struct Jobs {
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     account: Option<AccountJob>,
     radio: bool,
     discard_station: bool,
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     cancel: Arc<AtomicBool>,
     tx: SyncSender<Event>,
 }
 
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 impl Drop for Jobs {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
@@ -87,16 +87,16 @@ impl Jobs {
         request: Request,
     ) -> Result<Option<Payload>, Failure> {
         let method = request.method.as_str();
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         let id = request.id;
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         if self.account.is_some() && matches!(method, "auth" | "logout" | "setup" | "session")
             || self.account == Some(AccountJob::Auth)
                 && matches!(method, "play" | "seek" | "playRadio" | "uploadMetadata")
         {
             return Err(BUSY);
         }
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         if matches!(method, "auth" | "setup") && request.params == Params::default() {
             let account = player.account.clone().ok_or(Failure::UNSUPPORTED)?;
             let auth = method == "auth";
@@ -174,11 +174,11 @@ pub(super) fn serve(
         })?;
     let mut jobs = Jobs {
         tx,
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         account: None,
         radio: false,
         discard_station: false,
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         cancel: Arc::default(),
     };
     let mut bytes = Vec::new();
@@ -194,7 +194,7 @@ pub(super) fn serve(
                     Err(err) => (Some(id), Err(err)),
                 }
             }
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             Event::Account { id, auth, result } => {
                 jobs.account = None;
                 let restore =
@@ -348,7 +348,7 @@ mod tests {
         assert!(matches!(player.execute(query()), Err(Failure::UNSUPPORTED)));
     }
 
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     #[test]
     fn auth_serializes_account_access_but_keeps_state_responsive() {
         let (tx, _rx) = mpsc::sync_channel(1);

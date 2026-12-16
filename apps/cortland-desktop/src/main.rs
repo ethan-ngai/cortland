@@ -1,16 +1,16 @@
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 mod account_check;
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 mod connect;
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 mod connection;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod media_session;
-#[cfg(all(target_os = "macos", not(feature = "isolated-session")))]
+#[cfg(all(target_os = "macos", legacy_account))]
 mod music_video;
 mod playhead;
 mod preferences;
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 mod profiles;
 mod session;
 #[cfg(target_os = "windows")]
@@ -22,7 +22,7 @@ use cortland_audio::streaming::StreamConfig;
 use cortland_core::{AppSettings, CoreError, CoreResult, PlaybackEngine, TokenProvider};
 use cortland_ui::{CortlandApp, CortlandAssets, register_fonts, theme::TRAFFIC_LIGHT_INSET};
 use gpui_kit::*;
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 use profiles::{AppleSetup, ConnectLaunch, configure_services, with_bundled_runtime};
 use std::{
     env,
@@ -99,12 +99,12 @@ fn main() -> ExitCode {
         return check_web_access(directory.as_ref());
     }
     let (send, inbox) = async_channel::bounded(8);
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     let initial = first
         .as_ref()
         .and_then(|arg| arg.to_str())
         .and_then(cortland_core::MusicLink::parse);
-    #[cfg(feature = "isolated-session")]
+    #[cfg(not(legacy_account))]
     let startup = match (first.as_deref(), second) {
         (None, None) => token_startup(),
         (Some(flag), None) if flag == "--token-session" => token_startup(),
@@ -112,7 +112,7 @@ fn main() -> ExitCode {
             "Expected --token-session or --check-web-access DIST_DIRECTORY".into(),
         )),
     };
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     let startup = match (first.as_deref(), second) {
         (Some(flag), None) if flag == "--token-session" => token_startup(),
         (Some(_), None) if initial.is_some() => {
@@ -187,7 +187,7 @@ fn main() -> ExitCode {
 
         match startup {
             Startup::Player(services) => open_player(services, cx),
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             Startup::Connect(setup) => connect::open(setup, cx),
         }
         .expect("failed to open Cortland window");
@@ -285,7 +285,7 @@ impl Render for PlayerWindowContent {
 
 enum Startup {
     Player(Services),
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     Connect(ConnectLaunch),
 }
 
@@ -315,7 +315,7 @@ fn token_player(
         Some(storefront),
         None,
         settings,
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         None,
     )
 }
@@ -325,12 +325,12 @@ fn stream_player(
     storefront: Option<String>,
     session_path: Option<Arc<Path>>,
     (settings, settings_path): (AppSettings, PathBuf),
-    #[cfg(not(feature = "isolated-session"))] subscriber: Option<Box<AppleSetup>>,
+    #[cfg(legacy_account)] subscriber: Option<Box<AppleSetup>>,
 ) -> CoreResult<Services> {
     let tokens = config.tokens();
-    #[cfg(feature = "isolated-session")]
+    #[cfg(not(legacy_account))]
     let (cache, music) = (None, None);
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     let (cache, music) = if let Some(path) = &session_path {
         let identity = profiles::catalog_identity(tokens.as_ref())?;
         (
@@ -353,7 +353,7 @@ fn stream_player(
         source: PlayerSource::Streaming {
             catalog,
             engine: Box::new(engine),
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             subscriber,
         },
         settings,
@@ -363,9 +363,9 @@ fn stream_player(
 }
 
 enum PlayerSource {
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     Demo,
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     Catalog {
         catalog: Arc<AppleCatalog>,
         engine: Option<Box<dyn PlaybackEngine>>,
@@ -373,7 +373,7 @@ enum PlayerSource {
     Streaming {
         catalog: Arc<AppleCatalog>,
         engine: Box<dyn PlaybackEngine>,
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         subscriber: Option<Box<AppleSetup>>,
     },
 }
@@ -389,28 +389,28 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
     let path = services.settings_path;
     let save = move |settings| preferences::save_app_settings(&path, &settings);
     match services.source {
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         PlayerSource::Demo => {
             let mut demo = CortlandApp::with_demo_settings(services.settings, save, cx);
             demo.set_account_handler(true, None, |_| profiles::launch_sign_in("--connect"));
             demo
         }
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         PlayerSource::Catalog { catalog, engine } => {
             CortlandApp::with_catalog(catalog, engine, services.settings, save, cx)
         }
         PlayerSource::Streaming {
             catalog,
             engine,
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             subscriber,
         } => {
             // Uploads use the same playback settings and output worker as licensed streams.
             let app =
                 CortlandApp::with_apple_music(catalog.clone(), engine, services.settings, save, cx);
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             let mut app = app;
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             if let Some(setup) = subscriber {
                 connection::attach_account(*setup, &mut app, cx);
                 #[cfg(target_os = "macos")]
@@ -465,11 +465,11 @@ mod tests {
         let mut engine = match player.source {
             super::PlayerSource::Streaming {
                 engine,
-                #[cfg(not(feature = "isolated-session"))]
+                #[cfg(legacy_account)]
                     subscriber: None,
                 ..
             } => engine,
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             _ => panic!("expected upload playback without a managed account"),
         };
         assert_eq!(

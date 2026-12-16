@@ -1,6 +1,15 @@
 use std::{env, path::PathBuf};
 
 fn main() {
+    // Isolation takes precedence when Cargo unifies features across targets.
+    let legacy_account = cfg!(all(
+        feature = "legacy-account",
+        not(feature = "isolated-session")
+    ));
+    println!("cargo::rustc-check-cfg=cfg(legacy_account)");
+    if legacy_account {
+        println!("cargo::rustc-cfg=legacy_account");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") || cfg!(feature = "rust-spatial") {
         return;
     }

@@ -1,11 +1,11 @@
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 #[path = "cortland-audio/account.rs"]
 mod account;
 #[path = "cortland-audio/radio.rs"]
 mod radio;
 #[path = "cortland-audio/server.rs"]
 mod server;
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 use account::Account;
 use cortland_audio::native::{NativePlaybackEngine, OutputStats, SourceFormat, parse_preference};
 use cortland_audio::streaming::{CloudLibrary, StreamConfig};
@@ -193,7 +193,7 @@ enum Quality {
     },
 }
 
-#[cfg(any(test, not(feature = "isolated-session")))]
+#[cfg(any(test, legacy_account))]
 fn idle() -> CoreResult<NativePlaybackEngine> {
     struct SignedOut;
     impl cortland_audio::native::MediaSource for SignedOut {
@@ -213,7 +213,7 @@ struct Streaming {
 struct Player {
     engine: NativePlaybackEngine,
     streaming: Option<Streaming>,
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     account: Option<Account>,
     preference: Option<PlaybackPreference>,
     prepared: Option<Radio>,
@@ -228,7 +228,7 @@ impl Player {
             engine,
             streaming: None,
             preference: None,
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             account: None,
             prepared: None,
             live: false,
@@ -248,13 +248,13 @@ impl Player {
     }
 
     fn is_managed(&self) -> bool {
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         return self.account.is_some();
-        #[cfg(feature = "isolated-session")]
+        #[cfg(not(legacy_account))]
         false
     }
 
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     fn managed(account: Account) -> CoreResult<Self> {
         let mut player = match account.stream_config()? {
             Some(config) => Self::streaming(config)?,
@@ -265,7 +265,7 @@ impl Player {
         Ok(player)
     }
 
-    #[cfg(any(test, not(feature = "isolated-session")))]
+    #[cfg(any(test, legacy_account))]
     fn release(&mut self) -> Result<(), Failure> {
         let volume = self.engine.state().volume;
         self.engine.stop()?;
@@ -278,7 +278,7 @@ impl Player {
         Ok(())
     }
 
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(legacy_account)]
     fn reopen(&mut self) -> Result<(), Failure> {
         let volume = self.engine.state().volume;
         let account = self.account.clone().ok_or(Failure::UNSUPPORTED)?;
@@ -350,11 +350,11 @@ impl Player {
                 self.closed = true;
                 return Ok(ack());
             }
-            #[cfg(feature = "isolated-session")]
+            #[cfg(not(legacy_account))]
             ("doctor" | "session" | "logout" | "auth" | "setup", None, None, None, None, None) => {
                 return Err(Failure::UNSUPPORTED);
             }
-            #[cfg(not(feature = "isolated-session"))]
+            #[cfg(legacy_account)]
             ("doctor" | "session" | "logout", None, None, None, None, None) => {
                 if method == "logout" {
                     if !self.is_managed() {
@@ -557,16 +557,16 @@ fn run() -> CoreResult<()> {
             let session = cortland_apple::MusicSession::from_environment()?;
             serve(Player::streaming(StreamConfig::uploads(session.tokens()))?)
         }
-        #[cfg(feature = "isolated-session")]
+        #[cfg(not(legacy_account))]
         _ => Err(CoreError::Settings(
             "This build accepts only --token-session".into(),
         )),
-        #[cfg(not(feature = "isolated-session"))]
+        #[cfg(legacy_account)]
         _ => run_profile(&args),
     }
 }
 
-#[cfg(not(feature = "isolated-session"))]
+#[cfg(legacy_account)]
 fn run_profile(args: &[std::ffi::OsString]) -> CoreResult<()> {
     use cortland_audio::{native::MediaLibrary, streaming::sign_in};
     match args {

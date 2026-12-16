@@ -387,7 +387,7 @@ impl ReaderProvider for ProfileSync {
 
     fn reader(&self) -> CoreResult<Option<Arc<Reader>>> {
         let mut slot = self.cached.lock().map_err(|_| invalid())?;
-        let file = match crate::auth::open_profile_file(&self.path) {
+        let file = match crate::profile::open_profile_file(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 *slot = None;

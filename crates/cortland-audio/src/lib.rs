@@ -1,6 +1,6 @@
-pub use cortland_native::{
-    setup::helper_path as native_helper_path, upload_metadata, upload_reader,
-};
+#[cfg(feature = "legacy-account")]
+pub use cortland_native::setup::helper_path as native_helper_path;
+pub use cortland_native::{upload_metadata, upload_reader};
 pub mod native;
 pub mod streaming;
 

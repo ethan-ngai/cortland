@@ -13,7 +13,7 @@ workspace = true
 base64 = "0.22"
 cortland-core.workspace = true
 cortland-platform = { path = "../../crates/cortland-platform" }
-cortland-native = { path = "../../crates/cortland-native" }
+cortland-native = { path = "../../crates/cortland-native", default-features = false }
 cortland-apple = { path = "../../crates/cortland-apple" }
 serde.workspace = true
 serde_json = "1"

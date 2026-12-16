@@ -17,7 +17,7 @@ cpal = "0.16"
 m3u8-rs = "6.0.1"
 openjoc-api = "=0.21.1"
 openjoc-eac3 = "=0.21.1"
-cortland-native = { path = "../cortland-native" }
+cortland-native = { path = "../cortland-native", default-features = false, features = ["playback-runtime"] }
 rubato = { version = "0.16.2", default-features = false }
 rusty_aac = "2.3.0"
 serde.workspace = true
@@ -50,5 +50,7 @@ coreaudio-rs = { version = "0.13", default-features = false, features = ["core_a
 tempfile = "3"
 
 [features]
+default = ["legacy-account"]
+legacy-account = ["cortland-native/legacy-account"]
 isolated-session = ["rust-spatial"]
 rust-spatial = ["dep:cortland-platform"]
