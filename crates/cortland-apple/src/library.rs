@@ -50,6 +50,48 @@ fn invalid_cursor() -> CoreError {
     CoreError::Network("Invalid Apple Music library cursor".into())
 }
 
+impl LibraryBatch {
+    fn total(&self, previous: Option<&LibraryCursor>) -> Option<u64> {
+        self.meta
+            .as_ref()
+            .and_then(|meta| meta.total)
+            .or_else(|| previous.and_then(|p| p.total))
+    }
+
+    fn validate_songs(&self, url: &Url, previous: Option<&LibraryCursor>) -> CoreResult<()> {
+        // Count raw rows including the overlap. Catalog matches, unavailable
+        // entries and personal uploads all consume one Apple offset.
+        let start = if previous.is_some() {
+            page_offset(url)?
+        } else {
+            0
+        };
+        let end = start
+            .checked_add(self.data.len() as u64)
+            .ok_or_else(invalid_cursor)?;
+        let total = self.total(previous);
+        if total.is_some_and(|n| end > n || (end < n) != self.next.is_some()) {
+            return Err(CoreError::LibraryChanged);
+        }
+        if let Some(path) = &self.next {
+            let next = continuation_url(path, &[])?;
+            if !path.starts_with("/v1/me/library/songs?") || page_offset(&next)? != end {
+                return Err(invalid_cursor());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn page_offset(url: &Url) -> CoreResult<u64> {
+    let mut offsets = url.query_pairs().filter(|(k, _)| k == "offset");
+    let (_, value) = offsets.next().ok_or_else(invalid_cursor)?;
+    if offsets.next().is_some() {
+        return Err(invalid_cursor());
+    }
+    value.parse().map_err(|_| invalid_cursor())
+}
+
 impl LibraryCursor {
     fn url(&self, section: LibrarySection) -> CoreResult<Url> {
         let (endpoint, options) = AppleCatalog::library_endpoint(section);
@@ -60,21 +102,15 @@ impl LibraryCursor {
             return Err(invalid_cursor());
         }
         let mut url = continuation_url(&self.path, options)?;
+        let start = page_offset(&url)?
+            .checked_sub(1)
+            .ok_or_else(invalid_cursor)?;
         let mut pairs: Vec<_> = url.query_pairs().into_owned().collect();
-        let mut offsets = pairs.iter_mut().filter(|(name, _)| name == "offset");
-        let (_, offset) = offsets.next().ok_or_else(invalid_cursor)?;
-        if offsets.next().is_some() {
-            return Err(invalid_cursor());
-        }
-        *offset = offset
-            .parse::<u64>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .ok_or_else(invalid_cursor)?
-            .to_string();
         // A one-row page needs room for both the boundary and one new item.
         for (key, value) in &mut pairs {
-            if key == "limit" && value == "1" {
+            if key == "offset" {
+                *value = start.to_string();
+            } else if key == "limit" && value == "1" {
                 *value = "2".into();
             }
         }
@@ -145,12 +181,14 @@ impl AppleCatalog {
         }
     }
 
-    pub(super) fn library_page(
-        &self,
+    fn page_request(
         section: LibrarySection,
         cursor: Option<&str>,
-        preview: Option<&mut dyn FnMut(LibraryPage)>,
-    ) -> CoreResult<LibraryPage> {
+        limit: Option<u8>,
+    ) -> CoreResult<(Url, Option<LibraryCursor>)> {
+        if limit.is_some_and(|n| !(1..=100).contains(&n) || cursor.is_some()) {
+            return Err(invalid_cursor());
+        }
         let previous: Option<LibraryCursor> = cursor
             .map(serde_json::from_str)
             .transpose()
@@ -159,20 +197,79 @@ impl AppleCatalog {
             previous.url(section)?
         } else {
             let (endpoint, options) = Self::library_endpoint(section);
-            Self::library_url(&[endpoint], options)
+            let mut url = Self::library_url(&[endpoint], &[]);
+            url.query_pairs_mut().extend_pairs(
+                options
+                    .iter()
+                    .copied()
+                    .filter(|(k, _)| *k != "limit" || limit.is_none()),
+            );
+            if let Some(limit) = limit {
+                url.query_pairs_mut()
+                    .append_pair("limit", &limit.to_string());
+            }
+            url
         };
+        Ok((url, previous))
+    }
+
+    pub(super) fn library_page(
+        &self,
+        section: LibrarySection,
+        cursor: Option<&str>,
+        preview: Option<&mut dyn FnMut(LibraryPage)>,
+    ) -> CoreResult<LibraryPage> {
+        let (url, previous) = Self::page_request(section, cursor, None)?;
         self.read_library_page(url, previous.as_ref(), preview)
+    }
+
+    /// Scan one raw songs page without starting catalog enrichment, file
+    /// matching, playback or attachment requests for individual tracks.
+    pub fn library_uploads(
+        &self,
+        cursor: Option<&str>,
+        limit: Option<u8>,
+    ) -> CoreResult<crate::LibraryUploads> {
+        let (mut url, previous) = Self::page_request(LibrarySection::Songs, cursor, limit)?;
+        if !url.query_pairs().any(|(key, _)| key == "extend") {
+            url.query_pairs_mut().append_pair("extend", "inFavorites");
+        }
+        let (page, next) = self.library_batch(url, previous.as_ref())?;
+        let scanned = page.data.len();
+        let total = page.total(previous.as_ref());
+        let items = page
+            .data
+            .into_iter()
+            .filter(Resource::has_cloud_playback)
+            .map(crate::LibraryUpload::try_from)
+            .collect::<CoreResult<_>>()?;
+        Ok(crate::LibraryUploads {
+            items,
+            next,
+            scanned,
+            total,
+        })
     }
 
     /// Exercise the normal continuation path in small libraries without
     /// changing page sizes for interactive browsing or prefetching.
     pub fn sample_library_page(&self, section: LibrarySection) -> CoreResult<LibraryPage> {
-        let (endpoint, options) = Self::library_endpoint(section);
-        let mut url = Self::library_url(&[endpoint], &[]);
-        url.query_pairs_mut()
-            .extend_pairs(options.iter().copied().filter(|(k, _)| *k != "limit"))
-            .append_pair("limit", "1");
+        let (url, _) = Self::page_request(section, None, Some(1))?;
         self.read_library_page(url, None, None)
+    }
+
+    fn library_batch(
+        &self,
+        url: Url,
+        previous: Option<&LibraryCursor>,
+    ) -> CoreResult<(LibraryBatch, Option<String>)> {
+        let token = self.library_token()?;
+        let mut page: LibraryBatch = self.request(&url, Some(&token))?;
+        if url.path() == "/v1/me/library/songs" {
+            page.validate_songs(&url, previous)?;
+        }
+        let next = LibraryCursor::accept(previous, &mut page)?;
+        Ok((page, next))
     }
 
     fn read_library_page(
@@ -181,9 +278,7 @@ impl AppleCatalog {
         previous: Option<&LibraryCursor>,
         preview: Option<&mut dyn FnMut(LibraryPage)>,
     ) -> CoreResult<LibraryPage> {
-        let token = self.library_token()?;
-        let mut page: LibraryBatch = self.request(&url, Some(&token))?;
-        let next = LibraryCursor::accept(previous, &mut page)?;
+        let (page, next) = self.library_batch(url, previous)?;
         let mut items = library_items(page.data);
         let song_needs_links = |item: &LibraryItem| matches!(item, LibraryItem::Song(track) if track.cloud_upload || needs_catalog_links(track));
         let mut tracks: Vec<_> = items
@@ -405,6 +500,93 @@ mod tests {
     }
 
     #[test]
+    fn uploads_keep_the_raw_cursor_across_empty_pages_without_enrichment() {
+        let catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(
+                String::new(),
+                Some("user".into()),
+            )),
+            Some("us".into()),
+        )
+        .with_upload_metadata(|_| panic!("scan must not open a local original"));
+        let seed = |cursor: Option<&str>, limit, body: serde_json::Value| {
+            let (mut url, _) =
+                AppleCatalog::page_request(LibrarySection::Songs, cursor, limit).unwrap();
+            url.query_pairs_mut().append_pair("extend", "inFavorites");
+            catalog.responses.put(
+                url.as_str(),
+                Some("user"),
+                0,
+                USER_TTL,
+                Arc::new(serde_json::to_vec(&body).unwrap()),
+            );
+        };
+        let song = |id: &str| {
+            serde_json::json!({"id":id,"type":"library-songs","attributes":{
+                "playParams":{"id":id,"kind":"song","isLibrary":true},"hasLyrics":false,"inFavorites":true
+            }})
+        };
+        let mut linked = song("i.catalog");
+        linked["relationships"] =
+            serde_json::json!({"catalog":{"data":[{"id":"123","type":"songs"}]}});
+        let mut invalid = song("i.invalid");
+        invalid["attributes"]["playParams"]["id"] = serde_json::json!("i.other");
+        seed(
+            None,
+            Some(2),
+            serde_json::json!({
+                "data":[linked,invalid], "meta":{"total":3},
+                "next":"/v1/me/library/songs?limit=2&offset=2"
+            }),
+        );
+        let first = catalog.library_uploads(None, Some(2)).unwrap();
+        assert!(first.items.is_empty());
+        assert_eq!(first.scanned, 2);
+        let cursor = first.next.as_deref().unwrap();
+        assert!(catalog.library_uploads(Some(cursor), Some(1)).is_err());
+        seed(
+            Some(cursor),
+            None,
+            serde_json::json!({"data":[invalid,song("i.upload")]}),
+        );
+        let last = catalog.library_uploads(Some(cursor), None).unwrap();
+        assert_eq!(last.scanned, 1);
+        assert_eq!(last.total, Some(3));
+        assert!(last.next.is_none());
+        assert_eq!(last.items.len(), 1);
+        assert_eq!(last.items[0].track.id, "i.upload");
+        assert_eq!(last.items[0].in_favorites, Some(true));
+        assert_eq!(last.items[0].library_has_lyrics, Some(false));
+    }
+
+    #[test]
+    fn song_pages_reject_skips_repeats_and_premature_end() {
+        let url = AppleCatalog::library_url(&["songs"], SONG_OPTIONS);
+        let mut page = songs_page(&[1, 2, 3], 0, 2);
+        for path in [
+            "/v1/me/library/songs?offset=1",
+            "/v1/me/library/songs?offset=3",
+            "/v1/me/library/songs?offset=2&offset=2",
+            "/v1/me/library/albums?offset=2",
+        ] {
+            page.next = Some(path.into());
+            assert!(page.validate_songs(&url, None).is_err());
+        }
+        page.next = None;
+        page.meta = Some(LibraryMeta { total: Some(3) });
+        assert!(matches!(
+            page.validate_songs(&url, None),
+            Err(CoreError::LibraryChanged)
+        ));
+        page.meta = Some(LibraryMeta { total: Some(2) });
+        page.next = Some("/v1/me/library/songs?offset=2".into());
+        assert!(matches!(
+            page.validate_songs(&url, None),
+            Err(CoreError::LibraryChanged)
+        ));
+    }
+
+    #[test]
     fn library_preview_keeps_order_and_cursor_before_links_arrive() {
         let catalog = AppleCatalog::new(
             Arc::new(crate::StaticTokenProvider::new(
@@ -414,7 +596,7 @@ mod tests {
             Some("us".into()),
         );
         let url = AppleCatalog::library_url(&["songs"], SONG_OPTIONS);
-        let body = br#"{"next":"next-page","data":[
+        let body = br#"{"next":"/v1/me/library/songs?offset=2","data":[
             {"id":"i.a","type":"library-songs","attributes":{"playParams":{"catalogId":"123"}}},
             {"id":"i.b","type":"library-songs","attributes":{"name":"Imported"}}
         ]}"#;
@@ -434,7 +616,7 @@ mod tests {
         for page in [early.unwrap(), page] {
             let cursor: LibraryCursor =
                 serde_json::from_str(page.next.as_deref().unwrap()).unwrap();
-            assert_eq!(cursor.path, "next-page");
+            assert_eq!(cursor.path, "/v1/me/library/songs?offset=2");
             assert_eq!(cursor.id, "i.b");
             assert!(
                 matches!(page.items.as_slice(), [LibraryItem::Song(a), LibraryItem::Song(b)] if a.id == "123" && b.id == "i.b")

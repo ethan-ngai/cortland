@@ -493,24 +493,19 @@ mod tests {
         }
     }
 
-    fn first_upload(
-        catalog: &impl cortland_core::CatalogProvider,
-    ) -> CoreResult<cortland_core::Track> {
-        use cortland_core::{CoreError, LibraryItem, LibrarySection};
+    fn first_upload(catalog: &cortland_apple::AppleCatalog) -> CoreResult<cortland_core::Track> {
+        use cortland_core::CoreError;
 
         let mut cursor = None;
         let mut seen = std::collections::HashSet::new();
         loop {
-            let page = catalog.fetch_library_page(LibrarySection::Songs, cursor.as_deref())?;
-            if let Some(upload) = page.items.into_iter().find_map(|item| match item {
-                LibraryItem::Song(track)
-                    if track.cloud_upload && track.duration > Duration::from_secs(4) =>
-                {
-                    Some(track)
-                }
-                _ => None,
-            }) {
-                return Ok(upload);
+            let page = catalog.library_uploads(cursor.as_deref(), None)?;
+            if let Some(upload) = page
+                .items
+                .into_iter()
+                .find(|item| item.track.duration > Duration::from_secs(4))
+            {
+                return Ok(upload.track);
             }
             let Some(next) = page.next else { break };
             if !seen.insert(next.clone()) {

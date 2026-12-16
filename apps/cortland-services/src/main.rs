@@ -149,6 +149,10 @@ enum Query {
     CloudArtwork {
         id: String,
     },
+    LibraryUploads {
+        cursor: Option<String>,
+        limit: Option<u8>,
+    },
     LibraryUpload {
         id: String,
     },
@@ -171,6 +175,10 @@ impl Query {
     fn valid(&self) -> bool {
         match self {
             Self::UpdateLibrary { change } => change.valid(),
+            Self::LibraryUploads {
+                cursor,
+                limit: Some(limit),
+            } => cursor.is_none() && (1..=100).contains(limit),
             Self::CreatePlaylist(create) => create.valid(),
             Self::EditPlaylistDetails(edit) => edit.valid(),
             Self::BeginPlaylistEdit { id } => library::library_key(id, "p."),
@@ -236,6 +244,7 @@ const METHODS: &[&str] = &[
     "startStation",
     "stationTracks",
     "recordingAlbum",
+    "libraryUploads",
     "libraryUpload",
     "cloudMetadata",
     "cloudArtwork",
@@ -471,6 +480,9 @@ impl Services {
                 .map_or(Value::Null, |bytes| {
                     Value::String(STANDARD.encode(bytes.as_slice()))
                 }),
+            Query::LibraryUploads { cursor, limit } => {
+                json!(catalog.library_uploads(cursor.as_deref(), limit)?)
+            }
             Query::LibraryUpload { id } => json!(catalog.library_upload(&id)?),
             Query::UploadDetails {
                 id,
@@ -749,7 +761,7 @@ mod tests {
                     "capabilities":{"sessionActive":true,"localMetadata":false,"storeReader":null},"methods":[
                     "hello","disconnect","library","search","searchLibrary","album","artist","playlist",
                     "personalPlaylist","playlistFolder","pinnedPlaylists","linkedMedia","startStation","stationTracks",
-                    "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
+                    "recordingAlbum","libraryUploads","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
                     "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
                     "discovery","libraryContains","libraryRating","editablePlaylist","playlistEntries","playlistFeaturedArtists","playlistSongCandidates","albumDiscovery","similarArtists","searchArtists","artistSongCandidates","uploadDetails"
                 ]}}),

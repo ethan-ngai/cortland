@@ -2,6 +2,16 @@ use super::{Page, Resource};
 use cortland_core::{CoreError, CoreResult, Track, UploadMetadata};
 use serde::Serialize;
 
+/// One page of the songs collection, filtered after validating the raw
+/// boundary. An empty page can still have a continuation.
+#[derive(Serialize)]
+pub struct LibraryUploads {
+    pub items: Vec<LibraryUpload>,
+    pub next: Option<String>,
+    pub scanned: usize,
+    pub total: Option<u64>,
+}
+
 /// Library-only evidence, before any local, playback or attachment lookup.
 /// The library availability flag cannot establish whether an attachment exists.
 #[derive(Serialize)]

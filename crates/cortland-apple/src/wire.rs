@@ -10,8 +10,8 @@ use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
-pub use upload::LibraryUpload;
 pub(crate) use upload::exact_library_song;
+pub use upload::{LibraryUpload, LibraryUploads};
 use url::Url;
 
 #[derive(Deserialize, Default)]
@@ -582,7 +582,7 @@ impl Resource {
         }
     }
 
-    fn has_cloud_playback(&self) -> bool {
+    pub(crate) fn has_cloud_playback(&self) -> bool {
         self.attributes.play_params.as_ref().is_some_and(|params| {
             params.identifies_upload(
                 &self.kind,
