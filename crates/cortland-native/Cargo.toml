@@ -13,6 +13,9 @@ workspace = true
 base64 = "0.22"
 cookie = "0.18"
 cortland-core.workspace = true
+getrandom = "0.4"
+libc = "0.2"
+libloading = "0.8"
 rpassword = "7.5"
 plist = "1"
 serde.workspace = true
@@ -25,5 +28,5 @@ zeroize = "1"
 ureq = { version = "3", features = ["json"] }
 url = "2"
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }

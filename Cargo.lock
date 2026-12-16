@@ -1438,7 +1438,9 @@ dependencies = [
  "base64 0.22.1",
  "cookie",
  "cortland-core",
+ "getrandom 0.4.3",
  "libc",
+ "libloading",
  "plist",
  "rpassword",
  "serde",
@@ -1448,6 +1450,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]
