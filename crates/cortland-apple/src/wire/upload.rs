@@ -79,9 +79,14 @@ mod tests {
         };
         assert!(read(&item, "i.other").is_err());
         assert_eq!(read(&item, "i.test").unwrap().library_has_lyrics, None);
+        assert_eq!(read(&item, "i.test").unwrap().in_favorites, None);
+        item["attributes"]["inFavorites"] = json!(true);
         item["attributes"]["hasLyrics"] = json!(false);
         let upload = read(&item, "i.test").unwrap();
         assert_eq!(upload.library_has_lyrics, Some(false));
+        assert_eq!(upload.in_favorites, Some(true));
+        item["attributes"]["inFavorites"] = json!(false);
+        assert_eq!(read(&item, "i.test").unwrap().in_favorites, Some(false));
         let tags = upload.tags();
         assert!(tags.lyrics.is_none());
         assert!(tags.track_number.is_none());

@@ -527,7 +527,6 @@ impl CloudLibrary {
             .post(PLAYBACK)
             .header("Authorization", format!("Bearer {developer}"))
             .header("X-Apple-Music-User-Token", user)
-            .header("Origin", "https://music.apple.com")
             .header("Accept", "application/json")
             .send_json(serde_json::json!({"universalLibraryId":id}))
             .map_err(|_| {

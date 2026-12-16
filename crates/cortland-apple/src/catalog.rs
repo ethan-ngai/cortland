@@ -177,7 +177,10 @@ impl AppleCatalog {
             return Err(CoreError::Unavailable("Apple library song ID"));
         }
         let token = self.library_token()?;
-        let url = Self::library_url(&["songs", id], &[("include", LIBRARY_SONG_LINKS)]);
+        let url = Self::library_url(
+            &["songs", id],
+            &[("include", LIBRARY_SONG_LINKS), ("extend", "inFavorites")],
+        );
         let page: Page = self.request(&url, Some(&token))?;
         crate::wire::exact_library_song(page, id)
     }
