@@ -68,12 +68,12 @@ fn numeric(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn library_key(id: &str, prefix: &str) -> bool {
+pub(super) fn library_key(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix)
         .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-fn catalog_id(item: &SearchResultId) -> bool {
+pub(super) fn catalog_id(item: &SearchResultId) -> bool {
     match item {
         SearchResultId::Playlist(id) => MusicLink::is_playlist_id(id),
         SearchResultId::Artist(id)

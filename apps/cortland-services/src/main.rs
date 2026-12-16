@@ -56,6 +56,8 @@ enum Query {
     EditablePlaylist {
         id: String,
     },
+    CreatePlaylist(playlist::Create),
+    EditPlaylistDetails(playlist::Edit),
     BeginPlaylistEdit {
         id: String,
     },
@@ -169,9 +171,9 @@ impl Query {
     fn valid(&self) -> bool {
         match self {
             Self::UpdateLibrary { change } => change.valid(),
-            Self::BeginPlaylistEdit { id } => {
-                SearchResultId::Playlist(id.clone()).is_library_resource() && id.len() > 2
-            }
+            Self::CreatePlaylist(create) => create.valid(),
+            Self::EditPlaylistDetails(edit) => edit.valid(),
+            Self::BeginPlaylistEdit { id } => library::library_key(id, "p."),
             Self::StartStation { id } => MusicLink::is_station_id(id),
             Self::Search {
                 cursor: Some(cursor),
@@ -308,7 +310,12 @@ impl Services {
             methods.push("updateLibrary");
         }
         if active.is_some_and(|service| service.editor.is_some()) {
-            methods.extend(["beginPlaylistEdit", "commitPlaylistEdit"]);
+            methods.extend([
+                "createPlaylist",
+                "editPlaylistDetails",
+                "beginPlaylistEdit",
+                "commitPlaylistEdit",
+            ]);
         }
         json!({"version":1,"capabilities":{
             "sessionActive":active.is_some(),
@@ -336,6 +343,10 @@ impl Services {
 
     fn execute(&mut self, query: Query) -> CoreResult<Value> {
         let catalog = &self.catalog;
+        let editor = self
+            .editor
+            .as_mut()
+            .ok_or(CoreError::Unavailable("Playlist editing"));
         Ok(match query {
             Query::Hello {} | Query::Disconnect {} => unreachable!("handled by the connection"),
             Query::Discovery { page } => json!(catalog.discovery(page)?),
@@ -363,16 +374,12 @@ impl Services {
             Query::EditablePlaylist { id } => {
                 json!(catalog.editable_library_playlist_for_catalog(&id)?)
             }
-            Query::BeginPlaylistEdit { id } => self
-                .editor
-                .as_mut()
-                .ok_or(CoreError::Unavailable("Playlist editing"))?
-                .begin(catalog, id)?,
-            Query::CommitPlaylistEdit { ticket, change } => self
-                .editor
-                .as_mut()
-                .ok_or(CoreError::Unavailable("Playlist editing"))?
-                .commit(catalog, &ticket, change)?,
+            Query::CreatePlaylist(create) => editor?.create(catalog, create)?,
+            Query::EditPlaylistDetails(edit) => editor?.edit(catalog, edit)?,
+            Query::BeginPlaylistEdit { id } => editor?.begin(catalog, id)?,
+            Query::CommitPlaylistEdit { ticket, change } => {
+                editor?.commit(catalog, &ticket, change)?
+            }
             Query::PlaylistEntries { id } => json!(catalog.editable_entries(&id)?),
             Query::PlaylistFeaturedArtists { id, artist_ids } => {
                 json!(catalog.playlist_featured_artists(id.as_deref(), &artist_ids)?)
@@ -653,8 +660,12 @@ mod tests {
             let input = br#"{"id":1,"method":"hello"}
 {"id":2,"method":"commitPlaylistEdit","params":{"ticket":"stale","change":{"up":2}}}
 {"id":3,"method":"beginPlaylistEdit","params":{"id":"pl.catalog"}}
+{"id":8,"method":"createPlaylist","params":{"name":"Mix"}}
+{"id":9,"method":"editPlaylistDetails","params":{"id":"p.list","previous":{"name":"Mix","description":""},"details":{"name":"New","description":""}}}
 {"id":4,"method":"disconnect"}
 {"id":5,"method":"commitPlaylistEdit","params":{"ticket":"stale","change":{"remove":0}}}
+{"id":6,"method":"createPlaylist","params":{"name":"Mix"}}
+{"id":7,"method":"editPlaylistDetails","params":{"id":"p.list","previous":{"name":"Mix","description":""},"details":{"name":"New","description":""}}}
 "#;
             let mut output = Vec::new();
             serve(input.as_slice(), &mut output, services.handler()).unwrap();
@@ -662,7 +673,12 @@ mod tests {
                 .into_iter()
                 .map(Result::unwrap)
                 .collect();
-            for method in ["beginPlaylistEdit", "commitPlaylistEdit"] {
+            for method in [
+                "createPlaylist",
+                "editPlaylistDetails",
+                "beginPlaylistEdit",
+                "commitPlaylistEdit",
+            ] {
                 assert_eq!(
                     replies[0]["result"]["methods"]
                         .as_array()
@@ -681,7 +697,19 @@ mod tests {
                 }
             );
             assert_eq!(replies[2]["error"]["code"], "invalid");
-            assert_eq!(replies[4]["error"]["code"], "authRequired");
+            for reply in &replies[3..5] {
+                assert_eq!(
+                    reply["error"]["code"],
+                    if editing {
+                        "authRequired"
+                    } else {
+                        "unavailable"
+                    }
+                );
+            }
+            for reply in &replies[6..9] {
+                assert_eq!(reply["error"]["code"], "authRequired");
+            }
         }
     }
 

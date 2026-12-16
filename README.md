@@ -185,7 +185,18 @@ Pass `--edit-library` before the profile directory or `--token-session` to enabl
 
 Use a catalog ID for additions and a personal playlist ID for pins. Feedback accepts `like`, `dislike` or `clear`. Artists support only a catalog favorite (`like`). A result of `true` means Apple accepted the request. Check `libraryContains`, `libraryRating` or `pinnedPlaylists` for the resulting state, especially after a lost reply.
 
-To enable playlist edits, pass `--edit-playlists` before the profile directory or `--token-session`. Only then does `hello` advertise both edit methods.
+To enable playlist edits, pass `--edit-playlists` before the profile directory or `--token-session`. Only then does `hello` advertise the following playlist methods.
+
+```jsonl
+{"id":7,"method":"createPlaylist","params":{"name":"Mix","tracks":[{"song":"i.example"},{"musicVideo":"123"}]}}
+{"id":8,"method":"editPlaylistDetails","params":{"id":"p.example","previous":{"name":"Mix","description":"","isPublic":false},"details":{"name":"New mix","description":""}}}
+```
+
+`createPlaylist` returns the created collection. It defaults to private with an empty description and no tracks. Set `isPublic` or `allowDuplicates` explicitly to enable sharing or repeated track IDs. Check the library after a lost reply before retrying creation.
+
+For `editPlaylistDetails`, copy the latest personal playlist title, editorial notes (empty if absent) and visibility into `previous`. Send the desired name and description in `details`. Omit `isPublic` there to preserve visibility. Cortland checks the snapshot before submitting changed fields. A concurrent change after this check is still possible. Read the playlist again after `playlistChanged` or an uncertain response.
+
+For track edits, use a single-use ticket.
 
 1. Call `beginPlaylistEdit` with a library playlist ID such as `{"id":"p.example"}`. The result contains ordered `entries` and a single-use `ticket`. Beginning another edit or disconnecting discards the previous snapshot.
 2. Call `commitPlaylistEdit` with `{"ticket":"…","change":{"down":2}}`. Use `up`, `down` or `remove` with a zero-based index in the original entries. Each duplicate has its own index. The desktop editor’s restrictions apply. To append, use `{"append":{"tracks":[{"song":"123"}],"allowDuplicates":false}}` as the change. Repeated IDs require explicit opt-in.

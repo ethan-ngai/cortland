@@ -1528,8 +1528,13 @@ impl CatalogProvider for AppleCatalog {
                 };
                 return self.update_tracks(&playlist, &current, body, LibraryWrite::Post);
             }
-            LibraryUpdate::EditPlaylist { playlist, edits } => {
-                let (_, token) = self.editable_playlist(&playlist, false)?;
+            LibraryUpdate::EditPlaylist {
+                playlist,
+                previous,
+                edits,
+            } => {
+                let (current, token) = self.editable_playlist(&playlist, false)?;
+                validate_playlist_details(&current, &previous)?;
                 self.write_library(
                     &["library", "playlists", &playlist],
                     None,
@@ -2134,6 +2139,13 @@ fn reconcile_tracks(
     } else {
         outcome.and(Err(CoreError::PlaylistChanged))
     }
+}
+
+fn validate_playlist_details(current: &Resource, previous: &PlaylistDetails) -> CoreResult<()> {
+    if PlaylistDetails::from(&current.collection(Vec::new())) != *previous {
+        return Err(CoreError::PlaylistChanged);
+    }
+    Ok(())
 }
 
 fn playlist_track(track: &SearchResultId) -> CoreResult<PlaylistTrack> {
@@ -3126,6 +3138,32 @@ mod tests {
                 .map(|row| row.id.as_str())
                 .eq(["i.local", "i.ok", "i.old"])
         );
+    }
+
+    #[test]
+    fn stale_playlist_details_block_the_patch() {
+        let current: Resource = serde_json::from_value(serde_json::json!({
+            "type":"library-playlists","id":"p.list",
+            "attributes":{"name":"Mix","description":{"standard":"New"},"isPublic":false}
+        }))
+        .unwrap();
+        let mut previous = PlaylistDetails {
+            name: "Mix".into(),
+            description: "New".into(),
+            is_public: Some(false),
+        };
+        validate_playlist_details(&current, &previous).unwrap();
+        previous.description = "Old".into();
+        assert!(matches!(
+            validate_playlist_details(&current, &previous),
+            Err(CoreError::PlaylistChanged)
+        ));
+        previous.description = "New".into();
+        previous.is_public = Some(true);
+        assert!(matches!(
+            validate_playlist_details(&current, &previous),
+            Err(CoreError::PlaylistChanged)
+        ));
     }
 
     #[test]

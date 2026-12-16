@@ -76,8 +76,8 @@ pub enum LibraryRating {
     Dislike,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlaylistDetails {
     pub name: String,
     pub description: String,
@@ -94,6 +94,16 @@ pub struct PlaylistEdits {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_public: Option<bool>,
+}
+
+impl From<&Collection> for PlaylistDetails {
+    fn from(collection: &Collection) -> Self {
+        Self {
+            name: collection.title.clone(),
+            description: collection.editorial_notes.clone().unwrap_or_default(),
+            is_public: collection.playlist_public,
+        }
+    }
 }
 
 impl PlaylistDetails {
@@ -129,6 +139,7 @@ pub enum LibraryUpdate {
     },
     EditPlaylist {
         playlist: String,
+        previous: PlaylistDetails,
         edits: PlaylistEdits,
     },
     DeletePlaylist {

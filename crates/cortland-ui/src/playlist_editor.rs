@@ -178,26 +178,19 @@ impl CortlandApp {
             return;
         }
         let collection = self.library.collection(id).unwrap();
-        let name = collection.title.clone();
         if delete {
             self.show_playlist_dialog(
                 DialogMode::Delete {
                     id: id.into(),
-                    name,
+                    name: collection.title.clone(),
                 },
                 window,
                 cx,
             );
         } else {
-            let description = collection.editorial_notes.clone().unwrap_or_default();
-            let public = collection.playlist_public;
             self.open_playlist_details(
                 Some(id.into()),
-                PlaylistDetails {
-                    name,
-                    description,
-                    is_public: public,
-                },
+                PlaylistDetails::from(collection),
                 Vec::new(),
                 window,
                 cx,
@@ -436,6 +429,7 @@ impl CortlandApp {
                     };
                     let update = LibraryUpdate::EditPlaylist {
                         playlist: id.clone(),
+                        previous: initial.clone(),
                         edits: edits.clone(),
                     };
                     self.submit_existing_playlist(update, cx, move |app, cx| {
