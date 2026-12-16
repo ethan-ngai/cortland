@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.22"
 cortland-core.workspace = true
 cortland-platform = { path = "../../crates/cortland-platform" }
 cortland-native = { path = "../../crates/cortland-native" }

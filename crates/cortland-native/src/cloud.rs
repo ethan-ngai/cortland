@@ -15,6 +15,14 @@ const MAX_RECORDINGS: usize = 64;
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Recording {
+    #[serde(skip_deserializing)]
+    pub song_id: Option<i64>,
+    #[serde(skip_deserializing)]
+    pub needs_playback_reporting: Option<bool>,
+    #[serde(skip_deserializing)]
+    pub has_artwork: bool,
+    #[serde(skip_deserializing)]
+    pub asset_md5: Option<String>,
     #[serde(alias = "cloud-id", deserialize_with = "optional")]
     pub cloud_id: Option<u64>,
     /// The playback item ID may be negative. DAAP requires cloud_id instead.
@@ -96,11 +104,23 @@ struct Response {
 }
 #[derive(Deserialize)]
 struct Song {
+    #[serde(default, rename = "artworkURL", deserialize_with = "optional")]
+    artwork: Option<String>,
+    #[serde(default, rename = "songId", deserialize_with = "optional")]
+    id: Option<i64>,
+    #[serde(
+        default,
+        rename = "needsPlaybackReporting",
+        deserialize_with = "optional"
+    )]
+    reporting: Option<bool>,
     #[serde(default)]
     assets: Vec<Asset>,
 }
 #[derive(Deserialize)]
 struct Asset {
+    #[serde(default, deserialize_with = "optional")]
+    md5: Option<String>,
     #[serde(rename = "URL")]
     url: Option<String>,
     // Unexpected optional fields must never prevent audio playback.
@@ -108,7 +128,13 @@ struct Asset {
     metadata: Option<Recording>,
 }
 
-fn select(response: Response) -> CoreResult<(Url, Recording)> {
+struct Selected {
+    url: Url,
+    artwork: Option<Url>,
+    metadata: Recording,
+}
+
+fn select(response: Response) -> CoreResult<Selected> {
     let [song]: [Song; 1] = response
         .songs
         .try_into()
@@ -120,8 +146,22 @@ fn select(response: Response) -> CoreResult<(Url, Recording)> {
         if !is_apple_media_url(&url) {
             continue;
         }
-        let recording = asset.metadata.unwrap_or_default();
-        return Ok((url, recording));
+        let artwork = song
+            .artwork
+            .and_then(|s| Url::parse(&s).ok())
+            .filter(|url| is_apple_media_url(url) && url.fragment().is_none());
+        let mut metadata = asset.metadata.unwrap_or_default();
+        metadata.has_artwork = artwork.is_some();
+        metadata.song_id = song.id;
+        metadata.needs_playback_reporting = song.reporting;
+        metadata.asset_md5 = asset
+            .md5
+            .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        return Ok(Selected {
+            url,
+            artwork,
+            metadata,
+        });
     }
     Err(CoreError::Unavailable("A stream for this library song"))
 }
@@ -278,6 +318,24 @@ impl CloudLibrary {
     }
 
     pub fn resolve(&self, id: &str) -> CoreResult<(Url, Recording)> {
+        let selected = self.selected(id)?;
+        Ok((selected.url, selected.metadata))
+    }
+
+    /// Fetch the exact signed original through the catalog's private artwork
+    /// policy. Neither the audio nor artwork URL is retained in the cache.
+    pub fn artwork(
+        &self,
+        id: &str,
+        catalog: &dyn cortland_core::CatalogProvider,
+    ) -> CoreResult<Option<Arc<Vec<u8>>>> {
+        self.selected(id)?
+            .artwork
+            .map(|url| catalog.artwork_exact(url.as_str()))
+            .transpose()
+    }
+
+    fn selected(&self, id: &str) -> CoreResult<Selected> {
         if !Track::is_cloud_id(id) {
             return Err(CoreError::Unavailable("Apple library song ID"));
         }
@@ -315,13 +373,13 @@ impl CloudLibrary {
             .map_err(|_| {
                 CoreError::Network("Invalid Apple Music library playback response".into())
             })?;
-        let (url, metadata) = select(result)?;
+        let selected = select(result)?;
         if let Ok(mut recent) = self.recent.lock() {
             recent.retain(|(key, _)| key != id);
-            recent.push_front((id.to_owned(), metadata.clone()));
+            recent.push_front((id.to_owned(), selected.metadata.clone()));
             recent.truncate(MAX_RECORDINGS);
         }
-        Ok((url, metadata))
+        Ok(selected)
     }
 }
 
@@ -336,7 +394,7 @@ mod tests {
             {"URL":"https://store-001.blobstore.apple.com/song?sig=private","metadata":{"cloud-id":99,"composerName":"Name","year":2026,"duration":123}}
         ]}]}"#,
         ).unwrap();
-        let (_, info) = select(response).unwrap();
+        let info = select(response).unwrap().metadata;
         assert_eq!(info.cloud_id, Some(99));
         assert_eq!(
             info.supplement(Default::default()).composer.as_deref(),
@@ -344,6 +402,29 @@ mod tests {
         );
         assert!(!serde_json::to_string(&info).unwrap().contains("private"));
     }
+    #[test]
+    fn keeps_song_properties_and_only_the_selected_checksum() {
+        let response=serde_json::from_value(serde_json::json!({"songList":[{
+            "songId":-77,"needsPlaybackReporting":false,
+            "artworkURL":"https://store-001.blobstore.apple.com/art?signature=private",
+            "assets":[{"URL":"https://example.org/wrong","md5":"00000000000000000000000000000000"},
+            {"URL":"https://store-001.blobstore.apple.com/file?signature=private","md5":"abcdef1234567890abcdef1234567890",
+             "metadata":{"cloud-id":15,"itemId":-44}}]
+        }]})).unwrap();
+        let item = select(response).unwrap();
+        assert!(item.artwork.is_some());
+        let info = item.metadata;
+        assert_eq!(info.item_id, Some(-44));
+        assert_eq!(info.song_id, Some(-77));
+        assert_eq!(info.needs_playback_reporting, Some(false));
+        assert!(info.has_artwork);
+        assert_eq!(
+            info.asset_md5.as_deref(),
+            Some("abcdef1234567890abcdef1234567890")
+        );
+        assert!(!serde_json::to_string(&info).unwrap().contains("private"));
+    }
+
     #[test]
     fn unexpected_tag_types_do_not_erase_the_cloud_id() {
         let recording: Recording = serde_json::from_value(serde_json::json!({

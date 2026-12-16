@@ -169,7 +169,8 @@ With an existing authenticated profile, run `cargo run -p cortland-services -- <
 | `cloudSongs` | Optional `playlist` (numeric `itemId` from `cloudPlaylists`) and `cursor`. Returns track and recording tags, rating, comments, dates and audio properties. |
 | `cloudAttachment` | Positive numeric `cloudId` from `cloudSongs`. Reads the raw lyrics attachment without resolving playback. Preserve all 64 bits of the ID. |
 | `cloudLyrics` | Library song `id`. Returns the raw Apple Cloud Library attachment or `null` when absent. Missing Store authorization returns `authRequired`. No local or LRCLIB fallback. |
-| `cloudMetadata` | Library song `id` beginning with `i.`. Returns recording tags and audio properties, including duration in milliseconds when available. |
+| `cloudMetadata` | Library song `id` beginning with `i.`. Returns recording tags, audio properties, duration in milliseconds, song ID, artwork availability, playback-reporting flag and the selected asset’s MD5 when available. |
+| `cloudArtwork` | Library song `id`. Returns the original image as standard base64 or `null` if absent. Signed URLs remain private. |
 | `lyrics` | Song `id`. Timings use Rust duration objects with `secs` and `nanos`. |
 
 The optional Music folder enables embedded lyrics and original tags for matching uploads. The desktop checks the system Music folder. Audio always streams from Apple in upload mode. Cortland reuses metadata from the selected asset and discards signed playback URLs after use. An explicit `cloudMetadata` cache miss resolves a fresh playback URL without downloading audio. Library pagination never starts that lookup for each row.

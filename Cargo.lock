@@ -1482,6 +1482,7 @@ dependencies = [
 name = "cortland-services"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cortland-apple",
  "cortland-core",
  "cortland-native",

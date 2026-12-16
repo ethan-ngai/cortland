@@ -1,4 +1,5 @@
 //! Read-only Apple Music JSON-lines service. No sound device or runtime process.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::AppleCatalog;
 use cortland_core::{
     Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, LibraryItem, LibrarySection,
@@ -82,6 +83,9 @@ enum Query {
     CloudLyrics {
         id: String,
     },
+    CloudArtwork {
+        id: String,
+    },
     CloudMetadata {
         id: String,
     },
@@ -119,7 +123,7 @@ impl Services {
         let catalog = &self.catalog;
         Ok(match query {
             Query::Hello {} => {
-                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
+                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","cloudArtwork","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
             }
             Query::Library { section, cursor } => {
                 let page = catalog.fetch_library_page(section, cursor.as_deref())?;
@@ -166,6 +170,12 @@ impl Services {
                 json!(self.cloud.attachment_lyrics(cloud_id.get())?)
             }
             Query::CloudLyrics { id } => json!(self.cloud.require_cloud_lyrics(&id)?),
+            Query::CloudArtwork { id } => self
+                .cloud
+                .artwork(&id, catalog)?
+                .map_or(Value::Null, |bytes| {
+                    Value::String(STANDARD.encode(bytes.as_slice()))
+                }),
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
             Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
         })
