@@ -880,15 +880,20 @@ impl CortlandApp {
         if self.playback.is_buffering && Track::is_cloud_id(&id) {
             return;
         }
-        if !live.lyrics.begin(&id, retry) {
+        let revision = if Track::is_cloud_id(&id) {
+            live.provider.upload_revision(&id)
+        } else {
+            None
+        };
+        let Some(active) = live.lyrics.begin(&id, revision, retry) else {
             return;
-        }
+        };
         let track = self.current_track().cloned();
         let requested = id.clone();
         let preview_id = id.clone();
         self.catalog_request_progressively(
             cx,
-            None,
+            Some(active),
             move |provider, publish| {
                 let Some(track) = track else {
                     return provider.fetch_lyrics(&requested);

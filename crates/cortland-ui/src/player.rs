@@ -781,7 +781,7 @@ impl CortlandApp {
                     if changed_track {
                         self.load_playing_artwork(cx);
                     }
-                    if changed_track || finished_buffering {
+                    if changed_track || finished_buffering || command.changes_track() {
                         self.load_playing_lyrics(false, cx);
                     }
                     if changed_track
