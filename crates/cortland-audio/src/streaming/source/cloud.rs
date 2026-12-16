@@ -664,13 +664,18 @@ mod tests {
     }
 
     fn tagged_wave(samples: &[i16]) -> Vec<u8> {
+        wave_with_lyrics(
+            samples,
+            b"USLT",
+            b"\0eng\0[00:01.20]First\r\n[00:01.50]Second",
+        )
+    }
+
+    fn wave_with_lyrics(samples: &[i16], kind: &[u8; 4], frame: &[u8]) -> Vec<u8> {
         // ID3v2.3 preceding mono 8 kHz PCM. Use syncsafe tag length bytes.
         let mut bytes = b"ID3\x03\0\0\0\0\0\0".to_vec();
         for (key, value) in [
-            (
-                b"USLT",
-                b"\0eng\0[00:01.20]First\r\n[00:01.50]Second".as_slice(),
-            ),
+            (kind, frame),
             (b"TCOM", b"\0Composer"),
             (b"TYER", b"\x002025"),
             (b"TCOP", b"\0Rights"),
@@ -698,6 +703,56 @@ mod tests {
         bytes.extend_from_slice(&length.to_le_bytes());
         bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
         bytes
+    }
+
+    #[test]
+    fn synchronized_id3_syllables_survive_the_upload_decoder() {
+        // ID3v2.3 Latin-1, milliseconds, lyrics, empty descriptor.
+        let mut frame = b"\0eng\x02\x01\0".to_vec();
+        for (ms, text) in [
+            (125_u32, "Sing"),
+            (350, "ing"),
+            (500, " now"),
+            (1100, "\r\nAgain"),
+            (1700, ""),
+        ] {
+            frame.extend(text.as_bytes());
+            frame.push(0);
+            frame.extend(ms.to_be_bytes());
+        }
+        let source = Arc::new(Fixture::new(wave_with_lyrics(
+            &vec![1; 16_000],
+            b"SYLT",
+            &frame,
+        )));
+        let file = CloudFile::open(source.clone(), "i.test", Arc::default()).unwrap();
+        let recording = file.recording.clone();
+        let mut decoder = upload_decoder(
+            file,
+            RenditionChoice::Exact(cortland_core::PlaybackPreference::Automatic),
+        )
+        .unwrap();
+        let tags = recording.stream_tags().unwrap();
+        let rows = cortland_apple::parse_upload_lyrics(
+            tags.lyrics.as_deref().unwrap(),
+            recording.stream_duration().unwrap(),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].text, "Singing now");
+        assert_eq!(rows[0].start, Duration::from_millis(125));
+        assert_eq!(rows[0].spans.len(), 3);
+        assert_eq!(&rows[0].text[rows[0].spans[1].range.clone()], "ing");
+        assert_eq!(rows[0].spans[1].start, Duration::from_millis(350));
+        assert_eq!(rows[0].spans[1].end, Duration::from_millis(500));
+        assert_eq!(rows[1].text, "Again");
+        assert_eq!(rows[1].start, Duration::from_millis(1100));
+        assert_eq!(rows[1].spans[0].end, Duration::from_millis(1700));
+        let mut count = 0;
+        while let Some(samples) = decoder.read().unwrap() {
+            count += samples.len();
+        }
+        assert_eq!(count, 16_000);
+        assert_eq!(source.resolutions.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -1,3 +1,5 @@
+mod lyrics;
+
 use cortland_core::{Track, UploadMetadata};
 use std::{
     fs,
@@ -80,7 +82,7 @@ fn read_tags(path: &Path, track: &Track) -> Option<UploadMetadata> {
 pub(crate) fn probe(
     mut source: MediaSourceStream,
 ) -> symphonia::core::errors::Result<(symphonia::core::probe::ProbeResult, Option<String>)> {
-    let lyrics = id3_lyrics(&mut source);
+    let tag = leading_tag(&mut source);
     source.seek_buffered(0);
     let media = symphonia::default::get_probe().format(
         &Hint::new(),
@@ -88,12 +90,13 @@ pub(crate) fn probe(
         &Default::default(),
         &Default::default(),
     )?;
+    let lyrics = tag.and_then(|tag| lyrics::read(&tag, probe_duration(&media)));
     Ok((media, lyrics))
 }
 
 // Symphonia 0.5 strips line breaks in Latin-1 USLT frames. Decode only a
 // bounded leading tag and keep its bytes buffered for the audio demuxer.
-fn id3_lyrics(source: &mut MediaSourceStream) -> Option<String> {
+fn leading_tag(source: &mut MediaSourceStream) -> Option<id3::Tag> {
     let mut header = [0; 10];
     source.read_exact(&mut header).ok()?;
     if !header.starts_with(b"ID3") || header[6..].iter().any(|byte| *byte >= 128) {
@@ -109,14 +112,10 @@ fn id3_lyrics(source: &mut MediaSourceStream) -> Option<String> {
     source.ensure_seekback_buffer(size + header.len());
     let mut data = vec![0; size + header.len()];
     source.read_exact(&mut data).ok()?;
-    if header[3] != 2 && !data.windows(4).any(|key| key == b"USLT") {
+    if header[3] != 2 && !data.windows(4).any(|key| matches!(key, b"USLT" | b"SYLT")) {
         return None;
     }
-    let tag = id3::Tag::read_from2(Cursor::new(data)).ok()?;
-    tag.lyrics()
-        .map(|entry| entry.text.trim_end_matches('\0'))
-        .find(|text| text.len() <= 256 * 1024 && !text.trim().is_empty())
-        .map(str::to_owned)
+    id3::partial_tag_ok(id3::Tag::read_from2(Cursor::new(data))).ok()
 }
 
 pub(crate) fn probe_duration(media: &symphonia::core::probe::ProbeResult) -> Option<Duration> {
