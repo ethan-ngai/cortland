@@ -199,6 +199,11 @@ pub trait CatalogProvider: Send + Sync {
     fn prefetch_discovery(&self, _page: crate::DiscoveryPage) {}
 
     fn fetch_collection(&self, id: &str) -> CoreResult<Collection>;
+    /// A cache-only identity for lyrics associated with a decoded upload.
+    fn upload_revision(&self, _id: &str) -> Option<crate::UploadRevision> {
+        None
+    }
+
     fn fetch_lyrics(&self, _track_id: &str) -> CoreResult<Vec<LyricLine>> {
         Err(CoreError::Unavailable("Synced lyrics"))
     }

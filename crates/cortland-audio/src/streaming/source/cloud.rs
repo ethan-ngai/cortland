@@ -488,10 +488,15 @@ mod tests {
         use crate::streaming::{
             Packet, Selection, StreamConfig, StreamEvent, StreamStartMode, WorkerWake, open,
         };
-        use cortland_core::CoreError;
+        use cortland_core::{CatalogProvider, CoreError};
 
         let config = StreamConfig::uploads(session.tokens());
-        let track = first_upload(&session.catalog())?;
+        let catalog = session
+            .catalog()
+            .with_upload_source(crate::upload_reader(None, Some(config.cloud_library())));
+        let track = first_upload(&catalog)?;
+        assert!(catalog.upload_revision(&track.id).is_none());
+        let mut previous = None;
         check_renewal(config.source.clone(), &track.id)?;
         let duration = track.duration;
         for offset in [
@@ -520,6 +525,12 @@ mod tests {
                 .cloud_library()
                 .cached(&track.id)
                 .expect("resolved upload");
+            let revision = catalog
+                .upload_revision(&track.id)
+                .expect("probe visible at readiness");
+            if let Some((asset, marker)) = previous.replace((recording.clone(), revision.clone())) {
+                assert_eq!(asset.same_asset(&recording), marker == revision);
+            }
             let snapshot =
                 cortland_native::cloud::ResolvedTags::resolve(None, None, Some(&recording));
             assert!(

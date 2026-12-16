@@ -81,6 +81,7 @@ pub struct Recording {
 
 #[derive(Default)]
 pub(crate) struct StreamProbe {
+    revision: cortland_core::UploadRevision,
     tags: UploadMetadata,
     duration: Option<Duration>,
 }
@@ -175,6 +176,7 @@ impl Recording {
     ) -> symphonia::core::errors::Result<symphonia::core::probe::ProbeResult> {
         let (mut probe, lyrics) = crate::upload::probe(source)?;
         self.embedded.get_or_init(|| StreamProbe {
+            revision: Default::default(),
             duration: crate::upload::probe_duration(&probe),
             tags: crate::upload::embedded(&mut probe, None, lyrics).unwrap_or_default(),
         });
@@ -443,6 +445,12 @@ impl CloudLibrary {
             .map(|(_, metadata)| metadata.clone())
     }
 
+    pub(crate) fn revision(&self, id: &str) -> Option<cortland_core::UploadRevision> {
+        let recent = self.recent.lock().ok()?;
+        let (_, recording) = recent.iter().find(|(key, _)| key == id)?;
+        Some(recording.embedded.get()?.revision.clone())
+    }
+
     pub fn recording(&self, id: &str) -> CoreResult<Recording> {
         if let Some(metadata) = self.cached(id) {
             return Ok(metadata);
@@ -547,8 +555,11 @@ mod tests {
                 ..Default::default()
             },
             duration: Some(Duration::from_secs(60)),
+            ..Default::default()
         });
         assert_eq!(recent.len(), 1);
+        let original = &playing.embedded.get().unwrap().revision;
+        assert!(original == &renewed.embedded.get().unwrap().revision);
         assert_eq!(renewed.stream_duration(), Some(Duration::from_secs(60)));
         assert_eq!(
             renewed.supplement(Default::default()).lyrics.as_deref(),
@@ -568,6 +579,8 @@ mod tests {
             remember(&mut recent, key, &mut other);
             assert!(other.supplement(Default::default()).lyrics.is_none());
             assert_eq!(other.stream_duration(), None);
+            let replacement = other.embedded.get_or_init(StreamProbe::default);
+            assert!(original != &replacement.revision);
         }
     }
 
@@ -589,6 +602,7 @@ mod tests {
                 ..Default::default()
             },
             duration: Some(Duration::from_secs(60)),
+            ..Default::default()
         });
         let merged = recording.supplement(UploadMetadata {
             composer: Some("Original".into()),
@@ -632,6 +646,7 @@ mod tests {
                 ..Default::default()
             },
             duration: Some(Duration::from_secs(60)),
+            ..Default::default()
         });
         assert!(before.stream.is_none());
         assert!(before.tags.lyrics.is_none());

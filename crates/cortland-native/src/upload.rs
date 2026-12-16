@@ -193,6 +193,10 @@ struct Reader {
 }
 
 impl cortland_core::UploadSource for Reader {
+    fn revision(&self, id: &str) -> Option<cortland_core::UploadRevision> {
+        self.cloud.as_ref()?.revision(id)
+    }
+
     fn metadata(&self, track: &Track) -> Option<UploadMetadata> {
         let local = self
             .music

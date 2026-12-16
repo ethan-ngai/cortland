@@ -45,10 +45,28 @@ pub use traits::{
     PlaylistDetails, PlaylistEdits, PlaylistPreview, SecretStore, TokenProvider,
 };
 
+/// An in-memory marker for a completed upload probe. Clones identify the same
+/// decoded asset without retaining its tags or exposing its content hash.
+#[derive(Clone, Default)]
+pub struct UploadRevision(std::sync::Arc<()>);
+
+impl PartialEq for UploadRevision {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for UploadRevision {}
+
 /// Bulk reads may consult the local library or a metadata cache. Only a
 /// lyrics request may initiate a separate Cloud Library attachment lookup.
 pub trait UploadSource: Send + Sync {
     fn metadata(&self, track: &Track) -> Option<UploadMetadata>;
+    /// Cache-only. None until the decoder has inspected the current stream.
+    fn revision(&self, _id: &str) -> Option<UploadRevision> {
+        None
+    }
+
     fn cloud_lyrics(&self, _track: &Track) -> CoreResult<Option<String>> {
         Ok(None)
     }

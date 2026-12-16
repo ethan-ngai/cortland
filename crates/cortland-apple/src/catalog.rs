@@ -970,6 +970,10 @@ impl CatalogProvider for AppleCatalog {
         self.discovery_feed(page, Some(preview))
     }
 
+    fn upload_revision(&self, id: &str) -> Option<cortland_core::UploadRevision> {
+        self.upload_reader.as_ref()?.revision(id)
+    }
+
     fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {
         if Track::is_cloud_id(track_id) {
             let track = self.library_song_resource(track_id)?.library_song();
