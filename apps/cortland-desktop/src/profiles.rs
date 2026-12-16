@@ -1,4 +1,4 @@
-//! Startup paths that depend on local profiles, account management or demo data.
+//! Startup paths that depend on local profiles, account management.
 use super::{
     PlayerSource, Services, Startup, connection, preferences, session_catalog, stream_player,
 };
@@ -199,19 +199,6 @@ pub(super) fn configure_switch() -> CoreResult<Startup> {
         reauth: false,
         fixture: false,
     }))
-}
-
-impl Services {
-    pub(crate) fn demo() -> CoreResult<Self> {
-        let (settings, settings_path) = load_settings(None)?;
-        let session_path = settings_path.with_file_name("demo-session.json").into();
-        Ok(Self {
-            source: PlayerSource::Demo,
-            settings,
-            settings_path,
-            session_path: Some(session_path),
-        })
-    }
 }
 
 fn load_settings(legacy_playback_path: Option<PathBuf>) -> CoreResult<(AppSettings, PathBuf)> {

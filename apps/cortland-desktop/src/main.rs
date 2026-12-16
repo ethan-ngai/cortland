@@ -32,6 +32,8 @@ use std::{
     process::ExitCode,
     sync::Arc,
 };
+#[cfg(not(legacy_account))]
+use token_startup as configure_services;
 
 struct LinkInbox(async_channel::Receiver<cortland_core::MusicLink>);
 impl Global for LinkInbox {}
@@ -60,6 +62,11 @@ fn check_web_access(directory: &Path, port: Option<&std::ffi::OsStr>) -> ExitCod
         }
     }
 }
+
+#[cfg(legacy_account)]
+const USAGE: &str = "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY [PORT] | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]";
+#[cfg(not(legacy_account))]
+const USAGE: &str = "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY [PORT] | --token-session | MUSIC_URL]";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -101,20 +108,10 @@ fn main() -> ExitCode {
         return check_web_access(directory.as_ref(), port.as_deref());
     }
     let (send, inbox) = async_channel::bounded(8);
-    #[cfg(legacy_account)]
     let initial = first
         .as_ref()
         .and_then(|arg| arg.to_str())
         .and_then(cortland_core::MusicLink::parse);
-    #[cfg(not(legacy_account))]
-    let startup = match (first.as_deref(), second) {
-        (None, None) => token_startup(),
-        (Some(flag), None) if flag == "--token-session" => token_startup(),
-        _ => Err(CoreError::Settings(
-            "Expected --token-session or --check-web-access DIST_DIRECTORY [PORT]".into(),
-        )),
-    };
-    #[cfg(legacy_account)]
     let startup = match (first.as_deref(), second) {
         (Some(flag), None) if flag == "--token-session" => token_startup(),
         (Some(_), None) if initial.is_some() => {
@@ -122,6 +119,7 @@ fn main() -> ExitCode {
             configure_services()
         }
         (None, None) => configure_services(),
+        #[cfg(legacy_account)]
         (Some(flag), None) if flag == "--check-account" => {
             return match account_check::run() {
                 Ok(()) => ExitCode::SUCCESS,
@@ -132,8 +130,11 @@ fn main() -> ExitCode {
             };
         }
         (Some(flag), None) if flag == "--demo" => Services::demo().map(Startup::Player),
+        #[cfg(legacy_account)]
         (Some(flag), None) if flag == "--connect" => profiles::configure_connect_only(),
+        #[cfg(legacy_account)]
         (Some(flag), None) if flag == "--switch-account" => profiles::configure_switch(),
+        #[cfg(legacy_account)]
         (Some(flag), None) if flag == "--connect-fixture" => Ok(Startup::Connect(ConnectLaunch {
             saved: None,
             setup: None,
@@ -142,16 +143,21 @@ fn main() -> ExitCode {
             fixture: true,
         })),
         (Some(flag), None) if flag == "--help" || flag == "-h" => {
+            println!("{USAGE}");
             println!(
-                "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY [PORT] | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]\n\n  --check-web-access DIST_DIRECTORY [PORT]    Check browser authorization without changing accounts\n  --token-session    Use only the supplied Music API tokens for library and upload playback\n  --check-account    Run read-only checks against the saved account\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
+                "  --check-web-access DIST_DIRECTORY [PORT]    Check browser authorization without changing accounts\n  --token-session    Use only the supplied Music API tokens for library and upload playback\n  --demo             Open the offline demo"
+            );
+            #[cfg(legacy_account)]
+            println!(
+                "  --check-account    Run read-only checks against the saved account\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
             );
             #[cfg(target_os = "windows")]
-            println!("  --register-shortcut  Register the Start menu and media-controls icon\n  --register-links     Open cortland:// links with this installation");
+            println!(
+                "  --register-shortcut  Register the Start menu and media-controls icon\n  --register-links     Open cortland:// links with this installation"
+            );
             return ExitCode::SUCCESS;
         }
-        _ => Err(CoreError::Settings(
-            "Usage: cortland-desktop [--demo | --check-web-access DIST_DIRECTORY [PORT] | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]".into(),
-        )),
+        _ => Err(CoreError::Settings(USAGE.into())),
     };
     let startup = match startup {
         Ok(startup) => startup,
@@ -281,16 +287,32 @@ enum Startup {
     Connect(ConnectLaunch),
 }
 
+impl Services {
+    pub(crate) fn demo() -> CoreResult<Self> {
+        let (settings, settings_path) = standalone_settings()?;
+        let session_path = settings_path.with_file_name("demo-session.json").into();
+        Ok(Self {
+            source: PlayerSource::Demo,
+            settings,
+            settings_path,
+            session_path: Some(session_path),
+        })
+    }
+}
+
+fn standalone_settings() -> CoreResult<(AppSettings, PathBuf)> {
+    let path = preferences::app_settings_path()?;
+    Ok((preferences::load_app_settings(&path, None)?, path))
+}
+
 // This entry point never consults the saved connection, Store session,
 // legacy profile settings, native runtime or local media manifest.
 fn token_startup() -> CoreResult<Startup> {
     let session = MusicSession::from_environment()?;
-    let settings_path = preferences::app_settings_path()?;
-    let settings = preferences::load_app_settings(&settings_path, None)?;
     token_player(
         session.tokens(),
         session.storefront().to_owned(),
-        (settings, settings_path),
+        standalone_settings()?,
     )
     .map(Startup::Player)
 }
@@ -355,7 +377,6 @@ fn stream_player(
 }
 
 enum PlayerSource {
-    #[cfg(legacy_account)]
     Demo,
     #[cfg(legacy_account)]
     Catalog {
@@ -381,9 +402,11 @@ fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp 
     let path = services.settings_path;
     let save = move |settings| preferences::save_app_settings(&path, &settings);
     match services.source {
-        #[cfg(legacy_account)]
         PlayerSource::Demo => {
-            let mut demo = CortlandApp::with_demo_settings(services.settings, save, cx);
+            let demo = CortlandApp::with_demo_settings(services.settings, save, cx);
+            #[cfg(legacy_account)]
+            let mut demo = demo;
+            #[cfg(legacy_account)]
             demo.set_account_handler(true, None, |_| profiles::launch_sign_in("--connect"));
             demo
         }
@@ -472,7 +495,6 @@ mod tests {
                     subscriber: None,
                 ..
             } => engine,
-            #[cfg(legacy_account)]
             _ => panic!("expected upload playback without a managed account"),
         };
         assert_eq!(
