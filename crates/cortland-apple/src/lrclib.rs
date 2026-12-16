@@ -217,6 +217,21 @@ impl Record {
         Ok(result)
     }
 
+    fn upload_fallback(&self, duration: Duration) -> Option<Vec<LyricLine>> {
+        let parse = |text: &str| crate::lyrics::embedded::parse(text, duration);
+        let synced = self.synced_lyrics.as_deref().map(parse).unwrap_or_default();
+        if synced.iter().any(|line| !line.untimed) {
+            return Some(synced);
+        }
+        // The embedded parser deliberately preserves malformed markup as
+        // untimed text. Prefer a readable copy when the service supplies one.
+        self.plain_lyrics
+            .as_deref()
+            .map(parse)
+            .filter(|lines| !lines.is_empty())
+            .or_else(|| (!synced.is_empty()).then_some(synced))
+    }
+
     fn merge(&self, track: &Track, apple: &mut Vec<LyricLine>) -> Result<(), String> {
         if !same_text(&self.track_name, &track.title)
             || !same_text(&self.artist_name, &track.artist)
@@ -225,34 +240,34 @@ impl Record {
         {
             return Err("recording mismatch".into());
         }
-        // Without embedded lyrics the YAML already owns both text and timing.
-        // Matching against LRCLIB's separately rounded LRC can discard words.
-        let file = || -> Result<LyricsFile, String> {
-            if !self.has_word_sync {
-                return Err("no word timing".into());
-            }
-            serde_saphyr::from_str(&self.lyricsfile).map_err(|_| "invalid Lyricsfile".into())
+        // A personal upload may lack any original lyrics. A catalog song
+        // still requires word timing, as does any upgrade to existing text.
+        let missing_upload = track.cloud_upload && apple.is_empty();
+        let file = if self.has_word_sync || (missing_upload && !self.lyricsfile.trim().is_empty()) {
+            serde_saphyr::from_str::<LyricsFile>(&self.lyricsfile)
+                .map_err(|_| "invalid Lyricsfile".to_owned())
+        } else {
+            Err("no word timing".to_owned())
         };
         if apple.is_empty() {
-            match file().and_then(|file| file.standalone(track.duration, true)) {
-                Ok(lines) => *apple = lines,
-                Err(error) if track.cloud_upload => {
-                    let text = self
-                        .synced_lyrics
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .or(self.plain_lyrics.as_deref())
+            // The YAML owns both text and timing. Matching against separately
+            // rounded LRC can discard words.
+            *apple = match file.and_then(|file| file.standalone(track.duration, !missing_upload)) {
+                Ok(lines) => lines,
+                Err(error) if missing_upload => {
+                    let lines = self
+                        .upload_fallback(track.duration)
                         .ok_or_else(|| error.clone())?;
-                    *apple = crate::lyrics::embedded::parse(text, track.duration);
-                    if self.has_word_sync {
+                    if self.has_word_sync || !self.lyricsfile.trim().is_empty() {
                         eprintln!("LRCLIB: {error}, using upload fallback");
                     }
+                    lines
                 }
                 Err(error) => return Err(error),
-            }
+            };
             return Ok(());
         }
-        let file = file()?;
+        let file = file?;
 
         // Stage only timings. Don't copy translations or backing vocals.
         // Leave the original document intact if validation fails.
@@ -373,6 +388,9 @@ impl LyricsFile {
                 collect_timing(&[source], &lines, index..index + 1, duration, &mut updates)
                     .ok_or("invalid LRCLIB timing")?;
             }
+        }
+        if lines.iter().all(|line| line.text.trim().is_empty()) {
+            return Err("empty Lyricsfile".into());
         }
         if require_words && updates.is_empty() {
             return Err("insufficient word timing".into());
@@ -628,6 +646,52 @@ mod tests {
         record.synced_lyrics = None;
         assert!(record.upgrade(&track, &[]).unwrap()[0].untimed);
         record.duration = 290.;
+        assert!(record.upgrade(&track, &[]).is_err());
+    }
+
+    #[test]
+    fn line_only_lyricsfile_is_for_missing_uploads_only() {
+        let mut track = track();
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "trackName":track.title,"artistName":track.artist,"albumName":track.album,
+            "duration":242,"lyricsfile":"lines: [{text: Hello, start_ms: 100, end_ms: 500}]",
+            "plainLyrics":"Other"
+        }))
+        .unwrap();
+        assert!(record.upgrade(&track, &[]).is_err());
+        track.cloud_upload = true;
+        let lines = record.upgrade(&track, &[]).unwrap();
+        assert_eq!(lines[0].text, "Hello");
+        assert_eq!(lines[0].start, Duration::from_millis(100));
+        assert_eq!(lines[0].end, Some(Duration::from_millis(500)));
+        assert!(lines[0].spans.is_empty());
+        assert!(record.upgrade(&track, &lines).is_err());
+    }
+
+    #[test]
+    fn invalid_upload_timing_prefers_readable_text_without_losing_the_only_copy() {
+        let mut track = track();
+        track.cloud_upload = true;
+        let mut record: Record = serde_json::from_value(serde_json::json!({
+            "trackName":track.title,"artistName":track.artist,"albumName":track.album,
+            "duration":242,"lyricsfile":"lines: []","plainLyrics":"Hello"
+        }))
+        .unwrap();
+        for raw in [
+            "[10:00.00]Hello",
+            "[00:02.00]Hello\nuntimed",
+            "[00:99.00]Hello",
+        ] {
+            record.synced_lyrics = Some(raw.into());
+            let lines = record.upgrade(&track, &[]).unwrap();
+            assert_eq!(lines[0].text, "Hello");
+            assert!(lines[0].untimed);
+        }
+        record.plain_lyrics = None;
+        let lines = record.upgrade(&track, &[]).unwrap();
+        assert_eq!(lines[0].text, "[00:99.00]Hello");
+        assert!(lines[0].untimed);
+        record.synced_lyrics = Some("  ".into());
         assert!(record.upgrade(&track, &[]).is_err());
     }
 
@@ -941,6 +1005,9 @@ mod tests {
             line.spans.clear();
         }
         assert_eq!(record.upgrade(&track, &apple).unwrap(), lines);
+        let mut upload = track;
+        upload.cloud_upload = true;
+        assert_eq!(record.upgrade(&upload, &[]).unwrap(), lines);
         assert_eq!(lines.len(), 24);
         assert_eq!(
             lines.iter().map(|line| line.spans.len()).sum::<usize>(),
