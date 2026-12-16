@@ -188,7 +188,7 @@ impl<'a> Edit<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AccountAction;
+    use cortland_ui::app::AccountAction;
     use std::io::{self, BufRead, Read, Write};
     use std::process::{Command, Stdio};
 
