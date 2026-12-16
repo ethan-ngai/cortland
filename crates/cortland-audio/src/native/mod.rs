@@ -113,6 +113,7 @@ impl From<&Session> for SourceFormat {
 }
 
 pub struct NativePlaybackEngine {
+    track_playback: cortland_core::TrackPlayback,
     format: Option<SourceFormat>,
     stats: Option<OutputStats>,
     requests: Arc<Sender<Wake>>,
@@ -148,6 +149,12 @@ impl NativePlaybackEngine {
             volume: 80,
             ..PlaybackState::default()
         };
+        let track_playback = match &source {
+            Source::Streaming(config) if !config.has_catalog_provider() => {
+                cortland_core::TrackPlayback::UploadsOnly
+            }
+            _ => cortland_core::TrackPlayback::Standard,
+        };
         let initial_state = state.clone();
         // Device streams stay on this thread on platforms where CPAL streams are !Send.
         thread::Builder::new()
@@ -178,6 +185,7 @@ impl NativePlaybackEngine {
                 CoreError::Playback(format!("Couldn't start audio worker: {error}"))
             })?;
         Ok(Self {
+            track_playback,
             requests,
             replies: Mutex::new(replies),
             format: None,
@@ -263,6 +271,10 @@ impl NativePlaybackEngine {
 }
 
 impl PlaybackEngine for NativePlaybackEngine {
+    fn track_playback(&self) -> cortland_core::TrackPlayback {
+        self.track_playback
+    }
+
     fn notify_on_state_change(&mut self, wake: Box<dyn Fn() + Send>) -> bool {
         self.requests.send(Wake::Subscribe(wake)).is_ok()
     }

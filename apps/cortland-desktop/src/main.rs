@@ -426,6 +426,10 @@ mod tests {
             #[cfg(not(feature = "isolated-session"))]
             _ => panic!("expected upload playback without a managed account"),
         };
+        assert_eq!(
+            engine.track_playback(),
+            cortland_core::TrackPlayback::UploadsOnly
+        );
         engine
             .set_playback_settings(player.settings.playback)
             .unwrap();

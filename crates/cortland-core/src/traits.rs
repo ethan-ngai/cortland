@@ -520,6 +520,10 @@ pub enum PlaybackPreference {
 }
 
 pub trait PlaybackEngine: Send + Sync {
+    fn track_playback(&self) -> crate::TrackPlayback {
+        crate::TrackPlayback::Standard
+    }
+
     fn play_track(&mut self, track_id: &str) -> CoreResult<()>;
     /// Decode the opening of the expected next track, or cancel that preparation.
     fn prepare_next_track(&mut self, _track_id: Option<&str>) {}

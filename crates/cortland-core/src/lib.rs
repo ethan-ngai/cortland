@@ -6,6 +6,7 @@ mod music_link;
 mod playlist;
 pub mod sample;
 mod settings;
+mod track_playback;
 pub mod traits;
 
 pub use catalog::{
@@ -36,6 +37,7 @@ pub use settings::{
     SidebarVisibility, StartupBehavior, StereoQuality, StorageSettings, ThemePreference,
     TrackClickBehavior,
 };
+pub use track_playback::TrackPlayback;
 pub use traits::{
     CatalogProvider, CoreError, CoreResult, LibraryUpdate, PlaybackEngine, PlaybackPreference,
     PlaylistDetails, PlaylistEdits, PlaylistPreview, SecretStore, TokenProvider,

@@ -396,6 +396,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn upload_restore_preserves_duplicate_selection_and_skips_catalog_entries() {
+        use cortland_core::{QueuePlacement, QueuedTrack, TrackPlayback, model::HistoryEntry};
+        let catalog = cortland_core::sample_library().collections()[0].tracks[0].clone();
+        let mut upload = catalog.clone();
+        upload.id = "i.saved".into();
+        upload.cloud_upload = true;
+        let mut session = playback();
+        session.track_id = upload.id.clone();
+        session.tracks = vec![catalog.clone(), upload.clone()];
+        for (i, track) in [&upload, &catalog, &upload, &upload]
+            .into_iter()
+            .enumerate()
+        {
+            session.queue.push(QueuedTrack {
+                id: track.id.clone(),
+                source_index: i,
+                placement: (i == 3).then_some(QueuePlacement::Next),
+            });
+            session.history.push(HistoryEntry {
+                track: track.clone(),
+                collection: None,
+            });
+        }
+        session.cursor = Some(2);
+        session.history_cursor = Some(2);
+        session.queue_pins = vec![1, 2];
+        session.playlist_queue_loaded = Some(9);
+        let mut rejected = session.clone();
+        rejected.track_id = catalog.id;
+        rejected.cursor = Some(1);
+        TrackPlayback::UploadsOnly.filter_session(&mut rejected);
+        assert!(rejected.track_id.is_empty());
+        assert_eq!(rejected.position, Duration::ZERO);
+        assert_eq!(rejected.cursor, Some(0));
+        assert!(rejected.history_cursor.is_none());
+        TrackPlayback::UploadsOnly.filter_session(&mut session);
+        assert_eq!(session.cursor, Some(1));
+        assert_eq!(session.history_cursor, Some(1));
+        assert_eq!(session.track_id, upload.id);
+        assert_eq!(session.position, Duration::from_secs(37));
+        assert_eq!(session.queue.len(), 3);
+        assert_eq!(session.queue[1].source_index, 2);
+        assert_eq!(session.queue[2].placement, Some(QueuePlacement::Next));
+        assert_eq!(session.queue_pins, [2]);
+        assert_eq!(session.playlist_queue_loaded, Some(9));
+    }
+
     fn page() -> SavedPage {
         serde_json::from_value(serde_json::json!({
             "destination": {
