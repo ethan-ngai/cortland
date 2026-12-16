@@ -99,35 +99,6 @@ impl Grant {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Check {
-    Storefront,
-    Library,
-}
-
-impl Check {
-    pub fn path(self) -> &'static str {
-        match self {
-            Self::Storefront => "/v1/me/storefront",
-            Self::Library => "/v1/me/library/songs?limit=1",
-        }
-    }
-
-    pub fn accepts(self, count: u32, kind: &str, id: &str) -> bool {
-        match self {
-            Self::Storefront => {
-                count == 1
-                    && kind == "storefronts"
-                    && id.len() == 2
-                    && id.bytes().all(|b| b.is_ascii_alphabetic())
-            }
-            Self::Library => {
-                count == 0 || (count == 1 && kind == "library-songs" && !id.trim().is_empty())
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,20 +159,5 @@ mod tests {
         );
         assert_eq!(grant.settled(attempt, Some(true), 3.), Action::Ignore);
         assert!(!grant.current(check));
-    }
-
-    #[test]
-    fn only_the_library_can_be_empty() {
-        assert_eq!(Check::Storefront.path(), "/v1/me/storefront");
-        assert!(Check::Library.path().ends_with("?limit=1"));
-        assert!(Check::Storefront.accepts(1, "storefronts", "gb"));
-        assert!(!Check::Storefront.accepts(0, "", ""));
-        assert!(!Check::Storefront.accepts(1, "storefronts", "12"));
-        assert!(!Check::Storefront.accepts(1, "songs", "us"));
-        assert!(Check::Library.accepts(0, "", ""));
-        assert!(Check::Library.accepts(1, "library-songs", "i.test"));
-        assert!(!Check::Library.accepts(1, "library-songs", " "));
-        assert!(!Check::Library.accepts(1, "songs", "42"));
-        assert!(!Check::Library.accepts(2, "library-songs", "i.test"));
     }
 }

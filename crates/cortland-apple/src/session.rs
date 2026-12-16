@@ -1,7 +1,7 @@
 //! A subscriber grant is deliberately independent of a playback runtime.
 //! No profile lookup, credential prompt, or implicit account selection.
 use crate::{AppleCatalog, StaticTokenProvider};
-use cortland_core::{CoreError, CoreResult, LibrarySection, TokenProvider};
+use cortland_core::{CoreError, CoreResult, MusicAccessCheck, TokenProvider};
 use std::sync::Arc;
 
 pub struct MusicSession {
@@ -33,15 +33,14 @@ impl MusicSession {
 
     fn validate(tokens: Arc<dyn TokenProvider>) -> CoreResult<Self> {
         let catalog = AppleCatalog::new(tokens.clone(), None);
-        let storefront = catalog
-            .storefront()
-            .map_err(|e| grant_error(e, "storefront"))?;
-        if storefront.len() != 2 || !storefront.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return Err(CoreError::Network("Invalid Apple Music storefront".into()));
-        }
-        catalog
-            .sample_library_page(LibrarySection::Songs)
-            .map_err(|e| grant_error(e, "library"))?;
+        let user = zeroize::Zeroizing::new(tokens.media_user_token()?.ok_or_else(missing_grant)?);
+        let storefront = verify_access(|check| {
+            let url = url::Url::parse(crate::catalog::API)
+                .unwrap()
+                .join(check.path())
+                .unwrap();
+            catalog.request(&url, Some(&user))
+        })?;
         Ok(Self { tokens, storefront })
     }
 
@@ -69,6 +68,45 @@ impl MusicSession {
     }
 }
 
+// Avoid enriching a song or following pagination during authorization.
+#[derive(serde::Deserialize)]
+struct AccessPage {
+    data: Vec<AccessResource>,
+    #[serde(default)]
+    errors: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+struct AccessResource {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+}
+
+fn verify_access(
+    mut request: impl FnMut(MusicAccessCheck) -> CoreResult<AccessPage>,
+) -> CoreResult<String> {
+    let mut read = |check: MusicAccessCheck, stage| {
+        let page = request(check).map_err(|e| grant_error(e, stage))?;
+        let count = page.data.len();
+        let (kind, id) = page
+            .data
+            .into_iter()
+            .next()
+            .map(|row| (row.kind, row.id))
+            .unwrap_or_default();
+        if !page.errors.is_empty() || !check.accepts(count, &kind, &id) {
+            return Err(CoreError::Network(format!(
+                "Invalid Apple Music {stage} response"
+            )));
+        }
+        Ok(id)
+    };
+    let storefront = read(MusicAccessCheck::Storefront, "storefront")?;
+    read(MusicAccessCheck::Library, "library")?;
+    Ok(storefront)
+}
+
 fn grant_error(error: CoreError, stage: &str) -> CoreError {
     match error {
         CoreError::AuthRequired(_) => CoreError::AuthRequired(format!(
@@ -91,6 +129,47 @@ fn missing_grant() -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validation_requires_two_well_formed_personalized_reads() {
+        let storefront = r#"{"data":[{"type":"storefronts","id":"us"}]}"#;
+        let empty = r#"{"data":[]}"#;
+        let library = r#"{"data":[{"type":"library-songs","id":"i.test"}],"next":"ignored"}"#;
+        for (first, second, expected) in [
+            (storefront, empty, true),
+            (storefront, library, true),
+            (library, empty, false),
+            (storefront, storefront, false),
+            (
+                storefront,
+                r#"{"errors":[{"detail":"private"}],"data":[]}"#,
+                false,
+            ),
+            (
+                storefront,
+                r#"{"data":[{"type":"library-songs","id":" "}]}"#,
+                false,
+            ),
+            (r#"{"data":[{"type":"songs","id":"us"}]}"#, empty, false),
+        ] {
+            let mut paths = Vec::new();
+            let result = verify_access(|check| {
+                paths.push(check.path());
+                Ok(serde_json::from_str(if paths.len() == 1 { first } else { second }).unwrap())
+            });
+            if expected {
+                assert_eq!(result.unwrap(), "us");
+            } else {
+                assert!(!result.unwrap_err().to_string().contains("private"));
+            }
+            assert_eq!(paths[0], "/v1/me/storefront");
+            if first == storefront {
+                assert_eq!(paths, ["/v1/me/storefront", "/v1/me/library/songs?limit=1"]);
+            } else {
+                assert_eq!(paths.len(), 1);
+            }
+        }
+    }
 
     #[test]
     fn rejects_malformed_grants_before_network_access() {

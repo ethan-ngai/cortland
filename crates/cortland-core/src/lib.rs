@@ -2,6 +2,7 @@ mod catalog;
 mod discovery;
 pub mod media_session;
 pub mod model;
+mod music_access;
 mod music_link;
 mod playlist;
 pub mod sample;
@@ -25,6 +26,7 @@ pub use model::{
     PlaybackCollection, PlaybackList, PlaybackSession, PlaybackState, QueuePlacement, QueuedTrack,
     RepeatMode, SearchResultId, Track,
 };
+pub use music_access::MusicAccessCheck;
 pub use music_link::MusicLink;
 pub use playlist::{PlaylistChange, PlaylistDraft, PlaylistEntry};
 pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};

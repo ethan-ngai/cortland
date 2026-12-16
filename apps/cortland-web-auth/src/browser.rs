@@ -1,5 +1,6 @@
 use crate::probe::upload::{Page, Scan, Step};
-use crate::probe::{Action, Check, Grant};
+use crate::probe::{Action, Grant};
+use cortland_core::MusicAccessCheck as Check;
 use js_sys::{Array, Object, Promise, Reflect};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -137,7 +138,7 @@ async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Ch
         let data = Reflect::get(&body, &"data".into())
             .and_then(|v| v.dyn_into::<Array>())
             .map_err(|_| check)?;
-        if data.length() == 0 && matches!(check, Check::Library) {
+        if data.length() == 0 && check.accepts(0, "", "") {
             continue;
         }
         let first = data.get(0);
@@ -150,7 +151,7 @@ async fn verify(kit: &MusicKit, grant: &Grant, generation: u64) -> Result<(), Ch
                 .and_then(|v| v.as_string())
                 .unwrap_or_default()
         };
-        if !check.accepts(data.length(), &field("type"), &field("id")) {
+        if !check.accepts(data.length() as usize, &field("type"), &field("id")) {
             return Err(check);
         }
     }
