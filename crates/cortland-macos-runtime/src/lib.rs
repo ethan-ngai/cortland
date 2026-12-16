@@ -4,6 +4,7 @@
 
 mod formats;
 mod indirect;
+mod loader;
 mod locks;
 mod platform;
 mod variadic;

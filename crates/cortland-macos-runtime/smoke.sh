@@ -17,8 +17,19 @@ probe() {
     mode="$1"
     "$helper" "$runtime" wrapper-main "$@" </dev/null >"$work/events" 2>"$work/loader.log"
 }
+mode=--libc-symbols
+"$helper" "$runtime" "$mode" >"$work/events" 2>"$work/loader.log"
+for name in open fcntl flock snprintf sysinfo pthread_attr_getschedpolicy; do
+    grep -Fxq "$name" "$work/events"
+done
 probe --sqlite-test "$work/db"
+grep -q '"nativeFunctionCorrect":true' "$work/events"
+grep -q '"nullBlockCopyCorrect":true' "$work/events"
 grep -q '"passed":true' "$work/events"
+status=0
+probe --sqlite-test "$work/absent/db" || status=$?
+[[ $status == 1 ]]
+grep -q '"passed":false' "$work/events"
 probe --cf-string
 grep -q '"coreFoundationStringVerified":true' "$work/events"
 probe --cf-timezone
@@ -29,7 +40,9 @@ probe --context-init "$work/profile"
 grep -q '"nativeStorageReady":true' "$work/events"
 grep -q '"nativeContextCreated":true' "$work/events"
 grep -q '"cachedAccountPresent":false' "$work/events"
-status=0
-probe --resume-session "$work/profile" || status=$?
-[[ $status == 1 ]]
-grep -q '"reason":"no_cached_account"' "$work/events"
+for request in --resume-session --license-probe --decrypt-fd; do
+    status=0
+    probe "$request" "$work/profile" || status=$?
+    [[ $status == 1 ]]
+    grep -q '"reason":"no_cached_account"' "$work/events"
+done

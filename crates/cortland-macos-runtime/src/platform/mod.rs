@@ -81,10 +81,7 @@ extern "C" fn advise(_: i32, _: i64, _: i64, _: i32) -> i32 {
 }
 extern "C" fn discard_log(_: i32, _: *const c_char, _: *mut c_void) {}
 
-type Insert = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_void);
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cortland_platform_symbols(map: *mut c_void, insert: Insert) {
+pub(super) fn symbols(mut insert: impl FnMut(&'static std::ffi::CStr, *const c_void)) {
     for (name, value) in [
         (c"fcntl", crate::locks::android_fcntl as *const c_void),
         (c"abs", libc::abs as _),
@@ -108,8 +105,7 @@ unsafe extern "C" fn cortland_platform_symbols(map: *mut c_void, insert: Insert)
         (c"posix_fadvise", advise as _),
         (c"vsyslog", discard_log as _),
     ] {
-        // SAFETY: The loader owns the map and supplies the matching inserter.
-        unsafe { insert(map, name.as_ptr(), value) };
+        insert(name, value);
     }
     for name in [
         c"labs",
@@ -130,7 +126,7 @@ unsafe extern "C" fn cortland_platform_symbols(map: *mut c_void, insert: Insert)
         unsafe {
             let value = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
             if !value.is_null() {
-                insert(map, name.as_ptr(), value);
+                insert(name, value);
             }
         }
     }

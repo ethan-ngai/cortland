@@ -283,3 +283,33 @@ entry!(guest_dprintf, 7);
 entry!(guest_swprintf, 8);
 entry!(guest_fscanf, 9);
 entry!(guest_scanf, 10);
+
+pub(super) fn symbols(mut insert: impl FnMut(&'static CStr, *const c_void)) {
+    macro_rules! register {
+        ($($name:literal => $function:ident),* $(,)?) => {
+            $(insert($name, $function as *const c_void);)*
+        }
+    }
+    register! {
+        c"vsnprintf" => guest_vsnprintf,
+        c"vsprintf" => guest_vsprintf,
+        c"vprintf" => guest_vprintf,
+        c"snprintf" => guest_snprintf,
+        c"sprintf" => guest_sprintf,
+        c"printf" => guest_printf,
+        c"__snprintf_chk" => guest___snprintf_chk,
+        c"__vsnprintf_chk" => guest___vsnprintf_chk,
+        c"scanf" => guest_scanf,
+        c"fscanf" => guest_fscanf,
+        c"vfscanf" => guest_vfscanf,
+        c"swprintf" => guest_swprintf,
+        c"sscanf" => guest_sscanf,
+        c"vsscanf" => guest_vsscanf,
+        c"fprintf" => guest_fprintf,
+        c"vfprintf" => guest_vfprintf,
+        c"asprintf" => guest_asprintf,
+        c"vasprintf" => guest_vasprintf,
+        c"dprintf" => guest_dprintf,
+        c"__vsprintf_chk" => guest___vsprintf_chk,
+    }
+}
