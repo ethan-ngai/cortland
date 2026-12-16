@@ -103,6 +103,15 @@ Implement only the provider contracts proven in B. Reuse the existing Rust strea
 
 The macOS HEVC artwork decoder now uses Rust bindings to VideoToolbox. The C bridge and its compiler hook are gone. On Apple Silicon, the original and Rust paths produced identical BGRA hashes for 12 B-frame test samples at each of 322×182, 1080×1080 and 2160×2160. Frames were read after session teardown on another thread. The 2160×2160 test averaged 3.73 ms per Rust submission and drain versus 4.35 ms in the baseline in a single debug run. This excludes copying and display. Recheck on Intel. Run `cargo test -p cortland-platform --test hevc -- --include-ignored --nocapture` with FFmpeg and libx265 available.
 
+The macOS `rust-spatial` build skips the bridge compiler and uses Rust bindings to Core Audio and AVFoundation. The signed isolated test bundle contained neither the bridge nor Native Core. On Apple Silicon the muted OpenJOC fixture passed packet trim, clock, pause and reset checks on a Bluetooth route. The public decoder reported EC-3 and no registered JOC decoder. The old bridge registered one at runtime. The Rust fallback produced non-silent 48 kHz stereo PCM. This leaves native object rendering, head tracking and protected playback unverified.
+
+To repeat with OpenJOC 0.21.1's `tests/fixtures/timestamps.ec3` in `CORTLAND_TEST_JOC`, run these tests on macOS.
+
+```sh
+cargo test -p cortland-platform --lib spatial:: -- --include-ignored --nocapture
+cargo test -p cortland-audio --features rust-spatial --lib upload_tests:: -- --include-ignored
+```
+
 Replace the remaining Objective-C spatial audio source, `crates/cortland-audio/src/native/macos/spatial.m`, with Rust platform bindings only after matching output, ownership, callback teardown, latency and hardware tests. Remove its compiler hook. Review vendor changes and generated artifacts separately. Do not claim a pure Rust binary when system frameworks or vendor libraries are linked.
 
 Migrate accounts through fresh consent. Keep old profiles isolated and untouched until the user chooses cleanup. Never import passwords, copy authentication databases or silently associate a new account with prior data. Migrate nonsecret settings and verified queue state transactionally. Test interruption and rollback. Retire the helper and runtime paths, packaged payload copies, download manifests, credential prompts, obsolete commands and credentials-on-disk assumptions from all three OS installers, CLI tools, tests and documentation. Preserve old public service behavior or publish a versioned migration for incompatible transport changes.

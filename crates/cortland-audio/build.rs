@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf};
 
 fn main() {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") || cfg!(feature = "rust-spatial") {
         return;
     }
     let bridge = "src/native/macos/spatial.m";

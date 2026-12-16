@@ -3,6 +3,8 @@ pub mod activity;
 pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
+#[cfg(target_os = "macos")]
+mod media_buffer;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod media_session;
 #[cfg(target_os = "macos")]
@@ -13,6 +15,8 @@ pub mod share;
 #[cfg(target_os = "windows")]
 #[path = "share/windows.rs"]
 pub mod share;
+#[cfg(target_os = "macos")]
+pub mod spatial;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod window_level;
 #[cfg(target_os = "windows")]

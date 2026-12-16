@@ -42,5 +42,6 @@ libc = "0.2"
 embed-resource = "3.0.12"
 
 [features]
-isolated-session = []
+isolated-session = ["cortland-audio/isolated-session"]
+rust-spatial = ["cortland-audio/rust-spatial"]
 sign-in-tests = ["gpui-kit/test-support"]

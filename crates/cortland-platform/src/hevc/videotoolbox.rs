@@ -2,12 +2,13 @@
 #![allow(unsafe_code)]
 
 use super::{DecodeFailed, SampleTime, StreamConfig};
+use crate::media_buffer::{block, created};
 use cortland_core::traits::artwork_video_dimensions_supported;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFType, Type};
 use objc2_core_media::{
-    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags,
+    CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags,
     CMTimeRoundingMethod, CMVideoFormatDescriptionCreateFromHEVCParameterSets,
-    CMVideoFormatDescriptionGetDimensions, kCMBlockBufferAssureMemoryNowFlag,
+    CMVideoFormatDescriptionGetDimensions,
 };
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
@@ -43,15 +44,6 @@ impl Drop for Session {
     }
 }
 
-/// The pointer must be the +1 output of a Create or Copy call with this status.
-unsafe fn created<T: Type>(status: i32, ptr: *mut T) -> Option<CFRetained<T>> {
-    if status != 0 {
-        return None;
-    }
-    // SAFETY: The caller transfers one owned reference on success.
-    Some(unsafe { CFRetained::from_raw(NonNull::new(ptr)?) })
-}
-
 fn format(config: &StreamConfig<'_>) -> Option<CFRetained<CMFormatDescription>> {
     if config.timescale <= 0
         || !matches!(config.nal_length, 1 | 2 | 4)
@@ -78,7 +70,7 @@ fn format(config: &StreamConfig<'_>) -> Option<CFRetained<CMFormatDescription>> 
             None,
             NonNull::from(&mut result),
         );
-        let format = created(status, result.cast_mut())?;
+        let format = created(status, result.cast_mut()).ok()?;
         let size = CMVideoFormatDescriptionGetDimensions(&format);
         let dimensions = (size.width.try_into().ok()?, size.height.try_into().ok()?);
         artwork_video_dimensions_supported(dimensions, config.max_dimensions).then_some(format)
@@ -111,7 +103,7 @@ impl Session {
                 &callback,
                 NonNull::from(&mut decoder),
             );
-            created(status, decoder)?
+            created(status, decoder).ok()?
         };
         let session = Self {
             decoder,
@@ -131,7 +123,7 @@ impl Session {
                 None,
                 (&raw mut value).cast(),
             );
-            created(status, value)
+            created(status, value).ok()
         };
         property
             .as_deref()
@@ -141,26 +133,10 @@ impl Session {
 
     fn sample(&self, bytes: &[u8], time: SampleTime) -> Option<CFRetained<CMSampleBuffer>> {
         let len = bytes.len();
-        let mut data = ptr::null_mut();
+        let data = block(bytes).ok()?;
         let mut sample = ptr::null_mut();
-        // SAFETY: Core Media allocates the entire block. The source is readable
-        // for len bytes and the single timing and size entries describe that block.
+        // SAFETY: The single timing and size entries describe the retained data block.
         unsafe {
-            let status = CMBlockBuffer::create_with_memory_block(
-                None,
-                ptr::null_mut(),
-                len,
-                None,
-                ptr::null(),
-                0,
-                len,
-                kCMBlockBufferAssureMemoryNowFlag,
-                NonNull::from(&mut data),
-            );
-            let data = created(status, data)?;
-            if CMBlockBuffer::replace_data_bytes(NonNull::from(bytes).cast(), &data, 0, len) != 0 {
-                return None;
-            }
             let timing = CMSampleTimingInfo {
                 duration: CMTime::new(time.duration.into(), self.scale),
                 presentationTimeStamp: CMTime::new(time.presentation, self.scale),
@@ -177,7 +153,7 @@ impl Session {
                 &len,
                 NonNull::from(&mut sample),
             );
-            created(status, sample)
+            created(status, sample).ok()
         }
     }
 

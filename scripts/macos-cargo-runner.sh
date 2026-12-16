@@ -34,30 +34,42 @@ resources="$bundle/Contents/Resources"
 registration=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 bridge=libcortland_spatial.dylib
 bridge_source=""
-while IFS= read -r rpath; do
-    if [[ "$rpath" = /* && -f "$rpath/$bridge" ]]; then
-        bridge_source="$rpath/$bridge"
-        break
+if otool -L "$binary" | grep -F "@rpath/$bridge " >/dev/null; then
+    while IFS= read -r rpath; do
+        if [[ "$rpath" = /* && -f "$rpath/$bridge" ]]; then
+            bridge_source="$rpath/$bridge"
+            break
+        fi
+    done < <(otool -l "$binary" | awk '
+        $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+        rpath && $1 == "path" {
+            sub(/^[[:space:]]*path /, "")
+            sub(/ \(offset [0-9]+\)$/, "")
+            print
+        }
+    ')
+    if [[ -z "$bridge_source" ]]; then
+        echo "Could not locate Cortland’s built macOS audio bridge." >&2
+        exit 1
     fi
-done < <(otool -l "$binary" | awk '
-    $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
-    rpath && $1 == "path" {
-        sub(/^[[:space:]]*path /, "")
-        sub(/ \(offset [0-9]+\)$/, "")
-        print
-    }
-')
-if [[ -z "$bridge_source" ]]; then
-    echo "Could not locate Cortland’s built macOS audio bridge." >&2
-    exit 1
 fi
+
+bridge_is_current() {
+    if [[ -n "$bridge_source" ]]; then
+        [[ -f "$frameworks/$bridge" && ! "$bridge_source" -nt "$frameworks/$bridge" ]]
+    else
+        [[ ! -e "$frameworks/$bridge" ]]
+    fi
+}
 
 # Build input only. Never copy the installation root or any account state.
 core="${CORTLAND_NATIVE_CORE_DIR:-$HOME/Library/Application Support/Cortland/NativeCore}"
 helper="$bundle/Contents/Helpers/native-helper"
 runtime="$resources/AppleMusic"
 embed=0
-if [[ "${CORTLAND_BUNDLE_NATIVE_CORE:-1}" == 0 || "${1:-}" == --token-session ]]; then
+sections="$(otool -l "$binary")"
+if [[ "$sections" == *"sectname __cort_isolated"* ||
+      "${CORTLAND_BUNDLE_NATIVE_CORE:-1}" == 0 || "${1:-}" == --token-session ]]; then
     # Verification builds must stay independent of local installations.
     embed=0
 elif [[ -e "$core" || -n "${CORTLAND_NATIVE_CORE_DIR:-}" ]]; then
@@ -86,8 +98,8 @@ runtime_is_current() {
 bundle_is_current() {
     runtime_is_current &&
     [[ -f "$bundle/Contents/_CodeSignature/CodeResources" &&
-       -f "$executable" && ! "$binary" -nt "$executable" &&
-       -f "$frameworks/$bridge" && ! "$bridge_source" -nt "$frameworks/$bridge" ]] &&
+       -f "$executable" && ! "$binary" -nt "$executable" ]] &&
+        bridge_is_current &&
         cmp -s "$metadata/Info.plist" "$bundle/Contents/Info.plist" &&
         cmp -s "$metadata/Cortland.icns" "$resources/Cortland.icns" &&
         cmp -s "$metadata/Assets.car" "$resources/Assets.car" &&
@@ -132,7 +144,9 @@ if ! bundle_is_current; then
     mkdir -p "$prepared/Contents/"{MacOS,Frameworks,Resources}
     cp "$metadata/Info.plist" "$prepared/Contents/Info.plist"
     cp "$metadata/"{Cortland.icns,Assets.car} "$prepared/Contents/Resources/"
-    cp "$bridge_source" "$prepared/Contents/Frameworks/$bridge"
+    if [[ -n "$bridge_source" ]]; then
+        cp "$bridge_source" "$prepared/Contents/Frameworks/$bridge"
+    fi
     cp "$binary" "$prepared/Contents/MacOS/cortland-desktop"
 
     if (( embed )); then

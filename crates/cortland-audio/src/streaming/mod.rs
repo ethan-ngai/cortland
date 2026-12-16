@@ -276,7 +276,15 @@ impl StreamConfig {
     }
 
     fn apple_bitstream(&self, codec: Codec) -> bool {
-        self.system_spatial && cfg!(target_os = "macos") && codec == Codec::Eac3
+        if !self.system_spatial || !cfg!(target_os = "macos") || codec != Codec::Eac3 {
+            return false;
+        }
+        // Keep preroll and packet decoding on the same path. An EC-3-only
+        // system decoder would silently drop JOC objects, so use OpenJOC.
+        #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+        return cortland_platform::spatial::has_joc_decoder();
+        #[cfg(not(all(target_os = "macos", feature = "rust-spatial")))]
+        true
     }
 }
 
@@ -1558,6 +1566,50 @@ mod upload_tests {
         fn media_user_token(&self) -> CoreResult<Option<String>> {
             panic!("unexpected account request")
         }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "rust-spatial"))]
+    #[test]
+    fn native_output_requires_a_joc_decoder() {
+        let mut config = StreamConfig::uploads(Arc::new(NoRequests));
+        assert!(!config.apple_bitstream(Codec::Eac3));
+        config.system_spatial = true;
+        assert!(!config.apple_bitstream(Codec::Aac));
+        assert_eq!(
+            config.apple_bitstream(Codec::Eac3),
+            cortland_platform::spatial::has_joc_decoder()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires CORTLAND_TEST_JOC pointing to OpenJOC timestamps.ec3"]
+    fn binaural_joc_output() {
+        let data = std::fs::read(std::env::var_os("CORTLAND_TEST_JOC").unwrap()).unwrap();
+        assert_eq!(data.len(), 6 * 4096);
+        let mut session = binaural_session().unwrap();
+        let mut samples = Vec::new();
+        for packet in data.as_chunks::<4096>().0 {
+            session
+                .push_packet(openjoc_api::OpenJocPacket {
+                    data: packet,
+                    pts_samples: None,
+                    discontinuity: false,
+                    preroll: false,
+                })
+                .unwrap();
+            while let Some(frame) = session.receive_frame() {
+                assert_eq!((frame.sample_rate, frame.channel_count), (48_000, 2));
+                samples.extend(frame.interleaved_f32);
+            }
+        }
+        session.drain().unwrap();
+        while let Some(frame) = session.receive_frame() {
+            samples.extend(frame.interleaved_f32);
+        }
+        // The pinned generic binaural renderer adds a 255-frame filter tail on drain.
+        assert_eq!(samples.len(), (6 * 1536 + 255) * 2);
+        assert!(samples.iter().all(|sample| sample.is_finite()));
+        assert!(samples.iter().any(|sample| sample.abs() > 1e-6));
     }
 
     #[test]

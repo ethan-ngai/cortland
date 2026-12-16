@@ -33,10 +33,13 @@ block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "NSSharingService", "NSView", "NSWindow"] }
-objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVContentKeySession", "AVPlayer", "AVPlayerItem", "block2", "dispatch2", "objc2-core-media"] }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["AudioComponent", "AudioCodec"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAudioProcessingSettings", "AVQueuedSampleBufferRendering", "AVSampleBufferAudioRenderer", "AVSampleBufferRenderSynchronizer", "AVAsset", "AVContentKeySession", "AVPlayer", "AVPlayerItem", "block2", "dispatch2", "objc2-core-media"] }
 objc2-av-kit = { version = "0.3.2", default-features = false, features = ["std", "AVPlayerView", "objc2-app-kit", "objc2-av-foundation"] }
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["AudioHardware"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber"] }
-objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMBlockBuffer", "CMTime"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMAttachment", "CMBlockBuffer", "CMFormatDescriptionBridge", "CMTime", "objc2-core-audio-types"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVPixelBuffer", "CVReturn"] }
 objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["VTDecompressionProperties", "VTDecompressionSession", "VTErrors", "VTSession", "objc2-core-media", "objc2-core-video"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL"] }

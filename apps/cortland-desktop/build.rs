@@ -2,11 +2,20 @@ use std::env;
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS");
-    if target_os.as_deref() == Ok("macos") {
-        let library = env::var("DEP_CORTLAND_SPATIAL_LIBRARY_DIR").expect("macOS audio bridge");
+    if target_os.as_deref() == Ok("macos")
+        && let Ok(library) = env::var("DEP_CORTLAND_SPATIAL_LIBRARY_DIR")
+    {
         println!("cargo:rerun-if-env-changed=DEP_CORTLAND_SPATIAL_LIBRARY_DIR");
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
         println!("cargo:rustc-link-arg=-Wl,-rpath,{library}");
+    }
+    // Keep the packaging decision with the binary, even after copying or stripping it.
+    if target_os.as_deref() == Ok("macos") && cfg!(feature = "isolated-session") {
+        let marker = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("isolated");
+        std::fs::write(&marker, b"1").expect("write isolated session marker");
+        println!("cargo:rustc-link-arg=-Wl,-sectcreate,__TEXT,__cort_isolated");
+        println!("cargo:rustc-link-arg=-Xlinker");
+        println!("cargo:rustc-link-arg={}", marker.display());
     }
     if target_os.as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=windows/Cortland.rc");
