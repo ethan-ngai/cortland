@@ -59,6 +59,12 @@ impl Grant {
         self.advance()
     }
 
+    /// Stop local work only. MusicKit owns the popup and any resulting grant.
+    pub fn cancel(&self) {
+        self.advance();
+        self.phase.set(Phase::Idle);
+    }
+
     fn queue(&self) -> Action {
         self.phase.set(Phase::Queued);
         Action::Verify(self.advance())
@@ -192,6 +198,29 @@ mod tests {
             let action = grant.changed(Some(true), 10. + delay);
             assert_eq!(matches!(action, Action::Verify(_)), delay == 100.);
         }
+    }
+
+    #[test]
+    fn cancellation_ignores_late_popup_and_scan_results_without_revoking_access() {
+        let grant = Grant::default();
+        let popup = grant.begin_change(Intent::Uploads);
+        grant.cancel();
+        assert_eq!(grant.settled(popup, Some(true), 0.), Action::Ignore);
+        assert_eq!(grant.changed(Some(true), 1.), Action::ShowStatus);
+
+        let attempt = grant.begin_change(Intent::Uploads);
+        let Action::Verify(scan) = grant.settled(attempt, Some(true), 2.) else {
+            panic!()
+        };
+        assert!(grant.start_check(scan).is_some());
+        grant.cancel();
+        assert!(!grant.current(scan));
+        let retry = grant.begin_change(Intent::Connect);
+        assert!(!grant.finish_check(scan));
+        assert!(matches!(
+            grant.settled(retry, Some(true), 3.),
+            Action::Verify(_)
+        ));
     }
 
     #[test]

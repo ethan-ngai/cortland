@@ -17,7 +17,7 @@ For manual launch in a clean browser profile, run `cargo run --locked -p cortlan
 
 Use only your own trusted Trunk output for either command. Select **Continue with Apple Music**. Enter account details only on Apple’s site. The browser verifies storefront and library access after consent. You can also select **Check personal uploads** directly. It signs you in if needed, verifies access, then searches up to ten pages of 100 library songs. Pages overlap by one song to detect shifts. The browser rechecks the first candidate by exact library ID using the same playback identity rules as desktop. It displays only metadata field names and whether Apple returned `hasLyrics` as true, false or missing. That flag cannot establish whether a separate lyrics attachment exists. The check requests no audio, local files or third-party lyrics.
 
-Disconnect when finished and stop the server with Ctrl+C. The desktop never receives the browser grant in this experiment.
+**Stop waiting** cancels the local sign-in check or upload scan and ignores late results. Close any open Apple sign-in window separately. Stopping a check leaves existing access intact. Select **Disconnect this browser** to revoke it, then stop the server with Ctrl+C. The desktop never receives the browser grant in this experiment.
 
 By default the local server binds an ephemeral IPv4 loopback port and serves only the generated HTML, loader, Wasm and developer-token endpoint. The Rust client downloads the public Music web entry module without subscriber credentials, resolves its Music developer token and caches it in memory. The binding and claims can change when Apple updates the site. A failed lookup stops the probe. Run `cargo test -p cortland-apple --lib live_public_developer_token -- --ignored` to check discovery against Apple’s public US storefront.
 
@@ -27,7 +27,7 @@ For a dedicated HTTPS test origin, run `cargo run --locked -p cortland-web-auth 
 
 ## Using a developer token issued for this site
 
-The page checks a fixed public catalog query from the actual browser origin without cookies or subscriber credentials. An HTTP 401 here is independent of the Apple Account sign-in. The page still permits consent, rechecking and disconnection so the two results can be compared.
+The page checks developer access independently of MusicKit initialization, so its result remains visible even if MusicKit fails to start. It requests a fixed public catalog query from the actual browser origin without cookies or subscriber credentials. An HTTP 401 here is independent of the Apple Account sign-in. The page still permits consent, rechecking and disconnection so the two results can be compared.
 
 For `local` or `serve-web`, the host accepts an optional `CORTLAND_WEB_DEVELOPER_TOKEN` environment variable. Only use an Apple Music developer JWT intended for distribution to web clients. Site visitors can read it. Never use a private key, Music User Token or native account credentials. The host checks the token shape, lifetime and any explicit origin list before launching. Apple verifies the signature. An invalid override fails without falling back to the public token. Restart the host to rotate the override. For an origin-bound token, use the fixed port form of `local` or the configured HTTPS origin of `serve-web`.
 

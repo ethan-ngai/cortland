@@ -66,7 +66,7 @@ async fn check_developer(window: &web_sys::Window, token: &JsValue) -> Result<u1
     Ok(response.status())
 }
 
-async fn initialize(window: &web_sys::Window) -> Result<(MusicKit, JsValue), JsValue> {
+async fn developer_token(window: &web_sys::Window) -> Result<JsValue, JsValue> {
     let location = window.location();
     if location.protocol()? != "https:"
         && !(location.protocol()? == "http:"
@@ -87,15 +87,18 @@ async fn initialize(window: &web_sys::Window) -> Result<(MusicKit, JsValue), JsV
     if !response.ok() || response.redirected() {
         return Err(JsValue::NULL);
     }
-    let token = JsFuture::from(response.text()?).await?;
+    JsFuture::from(response.text()?).await
+}
+
+async fn initialize(token: &JsValue) -> Result<MusicKit, JsValue> {
     let app = Object::new();
     Reflect::set(&app, &"name".into(), &"Cortland".into())?;
     Reflect::set(&app, &"build".into(), &env!("CARGO_PKG_VERSION").into())?;
     let options = Object::new();
-    Reflect::set(&options, &"developerToken".into(), &token)?;
+    Reflect::set(&options, &"developerToken".into(), token)?;
     Reflect::set(&options, &"app".into(), &app)?;
     JsFuture::from(MusicKit::configure(&options)?).await?;
-    Ok((MusicKit::instance()?, token))
+    MusicKit::instance()
 }
 
 // A catalog failure is independent evidence, not a definitive test of
@@ -236,10 +239,12 @@ struct Controls {
     connect: HtmlButtonElement,
     disconnect: HtmlButtonElement,
     uploads: HtmlButtonElement,
+    cancel: HtmlButtonElement,
 }
 
 impl Controls {
     fn show(&self, message: &str, authorized: Option<bool>) {
+        self.cancel.set_hidden(true);
         let disabled = authorized.is_none();
         self.uploads.set_disabled(disabled);
         self.status.set_text_content(Some(message));
@@ -253,9 +258,34 @@ impl Controls {
         self.disconnect.set_disabled(authorized != Some(true));
     }
 
+    fn waiting(&self, message: &str) {
+        self.show(message, None);
+        self.cancel.set_hidden(false);
+    }
+
+    fn bind_cancel(self: &Rc<Self>, kit: MusicKit) {
+        let controls = self.clone();
+        let handler = Closure::<dyn FnMut()>::new(move || {
+            controls.grant.cancel();
+            let authorized = kit.authorized().ok();
+            controls.show(
+                match authorized {
+                    Some(true) => "Check stopped. This browser is still signed in.",
+                    Some(false) => {
+                        "Stopped waiting. Close the Apple sign-in window if it’s still open."
+                    }
+                    None => "Stopped waiting. Reload to check your sign-in status.",
+                },
+                authorized,
+            );
+        });
+        self.cancel
+            .set_onclick(Some(handler.into_js_value().unchecked_ref()));
+    }
+
     fn check(self: &Rc<Self>, kit: MusicKit, generation: u64) {
         let controls = self.clone();
-        controls.show("Checking your storefront and library…", None);
+        controls.waiting("Checking your storefront and library…");
         controls.disconnect.set_disabled(false);
         spawn_local(async move {
             let Some(intent) = controls.grant.start_check(generation) else {
@@ -297,7 +327,7 @@ impl Controls {
             let authorized = current.authorized().ok();
             match controls.grant.changed(authorized, js_sys::Date::now()) {
                 Action::Ignore => {}
-                Action::Confirming => controls.show("Apple returned access. Waiting for MusicKit to confirm your storefront…", None),
+                Action::Confirming => controls.waiting("Apple returned access. Waiting for MusicKit to confirm your storefront…"),
                 Action::Verify(generation) => controls.check(current.clone(), generation),
                 Action::ShowStatus => controls.show(
                     match authorized {
@@ -328,7 +358,11 @@ impl Controls {
             let kit = kit.clone();
             let controls = controls.clone();
             let attempt = controls.grant.begin_change(intent);
-            controls.show("Waiting for Apple Music…", None);
+            if disconnect {
+                controls.show("Disconnecting this browser…", None);
+            } else {
+                controls.waiting("Waiting for Apple Music…");
+            }
             // Keep the popup in the caller's activation. A retry with an
             // existing grant must not prompt for credentials a second time.
             let pending = if disconnect {
@@ -378,23 +412,33 @@ pub fn start() {
     let developer_status = element("developer-status");
     let controls = Rc::new(Controls {
         grant: Grant::default(),
+        cancel: element("cancel").dyn_into().unwrap(),
         status: element("status"),
         connect: element("connect").dyn_into().unwrap(),
         uploads: element("uploads").dyn_into().unwrap(),
         disconnect: element("disconnect").dyn_into().unwrap(),
     });
     spawn_local(async move {
-        let Ok((kit, token)) = initialize(&window).await else {
-            developer_status.set_text_content(None);
+        let Ok(token) = developer_token(&window).await else {
+            developer_status
+                .set_text_content(Some("Could not load a developer token from this server."));
+            controls.show("Check the server and reload.", None);
+            return;
+        };
+        // MusicKit can fail to configure with a rejected developer token.
+        // Keep the independent catalog result visible even in that case.
+        let check_token = token.clone();
+        spawn_local(async move {
+            show_developer_status(&window, &check_token, developer_status).await;
+        });
+        let Ok(kit) = initialize(&token).await else {
             controls.show(
-                "MusicKit could not start. Check the local connection and developer token, then reload.",
+                "MusicKit could not start. Check developer access and reload.",
                 None,
             );
             return;
         };
-        spawn_local(async move {
-            show_developer_status(&window, &token, developer_status).await;
-        });
+        controls.bind_cancel(kit.clone());
         if controls.watch(&kit).is_err() {
             controls.show("Could not monitor authorization. Reload to retry.", None);
             return;
