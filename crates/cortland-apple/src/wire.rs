@@ -98,6 +98,7 @@ pub(crate) struct Attributes {
     content_rating: String,
     genre_names: Vec<String>,
     release_date: Option<String>,
+    date_added: Option<String>,
     artwork: Option<Artwork>,
     editorial_notes: Option<Notes>,
     description: Option<Notes>,
