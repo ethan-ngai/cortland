@@ -6,11 +6,13 @@ mod lrclib;
 mod lyrics;
 mod music_video;
 mod response_cache;
+mod session;
 mod wire;
 
 pub use catalog::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, TokenProvider};
 pub use music_video::AppleMusicVideo;
+pub use session::MusicSession;
 
 pub struct StaticTokenProvider {
     developer_token: String,
@@ -38,5 +40,13 @@ impl TokenProvider for StaticTokenProvider {
 
     fn media_user_token(&self) -> CoreResult<Option<String>> {
         Ok(self.music_user_token.clone())
+    }
+}
+
+impl Drop for StaticTokenProvider {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.developer_token.zeroize();
+        self.music_user_token.zeroize();
     }
 }

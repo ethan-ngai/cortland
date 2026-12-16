@@ -57,7 +57,10 @@ core="${CORTLAND_NATIVE_CORE_DIR:-$HOME/Library/Application Support/Cortland/Nat
 helper="$bundle/Contents/Helpers/native-helper"
 runtime="$resources/AppleMusic"
 embed=0
-if [[ -e "$core" || -n "${CORTLAND_NATIVE_CORE_DIR:-}" ]]; then
+if [[ "${CORTLAND_BUNDLE_NATIVE_CORE:-1}" == 0 ]]; then
+    # Verification builds must stay independent of local installations.
+    embed=0
+elif [[ -e "$core" || -n "${CORTLAND_NATIVE_CORE_DIR:-}" ]]; then
     if [[ ! -x "$core/native-helper" || ! -f "$core/runtime/wrapper-main" ||
           ! -f "$core/runtime/libandroidappmusic.so" ]]; then
         echo "Incomplete Native Core installation at $core" >&2

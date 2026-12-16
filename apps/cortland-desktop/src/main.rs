@@ -11,7 +11,7 @@ mod session;
 #[cfg(target_os = "windows")]
 mod windows_shortcut;
 
-use cortland_apple::{AppleCatalog, StaticTokenProvider};
+use cortland_apple::{AppleCatalog, MusicSession, StaticTokenProvider};
 use cortland_audio::native::{MediaLibrary, NativePlaybackEngine, parse_preference};
 use cortland_audio::streaming::{ProfileStatus, SignIn, StreamConfig, check_profile};
 use cortland_core::{AppSettings, CoreError, CoreResult, PlaybackEngine, TokenProvider};
@@ -69,6 +69,9 @@ fn main() -> ExitCode {
             configure_services()
         }
         (None, None) => configure_services(),
+        (Some(flag), None) if flag == "--token-session" => MusicSession::from_environment()
+            .and_then(token_services)
+            .map(Startup::Player),
         (Some(flag), None) if flag == "--check-account" => {
             return match account_check::run() {
                 Ok(()) => ExitCode::SUCCESS,
@@ -90,14 +93,14 @@ fn main() -> ExitCode {
         })),
         (Some(flag), None) if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: cortland-desktop [--demo | --connect | --connect-fixture | --check-account | MUSIC_URL]\n\n  --check-account    Run read-only checks against the saved account\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
+                "Usage: cortland-desktop [--demo | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]\n\n  --token-session    Use only the supplied Music API tokens for library and upload playback\n  --check-account    Run read-only checks against the saved account\n  --demo             Open the offline demo\n  --connect          Open the Apple Music sign-in window\n  --connect-fixture  Test the full sign-in & 2FA flow locally without an Apple Account"
             );
             #[cfg(target_os = "windows")]
             println!("  --register-shortcut  Register the Start menu and media-controls icon\n  --register-links     Open cortland:// links with this installation");
             return ExitCode::SUCCESS;
         }
         _ => Err(CoreError::Settings(
-            "Usage: cortland-desktop [--demo | --connect | --connect-fixture | --check-account | MUSIC_URL]".into(),
+            "Usage: cortland-desktop [--demo | --token-session | --connect | --connect-fixture | --check-account | MUSIC_URL]".into(),
         )),
     };
     let startup = match startup {
@@ -322,6 +325,25 @@ impl AppleSetup {
     }
 }
 
+// This entry point never consults the saved connection, Store session,
+// legacy profile settings, native runtime or local media manifest.
+fn token_services(session: MusicSession) -> CoreResult<Services> {
+    let settings_path = preferences::app_settings_path()?;
+    let settings = preferences::load_app_settings(&settings_path, None)?;
+    let config = StreamConfig::uploads(session.tokens());
+    let identity = catalog_identity(config.tokens().as_ref())?;
+    let partition = artwork_partition(Path::new("uploads"), &identity);
+    let session_path = settings_path.with_file_name(format!("uploads-session-{partition}.json"));
+    stream_player(
+        config,
+        Some(session.storefront().to_owned()),
+        session_path.into(),
+        (settings, settings_path),
+        None,
+        None,
+    )
+}
+
 fn streaming_services(
     config: StreamConfig,
     storefront: Option<String>,
@@ -329,25 +351,43 @@ fn streaming_services(
     subscriber: Option<Box<AppleSetup>>,
 ) -> CoreResult<Services> {
     config.cloud_library().attach_profile_sync(profile)?;
-    let tokens = config.tokens();
     let filename = if subscriber.is_some() {
         "cortland-session.json"
     } else {
         "cortland-uploads-session.json"
     };
     let session_path: Arc<Path> = profile.join(filename).into();
+    let legacy_playback_path = subscriber
+        .as_ref()
+        .map(|s| s.profile.join("cortland-playback.json"));
+    stream_player(
+        config,
+        storefront,
+        session_path,
+        load_settings(legacy_playback_path)?,
+        dirs::audio_dir(),
+        subscriber,
+    )
+}
+
+fn stream_player(
+    config: StreamConfig,
+    storefront: Option<String>,
+    session_path: Arc<Path>,
+    (settings, settings_path): (AppSettings, PathBuf),
+    music: Option<PathBuf>,
+    subscriber: Option<Box<AppleSetup>>,
+) -> CoreResult<Services> {
+    let tokens = config.tokens();
     let identity = catalog_identity(tokens.as_ref())?;
     let catalog = session_catalog(
         tokens,
         storefront,
         &session_path,
         &identity,
+        music,
         Some(config.cloud_library()),
     );
-    let legacy_playback_path = subscriber
-        .as_ref()
-        .map(|s| s.profile.join("cortland-playback.json"));
-    let (settings, settings_path) = load_settings(legacy_playback_path)?;
     let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
     engine.set_output_settings(&settings.output)?;
     Ok(Services {
@@ -704,6 +744,7 @@ fn configure_services() -> CoreResult<Startup> {
             normalized_storefront(storefront_override())?,
             &session_path,
             &identity,
+            dirs::audio_dir(),
             None,
         )),
         engine,
@@ -734,6 +775,7 @@ fn session_catalog(
     storefront: Option<String>,
     session: &Path,
     identity: &str,
+    music: Option<PathBuf>,
     cloud: Option<Arc<cortland_audio::streaming::CloudLibrary>>,
 ) -> Arc<AppleCatalog> {
     let cache = dirs::cache_dir().map(|root| {
@@ -741,7 +783,6 @@ fn session_catalog(
             .join("artwork-v2")
             .join(artwork_partition(session, identity))
     });
-    let music = dirs::audio_dir();
     Arc::new(
         AppleCatalog::new(tokens, storefront)
             .with_lyrics_locale(cortland_platform::preferred_locale())

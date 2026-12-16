@@ -1,6 +1,6 @@
 //! Read-only Apple Music JSON-lines service. No sound device or runtime process.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use cortland_apple::AppleCatalog;
+use cortland_apple::{AppleCatalog, MusicSession};
 use cortland_core::{
     Artist, CatalogProvider, CollectionKind, CoreError, CoreResult, LibraryItem, LibrarySection,
 };
@@ -113,10 +113,23 @@ impl Services {
         let tokens = Arc::new(ProfileTokens::load(profile)?);
         let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
         cloud.attach_profile_sync(profile)?;
-        let catalog = AppleCatalog::new(tokens, None)
+        Ok(Self::new(AppleCatalog::new(tokens, None), cloud, music))
+    }
+
+    fn authorized(session: MusicSession) -> Self {
+        let cloud = Arc::new(CloudLibrary::new(session.tokens()));
+        Self::new(session.catalog(), cloud, None)
+    }
+
+    fn new(
+        catalog: AppleCatalog,
+        cloud: Arc<CloudLibrary>,
+        music: Option<std::path::PathBuf>,
+    ) -> Self {
+        let catalog = catalog
             .with_lyrics_locale(cortland_platform::preferred_locale())
             .with_upload_source(cortland_native::upload_reader(music, Some(cloud.clone())));
-        Ok(Self { catalog, cloud })
+        Self { catalog, cloud }
     }
 
     fn execute(&self, query: Query) -> CoreResult<Value> {
@@ -246,17 +259,22 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (profile, music) = match args.as_slice() {
-        [profile] => (profile, None),
-        [profile, music] => (profile, Some(music.into())),
+    let services = match args.as_slice() {
+        [flag] if flag == "--token-session" => {
+            MusicSession::from_environment().map(Services::authorized)
+        }
+        [flag, _] if flag == "--token-session" => {
+            return Err(io::Error::other("Unexpected token session argument"));
+        }
+        [profile] => Services::open(Path::new(profile), None),
+        [profile, music] => Services::open(Path::new(profile), Some(music.into())),
         _ => {
             return Err(io::Error::other(
-                "Usage: cortland-services <profile-dir> [music-dir]",
+                "Usage: cortland-services --token-session | <profile-dir> [music-dir]",
             ));
         }
-    };
-    let services =
-        Services::open(Path::new(profile), music).map_err(|e| io::Error::other(error_code(e)))?;
+    }
+    .map_err(|e| io::Error::other(error_code(e)))?;
     serve(io::stdin().lock(), io::stdout().lock(), |q| {
         services.execute(q)
     })

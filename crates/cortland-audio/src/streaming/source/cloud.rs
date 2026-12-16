@@ -196,17 +196,34 @@ mod tests {
     #[test]
     #[ignore = "requires CORTLAND_APPLE_PROFILE_DIR and a personal upload"]
     fn live_token_only_upload() -> CoreResult<()> {
-        use crate::streaming::{
-            Packet, Selection, StreamConfig, StreamEvent, StreamStartMode, WorkerWake, open,
-        };
-        use cortland_apple::AppleCatalog;
-        use cortland_core::CoreError;
+        use cortland_core::TokenProvider;
+        use cortland_native::ProfileTokens;
         use std::{env, path::PathBuf};
 
         let profile =
             PathBuf::from(env::var_os("CORTLAND_APPLE_PROFILE_DIR").expect("profile directory"));
-        let config = StreamConfig::uploads_from_profile(&profile)?;
-        let id = first_upload(&AppleCatalog::new(config.tokens(), None))?;
+        let saved = ProfileTokens::load(&profile)?;
+        let session = cortland_apple::MusicSession::authorize(
+            saved.developer_or_web_token()?,
+            saved.media_user_token()?.expect("missing subscriber token"),
+        )?;
+        check_upload(session)
+    }
+
+    #[test]
+    #[ignore = "requires an independently authorized Music API token pair and a personal upload"]
+    fn live_injected_upload() -> CoreResult<()> {
+        check_upload(cortland_apple::MusicSession::from_environment()?)
+    }
+
+    fn check_upload(session: cortland_apple::MusicSession) -> CoreResult<()> {
+        use crate::streaming::{
+            Packet, Selection, StreamConfig, StreamEvent, StreamStartMode, WorkerWake, open,
+        };
+        use cortland_core::CoreError;
+
+        let config = StreamConfig::uploads(session.tokens());
+        let id = first_upload(&session.catalog())?;
         let mut reader = open(
             &config,
             &id,

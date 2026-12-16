@@ -480,6 +480,11 @@ fn run() -> CoreResult<()> {
             let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
             serve(Player::new(engine, None))
         }
+        [mode] if mode == "--token-session" => {
+            let session = cortland_apple::MusicSession::from_environment()?;
+            let config = StreamConfig::uploads(session.tokens());
+            serve(Player::new(NativePlaybackEngine::stream(config)?, None))
+        }
         [mode, profile] if mode == "uploads" => {
             let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;
             serve(Player::new(NativePlaybackEngine::stream(config)?, None))
@@ -501,7 +506,7 @@ fn run() -> CoreResult<()> {
         }
         _ => {
             return Err(CoreError::Playback(
-                "Usage: cortland-audio core <bundle-dir> <data-dir> | serve <manifest-path> | uploads <profile-dir> | <auth|stream> <native-helper> <runtime-dir> <profile-dir>".into(),
+                "Usage: cortland-audio --token-session | core <bundle-dir> <data-dir> | serve <manifest-path> | uploads <profile-dir> | <auth|stream> <native-helper> <runtime-dir> <profile-dir>".into(),
             ));
         }
     };
