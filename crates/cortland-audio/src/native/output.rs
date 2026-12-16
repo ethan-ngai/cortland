@@ -1,5 +1,5 @@
 mod exclusive;
-use super::{REFILL_INTERVAL, StreamFormat, Wake, WorkerWake};
+use super::{AudioRenderer, REFILL_INTERVAL, StreamFormat, Wake, WorkerWake};
 use crate::streaming::StreamOutput;
 use cortland_core::OutputDspSettings;
 use cortland_core::{AudioQuality, CoreError, CoreResult};
@@ -240,16 +240,36 @@ impl Output {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(super) fn is_spatial(&self) -> bool {
+    fn backend(&self) -> AudioRenderer {
         match self {
             #[cfg(target_os = "macos")]
-            Self::System(_) => true,
-            #[cfg(target_os = "macos")]
-            Self::Pcm(_) => false,
-            #[cfg(target_os = "windows")]
-            Self::Pcm(output) => matches!(output._stream, PcmStream::Windows { .. }),
+            Self::System(_) => AudioRenderer::AvFoundation,
+            Self::Pcm(output) => match output._stream {
+                #[cfg(target_os = "windows")]
+                PcmStream::Windows { .. } => AudioRenderer::WindowsSpatial,
+                PcmStream::Exclusive { .. } => AudioRenderer::ExclusivePcm,
+                PcmStream::Cpal { .. } => AudioRenderer::SharedPcm,
+                #[cfg(test)]
+                PcmStream::Test => AudioRenderer::SharedPcm,
+            },
         }
+    }
+
+    pub(super) fn renderer(&self, format: StreamFormat) -> AudioRenderer {
+        match (self.backend(), format.quality) {
+            (AudioRenderer::SharedPcm, Some(AudioQuality::DolbyAtmos)) => {
+                AudioRenderer::OpenJocBinaural
+            }
+            (backend, _) => backend,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) fn is_spatial(&self) -> bool {
+        matches!(
+            self.backend(),
+            AudioRenderer::AvFoundation | AudioRenderer::WindowsSpatial
+        )
     }
 
     #[cfg(test)]

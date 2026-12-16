@@ -225,6 +225,17 @@ fn prepared_handoff_wakes_worker_before_producer_waits_for_playhead() {
     producer.join().unwrap();
 }
 
+#[test]
+fn source_format_distinguishes_shared_pcm_and_binaural_atmos() {
+    let mut session = worker_in_handoff(false).session.unwrap();
+    let renderer = |session: &Session| {
+        serde_json::to_value(SourceFormat::from(session)).unwrap()["renderer"].clone()
+    };
+    assert_eq!(renderer(&session), "sharedPcm");
+    session.format.quality = Some(AudioQuality::DolbyAtmos);
+    assert_eq!(renderer(&session), "openJocBinaural");
+}
+
 fn worker_in_handoff(drain: bool) -> Worker {
     let format = StreamFormat {
         sample_rate: 48_000,

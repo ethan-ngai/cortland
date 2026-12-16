@@ -119,6 +119,8 @@ Omit unavailable renditions. Automatic chooses Lossless, Hi-Res Lossless, Stereo
 
 Manifest errors report the reason without echoing file paths, track IDs or rejected URLs. Invalid JSON reports a line and column. Run `python3 scripts/check-playback-diagnostics.py <desktop-executable> <audio-executable>` with built binaries to check both output streams using temporary data. On macOS, `scripts/macos-cargo-runner.sh --package-only target/debug/cortland-desktop` prepares the signed debug bundle beside the binary and prints its executable path without installing, registering or opening it.
 
+While a session exists, `format.renderer` reports the installed audio path after fallback. Values are `sharedPcm`, `exclusivePcm`, `openJocBinaural`, `avFoundation` and `windowsSpatial`. Pausing can release the exclusive device without changing this field. The field does not establish speaker layout or head tracking.
+
 Shared PCM output uses the source sample rate when the device supports it and resamples to a supported rate otherwise. OS mixing can still affect the physical output. Local JOC seeking restores renderer state by replaying access units, so seeking deep into a long track can take longer.
 
 The quality tooltip shows the source and output rates when PCM is resampled. The standalone player reports these as `pcmRate.sourceHz` and `pcmRate.outputHz`. Matching rates, unity app volume, and Sound Check off preserve the app's PCM when the channel layout and output precision also match. End-to-end bit-perfect playback additionally requires a transparent system and device path.

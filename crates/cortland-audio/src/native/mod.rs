@@ -79,9 +79,21 @@ pub struct OutputStats {
     pub underruns: u64,
 }
 
+/// Installed audio path, even while paused or after falling back from system audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioRenderer {
+    SharedPcm,
+    ExclusivePcm,
+    OpenJocBinaural,
+    AvFoundation,
+    WindowsSpatial,
+}
+
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceFormat {
+    pub renderer: AudioRenderer,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codec: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +115,7 @@ impl From<&Session> for SourceFormat {
             _ => None,
         };
         Self {
+            renderer: session.output.renderer(format),
             codec: packet.map(|(codec, _)| codec),
             frames_per_packet: packet.and_then(|(_, frames)| frames),
             sample_rate: format.sample_rate,
