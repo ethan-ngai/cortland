@@ -166,13 +166,7 @@ fn authenticate(
 ) -> CoreResult<()> {
     check_canceled(canceled)?;
     let email = username.trim();
-    if email.is_empty()
-        || email.len() > 319
-        || password.is_empty()
-        || password.len() > 700
-        || email.contains('\0')
-        || password.contains('\0')
-    {
+    if !crate::protocol::valid_login(email, &password) {
         return Err(auth_error("Enter your Apple Account email and password"));
     }
 
@@ -336,7 +330,7 @@ fn exchange(
                 });
                 let code = code()?;
                 check_canceled(canceled)?;
-                if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+                if !crate::protocol::valid_code(&code) {
                     return Err(auth_error("Enter a six-digit Apple verification code"));
                 }
                 on_stage(AuthStage::VerifyingCode);

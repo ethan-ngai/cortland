@@ -1,6 +1,20 @@
 //! Bounded newline framing for the headless service and audio protocols.
 use std::io::{self, BufRead};
 
+/// The parent and helper reject malformed fields before calling the SDK.
+pub fn valid_login(username: &str, password: &str) -> bool {
+    !username.trim().is_empty()
+        && username.len() <= 319
+        && !password.is_empty()
+        && password.len() <= 700
+        && !username.contains('\0')
+        && !password.contains('\0')
+}
+
+pub fn valid_code(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
 /// Returns None at EOF. A true flag means the line exceeded the limit and
@@ -35,5 +49,21 @@ pub fn read_bounded(
         if newline.is_some() {
             return Ok(Some(oversized));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_sdk_input_by_byte_length() {
+        assert!(valid_login(&"a".repeat(319), &"b".repeat(700)));
+        assert!(!valid_login(&"é".repeat(160), "pw"));
+        assert!(!valid_login(" ", "pw"));
+        assert!(!valid_login("user", "a\0b"));
+        assert!(valid_code("001234"));
+        assert!(!valid_code("12345x"));
+        assert!(!valid_code("12345"));
     }
 }

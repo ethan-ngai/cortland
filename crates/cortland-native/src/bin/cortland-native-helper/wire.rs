@@ -1,6 +1,6 @@
 use super::{Failure, Result, console::emit, sdk::Sdk};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use cortland_native::protocol::read_bounded;
+use cortland_native::protocol::{read_bounded, valid_code, valid_login};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -39,13 +39,7 @@ pub fn credentials(mut input: impl BufRead) -> Result<Credentials> {
         return Err(failure);
     }
     let c: Credentials = serde_json::from_slice(&line).map_err(|_| failure)?;
-    if c.username.is_empty()
-        || c.username.len() > 319
-        || c.password.is_empty()
-        || c.password.len() > 700
-        || c.username.contains('\0')
-        || c.password.contains('\0')
-    {
+    if !valid_login(&c.username, &c.password) {
         return Err(failure);
     }
     Ok(c)
@@ -68,8 +62,7 @@ fn read_code(mut input: impl BufRead, challenge: u32, output: &mut [u8]) -> bool
         if let Ok(v) = serde_json::from_slice::<Verification>(&line)
             && v.method == "verify-code"
             && v.challenge == challenge
-            && v.code.len() == 6
-            && v.code.bytes().all(|b| b.is_ascii_digit())
+            && valid_code(v.code)
         {
             output[..6].copy_from_slice(v.code.as_bytes());
             return true;
