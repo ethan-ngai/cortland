@@ -405,6 +405,7 @@ mod tests {
         ))
     }
 
+    #[cfg(feature = "profile-tokens")]
     /// Exercise the real stream worker without an output device, Store
     /// session or native helper. Never print identifiers, URLs or tags.
     #[test]
@@ -424,6 +425,7 @@ mod tests {
         check_upload(session)
     }
 
+    #[cfg(feature = "profile-tokens")]
     #[test]
     #[ignore = "requires a saved subscriber grant and live Apple Music access"]
     fn live_web_developer_upload() -> CoreResult<()> {

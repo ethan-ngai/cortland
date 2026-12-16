@@ -19,4 +19,6 @@ serde.workspace = true
 serde_json = "1"
 
 [features]
+default = ["saved-profile"]
+saved-profile = ["cortland-native/store-profile"]
 isolated-session = []

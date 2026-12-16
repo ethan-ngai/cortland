@@ -2,6 +2,7 @@
 use std::io::{self, BufRead};
 
 /// The parent and helper reject malformed fields before calling the SDK.
+#[cfg(any(feature = "legacy-account", feature = "helper"))]
 pub fn valid_login(username: &str, password: &str) -> bool {
     !username.trim().is_empty()
         && username.len() <= 319
@@ -11,6 +12,7 @@ pub fn valid_login(username: &str, password: &str) -> bool {
         && !password.contains('\0')
 }
 
+#[cfg(any(feature = "legacy-account", feature = "helper"))]
 pub fn valid_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())
 }
@@ -52,7 +54,7 @@ pub fn read_bounded(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "legacy-account", feature = "helper")))]
 mod tests {
     use super::*;
 

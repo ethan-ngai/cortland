@@ -23,3 +23,17 @@ fn isolated_session_requires_subscriber_consent_and_rejects_profile_arguments() 
         assert!(!error.contains("private-developer"));
     }
 }
+
+#[cfg(any(not(feature = "saved-profile"), feature = "isolated-session"))]
+#[test]
+fn profile_paths_are_rejected_before_filesystem_access() {
+    for args in [vec!["profile"], vec!["profile", "music"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cortland-services"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("accepts only --token-session"));
+    }
+}

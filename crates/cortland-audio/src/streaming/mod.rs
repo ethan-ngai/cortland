@@ -23,6 +23,7 @@ use openjoc_api::OpenJocSession;
 
 use crate::native::{StreamFormat, WorkerWake, atmos::binaural_session};
 pub(crate) use broadcast::open_broadcast;
+#[cfg(feature = "profile-tokens")]
 use cortland_native::ProfileTokens;
 pub use cortland_native::cloud::CloudLibrary;
 use cortland_native::cloud::refresh_signed_urls;
@@ -274,6 +275,7 @@ impl StreamConfig {
         Self::with_tokens(tokens, None, false, None)
     }
 
+    #[cfg(feature = "profile-tokens")]
     pub fn uploads_from_profile(profile: &std::path::Path) -> CoreResult<Self> {
         Ok(Self::uploads(Arc::new(ProfileTokens::load(profile)?)))
     }

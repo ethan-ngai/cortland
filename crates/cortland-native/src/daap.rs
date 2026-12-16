@@ -2,15 +2,20 @@
 //! transport. Music API user tokens alone do not establish a Store session.
 mod listing;
 pub use listing::{CloudCursor, CloudPage, CloudPlaylist, CloudSong};
+#[cfg(feature = "store-profile")]
 mod session;
 #[cfg(feature = "legacy-account")]
 pub(crate) use session::SESSION_FILE;
+#[cfg(feature = "store-profile")]
 pub use session::{LoginStep, SavedSession, StoreDevice, StoreLogin, StoreProtocol};
+#[cfg(feature = "store-profile")]
 pub(crate) use session::{ProfileSync, ReaderProvider};
+#[cfg(feature = "store-profile")]
 mod store;
 use crate::cloud::{CloudLibrary, Recording, is_apple_media_url};
 use cortland_core::{CoreError, CoreResult};
 use std::time::Duration;
+#[cfg(feature = "store-profile")]
 pub use store::Store;
 use url::Url;
 

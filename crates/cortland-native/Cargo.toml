@@ -11,9 +11,14 @@ workspace = true
 
 [features]
 default = ["legacy-account", "helper"]
-legacy-account = ["playback-runtime", "dep:rpassword", "dep:zip"]
-helper = ["dep:getrandom", "dep:libloading", "dep:windows-sys"]
-playback-runtime = []
+profile-tokens = ["dep:base64", "dep:libc", "dep:zeroize"]
+store-profile = ["profile-tokens", "dep:cookie", "dep:plist", "dep:sha2", "dep:tempfile"]
+legacy-account = ["store-profile", "playback-runtime", "dep:rpassword", "dep:zip"]
+helper = [
+    "dep:base64", "dep:getrandom", "dep:libc", "dep:libloading",
+    "dep:tempfile", "dep:windows-sys", "dep:zeroize",
+]
+playback-runtime = ["dep:base64", "dep:libc"]
 
 [[bin]]
 name = "cortland-native-helper"
@@ -25,22 +30,22 @@ name = "x64_helper"
 required-features = ["helper"]
 
 [dependencies]
-base64 = "0.22"
-cookie = "0.18"
+base64 = { version = "0.22", optional = true }
+cookie = { version = "0.18", optional = true }
 cortland-core.workspace = true
 getrandom = { version = "0.4", optional = true }
 id3 = { version = "1.17.6", default-features = false }
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 libloading = { version = "0.8", optional = true }
 rpassword = { version = "7.5", optional = true }
-plist = "1"
+plist = { version = "1", optional = true }
 serde.workspace = true
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "isomp4", "mp3", "wav"] }
 serde_json = "1"
-sha2 = "0.10"
-tempfile = "3"
+sha2 = { version = "0.10", optional = true }
+tempfile = { version = "3", optional = true }
 zip = { optional = true, version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-zeroize = "1"
+zeroize = { version = "1", optional = true }
 ureq = { version = "3", features = ["json"] }
 url = "2"
 

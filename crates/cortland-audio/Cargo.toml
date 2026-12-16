@@ -51,6 +51,7 @@ tempfile = "3"
 
 [features]
 default = ["legacy-account"]
-legacy-account = ["cortland-native/legacy-account"]
+profile-tokens = ["cortland-native/profile-tokens"]
+legacy-account = ["profile-tokens", "cortland-native/legacy-account"]
 isolated-session = ["rust-spatial"]
 rust-spatial = ["dep:cortland-platform"]

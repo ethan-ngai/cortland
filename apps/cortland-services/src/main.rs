@@ -219,7 +219,7 @@ struct Services {
 }
 
 impl Services {
-    #[cfg(not(feature = "isolated-session"))]
+    #[cfg(all(feature = "saved-profile", not(feature = "isolated-session")))]
     fn open(profile: &std::path::Path, music: Option<std::path::PathBuf>) -> CoreResult<Self> {
         let tokens = Arc::new(cortland_native::ProfileTokens::load(profile)?);
         let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
@@ -483,20 +483,20 @@ fn main() -> io::Result<()> {
         [flag, _] if flag == "--token-session" => {
             return Err(io::Error::other("Unexpected token session argument"));
         }
-        #[cfg(feature = "isolated-session")]
+        #[cfg(any(not(feature = "saved-profile"), feature = "isolated-session"))]
         _ => {
             return Err(io::Error::other("This build accepts only --token-session"));
         }
-        #[cfg(not(feature = "isolated-session"))]
-        [profile] => Services::open(profile.as_ref(), None),
-        #[cfg(not(feature = "isolated-session"))]
-        [profile, music] => Services::open(profile.as_ref(), Some(music.into())),
-        #[cfg(not(feature = "isolated-session"))]
-        _ => {
-            return Err(io::Error::other(
-                "Usage: cortland-services --token-session | <profile-dir> [music-dir]",
-            ));
-        }
+        #[cfg(all(feature = "saved-profile", not(feature = "isolated-session")))]
+        _ => match args.as_slice() {
+            [profile] => Services::open(profile.as_ref(), None),
+            [profile, music] => Services::open(profile.as_ref(), Some(music.into())),
+            _ => {
+                return Err(io::Error::other(
+                    "Usage: cortland-services --token-session | <profile-dir> [music-dir]",
+                ));
+            }
+        },
     }
     .map_err(|e| io::Error::other(error_code(e)))?;
     serve(io::stdin().lock(), io::stdout().lock(), services.handler())
@@ -554,6 +554,7 @@ mod tests {
             Some("private".into()),
         ));
         let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
+        #[cfg(feature = "saved-profile")]
         cloud
             .attach_profile_sync(std::path::Path::new("missing-profile"))
             .unwrap();
@@ -589,6 +590,7 @@ mod tests {
         assert_eq!(replies[6]["result"], true);
     }
 
+    #[cfg(feature = "saved-profile")]
     #[test]
     fn discovery_reports_sources_even_before_the_profile_exists() {
         let tokens = Arc::new(cortland_apple::StaticTokenProvider::new(

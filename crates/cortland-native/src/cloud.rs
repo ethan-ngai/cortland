@@ -306,6 +306,7 @@ use crate::daap::{CloudCursor, CloudPage, CloudPlaylist, CloudSong, Reader};
 
 pub struct CloudLibrary {
     sync: OnceLock<Arc<Reader>>,
+    #[cfg(feature = "store-profile")]
     profile_sync: OnceLock<Box<dyn crate::daap::ReaderProvider>>,
     agent: ureq::Agent,
     tokens: Arc<dyn TokenProvider>,
@@ -316,6 +317,7 @@ pub struct CloudLibrary {
 #[serde(rename_all = "camelCase")]
 pub enum StoreReaderSource {
     Attached,
+    #[cfg(feature = "store-profile")]
     Profile,
 }
 
@@ -344,6 +346,7 @@ impl CloudLibrary {
             tokens,
             recent: Mutex::default(),
             sync: OnceLock::new(),
+            #[cfg(feature = "store-profile")]
             profile_sync: OnceLock::new(),
         }
     }
@@ -360,12 +363,14 @@ impl CloudLibrary {
     }
 
     /// An explicitly attached device-backed session takes precedence.
+    #[cfg(feature = "store-profile")]
     pub fn attach_profile_sync(&self, profile: &std::path::Path) -> CoreResult<()> {
         self.attach_store_profile(profile, None)
     }
 
     /// Validate device and subscriber before loading or rotating a saved
     /// session. Refresh the device authorization for every Store GET.
+    #[cfg(feature = "store-profile")]
     pub fn attach_store_profile(
         &self,
         profile: &std::path::Path,
@@ -380,19 +385,23 @@ impl CloudLibrary {
         if let Some(read) = self.sync.get() {
             return Ok(Some(read.clone()));
         }
-        match self.profile_sync.get() {
-            Some(profile) => profile.reader().map_err(store_error),
-            None => Ok(None),
+        #[cfg(feature = "store-profile")]
+        if let Some(profile) = self.profile_sync.get() {
+            return profile.reader().map_err(store_error);
         }
+        Ok(None)
     }
 
     /// Discovery must never open a profile or start a Store connection.
     pub fn store_reader_source(&self) -> Option<StoreReaderSource> {
         if self.sync.get().is_some() {
-            Some(StoreReaderSource::Attached)
-        } else {
-            self.profile_sync.get().map(|_| StoreReaderSource::Profile)
+            return Some(StoreReaderSource::Attached);
         }
+        #[cfg(feature = "store-profile")]
+        if self.profile_sync.get().is_some() {
+            return Some(StoreReaderSource::Profile);
+        }
+        None
     }
 
     pub fn custom_lyrics(&self, id: &str) -> CoreResult<Option<String>> {
@@ -449,6 +458,7 @@ impl CloudLibrary {
         f: impl FnOnce(&Reader) -> CoreResult<T>,
     ) -> CoreResult<T> {
         let result = f(read).map_err(store_error);
+        #[cfg(feature = "store-profile")]
         if matches!(
             result,
             Err(CoreError::AuthRequired(_) | CoreError::LibraryChanged)
