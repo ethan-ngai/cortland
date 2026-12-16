@@ -91,19 +91,33 @@ pub fn read_with_renewal(
 ) -> CoreResult<Response> {
     let token = zeroize::Zeroizing::new(tokens.developer_or_web_token()?);
     let response = send(&token)?;
-    if response.status() == 401
-        && !response.headers().contains_key("retry-after")
-        && can_retry()
-        && let Some(next) = tokens
-            .refresh_developer_token(&token)?
-            .map(zeroize::Zeroizing::new)
-        && next != token
-        && can_retry()
-    {
+    if let Some(next) = replacement_for_read(tokens, &token, &response, can_retry)? {
         drop(response);
         return send(&next);
     }
     Ok(response)
+}
+
+// The caller owns the retry budget. Check cancellation on both sides of
+// renewal because refreshing a public developer token may require network IO.
+pub(super) fn replacement_for_read(
+    tokens: &dyn TokenProvider,
+    token: &str,
+    response: &Response,
+    can_retry: &dyn Fn() -> bool,
+) -> CoreResult<Option<zeroize::Zeroizing<String>>> {
+    if response.status() == 401
+        && !response.headers().contains_key("retry-after")
+        && can_retry()
+        && let Some(next) = tokens
+            .refresh_developer_token(token)?
+            .map(zeroize::Zeroizing::new)
+        && next.as_str() != token
+        && can_retry()
+    {
+        return Ok(Some(next));
+    }
+    Ok(None)
 }
 
 // Avoid enriching a song or following pagination during authorization.

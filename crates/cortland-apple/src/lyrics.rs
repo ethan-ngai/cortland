@@ -46,7 +46,6 @@ impl AppleCatalog {
         let user = self.tokens.media_user_token()?.ok_or_else(|| {
             CoreError::AuthRequired("Apple Music subscriber sign-in required for lyrics".into())
         })?;
-        let developer = self.tokens.developer_or_web_token()?;
         let mut fetch = |track_id: &str| -> CoreResult<Vec<LyricLine>> {
             let mut base = self.catalog_url(&["songs", track_id])?;
             base.set_host(Some(WEB_API_HOST)).unwrap();
@@ -60,7 +59,8 @@ impl AppleCatalog {
                 let mut url = base.clone();
                 url.path_segments_mut().unwrap().push(relationship);
                 let document = fetch_lyrics_document(
-                    || {
+                    self.tokens.as_ref(),
+                    |developer| {
                         self.agent
                             .get(url.as_str())
                             .header("Authorization", format!("Bearer {developer}"))
@@ -240,17 +240,27 @@ fn fetch_lyric_variants(
 }
 
 fn fetch_lyrics_document(
-    mut send: impl FnMut() -> Result<Response<ureq::Body>, ureq::Error>,
+    tokens: &dyn cortland_core::TokenProvider,
+    mut send: impl FnMut(&str) -> Result<Response<ureq::Body>, ureq::Error>,
     mut wait: impl FnMut(Duration),
 ) -> CoreResult<LyricsResponse> {
+    let mut developer = zeroize::Zeroizing::new(tokens.developer_or_web_token()?);
+    let mut renewed = false;
     let mut backoffs = LYRICS_RETRY_DELAYS.into_iter();
     loop {
         let mut retry_after = None;
-        let response = match send() {
+        let response = match send(&developer) {
             Ok(reply)
                 if reply.status().is_client_error()
                     && !matches!(reply.status().as_u16(), 408 | 429) =>
             {
+                if let Some(next) =
+                    crate::session::replacement_for_read(tokens, &developer, &reply, &|| !renewed)?
+                {
+                    developer = next;
+                    renewed = true;
+                    continue;
+                }
                 return Err(crate::catalog::response_error(reply));
             }
             other => other,
@@ -939,6 +949,54 @@ mod tests {
         assert!(parse_ttml("<tt><body/></tt>").unwrap().is_empty());
     }
 
+    fn fixed_tokens() -> crate::StaticTokenProvider {
+        crate::StaticTokenProvider::new("fixed".into(), None)
+    }
+
+    #[test]
+    fn lyrics_renew_once_without_resetting_transport_backoff_or_subscriber_consent() {
+        struct Rotating;
+        impl cortland_core::TokenProvider for Rotating {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                Ok("first".into())
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                panic!("renewal must not reload the subscriber grant")
+            }
+            fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
+                assert_eq!(rejected, "first");
+                Ok(Some("second".into()))
+            }
+        }
+
+        for final_status in [204, 401, 503] {
+            let mut replies = [503, 401, 503, final_status].into_iter();
+            let mut sent = Vec::new();
+            let mut waits = Vec::new();
+            let result = fetch_lyrics_document(
+                &Rotating,
+                |token| {
+                    sent.push(token.to_owned());
+                    Ok(lyrics_http_response(replies.next().unwrap(), None))
+                },
+                |delay| waits.push(delay),
+            );
+            assert_eq!(result.is_ok(), final_status == 204);
+            assert_eq!(sent, ["first", "first", "second", "second"]);
+            assert_eq!(waits, LYRICS_RETRY_DELAYS);
+        }
+
+        let result = fetch_lyrics_document(
+            &Rotating,
+            |token| {
+                assert_eq!(token, "first");
+                Ok(lyrics_http_response(401, Some("1")))
+            },
+            |_| panic!("unexpected retry"),
+        );
+        assert!(result.is_err());
+    }
+
     #[test]
     fn retries_transient_lyrics_failures_with_bounded_exponential_backoff() {
         let mut failures = [
@@ -949,7 +1007,11 @@ mod tests {
         .into_iter();
         let mut waits = Vec::new();
         assert!(matches!(
-            fetch_lyrics_document(|| failures.next().unwrap(), |delay| waits.push(delay)),
+            fetch_lyrics_document(
+                &fixed_tokens(),
+                |_| failures.next().unwrap(),
+                |delay| waits.push(delay)
+            ),
             Err(CoreError::Network(_))
         ));
         assert_eq!(
@@ -967,15 +1029,20 @@ mod tests {
         .into_iter();
         let mut waits = Vec::new();
         assert!(
-            fetch_lyrics_document(|| Ok(responses.next().unwrap()), |delay| waits.push(delay))
-                .is_ok()
+            fetch_lyrics_document(
+                &fixed_tokens(),
+                |_| Ok(responses.next().unwrap()),
+                |delay| waits.push(delay)
+            )
+            .is_ok()
         );
         assert_eq!(waits, [Duration::from_secs(1)]);
 
         for (status, retry_after) in [(429, Some("60")), (401, None), (404, None), (200, None)] {
             assert!(
                 fetch_lyrics_document(
-                    || Ok(lyrics_http_response(status, retry_after)),
+                    &fixed_tokens(),
+                    |_| Ok(lyrics_http_response(status, retry_after)),
                     |_| panic!("unexpected retry")
                 )
                 .is_err()
