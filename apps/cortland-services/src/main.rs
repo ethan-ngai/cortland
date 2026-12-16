@@ -46,6 +46,7 @@ enum Item {
 )]
 enum Query {
     Hello {},
+    Disconnect {},
     Discovery {
         page: DiscoveryPage,
     },
@@ -156,6 +157,7 @@ fn search_results(results: cortland_core::CatalogResults) -> Value {
 
 const METHODS: &[&str] = &[
     "hello",
+    "disconnect",
     "library",
     "search",
     "searchLibrary",
@@ -226,15 +228,40 @@ impl Services {
         }
     }
 
+    fn hello(active: Option<&Self>) -> Value {
+        let methods = if active.is_some() {
+            METHODS
+        } else {
+            &["hello", "disconnect"]
+        };
+        json!({"version":1,"capabilities":{
+            "sessionActive":active.is_some(),
+            "localMetadata":active.is_some_and(|service| service.music.is_some()),
+            "storeReader":active.and_then(|service| service.cloud.store_reader_source())
+        },"methods":methods})
+    }
+
+    // One owner for the catalog, its private caches and the Store reader.
+    // Once released, no request on this pipe can reopen the profile.
+    fn handler(self) -> impl FnMut(Query) -> CoreResult<Value> {
+        let mut session = Some(self);
+        move |query| match query {
+            Query::Disconnect {} => {
+                session = None;
+                Ok(Value::Bool(true))
+            }
+            Query::Hello {} => Ok(Self::hello(session.as_ref())),
+            query => session
+                .as_ref()
+                .ok_or_else(|| CoreError::AuthRequired("Apple Music disconnected".into()))?
+                .execute(query),
+        }
+    }
+
     fn execute(&self, query: Query) -> CoreResult<Value> {
         let catalog = &self.catalog;
         Ok(match query {
-            Query::Hello {} => {
-                json!({"version":1,"capabilities":{
-                    "localMetadata":self.music.is_some(),
-                    "storeReader":self.cloud.store_reader_source()
-                },"methods":METHODS})
-            }
+            Query::Hello {} | Query::Disconnect {} => unreachable!("handled by the connection"),
             Query::Discovery { page } => json!(catalog.discovery(page)?),
             Query::LibraryContains { item } => {
                 // The desktop already knows a library ID belongs to its current snapshot.
@@ -371,7 +398,7 @@ fn error_code(error: CoreError) -> &'static str {
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    execute: impl Fn(Query) -> CoreResult<Value>,
+    mut execute: impl FnMut(Query) -> CoreResult<Value>,
 ) -> io::Result<()> {
     let mut line = Vec::new();
     while let Some(oversized) = read_request(&mut input, &mut line)? {
@@ -424,9 +451,7 @@ fn main() -> io::Result<()> {
         }
     }
     .map_err(|e| io::Error::other(error_code(e)))?;
-    serve(io::stdin().lock(), io::stdout().lock(), |q| {
-        services.execute(q)
-    })
+    serve(io::stdin().lock(), io::stdout().lock(), services.handler())
 }
 
 #[cfg(test)]
@@ -450,10 +475,7 @@ mod tests {
 {"id":4,"method":"cloudAttachment","params":{"cloudId":42}}
 {"id":5,"method":"cloudPlaylists"}"#;
         let mut output = Vec::new();
-        serve(requests.as_slice(), &mut output, |query| {
-            services.execute(query)
-        })
-        .unwrap();
+        serve(requests.as_slice(), &mut output, services.handler()).unwrap();
         let replies: Vec<Value> = output
             .lines()
             .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
@@ -462,8 +484,8 @@ mod tests {
             replies,
             [
                 json!({"id":1,"ok":true,"result":{"version":1,
-                    "capabilities":{"localMetadata":false,"storeReader":null},"methods":[
-                    "hello","library","search","searchLibrary","album","artist","playlist",
+                    "capabilities":{"sessionActive":true,"localMetadata":false,"storeReader":null},"methods":[
+                    "hello","disconnect","library","search","searchLibrary","album","artist","playlist",
                     "personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks",
                     "recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists",
                     "cloudSongs","cloudAttachment","cloudLyrics","lyrics",
@@ -478,6 +500,48 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_drops_all_account_readers_before_the_next_command() {
+        let tokens = Arc::new(cortland_apple::StaticTokenProvider::new(
+            "private".into(),
+            Some("private".into()),
+        ));
+        let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
+        cloud
+            .attach_profile_sync(std::path::Path::new("missing-profile"))
+            .unwrap();
+        let weak = Arc::downgrade(&tokens);
+        let services = Services::new(AppleCatalog::new(tokens, None), cloud, Some("music".into()));
+        let mut handler = services.handler();
+        let input = br#"{"id":1,"method":"disconnect","params":{"delete":true}}
+{"id":2,"method":"hello"}
+{"id":3,"method":"disconnect"}
+{"id":4,"method":"hello"}
+{"id":5,"method":"uploadDetails","params":{"id":"i.test"}}
+{"id":6,"method":"lyrics","params":{"id":"i.test"}}
+{"id":7,"method":"disconnect"}"#;
+        let mut output = Vec::new();
+        serve(input.as_slice(), &mut output, &mut handler).unwrap();
+        assert!(weak.upgrade().is_none());
+        assert!(!String::from_utf8_lossy(&output).contains("private"));
+        let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(replies[0]["error"]["code"], "invalid");
+        assert_eq!(replies[1]["result"]["capabilities"]["sessionActive"], true);
+        assert_eq!(replies[2]["result"], true);
+        assert_eq!(
+            replies[3]["result"],
+            json!({"version":1,"methods":["hello","disconnect"],
+            "capabilities":{"sessionActive":false,"localMetadata":false,"storeReader":null}})
+        );
+        for reply in &replies[4..6] {
+            assert_eq!(reply["error"]["code"], "authRequired");
+        }
+        assert_eq!(replies[6]["result"], true);
+    }
+
+    #[test]
     fn discovery_reports_sources_even_before_the_profile_exists() {
         let tokens = Arc::new(cortland_apple::StaticTokenProvider::new(
             String::new(),
@@ -488,10 +552,10 @@ mod tests {
             .attach_profile_sync(std::path::Path::new("missing-profile"))
             .unwrap();
         let service = Services::new(AppleCatalog::new(tokens, None), cloud, Some("music".into()));
-        let reply = service.execute(Query::Hello {}).unwrap();
+        let reply = service.handler()(Query::Hello {}).unwrap();
         assert_eq!(
             reply["capabilities"],
-            json!({"localMetadata":true,"storeReader":"profile"})
+            json!({"sessionActive":true,"localMetadata":true,"storeReader":"profile"})
         );
     }
 
