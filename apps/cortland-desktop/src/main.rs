@@ -158,7 +158,9 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
             == cortland_core::StartupBehavior::RestoreLastSession;
         let app = cx.new(|cx| create_app(services, cx));
         app.update(cx, |app, cx| {
-            session::attach(app, session_path, restore, cx);
+            if let Some(path) = session_path {
+                session::attach(app, path, restore, cx);
+            }
             let inbox = cx.global::<LinkInbox>().0.clone();
             cx.spawn_in(_window, async move |view, cx| {
                 while let Ok(link) = inbox.recv().await {
@@ -333,19 +335,28 @@ fn token_startup() -> CoreResult<Startup> {
     let session = MusicSession::from_environment()?;
     let settings_path = preferences::app_settings_path()?;
     let settings = preferences::load_app_settings(&settings_path, None)?;
-    let config = StreamConfig::uploads(session.tokens());
-    let identity = catalog_identity(config.tokens().as_ref())?;
-    let partition = artwork_partition(Path::new("uploads"), &identity);
-    let session_path = settings_path.with_file_name(format!("uploads-session-{partition}.json"));
-    stream_player(
-        config,
-        Some(session.storefront().to_owned()),
-        session_path.into(),
+    token_player(
+        session.tokens(),
+        session.storefront().to_owned(),
         (settings, settings_path),
-        None,
-        None,
     )
     .map(Startup::Player)
+}
+
+fn token_player(
+    tokens: Arc<dyn TokenProvider>,
+    storefront: String,
+    settings: (AppSettings, PathBuf),
+) -> CoreResult<Services> {
+    // A grant permits requests but cannot establish continuity with an earlier
+    // account. Keep playback, searches and artwork in memory for this launch.
+    stream_player(
+        StreamConfig::uploads(tokens),
+        Some(storefront),
+        None,
+        settings,
+        None,
+    )
 }
 
 fn streaming_services(
@@ -367,9 +378,8 @@ fn streaming_services(
     stream_player(
         config,
         storefront,
-        session_path,
+        Some(session_path),
         load_settings(legacy_playback_path)?,
-        dirs::audio_dir(),
         subscriber,
     )
 }
@@ -377,30 +387,35 @@ fn streaming_services(
 fn stream_player(
     config: StreamConfig,
     storefront: Option<String>,
-    session_path: Arc<Path>,
+    session_path: Option<Arc<Path>>,
     (settings, settings_path): (AppSettings, PathBuf),
-    music: Option<PathBuf>,
     subscriber: Option<Box<AppleSetup>>,
 ) -> CoreResult<Services> {
     let tokens = config.tokens();
-    let identity = catalog_identity(tokens.as_ref())?;
+    let (cache, music) = if let Some(path) = &session_path {
+        let identity = catalog_identity(tokens.as_ref())?;
+        (artwork_directory(path, &identity), dirs::audio_dir())
+    } else {
+        (None, None)
+    };
     let catalog = session_catalog(
         tokens,
         storefront,
-        &session_path,
-        &identity,
+        cache,
         music,
         Some(config.cloud_library()),
     );
     let mut engine = NativePlaybackEngine::stream_with_settings(config, settings.playback)?;
     engine.set_output_settings(&settings.output)?;
     Ok(Services {
-        catalog: Some(catalog),
-        engine: Some(Box::new(engine)),
+        source: PlayerSource::Streaming {
+            catalog,
+            engine: Box::new(engine),
+            subscriber,
+        },
         settings,
         settings_path,
         session_path,
-        subscriber,
     })
 }
 
@@ -468,13 +483,24 @@ fn configure_switch() -> CoreResult<Startup> {
     }))
 }
 
+enum PlayerSource {
+    Demo,
+    Catalog {
+        catalog: Arc<AppleCatalog>,
+        engine: Option<Box<dyn PlaybackEngine>>,
+    },
+    Streaming {
+        catalog: Arc<AppleCatalog>,
+        engine: Box<dyn PlaybackEngine>,
+        subscriber: Option<Box<AppleSetup>>,
+    },
+}
+
 pub(crate) struct Services {
-    catalog: Option<Arc<AppleCatalog>>,
-    engine: Option<Box<dyn PlaybackEngine>>,
+    source: PlayerSource,
     settings: AppSettings,
     settings_path: PathBuf,
-    session_path: Arc<Path>,
-    subscriber: Option<Box<AppleSetup>>,
+    session_path: Option<Arc<Path>>,
 }
 
 impl Services {
@@ -482,12 +508,10 @@ impl Services {
         let (settings, settings_path) = load_settings(None)?;
         let session_path = settings_path.with_file_name("demo-session.json").into();
         Ok(Self {
-            catalog: None,
-            engine: None,
+            source: PlayerSource::Demo,
             settings,
             settings_path,
-            session_path,
-            subscriber: None,
+            session_path: Some(session_path),
         })
     }
 }
@@ -513,26 +537,30 @@ fn load_settings(legacy_playback_path: Option<PathBuf>) -> CoreResult<(AppSettin
 fn create_app(services: Services, cx: &mut Context<CortlandApp>) -> CortlandApp {
     let path = services.settings_path;
     let save = move |settings| preferences::save_app_settings(&path, &settings);
-    let Some(catalog) = services.catalog else {
-        let mut demo = CortlandApp::with_demo_settings(services.settings, save, cx);
-        demo.set_account_handler(true, None, |_| launch_sign_in("--connect"));
-        return demo;
-    };
-    match (services.subscriber, services.engine) {
-        (Some(setup), Some(engine)) => {
-            #[cfg(target_os = "macos")]
-            let videos = music_video::NativeMusicVideos::new(catalog.clone(), cx);
+    match services.source {
+        PlayerSource::Demo => {
+            let mut demo = CortlandApp::with_demo_settings(services.settings, save, cx);
+            demo.set_account_handler(true, None, |_| launch_sign_in("--connect"));
+            demo
+        }
+        PlayerSource::Catalog { catalog, engine } => {
+            CortlandApp::with_catalog(catalog, engine, services.settings, save, cx)
+        }
+        PlayerSource::Streaming {
+            catalog,
+            engine,
+            subscriber,
+        } => {
+            // Uploads use the same playback settings and output worker as licensed streams.
             let mut app =
-                CortlandApp::with_apple_music(catalog, engine, services.settings, save, cx);
-            connection::attach_account(*setup, &mut app, cx);
-            #[cfg(target_os = "macos")]
-            let app = {
-                app.set_music_video_host(videos);
-                app
-            };
+                CortlandApp::with_apple_music(catalog.clone(), engine, services.settings, save, cx);
+            if let Some(setup) = subscriber {
+                connection::attach_account(*setup, &mut app, cx);
+                #[cfg(target_os = "macos")]
+                app.set_music_video_host(music_video::NativeMusicVideos::new(catalog, cx));
+            }
             app
         }
-        (_, engine) => CortlandApp::with_catalog(catalog, engine, services.settings, save, cx),
     }
 }
 
@@ -743,19 +771,19 @@ fn configure_services() -> CoreResult<Startup> {
     let session_path: Arc<Path> =
         external_session_path(&settings_path, engine.is_some(), &identity).into();
     Ok(Startup::Player(Services {
-        catalog: Some(session_catalog(
-            provider,
-            normalized_storefront(storefront_override())?,
-            &session_path,
-            &identity,
-            dirs::audio_dir(),
-            None,
-        )),
-        engine,
+        source: PlayerSource::Catalog {
+            catalog: session_catalog(
+                provider,
+                normalized_storefront(storefront_override())?,
+                artwork_directory(&session_path, &identity),
+                dirs::audio_dir(),
+                None,
+            ),
+            engine,
+        },
         settings,
         settings_path,
-        session_path,
-        subscriber: None,
+        session_path: Some(session_path),
     }))
 }
 
@@ -777,22 +805,24 @@ fn catalog_identity(provider: &dyn TokenProvider) -> CoreResult<zeroize::Zeroizi
 fn session_catalog(
     tokens: Arc<dyn TokenProvider>,
     storefront: Option<String>,
-    session: &Path,
-    identity: &str,
+    cache: Option<PathBuf>,
     music: Option<PathBuf>,
     cloud: Option<Arc<cortland_audio::streaming::CloudLibrary>>,
 ) -> Arc<AppleCatalog> {
-    let cache = dirs::cache_dir().map(|root| {
-        root.join("Cortland")
-            .join("artwork-v2")
-            .join(artwork_partition(session, identity))
-    });
     Arc::new(
         AppleCatalog::new(tokens, storefront)
             .with_lyrics_locale(cortland_platform::preferred_locale())
             .with_artwork_cache(cache)
             .with_upload_source(cortland_audio::upload_reader(music, cloud)),
     )
+}
+
+fn artwork_directory(session: &Path, identity: &str) -> Option<PathBuf> {
+    dirs::cache_dir().map(|root| {
+        root.join("Cortland")
+            .join("artwork-v2")
+            .join(artwork_partition(session, identity))
+    })
 }
 
 // Keep token and profile names out of paths. The fixed-size digest also
@@ -898,6 +928,47 @@ mod tests {
             .unwrap();
         assert!(disconnected.account_email.is_none());
         assert_ne!(disconnected.profile, old.profile);
+    }
+
+    #[test]
+    fn token_player_does_not_derive_account_storage_from_credentials() {
+        use super::{CoreResult, TokenProvider, token_player};
+        use std::sync::Arc;
+
+        struct NoReads;
+        impl TokenProvider for NoReads {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                panic!("unexpected developer token read during player setup")
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                panic!("unexpected subscriber token read during player setup")
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let settings = root.path().join("settings.json");
+        let player = token_player(
+            Arc::new(NoReads),
+            "us".into(),
+            (Default::default(), settings.clone()),
+        )
+        .unwrap();
+        assert!(player.session_path.is_none());
+        let super::PlayerSource::Streaming {
+            mut engine,
+            subscriber: None,
+            ..
+        } = player.source
+        else {
+            panic!("expected upload playback without a managed account");
+        };
+        engine
+            .set_playback_settings(player.settings.playback)
+            .unwrap();
+        engine.set_output_settings(&player.settings.output).unwrap();
+        assert_eq!(player.settings_path, settings);
+        drop(engine);
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]
