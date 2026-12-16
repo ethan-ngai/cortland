@@ -68,6 +68,32 @@ impl MusicSession {
     }
 }
 
+type Response = ureq::http::Response<ureq::Body>;
+
+/// Only ordinary GET requests can repeat. A timeout-limited enrichment or
+/// cancelled search should never start a separate bundle download.
+pub(crate) fn read_with_renewal(
+    tokens: &dyn TokenProvider,
+    can_retry: &dyn Fn() -> bool,
+    mut send: impl FnMut(&str) -> CoreResult<Response>,
+) -> CoreResult<Response> {
+    let token = zeroize::Zeroizing::new(tokens.developer_or_web_token()?);
+    let response = send(&token)?;
+    if response.status() == 401
+        && !response.headers().contains_key("retry-after")
+        && can_retry()
+        && let Some(next) = tokens
+            .refresh_developer_token(&token)?
+            .map(zeroize::Zeroizing::new)
+        && next != token
+        && can_retry()
+    {
+        drop(response);
+        return send(&next);
+    }
+    Ok(response)
+}
+
 // Avoid enriching a song or following pagination during authorization.
 #[derive(serde::Deserialize)]
 struct AccessPage {
@@ -129,6 +155,54 @@ fn missing_grant() -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_retry_an_active_unauthorized_read_with_a_changed_token_once() {
+        use std::cell::Cell;
+        struct Rotating(&'static str);
+        impl TokenProvider for Rotating {
+            fn developer_or_web_token(&self) -> CoreResult<String> {
+                Ok("first".into())
+            }
+            fn media_user_token(&self) -> CoreResult<Option<String>> {
+                panic!()
+            }
+            fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
+                assert_eq!(rejected, "first");
+                Ok(Some(self.0.into()))
+            }
+        }
+        for (status, retry_after, budget, next, count) in [
+            (200, false, 2, "second", 1),
+            (403, false, 2, "second", 1),
+            (401, true, 2, "second", 1),
+            (401, false, 0, "second", 1),
+            (401, false, 1, "second", 1),
+            (401, false, 2, "first", 1),
+            (401, false, 2, "second", 2),
+        ] {
+            let remaining = Cell::new(budget);
+            let mut calls = Vec::new();
+            let response = read_with_renewal(
+                &Rotating(next),
+                &|| {
+                    remaining.set(remaining.get() - 1);
+                    remaining.get() >= 0
+                },
+                |token| {
+                    calls.push(token.to_string());
+                    let mut builder = ureq::http::Response::builder().status(status);
+                    if retry_after {
+                        builder = builder.header("Retry-After", "60");
+                    }
+                    Ok(builder.body(ureq::Body::builder().data("")).unwrap())
+                },
+            )
+            .unwrap();
+            assert_eq!(response.status(), status);
+            assert_eq!(calls, &["first", "second"][..count]);
+        }
+    }
 
     #[test]
     fn validation_requires_two_well_formed_personalized_reads() {

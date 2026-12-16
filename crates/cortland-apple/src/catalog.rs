@@ -270,7 +270,7 @@ impl AppleCatalog {
         let bytes = self
             .responses
             .get_or_fetch(url.as_str(), music_user_token, ttl, || {
-                let body = self.response_body(url, music_user_token, timeout)?;
+                let body = self.response_body(url, music_user_token, timeout, &|| true)?;
                 read_response_bytes(body)
             })?;
         self.parse_response(url, music_user_token, &bytes)
@@ -303,7 +303,7 @@ impl AppleCatalog {
             return self.parse_response(url, music_user_token, &bytes).map(Some);
         }
         let result = self
-            .response_body(url, music_user_token, timeout)
+            .response_body(url, music_user_token, timeout, active)
             .and_then(|body| {
                 let length = body.content_length();
                 let mut reader = ActiveResponseReader {
@@ -342,24 +342,30 @@ impl AppleCatalog {
         url: &Url,
         music_user_token: Option<&str>,
         timeout: Option<Duration>,
+        active: &dyn Fn() -> bool,
     ) -> CoreResult<ureq::Body> {
-        let token = self.tokens.developer_or_web_token()?;
-        let mut request = self
-            .agent
-            .get(url.as_str())
-            .header("Authorization", format!("Bearer {token}"));
-        if let Some(token) = music_user_token {
-            request = request.header("Music-User-Token", token);
-        }
-        if let Some(timeout) = timeout {
-            request = request.config().timeout_global(Some(timeout)).build();
-        }
-        let response = request
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .call()
-            .map_err(map_http_error)?;
+        let response = crate::session::read_with_renewal(
+            self.tokens.as_ref(),
+            &|| timeout.is_none() && active(),
+            |token| {
+                let mut request = self
+                    .agent
+                    .get(url.as_str())
+                    .header("Authorization", format!("Bearer {token}"));
+                if let Some(token) = music_user_token {
+                    request = request.header("Music-User-Token", token);
+                }
+                if let Some(timeout) = timeout {
+                    request = request.config().timeout_global(Some(timeout)).build();
+                }
+                request
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .call()
+                    .map_err(map_http_error)
+            },
+        )?;
         if response.status() != 200 {
             return Err(response_error(response));
         }

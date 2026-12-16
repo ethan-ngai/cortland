@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 
 const SITE: &str = "https://music.apple.com";
 const SKEW: u64 = 60;
+const RECHECK_INTERVAL: u64 = 60;
+const FAILURE_BACKOFF: u64 = 5;
 
 pub(crate) struct WebTokens {
     user: Zeroizing<String>,
@@ -21,7 +23,13 @@ pub(crate) struct WebTokens {
 /// Public client configuration only. Never reads subscriber credentials.
 #[derive(Default)]
 pub struct WebDeveloperToken {
-    cached: Mutex<Option<Developer>>,
+    cached: Mutex<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    token: Option<Developer>,
+    next_recheck: u64,
 }
 
 struct Developer {
@@ -40,33 +48,56 @@ impl WebTokens {
 
 impl WebDeveloperToken {
     pub fn get(&self) -> CoreResult<String> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| unavailable())?
-            .as_secs();
-        self.get_or_fetch(now, || fetch(now))
+        let now = unix_time()?;
+        self.get_or_fetch(now, None, || fetch(now))
     }
 
     fn get_or_fetch(
         &self,
         now: u64,
+        rejected: Option<&str>,
         load: impl FnOnce() -> CoreResult<Developer>,
     ) -> CoreResult<String> {
         // Only one caller downloads the bundle when many views open at once.
         let mut cached = self.cached.lock().map_err(|_| unavailable())?;
-        if let Some(token) = cached.as_ref()
+        if let Some(token) = cached.token.as_ref()
             && token.expires > now.saturating_add(SKEW)
+            && (rejected != Some(token.value.as_str()) || now < cached.next_recheck)
         {
             return Ok(token.value.to_string());
         }
+        // An invalid subscriber grant also yields 401. Avoid refetching the
+        // same public bundle for each failed song, even if the reload fails.
+        if now < cached.next_recheck {
+            return Err(unavailable());
+        }
+        cached.next_recheck = now.saturating_add(FAILURE_BACKOFF);
         let token = load()?;
+        cached.next_recheck = now
+            .saturating_add(RECHECK_INTERVAL)
+            .min(token.expires.saturating_sub(SKEW));
         let value = token.value.to_string();
-        *cached = Some(token);
+        cached.token = Some(token);
         Ok(value)
     }
 }
 
+fn unix_time() -> CoreResult<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| unavailable())
+}
+
 impl TokenProvider for WebTokens {
+    fn refresh_developer_token(&self, rejected: &str) -> CoreResult<Option<String>> {
+        let now = unix_time()?;
+        let value = self
+            .developer
+            .get_or_fetch(now, Some(rejected), || fetch(now))?;
+        Ok((value != rejected).then_some(value))
+    }
+
     fn developer_or_web_token(&self) -> CoreResult<String> {
         self.developer.get()
     }
@@ -259,6 +290,59 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_rejections_refresh_once_and_never_evict_a_newer_token() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = WebDeveloperToken::default();
+        let count = AtomicUsize::new(0);
+        let old = cache
+            .get_or_fetch(100, None, || Ok(parse(&fixture(500), 100).unwrap()))
+            .unwrap();
+        let new = fixture(600);
+        assert_eq!(
+            cache.get_or_fetch(110, Some(&old), || panic!()).unwrap(),
+            old
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let result = cache.get_or_fetch(170, Some(&old), || {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        Ok(parse(&new, 170).unwrap())
+                    });
+                    assert_eq!(result.unwrap(), new);
+                });
+            }
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            cache.get_or_fetch(250, Some(&old), || panic!()).unwrap(),
+            new
+        );
+        assert!(
+            cache
+                .get_or_fetch(250, Some(&new), || Err(unavailable()))
+                .is_err()
+        );
+        assert_eq!(
+            cache.get_or_fetch(251, Some(&new), || panic!()).unwrap(),
+            new
+        );
+    }
+
+    #[test]
+    fn failed_initial_load_backs_off_then_recovers() {
+        let cache = WebDeveloperToken::default();
+        assert!(
+            cache
+                .get_or_fetch(100, None, || Err(unavailable()))
+                .is_err()
+        );
+        assert!(cache.get_or_fetch(101, None, || panic!()).is_err());
+        let token = cache.get_or_fetch(105, None, || Ok(parse(&fixture(300), 105).unwrap()));
+        assert_eq!(token.unwrap(), fixture(300));
+    }
+
+    #[test]
     fn concurrent_reads_share_renewal_without_replacing_the_grant() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let tokens = WebTokens::new(Zeroizing::new("user".into()));
@@ -269,7 +353,7 @@ mod tests {
                     scope.spawn(|| {
                         tokens
                             .developer
-                            .get_or_fetch(now, || {
+                            .get_or_fetch(now, None, || {
                                 count.fetch_add(1, Ordering::Relaxed);
                                 Ok(parse(&fixture(now + 100), now).unwrap())
                             })
@@ -283,7 +367,7 @@ mod tests {
         assert!(
             tokens
                 .developer
-                .get_or_fetch(180, || Err(unavailable()))
+                .get_or_fetch(180, None, || Err(unavailable()))
                 .is_err()
         );
     }

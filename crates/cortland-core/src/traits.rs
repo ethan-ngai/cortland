@@ -50,6 +50,12 @@ pub type CoreResult<T> = Result<T, CoreError>;
 pub trait TokenProvider: Send + Sync {
     fn developer_or_web_token(&self) -> CoreResult<String>;
     fn media_user_token(&self) -> CoreResult<Option<String>>;
+
+    /// Recheck a rejected developer credential for an idempotent read.
+    /// Fixed credentials and providers without renewal keep the original error.
+    fn refresh_developer_token(&self, _rejected: &str) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// Initial collection followed by ordered track batches, including duplicates.
