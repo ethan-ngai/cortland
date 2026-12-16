@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-project-signer = ["dep:base64", "dep:p256", "dep:zeroize"]
+project-signer = ["dep:p256", "dep:zeroize"]
 
 [lints]
 workspace = true
@@ -25,7 +25,8 @@ web-sys = { version = "0.3", features = ["AbortSignal", "Window", "Performance",
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cortland-apple = { path = "../../crates/cortland-apple" }
-base64 = { version = "0.22", optional = true }
+base64 = "0.22"
+sha2 = "0.10"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -35,5 +36,4 @@ url = "2"
 zeroize = { version = "1", optional = true }
 
 [dev-dependencies]
-base64 = "0.22"
 tempfile = "3"
