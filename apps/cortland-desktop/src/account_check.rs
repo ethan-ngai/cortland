@@ -12,7 +12,8 @@ pub(super) fn run() -> CoreResult<()> {
     setup.sign_in()?;
     let config = StreamConfig::for_desktop(setup.helper, setup.runtime, setup.profile, None)?;
     // Resolve the subscriber storefront even when normal playback uses an override.
-    let catalog = AppleCatalog::new(config.tokens(), None);
+    let catalog = AppleCatalog::new(config.tokens(), None)
+        .with_lyrics_locale(cortland_platform::preferred_locale());
     let mut failed = false;
     let mut check = |name: &str, result: CoreResult<bool>| {
         let status = match result {

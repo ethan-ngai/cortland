@@ -51,6 +51,7 @@ impl AppleCatalog {
             base.query_pairs_mut()
                 // Apple omits pronunciations unless a target script is requested.
                 .append_pair("extend", "ttmlLocalizations")
+                .append_pair("l[lyrics]", &self.lyrics_locale)
                 .append_pair("l[script]", "en-Latn");
 
             let fetch_relationship = |relationship: &str| {
@@ -110,6 +111,52 @@ fn lyrics_for_recording(
     }
 }
 
+// The two relationships can carry different localizations. Require the same
+// vocal and timestamp so repeated choruses and simultaneous singers stay distinct.
+fn merge_supporting_lines(lines: &mut [LyricLine], extra: &[LyricLine]) -> bool {
+    if extra.is_empty() || lines.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for line in lines {
+        let index = extra.partition_point(|other| other.start < line.start);
+        let mut matches = extra[index..]
+            .iter()
+            .take_while(|other| other.start == line.start)
+            .filter(|other| {
+                other.untimed == line.untimed
+                    && other.text == line.text
+                    && other.vocalist == line.vocalist
+                    && other
+                        .background
+                        .iter()
+                        .map(|b| &b.text)
+                        .eq(line.background.iter().map(|b| &b.text))
+            });
+        let Some(other) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            continue;
+        }
+        if line.translation.is_none() && other.translation.is_some() {
+            line.translation.clone_from(&other.translation);
+            changed = true;
+        }
+        if let Some(reading) = &other.romanization
+            && line.romanization.as_ref().is_none_or(|existing| {
+                existing.spans.is_empty()
+                    && !reading.spans.is_empty()
+                    && existing.text == reading.text
+            })
+        {
+            line.romanization = Some(reading.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn fetch_lyric_variants(
     fetch: impl Fn(&str) -> CoreResult<Vec<LyricLine>> + Sync,
     publish: &mut (dyn FnMut(&[LyricLine]) + Send),
@@ -118,7 +165,7 @@ fn fetch_lyric_variants(
     // for progressive publication and the final result, regardless of arrival order.
     let best = Mutex::new((publish, (false, false, false), Vec::<LyricLine>::new()));
     let load = |relationship| {
-        let lines = fetch(relationship)?;
+        let mut lines = fetch(relationship)?;
         if let Some(first) = lines.first() {
             let rank = (
                 !first.untimed,
@@ -128,11 +175,14 @@ fn fetch_lyric_variants(
             let mut state = best.lock().unwrap();
             let (publish, current, winner) = &mut *state;
             if winner.is_empty() || rank > *current {
+                merge_supporting_lines(&mut lines, winner);
                 if lines != *winner {
                     publish(&lines);
                     *winner = lines;
                 }
                 *current = rank;
+            } else if merge_supporting_lines(winner, &lines) {
+                publish(winner);
             }
         }
         Ok(())
@@ -487,6 +537,24 @@ fn parse_line(
     let translation =
         inline_translation.or_else(|| key.and_then(|k| metadata.translations.get(k).cloned()));
 
+    // Mixed-language songs often echo the original lyric for entire lines.
+    // Compare the full vocal (including backing parts) before hiding a duplicate.
+    let original = if !background.is_empty() && (romanization.is_some() || translation.is_some()) {
+        let mut full = String::new();
+        append_text(node, &mut full, &mut Vec::new());
+        Some(full)
+    } else {
+        None
+    };
+    let repeats_source = |value: &str| {
+        let same = |other: &str| value.split_whitespace().eq(other.split_whitespace());
+        same(&text) || original.as_deref().is_some_and(same)
+    };
+    let romanization = romanization.filter(|rom| !repeats_source(&rom.text));
+    let translation = translation.filter(|tr| {
+        !repeats_source(tr) && !romanization.as_ref().is_some_and(|rom| rom.text == *tr)
+    });
+
     Some(LyricLine {
         untimed,
         start,
@@ -604,6 +672,43 @@ fn time(value: Option<&str>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_language_lyrics_skip_echoes_and_keep_distinct_readings() {
+        let lyrics = parse_ttml(r#"<tt><body>
+          <p begin="1s">Hello<span role="x-roman">Hello</span><span role="x-translation">Hello</span></p>
+          <p begin="2s">声<span role="x-roman">koe</span><span role="x-translation">voice</span></p>
+        </body></tt>"#).unwrap();
+        assert!(lyrics[0].romanization.is_none() && lyrics[0].translation.is_none());
+        assert_eq!(lyrics[1].romanization.as_ref().unwrap().text, "koe");
+        assert_eq!(lyrics[1].translation.as_deref(), Some("voice"));
+    }
+
+    #[test]
+    fn timing_winner_keeps_other_variants_matching_translation_in_either_order() {
+        for delayed in ["lyrics", "syllable-lyrics"] {
+            let (release, gate) = std::sync::mpsc::sync_channel(1);
+            let gate = Mutex::new(gate);
+            let mut previews = vec![];
+            let result = fetch_lyric_variants(|variant| {
+                if variant == delayed {
+                    gate.lock().unwrap().recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                if variant == "lyrics" {
+                    parse_ttml("<tt><body><p begin='1s'>声<span role='x-translation'>voice</span></p></body></tt>")
+                } else {
+                    parse_ttml("<tt><body><p begin='1s'><span begin='1s' end='2s'>声</span></p><p begin='3s'>声</p></body></tt>")
+                }
+            }, &mut |lines| {
+                if previews.is_empty() { release.send(()).unwrap(); }
+                previews.push(lines.to_vec());
+            }).unwrap();
+            assert_eq!(previews.last(), Some(&result));
+            assert_eq!(result[0].spans.len(), 1);
+            assert_eq!(result[0].translation.as_deref(), Some("voice"));
+            assert!(result[1].translation.is_none());
+        }
+    }
 
     #[test]
     fn localized_syllable_document_preserves_jyutping_timing() {

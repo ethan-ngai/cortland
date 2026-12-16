@@ -744,6 +744,7 @@ fn session_catalog(
     let music = dirs::audio_dir();
     Arc::new(
         AppleCatalog::new(tokens, storefront)
+            .with_lyrics_locale(cortland_platform::preferred_locale())
             .with_artwork_cache(cache)
             .with_upload_source(cortland_audio::upload_reader(music, cloud)),
     )

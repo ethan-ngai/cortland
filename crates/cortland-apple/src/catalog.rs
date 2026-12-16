@@ -95,6 +95,7 @@ pub struct AppleCatalog {
     pub(crate) agent: ureq::Agent,
     pub(crate) tokens: Arc<dyn TokenProvider>,
     storefront_override: Option<String>,
+    pub(crate) lyrics_locale: String,
     user_storefront: StorefrontLookup,
     artwork: ArtworkCache,
     pub(crate) responses: ResponseCache,
@@ -140,6 +141,7 @@ impl AppleCatalog {
             tokens,
             upload_reader: None,
             storefront_override: storefront,
+            lyrics_locale: "en-US".into(),
             user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
             responses: ResponseCache::default(),
@@ -151,6 +153,11 @@ impl AppleCatalog {
         Url::parse(location).is_ok_and(|url| {
             url.fragment().is_none() && public_artwork_url(&url) && artwork_limit(&url).is_some()
         })
+    }
+
+    pub fn with_lyrics_locale(mut self, locale: String) -> Self {
+        self.lyrics_locale = locale;
+        self
     }
 
     pub fn with_upload_metadata(

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 cortland-core.workspace = true
+cortland-platform = { path = "../../crates/cortland-platform" }
 cortland-native = { path = "../../crates/cortland-native" }
 cortland-apple = { path = "../../crates/cortland-apple" }
 serde.workspace = true

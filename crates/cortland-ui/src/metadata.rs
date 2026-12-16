@@ -13,14 +13,8 @@ pub(crate) fn search_key(text: &str) -> String {
         .into_owned()
 }
 
-pub(crate) static METADATA: LazyLock<Metadata> = LazyLock::new(|| {
-    let locale = std::env::var("CORTLAND_LOCALE")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(sys_locale::get_locale)
-        .unwrap_or_default();
-    Metadata::new(locale.trim())
-});
+pub(crate) static METADATA: LazyLock<Metadata> =
+    LazyLock::new(|| Metadata::new(&cortland_platform::preferred_locale()));
 
 #[derive(Clone, Copy)]
 pub(crate) enum Unit {

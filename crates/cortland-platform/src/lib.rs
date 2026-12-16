@@ -33,6 +33,18 @@ pub struct PlatformCapabilities {
     pub supports_system_media_controls: bool,
 }
 
+/// Use one language preference for metadata and lyric translations, independently
+/// of the subscriber's storefront.
+pub fn preferred_locale() -> String {
+    std::env::var("CORTLAND_LOCALE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(sys_locale::get_locale)
+        .map(|tag| tag.trim().replace('_', "-"))
+        .filter(|tag| !tag.is_empty())
+        .unwrap_or_else(|| "en-US".into())
+}
+
 pub fn current_capabilities() -> PlatformCapabilities {
     #[cfg(target_os = "macos")]
     {

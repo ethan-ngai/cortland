@@ -23,7 +23,6 @@ gpui-wgpu = { package = "gpui-fast-wgpu", version = "0.1.19", features = ["test-
 qoi = "0.4.1"
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["alloc", "unstable-locales"] }
-sys-locale = "0.3"
 cortland-core.workspace = true
 cortland-platform = { path = "../cortland-platform" }
 gpui-kit.workspace = true

@@ -97,6 +97,7 @@ impl Services {
         let cloud = Arc::new(CloudLibrary::new(tokens.clone()));
         cloud.attach_profile_sync(profile)?;
         let catalog = AppleCatalog::new(tokens, None)
+            .with_lyrics_locale(cortland_platform::preferred_locale())
             .with_upload_source(cortland_native::upload_reader(music, Some(cloud.clone())));
         Ok(Self { catalog, cloud })
     }
