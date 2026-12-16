@@ -64,14 +64,16 @@ fn main() -> ExitCode {
         .and_then(|arg| arg.to_str())
         .and_then(cortland_core::MusicLink::parse);
     let startup = match (first.as_deref(), second) {
+        (None, None) if cfg!(feature = "isolated-session") => token_startup(),
+        (Some(flag), None) if flag == "--token-session" => token_startup(),
+        _ if cfg!(feature = "isolated-session") => Err(CoreError::Settings(
+            "This build accepts only --token-session".into(),
+        )),
         (Some(_), None) if initial.is_some() => {
             let _ = send.try_send(initial.unwrap());
             configure_services()
         }
         (None, None) => configure_services(),
-        (Some(flag), None) if flag == "--token-session" => MusicSession::from_environment()
-            .and_then(token_services)
-            .map(Startup::Player),
         (Some(flag), None) if flag == "--check-account" => {
             return match account_check::run() {
                 Ok(()) => ExitCode::SUCCESS,
@@ -327,7 +329,8 @@ impl AppleSetup {
 
 // This entry point never consults the saved connection, Store session,
 // legacy profile settings, native runtime or local media manifest.
-fn token_services(session: MusicSession) -> CoreResult<Services> {
+fn token_startup() -> CoreResult<Startup> {
+    let session = MusicSession::from_environment()?;
     let settings_path = preferences::app_settings_path()?;
     let settings = preferences::load_app_settings(&settings_path, None)?;
     let config = StreamConfig::uploads(session.tokens());
@@ -342,6 +345,7 @@ fn token_services(session: MusicSession) -> CoreResult<Services> {
         None,
         None,
     )
+    .map(Startup::Player)
 }
 
 fn streaming_services(

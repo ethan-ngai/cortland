@@ -471,6 +471,16 @@ fn serve(player: Player) -> io::Result<()> {
 fn run() -> CoreResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [mode] if mode == "--token-session" => {
+            let session = cortland_apple::MusicSession::from_environment()?;
+            let config = StreamConfig::uploads(session.tokens());
+            serve(Player::new(NativePlaybackEngine::stream(config)?, None))
+        }
+        _ if cfg!(feature = "isolated-session") => {
+            return Err(CoreError::Settings(
+                "This build accepts only --token-session".into(),
+            ));
+        }
         [mode, bundle, data] if mode == "core" => {
             let account = Account::new(bundle.as_ref(), data.as_ref());
             let player = Player::new(account.engine()?, Some(account));
@@ -479,11 +489,6 @@ fn run() -> CoreResult<()> {
         [mode, manifest] if mode == "serve" => {
             let engine = NativePlaybackEngine::new(MediaLibrary::from_manifest(manifest)?)?;
             serve(Player::new(engine, None))
-        }
-        [mode] if mode == "--token-session" => {
-            let session = cortland_apple::MusicSession::from_environment()?;
-            let config = StreamConfig::uploads(session.tokens());
-            serve(Player::new(NativePlaybackEngine::stream(config)?, None))
         }
         [mode, profile] if mode == "uploads" => {
             let config = StreamConfig::uploads_from_profile(std::path::Path::new(profile))?;

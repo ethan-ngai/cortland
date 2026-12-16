@@ -266,6 +266,9 @@ fn main() -> io::Result<()> {
         [flag, _] if flag == "--token-session" => {
             return Err(io::Error::other("Unexpected token session argument"));
         }
+        _ if cfg!(feature = "isolated-session") => {
+            return Err(io::Error::other("This build accepts only --token-session"));
+        }
         [profile] => Services::open(Path::new(profile), None),
         [profile, music] => Services::open(Path::new(profile), Some(music.into())),
         _ => {

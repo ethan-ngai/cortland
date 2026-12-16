@@ -57,7 +57,7 @@ core="${CORTLAND_NATIVE_CORE_DIR:-$HOME/Library/Application Support/Cortland/Nat
 helper="$bundle/Contents/Helpers/native-helper"
 runtime="$resources/AppleMusic"
 embed=0
-if [[ "${CORTLAND_BUNDLE_NATIVE_CORE:-1}" == 0 ]]; then
+if [[ "${CORTLAND_BUNDLE_NATIVE_CORE:-1}" == 0 || "${1:-}" == --token-session ]]; then
     # Verification builds must stay independent of local installations.
     embed=0
 elif [[ -e "$core" || -n "${CORTLAND_NATIVE_CORE_DIR:-}" ]]; then

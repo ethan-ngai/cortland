@@ -47,3 +47,6 @@ coreaudio-rs = { version = "0.13", default-features = false, features = ["core_a
 
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+isolated-session = []
