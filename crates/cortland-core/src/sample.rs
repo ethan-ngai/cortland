@@ -859,6 +859,7 @@ fn sample_lyrics() -> HashMap<String, Vec<LyricLine>> {
                     let end_ms = lines.get(index + 1).map_or(60_000, |line| line.0);
                     LyricLine {
                         untimed: false,
+                        spatial_offset_ms: None,
                         start: Duration::from_millis(start_ms),
                         end: Some(Duration::from_millis(end_ms)),
                         text: text.into(),

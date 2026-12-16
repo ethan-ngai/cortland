@@ -24,6 +24,7 @@ pub(crate) fn parse(text: &str, duration: Duration) -> Vec<LyricLine> {
 fn line(text: &str, start: Option<Duration>) -> LyricLine {
     LyricLine {
         untimed: start.is_none(),
+        spatial_offset_ms: None,
         start: start.unwrap_or_default(),
         end: None,
         text: text.into(),

@@ -164,6 +164,9 @@ pub struct LyricLine {
     /// Untimed text has no seek target. A synced line can legitimately start at zero.
     #[serde(default)]
     pub untimed: bool,
+    /// Document-wide spatial mix calibration. Only the first timed line carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_offset_ms: Option<i32>,
     pub start: Duration,
     pub end: Option<Duration>,
     pub text: String,

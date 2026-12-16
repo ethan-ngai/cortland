@@ -362,6 +362,7 @@ impl LyricsFile {
                 start,
                 end: Some(end),
                 untimed: false,
+                spatial_offset_ms: None,
                 spans: vec![],
                 vocalist: Default::default(),
                 background: vec![],

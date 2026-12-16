@@ -118,6 +118,13 @@ fn merge_supporting_lines(lines: &mut [LyricLine], extra: &[LyricLine]) -> bool 
         return false;
     }
     let mut changed = false;
+    if !lines[0].untimed
+        && lines[0].spatial_offset_ms.is_none()
+        && extra[0].spatial_offset_ms.is_some()
+    {
+        lines[0].spatial_offset_ms = extra[0].spatial_offset_ms;
+        changed = true;
+    }
     for line in lines {
         let index = extra.partition_point(|other| other.start < line.start);
         let mut matches = extra[index..]
@@ -312,6 +319,7 @@ fn read_lyrics(response: LyricsResponse) -> CoreResult<Vec<LyricLine>> {
 
 #[derive(Default)]
 struct SupportingMetadata {
+    spatial_offset_ms: Option<i32>,
     translations: HashMap<String, String>,
     transliterations: HashMap<String, LyricSubLine>,
 }
@@ -331,6 +339,7 @@ fn parse_ttml_with_localizations(
         && let Ok(loc_doc) = Document::parse(loc_ttml)
     {
         let extra = parse_supporting_metadata(&loc_doc);
+        metadata.spatial_offset_ms = metadata.spatial_offset_ms.or(extra.spatial_offset_ms);
         for (key, value) in extra.translations {
             metadata.translations.entry(key).or_insert(value);
         }
@@ -353,6 +362,9 @@ fn parse_ttml_with_localizations(
         lines.retain(|line| !line.untimed);
     }
     lines.sort_by_key(|line| line.start);
+    if let Some(first) = lines.first_mut().filter(|line| !line.untimed) {
+        first.spatial_offset_ms = metadata.spatial_offset_ms;
+    }
     Ok(lines)
 }
 
@@ -399,6 +411,17 @@ fn parse_supporting_metadata(document: &Document<'_>) -> SupportingMetadata {
 
     for node in head_nodes {
         match node.tag_name().name() {
+            "audio" if attr_local(node, "role") == Some("spatial") => {
+                if let Some(raw) = attr_local(node, "lyricOffset")
+                    && let Ok(seconds) = raw.trim().parse::<f64>()
+                    && let Ok(duration) = Duration::try_from_secs_f64(seconds.abs())
+                    && let Ok(ms) = i32::try_from(duration.as_millis())
+                {
+                    metadata
+                        .spatial_offset_ms
+                        .get_or_insert(if seconds < 0. { -ms } else { ms });
+                }
+            }
             "translation" => {
                 if !metadata.translations.is_empty() {
                     continue;
@@ -557,6 +580,7 @@ fn parse_line(
 
     Some(LyricLine {
         untimed,
+        spatial_offset_ms: None,
         start,
         end,
         text,
@@ -708,6 +732,29 @@ mod tests {
             assert_eq!(result[0].translation.as_deref(), Some("voice"));
             assert!(result[1].translation.is_none());
         }
+    }
+
+    #[test]
+    fn spatial_calibration_survives_localizations_and_timing_selection() {
+        let body = "<tt><body><p begin='3s'>Two</p><p begin='1s'>One</p></body></tt>";
+        let metadata = "<tt><head><metadata><iTunesMetadata leadingSilence='1.5'>
+            <audio role='stereo' lyricOffset='0.9'/><audio role='spatial' lyricOffset='NaN'/>
+            <audio role='spatial' lyricOffset='-0.088'/></iTunesMetadata></metadata></head></tt>";
+        let localized = parse_ttml_with_localizations(body, Some(metadata)).unwrap();
+        assert_eq!(localized[0].spatial_offset_ms, Some(-88));
+        assert_eq!(localized[1].spatial_offset_ms, None);
+        let mut plain = parse_ttml(body).unwrap();
+        assert!(merge_supporting_lines(&mut plain, &localized));
+        assert_eq!(plain, localized);
+        let plus = metadata.replace("-0.088", "+0.058");
+        let mut winner = parse_ttml_with_localizations(body, Some(&plus)).unwrap();
+        assert!(!merge_supporting_lines(&mut winner, &localized));
+        assert_eq!(winner[0].spatial_offset_ms, Some(58));
+        let invalid = metadata.replace("-0.088", "1e100");
+        assert_eq!(
+            parse_ttml_with_localizations(body, Some(&invalid)).unwrap()[0].spatial_offset_ms,
+            None
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod clock;
 mod follow_stagger;
 mod pronunciation;
 mod vocal_lift;
@@ -166,7 +167,9 @@ pub(crate) fn render_companion_content(
 ) -> Div {
     let theme = app.theme();
     let lyrics = app.current_lyrics();
-    let playhead = app.lyrics_playhead();
+    let audio_time = app.lyrics_playhead();
+    let clock = clock::LyricClock::new(lyrics, app.playback_state().active_quality);
+    let playhead = clock.lyric_time(audio_time);
     let loading = app.lyrics_loading();
     let writers: Vec<String> = app
         .current_track()
@@ -237,7 +240,8 @@ pub(crate) fn render_companion_content(
                     .child(render_lyrics_body(
                         app.playback_state().current_track_id.clone(),
                         lyrics,
-                        playhead,
+                        audio_time,
+                        clock,
                         writers,
                         loading,
                         app.lyrics_status(),
@@ -297,6 +301,7 @@ fn render_lyrics_body(
     track_id: Option<String>,
     lyrics: &[LyricLine],
     playhead: Duration,
+    clock: clock::LyricClock,
     writers: Vec<String>,
     loading: bool,
     status: &'static str,
@@ -348,7 +353,8 @@ fn render_lyrics_body(
         if prev != Some(smoothed) {
             transition_state.update(cx, |st, _| st.smooth_playhead = Some(smoothed));
         }
-        smoothed
+        // Stabilize the audio clock first so a mix change cannot look like jitter.
+        clock.lyric_time(smoothed)
     };
 
     let transition_elapsed = transition_state
@@ -595,6 +601,7 @@ fn render_lyrics_body(
                             idx,
                             break_start,
                             break_end,
+                            clock,
                             playhead,
                             break_open,
                             break_h,
@@ -615,7 +622,7 @@ fn render_lyrics_body(
                 && (idx + 1 < lyrics.len() || before_vocal_end))
                 || (active_break.is_none() && vocal_end.is_some() && before_vocal_end));
         let is_past = started && !is_active;
-        let seek_to = line.start;
+        let seek_to = clock.audio_time(line.start);
 
         let focus_t = spring(
             SharedString::from(format!("lyric-focus-{idx}")),
@@ -1484,6 +1491,7 @@ fn render_instrumental_break(
     idx: usize,
     start: Duration,
     end: Duration,
+    clock: clock::LyricClock,
     playhead: Duration,
     open_t: f32,
     slot_h: f32,
@@ -1534,7 +1542,7 @@ fn render_instrumental_break(
                 st.in_viewport_since = None;
                 st.last_user_scroll_at = None;
             });
-            this.seek_to(start, cx);
+            this.seek_to(clock.audio_time(start), cx);
         }))
         .children(dots)
         .into_any_element()
@@ -3440,6 +3448,7 @@ mod tests {
     pub(super) fn sample_line(start_ms: u64, end_ms: u64, text: &str) -> LyricLine {
         LyricLine {
             untimed: false,
+            spatial_offset_ms: None,
             start: Duration::from_millis(start_ms),
             end: Some(Duration::from_millis(end_ms)),
             text: text.to_owned(),
