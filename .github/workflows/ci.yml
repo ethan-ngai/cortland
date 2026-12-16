@@ -112,8 +112,8 @@ jobs:
           flags=(--locked --no-default-features --features isolated-session)
           cargo tree "${packages[@]}" "${flags[@]}" -e normal --prefix none -f '{p} [{f}]' > "$RUNNER_TEMP/isolated-deps"
           grep -q '^cortland-native ' "$RUNNER_TEMP/isolated-deps"
-          if grep -E '^cortland-native .*\[.*(default|helper|legacy-account)' "$RUNNER_TEMP/isolated-deps"; then
-            echo "Isolated build enabled the legacy account or helper dependency"
+          if grep -E '^cortland-native .*\[.*(default|helper|legacy-account|playback-runtime)' "$RUNNER_TEMP/isolated-deps"; then
+            echo "Isolated build enabled a legacy account, helper or playback transport feature"
             exit 1
           fi
           cargo test "${packages[@]}" "${flags[@]}"
