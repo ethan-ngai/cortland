@@ -501,26 +501,44 @@ mod tests {
         let mut previous = None;
         check_renewal(config.source.clone(), &track.id)?;
         let duration = track.duration;
-        for offset in [
-            Duration::ZERO,
-            duration / 2,
-            duration - Duration::from_secs(2),
+        let tail = duration - Duration::from_secs(2);
+        let mut reference = Vec::new();
+        for (mode, offset) in [
+            (StreamStartMode::Next, Duration::ZERO),
+            (StreamStartMode::Immediate(duration / 2), duration / 2),
+            (StreamStartMode::Immediate(tail), tail),
+            (StreamStartMode::Handoff(duration / 2), tail),
         ] {
+            let handoff = matches!(mode, StreamStartMode::Handoff(_));
             let mut reader = open(
                 &config,
                 &track.id,
                 Selection::test_stereo(),
-                StreamStartMode::Immediate(offset),
+                mode,
                 None,
                 WorkerWake::default(),
             )?;
-            reader.activate();
+            if handoff {
+                // Output can advance while the replacement decoder opens.
+                // Supply the actual position only once preparation finishes.
+                let event = reader
+                    .events
+                    .recv_timeout(Duration::from_secs(45))
+                    .expect("handoff preparation")?;
+                let StreamEvent::Prepared(start) = event else {
+                    panic!("upload started before handoff")
+                };
+                assert!(reader.packets.try_recv().is_err());
+                start.send(offset).expect("waiting decoder");
+            } else {
+                reader.activate();
+            }
             let event = reader
                 .events
                 .recv_timeout(Duration::from_secs(45))
                 .expect("upload startup")?;
             let StreamEvent::Ready(ready) = event else {
-                panic!("expected immediate playback")
+                panic!("expected playback readiness")
             };
             assert_eq!(ready.start, offset);
             let recording = config
@@ -546,6 +564,8 @@ mod tests {
                     !value.is_null()
                 );
             }
+            let rate = ready.format.sample_rate;
+            let samples_per_second = u64::from(rate) * u64::from(ready.format.channels);
             let mut count = 0_u64;
             loop {
                 match reader
@@ -555,14 +575,27 @@ mod tests {
                 {
                     Packet::Audio(pcm) => {
                         assert!(!pcm.is_empty() && pcm.iter().all(|sample| sample.is_finite()));
+                        if handoff {
+                            let start = count as usize;
+                            assert!(
+                                reference.get(start..start + pcm.len()) == Some(pcm.as_slice()),
+                                "handoff samples differ from a direct seek"
+                            );
+                        } else if offset == tail {
+                            // Bound the reference even for incorrect library durations.
+                            assert!(count + pcm.len() as u64 <= 3 * samples_per_second);
+                            reference.extend_from_slice(&pcm);
+                        }
                         count += pcm.len() as u64;
                     }
                     Packet::End => break,
                     _ => panic!("unexpected upload packet"),
                 }
             }
-            let rate = ready.format.sample_rate;
-            let samples_per_second = u64::from(rate) * u64::from(ready.format.channels);
+            if handoff {
+                assert_eq!(count, reference.len() as u64);
+                eprintln!("handoff matched direct seek through EOF");
+            }
             assert!(count > 0 && samples_per_second > 0);
             let decoded = Duration::from_secs_f64(count as f64 / samples_per_second as f64);
             assert!(
