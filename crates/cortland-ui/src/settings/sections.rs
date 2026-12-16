@@ -785,6 +785,17 @@ fn build_lyrics(app: &CortlandApp, cx: &mut Context<CortlandApp>) -> Vec<Setting
                     cx,
                     |s, v| s.lyrics.show_translations = v,
                 ),
+                toggle_row(
+                    "lyr-lrclib",
+                    prefs::LRCLIB.text(),
+                    prefs::LRCLIB_HELP.text(),
+                    "lyrics word timing privacy lrclib",
+                    lyrics.lrclib_enabled,
+                    false,
+                    theme,
+                    cx,
+                    |s, v| s.lyrics.lrclib_enabled = v,
+                ),
             ],
         },
         SettingGroupSpec {

@@ -570,10 +570,16 @@ fn serve(
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut session_args = args.as_slice();
+    let mut lrclib_enabled = true;
     let mut edit_library = false;
     let mut edit_playlists = false;
     while let [flag, rest @ ..] = session_args {
-        if flag == "--edit-library" && !edit_library {
+        if flag == "--no-lrclib" {
+            if !lrclib_enabled {
+                return Err(io::Error::other("Duplicate --no-lrclib option"));
+            }
+            lrclib_enabled = false;
+        } else if flag == "--edit-library" && !edit_library {
             edit_library = true;
         } else if flag == "--edit-playlists" && !edit_playlists {
             edit_playlists = true;
@@ -601,12 +607,13 @@ fn main() -> io::Result<()> {
             [profile, music] => Services::open(profile.as_ref(), Some(music.into())),
             _ => {
                 return Err(io::Error::other(
-                    "Usage: cortland-services [--edit-library] [--edit-playlists] (--token-session | <profile-dir> [music-dir])",
+                    "Usage: cortland-services [--no-lrclib] [--edit-library] [--edit-playlists] (--token-session | <profile-dir> [music-dir])",
                 ));
             }
         },
     }
     .map_err(|e| io::Error::other(error_code(e)))?;
+    services.catalog.set_lrclib_enabled(lrclib_enabled);
     services.edit_library = edit_library;
     services.editor = edit_playlists.then(playlist::Editor::default);
     serve(io::stdin().lock(), io::stdout().lock(), services.handler())

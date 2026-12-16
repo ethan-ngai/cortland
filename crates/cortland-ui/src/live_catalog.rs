@@ -592,6 +592,12 @@ impl LiveCatalog {
         }
     }
 
+    pub(super) fn set_lrclib_enabled(&mut self, enabled: bool) {
+        self.provider.set_lrclib_enabled(enabled);
+        // Drop cached results and invalidate pending previews from the previous setting.
+        self.lyrics = Default::default();
+    }
+
     pub(super) fn new(provider: Arc<dyn CatalogProvider>) -> Self {
         Self {
             provider,

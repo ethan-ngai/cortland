@@ -221,6 +221,9 @@ pub trait CatalogProvider: Send + Sync {
     fn prefetch_discovery(&self, _page: crate::DiscoveryPage) {}
 
     fn fetch_collection(&self, id: &str) -> CoreResult<Collection>;
+    /// Control future LRCLIB requests. Embedded lyrics remain available.
+    fn set_lrclib_enabled(&self, _enabled: bool) {}
+
     /// A cache-only identity for lyrics associated with a decoded upload.
     fn upload_revision(&self, _id: &str) -> Option<crate::UploadRevision> {
         None

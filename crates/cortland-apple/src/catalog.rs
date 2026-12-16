@@ -19,7 +19,10 @@ use std::{
     io::{self, Read},
     ops::ControlFlow,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use url::Url;
@@ -95,6 +98,7 @@ pub struct AppleCatalog {
     pub(crate) agent: ureq::Agent,
     pub(crate) tokens: Arc<dyn TokenProvider>,
     storefront_override: Option<String>,
+    lrclib_enabled: AtomicBool,
     pub(crate) lyrics_locale: String,
     user_storefront: StorefrontLookup,
     artwork: ArtworkCache,
@@ -141,6 +145,7 @@ impl AppleCatalog {
             tokens,
             upload_reader: None,
             storefront_override: storefront,
+            lrclib_enabled: AtomicBool::new(true),
             lyrics_locale: "en-US".into(),
             user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
@@ -189,6 +194,12 @@ impl AppleCatalog {
         self.library_song_resource(id)?.try_into()
     }
 
+    fn supplement_lyrics(&self, track: &Track, lines: &mut Vec<cortland_core::LyricLine>) {
+        if self.lrclib_enabled.load(Ordering::Relaxed) {
+            crate::lrclib::supplement(&self.agent, track, lines);
+        }
+    }
+
     fn upload_lyrics(
         &self,
         track: &Track,
@@ -220,7 +231,7 @@ impl AppleCatalog {
             }
             publish(&lines);
         }
-        crate::lrclib::supplement(&self.agent, track, &mut lines);
+        self.supplement_lyrics(track, &mut lines);
         if lines.is_empty()
             && let Some(error) = sync_failure
         {
@@ -1013,6 +1024,10 @@ impl CatalogProvider for AppleCatalog {
         self.discovery_feed(page, Some(preview))
     }
 
+    fn set_lrclib_enabled(&self, enabled: bool) {
+        self.lrclib_enabled.store(enabled, Ordering::Relaxed);
+    }
+
     fn upload_revision(&self, id: &str) -> Option<cortland_core::UploadRevision> {
         self.upload_reader.as_ref()?.revision(id)
     }
@@ -1053,7 +1068,7 @@ impl CatalogProvider for AppleCatalog {
         }
         // Transfer the final result directly instead of cloning every word into
         // the preview channel immediately before returning the same document.
-        crate::lrclib::supplement(&self.agent, track, &mut apple);
+        self.supplement_lyrics(track, &mut apple);
         Ok(apple)
     }
 
@@ -2605,13 +2620,25 @@ mod tests {
             }
         }
         let item: Resource = serde_json::from_str(r#"{"type":"library-songs","id":"i.local","attributes":{"name":"Original mix","hasLyrics":false,"durationInMillis":3000,"playParams":{"id":"i.local","kind":"song","isLibrary":true}}}"#).unwrap();
-        let track = item.library_song();
+        let mut track = item.library_song();
+        // Make this upload eligible for LRCLIB even with no Apple word timing.
+        track.artist = "Singer".into();
+        track.album = "Record".into();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let catalog = AppleCatalog::new(
+        let mut catalog = AppleCatalog::new(
             Arc::new(crate::StaticTokenProvider::new(String::new(), None)),
             None,
         )
         .with_upload_source(Source(calls.clone()));
+        catalog.agent = ureq::config::Config::builder()
+            .middleware(
+                |_: ureq::http::Request<ureq::SendBody>, _: ureq::middleware::MiddlewareNext| {
+                    panic!("disabled LRCLIB must not contact the network")
+                },
+            )
+            .build()
+            .into();
+        catalog.set_lrclib_enabled(false);
         assert!(catalog.upload_tags(&track).is_none());
         let original = catalog
             .upload_lyrics(&track, Some("Ensemble"), &mut |_| {})

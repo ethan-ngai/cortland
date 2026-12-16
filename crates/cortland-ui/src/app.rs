@@ -493,6 +493,10 @@ impl CortlandApp {
         save: Option<SettingsWriter>,
         cx: &mut Context<Self>,
     ) -> Self {
+        if let Some(live) = &live {
+            live.provider
+                .set_lrclib_enabled(settings.lyrics.lrclib_enabled);
+        }
         let demo = live.is_none();
         let library = if demo {
             sample_library()
@@ -2457,6 +2461,13 @@ impl CortlandApp {
     }
 
     fn apply_app_settings(&mut self, previous: &AppSettings, cx: &mut Context<Self>) {
+        let enabled = self.app_settings().lyrics.lrclib_enabled;
+        if previous.lyrics.lrclib_enabled != enabled
+            && let Some(live) = &mut self.live
+        {
+            live.set_lrclib_enabled(enabled);
+            self.load_playing_lyrics(false, cx);
+        }
         let behavior = &self.app_settings().playback_behavior;
         if previous.playback_behavior.crossfade_enabled != behavior.crossfade_enabled
             || previous.playback_behavior.crossfade_secs != behavior.crossfade_secs

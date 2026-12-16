@@ -322,6 +322,7 @@ pub struct LyricsSettings {
     pub text_size: LyricTextSize,
     pub alignment: LyricAlignment,
     pub show_translations: bool,
+    pub lrclib_enabled: bool,
     pub default_companion_tab: CompanionDefaultTab,
 }
 
@@ -332,6 +333,7 @@ impl Default for LyricsSettings {
             text_size: LyricTextSize::default(),
             alignment: LyricAlignment::default(),
             show_translations: true,
+            lrclib_enabled: true,
             default_companion_tab: CompanionDefaultTab::default(),
         }
     }
@@ -750,6 +752,7 @@ mod tests {
         assert_eq!(settings.lyrics.text_size, LyricTextSize::Default);
         assert_eq!(settings.lyrics.alignment, LyricAlignment::Left);
         assert!(settings.lyrics.show_translations);
+        assert!(settings.lyrics.lrclib_enabled);
         assert_eq!(
             settings.lyrics.default_companion_tab,
             CompanionDefaultTab::RememberLast
@@ -855,6 +858,7 @@ mod tests {
         settings.appearance.reduce_motion = true;
         settings.appearance.favorite_icon = FavoriteIconStyle::Heart;
         settings.lyrics.show_translations = false;
+        settings.lyrics.lrclib_enabled = false;
         settings.keybindings.seek_step_secs = 15;
         settings.playback.atmos = AtmosMode::Off;
         settings.playback_behavior.crossfade_enabled = true;

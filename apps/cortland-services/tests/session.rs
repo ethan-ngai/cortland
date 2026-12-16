@@ -4,6 +4,11 @@ use std::process::Command;
 fn isolated_session_requires_subscriber_consent_and_rejects_profile_arguments() {
     for (args, expected) in [
         (vec!["--token-session"], "authRequired"),
+        (vec!["--no-lrclib", "--token-session"], "authRequired"),
+        (
+            vec!["--no-lrclib", "--no-lrclib", "--token-session"],
+            "Duplicate --no-lrclib option",
+        ),
         (vec!["--edit-playlists", "--token-session"], "authRequired"),
         (vec!["--edit-library", "--token-session"], "authRequired"),
         (
