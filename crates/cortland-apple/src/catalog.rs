@@ -172,6 +172,20 @@ impl AppleCatalog {
         self
     }
 
+    fn library_song_resource(&self, id: &str) -> CoreResult<Resource> {
+        if !Track::is_cloud_id(id) {
+            return Err(CoreError::Unavailable("Apple library song ID"));
+        }
+        let token = self.library_token()?;
+        let url = Self::library_url(&["songs", id], &[("include", LIBRARY_SONG_LINKS)]);
+        let page: Page = self.request(&url, Some(&token))?;
+        crate::wire::exact_library_song(page, id)
+    }
+
+    pub fn library_upload(&self, id: &str) -> CoreResult<crate::LibraryUpload> {
+        self.library_song_resource(id)?.try_into()
+    }
+
     fn upload_tags(&self, track: &Track) -> Option<cortland_core::UploadMetadata> {
         if !track.cloud_upload {
             return None;
@@ -952,9 +966,7 @@ impl CatalogProvider for AppleCatalog {
 
     fn fetch_lyrics(&self, track_id: &str) -> CoreResult<Vec<cortland_core::LyricLine>> {
         if Track::is_cloud_id(track_id) {
-            let token = self.library_token()?;
-            let url = Self::library_url(&["songs", track_id], &[("include", LIBRARY_SONG_LINKS)]);
-            let track = first(self.request(&url, Some(&token))?, track_id)?.library_song();
+            let track = self.library_song_resource(track_id)?.library_song();
             return self.lyrics_progressively(&track, &mut |_| {});
         }
         self.synced_lyrics(track_id, &mut |_| {})

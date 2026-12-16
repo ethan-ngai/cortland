@@ -13,6 +13,7 @@ pub use catalog::AppleCatalog;
 use cortland_core::{CoreError, CoreResult, TokenProvider};
 pub use music_video::AppleMusicVideo;
 pub use session::MusicSession;
+pub use wire::LibraryUpload;
 
 pub struct StaticTokenProvider {
     developer_token: String,

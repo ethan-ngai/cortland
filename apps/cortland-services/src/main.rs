@@ -86,6 +86,9 @@ enum Query {
     CloudArtwork {
         id: String,
     },
+    LibraryUpload {
+        id: String,
+    },
     CloudMetadata {
         id: String,
     },
@@ -136,7 +139,7 @@ impl Services {
         let catalog = &self.catalog;
         Ok(match query {
             Query::Hello {} => {
-                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","cloudMetadata","cloudArtwork","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
+                json!({"version":1,"methods":["hello","library","search","searchLibrary","album","artist","playlist","personalPlaylist","playlistFolder","pinnedPlaylists","stationTracks","recordingAlbum","libraryUpload","cloudMetadata","cloudArtwork","cloudPlaylists","cloudSongs","cloudAttachment","cloudLyrics","lyrics"]})
             }
             Query::Library { section, cursor } => {
                 let page = catalog.fetch_library_page(section, cursor.as_deref())?;
@@ -189,6 +192,7 @@ impl Services {
                 .map_or(Value::Null, |bytes| {
                     Value::String(STANDARD.encode(bytes.as_slice()))
                 }),
+            Query::LibraryUpload { id } => json!(catalog.library_upload(&id)?),
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
             Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
         })

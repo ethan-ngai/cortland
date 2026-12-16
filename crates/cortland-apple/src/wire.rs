@@ -1,3 +1,4 @@
+mod upload;
 use crate::artwork_motion::Motion;
 use cortland_core::{
     AlbumDetails, Artist, ArtistCredit, ArtistRelatedArtist, ArtistReleaseSummary, ArtistTopSong,
@@ -9,6 +10,8 @@ use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
+pub use upload::LibraryUpload;
+pub(crate) use upload::exact_library_song;
 use url::Url;
 
 #[derive(Deserialize, Default)]
@@ -100,6 +103,7 @@ pub(crate) struct Attributes {
     description: Option<Notes>,
     artist_bio: Option<String>,
     composer_name: Option<String>,
+    has_lyrics: Option<bool>,
     audio_variants: Vec<String>,
     play_params: Option<PlayParameters>,
 }
