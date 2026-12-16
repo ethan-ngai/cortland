@@ -828,7 +828,10 @@ impl Worker {
         {
             return Ok(());
         }
-        let keep = active.keeps_stream(next, self.state.active_quality);
+        // Uploads have a single file. Changing catalog quality or Atmos
+        // preferences cannot change it and must not reopen the cloud stream.
+        let keep = cortland_core::Track::is_cloud_id(&id)
+            || active.keeps_stream(next, self.state.active_quality);
         if let Some(reader) = self.session.as_ref().and_then(Session::reader) {
             if keep {
                 self.switching = None;

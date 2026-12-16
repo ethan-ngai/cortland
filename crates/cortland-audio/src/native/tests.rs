@@ -270,6 +270,28 @@ fn worker_in_handoff(drain: bool) -> Worker {
 }
 
 #[test]
+fn catalog_quality_changes_keep_the_current_upload() {
+    let config = StreamConfig::uploads(Arc::new(cortland_apple::StaticTokenProvider::new(
+        String::new(),
+        None,
+    )));
+    let mut worker = worker_in_handoff(false);
+    worker.source = Source::Streaming(Box::new(config.clone()));
+    worker.state.current_track_id = Some("i.example".into());
+    let active = config.exact(PlaybackPreference::Stereo);
+    let next = config.exact(PlaybackPreference::DolbyAtmos);
+    worker.active_selection = Some(active);
+    assert!(!active.keeps_stream(next, None));
+    worker
+        .switch_settings(&config, "i.example".into(), active, next)
+        .unwrap();
+    assert!(worker.active_selection == Some(next));
+    assert!(worker.opening.is_none() && worker.switching.is_none());
+    assert!(worker.session.is_some());
+    assert_eq!(worker.state.position, Duration::from_secs(1));
+}
+
+#[test]
 fn refresh_samples_playing_pcm_between_refill_iterations() {
     let mut worker = worker_in_handoff(true);
     worker.handle(Command::Refresh).unwrap();
