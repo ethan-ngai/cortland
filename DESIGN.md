@@ -198,6 +198,15 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 - Use the same position springs, staggered reveals, and reorder gestures for Autoplay and upcoming rows. Keep Autoplay moves within its section.
 - Open at Playing Next. Scroll upward through a short resisted spring to reveal the History heading and clear button below its artwork rows. History has no reorder controls. Reduce Motion scrolls directly.
 
+## Selection & Dragging
+
+- One list owns the selection at a time. Tint selected rows with `accent_soft`. Click plays, the platform modifier toggles and Shift extends. A drag, menu or shortcut on a selected row applies to the whole selection.
+- Float the selection bar and the edit notice above the dock as clear glass pills. Give every reversible edit an Undo in its notice.
+- Lift a drag as a compact opaque chip with up to three stacked covers, the title, a count and the action a drop would take. Dim the rows it came from.
+- Mark an insertion point with a 2px accent line and any other destination with an accent ring. Mark only places that would accept the drop, and dim playlists that would not. Prefer the innermost destination.
+- Autoscroll near list edges. Open a playlist or the queue after a 700ms hold. Escape cancels without changes.
+- Slide rows to their new places after a move. Reduce Motion places them directly.
+
 ## Animation
 - **Lyrics:** Ordinary words rise about 0.085em on a shared baseline throughout the timing sweep. During a sustained note, letters rise and grow gradually in singing order, with a soft glow. Auto-follow settles the active lyric 70% up the viewport with a soft focus crossfade and a 16ms row stagger. Instrumental dots spring open in the lyric flow and collapse completely as vocals return. Reduce Motion removes lift and layout travel.
 - **Album and playlist loading:** Wait 180 ms before showing the spinner. Fade newly loaded songs in quickly from top to bottom, preserving the positions of rows already visible. With Reduce Motion, show songs immediately.

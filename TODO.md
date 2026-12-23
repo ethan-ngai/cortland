@@ -64,6 +64,8 @@ See the [Apple Music migration plan](APPLE_MUSIC_PLAN.md) for browser authorizat
 - [x] Retain library songs with no catalog match in personal search and Songs. Disable playback without inferring purchase or upload status. Preserve unavailable entries during playlist edits.
 - [x] Warn before appending duplicate song IDs, including repeats within the selection. Refresh after an uncertain append without retrying it.
 - [x] Select multiple Library songs, queue in display order, undo an unchanged queue addition and send selections to new or editable playlists.
+- [x] Select, drag and rearrange songs across song lists, playlists, the sidebar, dock and queue in the offline demo, with undo and redo.
+- [ ] Exercise dragged playlist reorders, positioned inserts and undo against a live library.
 - [x] Preserve hidden slots when replacing playlist tracks. Test removal of one duplicate occurrence.
 - [x] Detect duplicate aliases by catalog ID and recording code, separating songs from videos. Move or remove multiple occurrences, undo up to 32 unsaved edits and reload a changed playlist.
 
