@@ -265,7 +265,7 @@ impl LibraryViewport {
                     .flatten();
                 [first, last, body]
             } else {
-                self.gap.borrow_mut().visit(index);
+                self.gap.borrow_mut().visit(index..index + 1);
                 let [first, last] = if index + 1 == self.items.len() {
                     self.close_gap(window, cx)
                 } else {

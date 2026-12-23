@@ -43,12 +43,14 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{rc::Rc, time::Duration};
+use std::{ops::Range, rc::Rc, time::Duration};
 
 mod album_details;
 mod track_viewport;
 
-use track_viewport::{DeferredTrackRenderer, TrackInteractionPin, TrackLinkFocus, TrackViewport};
+use track_viewport::{
+    DeferredTrackRenderer, RowSlot, TrackInteractionPin, TrackLinkFocus, TrackViewport,
+};
 
 const COLLECTION_TOP_INSET: f32 = 62.;
 const COLLECTION_BOTTOM_INSET: f32 = 110.;
@@ -416,8 +418,6 @@ pub fn render_collection_stage(
         album_extras: album_extras.is_some(),
         footer: footer.is_some(),
     };
-    animate_track_jump(app, &items, pending, theme, window, cx);
-
     let rows = (!collection.tracks.is_empty()).then(|| {
         TracklistRows::new(
             collection,
@@ -429,11 +429,17 @@ pub fn render_collection_stage(
             cx,
         )
     });
+    // Layout rounds a separate row to device pixels. A run of rows keeps that pitch.
+    let row_height = rows.as_ref().map_or(Pixels::ZERO, |rows| {
+        window.pixel_snap(rems(rows.row_height).to_pixels(window.rem_size()))
+    });
+    animate_track_jump(app, &items, row_height, pending, theme, window, cx);
     let track_viewport = rows.as_ref().map(|_| {
         TrackViewport::prepare(
             collection,
             app,
             album_column_width > 1.,
+            row_height,
             cx.weak_entity(),
             window,
             cx,
@@ -473,12 +479,19 @@ pub fn render_collection_stage(
             .when(first_track != 0, |heading| heading.pt_4())
             .opacity(reveal.read(cx).opacity(first_track))
             .into_any_element(),
-        CollectionStageItem::Track(index) => {
+        CollectionStageItem::Tracks(range) => {
             let rows = rows.as_ref().unwrap();
             if let Some((build, track_viewport)) = lazy_rows.as_ref().zip(track_viewport.as_ref()) {
-                track_viewport.reserve(index, rows.row_height, build.clone())
+                track_viewport.run(range, row_height, window, build.clone())
             } else {
-                rows.render(app, collection, index, track_viewport.as_ref(), window, cx)
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .children(range.map(|index| {
+                        rows.render(app, collection, index, track_viewport.as_ref(), window, cx)
+                    }))
+                    .into_any_element()
             }
         }
         CollectionStageItem::Empty => div()
@@ -662,6 +675,7 @@ fn metadata_quality_item(quality: AudioQuality, theme: &CortlandTheme) -> Option
 fn animate_track_jump(
     app: &CortlandApp,
     items: &CollectionStageItems<'_>,
+    row_height: Pixels,
     loading: bool,
     theme: CortlandTheme,
     window: &mut Window,
@@ -672,9 +686,9 @@ fn animate_track_jump(
     let mut jump = app.track_jump.borrow_mut();
     let mut target = None;
     if let Some(request) = jump.as_ref().filter(|_| !loading) {
-        if let Some(index) = items.jump_item_index(request) {
+        if let Some(slot) = items.jump_slot(request) {
             // Navigation can reach the collection before its scroll children have been laid out.
-            if let Some(row) = scroll.bounds_for_item(index) {
+            if let Some(row) = slot.bounds(row_height, scroll) {
                 target = Some(
                     (scroll.bounds().center().y - row.center().y)
                         .clamp(-scroll.max_offset().y, px(0.)),
@@ -707,8 +721,12 @@ fn animate_track_jump(
 #[derive(Debug, PartialEq, Eq)]
 enum CollectionStageItem {
     Hero,
-    Disc { number: u32, first_track: usize },
-    Track(usize),
+    Disc {
+        number: u32,
+        first_track: usize,
+    },
+    /// Consecutive rows in one scroll item.
+    Tracks(Range<usize>),
     Empty,
     Status,
     AlbumExtras,
@@ -730,19 +748,30 @@ impl CollectionStageItems<'_> {
         let tracks = &self.collection.tracks;
         let show_discs = self.collection.kind == CollectionKind::Album
             && tracks.iter().any(|track| track.disc() > 1);
-        let track_items = tracks
-            .iter()
-            .enumerate()
+        let mut next = 0;
+        let runs = std::iter::from_fn(move || {
+            let first = next;
+            let number = tracks.get(first)?.disc();
+            next = if show_discs {
+                first
+                    + tracks[first..]
+                        .iter()
+                        .take_while(|track| track.disc() == number)
+                        .count()
+            } else {
+                tracks.len()
+            };
+            Some((number, first..next))
+        });
+        let track_items = runs
             .filter(|_| self.tracks_visible)
-            .flat_map(move |(index, track)| {
-                let number = track.disc();
-                let starts_disc = show_discs && (index == 0 || tracks[index - 1].disc() != number);
+            .flat_map(move |(number, run)| {
                 [
-                    starts_disc.then_some(Disc {
+                    show_discs.then_some(Disc {
                         number,
-                        first_track: index,
+                        first_track: run.start,
                     }),
-                    Some(Track(index)),
+                    Some(Tracks(run)),
                 ]
                 .into_iter()
                 .flatten()
@@ -755,23 +784,31 @@ impl CollectionStageItems<'_> {
             .chain(self.footer.then_some(Footer))
     }
 
-    fn jump_item_index(&self, jump: &TrackJump) -> Option<usize> {
+    fn jump_slot(&self, jump: &TrackJump) -> Option<RowSlot> {
         if !self.tracks_visible {
             return None;
         }
-        let track_index = jump.index_in(&self.collection.tracks)?;
-        if self.collection.kind == CollectionKind::Playlist {
-            // The hero is the only item before playlist track occurrences.
-            return Some(1 + track_index);
-        }
+        let track = jump.index_in(&self.collection.tracks)?;
         self.iter()
-            .position(|item| item == CollectionStageItem::Track(track_index))
+            .enumerate()
+            .find_map(|(item, content)| match content {
+                CollectionStageItem::Tracks(run) if run.contains(&track) => Some(RowSlot {
+                    item,
+                    offset: track - run.start,
+                }),
+                _ => None,
+            })
     }
 }
 
 #[cfg(test)]
 mod tracklist_tests {
-    use super::{CollectionStageItem::*, CollectionStageItems, TrackJump};
+    use super::{CollectionStageItem::*, CollectionStageItems, RowSlot, TrackJump};
+
+    fn slot(item: usize, offset: usize) -> Option<RowSlot> {
+        Some(RowSlot { item, offset })
+    }
+
     use cortland_core::CollectionKind;
 
     #[test]
@@ -797,16 +834,15 @@ mod tracklist_tests {
                 number: 1,
                 first_track: 0
             },
-            Track(0),
-            Track(1),
+            Tracks(0..2),
             Disc {
                 number: 2,
                 first_track: 2
             },
-            Track(2),
+            Tracks(2..3),
             AlbumExtras,
         ]));
-        assert_eq!(album.jump_item_index(&jump), Some(5));
+        assert_eq!(album.jump_slot(&jump), slot(4, 0));
 
         collection.kind = CollectionKind::Playlist;
         let playlist = CollectionStageItems {
@@ -816,8 +852,8 @@ mod tracklist_tests {
             album_extras: false,
             footer: false,
         };
-        assert!(playlist.iter().eq([Hero, Track(0), Track(1), Track(2)]));
-        assert_eq!(playlist.jump_item_index(&jump), Some(3));
+        assert!(playlist.iter().eq([Hero, Tracks(0..3)]));
+        assert_eq!(playlist.jump_slot(&jump), slot(1, 2));
     }
 
     #[test]
@@ -838,12 +874,8 @@ mod tracklist_tests {
             album_extras: false,
             footer: true,
         };
-        assert!(
-            playlist
-                .iter()
-                .eq([Hero, Track(0), Track(1), Status, Footer])
-        );
-        assert_eq!(playlist.jump_item_index(&jump), Some(2));
+        assert!(playlist.iter().eq([Hero, Tracks(0..2), Status, Footer]));
+        assert_eq!(playlist.jump_slot(&jump), slot(1, 1));
 
         let mut appended = collection.clone();
         appended.tracks.push(track);
@@ -851,12 +883,8 @@ mod tracklist_tests {
             collection: &appended,
             ..playlist
         };
-        assert!(
-            playlist
-                .iter()
-                .eq([Hero, Track(0), Track(1), Track(2), Status, Footer])
-        );
-        assert_eq!(playlist.jump_item_index(&jump), Some(2));
+        assert!(playlist.iter().eq([Hero, Tracks(0..3), Status, Footer]));
+        assert_eq!(playlist.jump_slot(&jump), slot(1, 1));
     }
 }
 
@@ -1055,6 +1083,8 @@ impl TracklistRows {
         });
         let motion = app.playlist_row_motion(&collection.id, idx);
         div()
+            // Layout keeps this row's nodes as the rows before it scroll away.
+            .id(("track-slot", idx))
             .flex_none()
             .opacity(reveal.read(cx).opacity(idx) * motion.opacity(shift_progress))
             .relative()

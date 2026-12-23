@@ -3,12 +3,30 @@ use crate::{
     app::CortlandApp,
     components::{
         artist_credit_line::ArtistCreditLine,
-        viewport_visual::{OffscreenGap, viewport_elements},
+        viewport_run::{RunContent, slot_bounds, viewport_run},
+        viewport_visual::OffscreenGap,
     },
 };
 use cortland_core::{Collection, CollectionKind, Track};
 use gpui_kit::{base::spring, *};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+
+/// A row within a run of tracks that occupies one stage scroll item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RowSlot {
+    pub(super) item: usize,
+    pub(super) offset: usize,
+}
+
+impl RowSlot {
+    /// Bounds from the last layout, without the scroll offset.
+    pub(super) fn bounds(self, height: Pixels, scroll: &ScrollHandle) -> Option<Bounds<Pixels>> {
+        let run = scroll.bounds_for_item(self.item)?;
+        let row = slot_bounds(run, self.offset, height);
+        // A row appended since that layout has no slot yet.
+        (row.top() < run.bottom()).then_some(row)
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct TrackLinkFocus {
@@ -25,7 +43,12 @@ impl TrackLinkFocus {
 struct TrackOccurrenceFocus {
     id: String,
     handles: TrackLinkFocus,
+    /// Registered since the last draw began.
+    registered: bool,
 }
+
+/// Idle handles kept so focus saved by a menu or sheet can return to its link.
+const IDLE_LINK_ROWS: usize = 128;
 
 #[derive(Default)]
 struct TrackViewportFocus {
@@ -44,10 +67,14 @@ struct FocusReveal {
 }
 
 impl FocusReveal {
-    fn for_row(index: usize, scroll: &ScrollHandle) -> Option<Self> {
+    fn for_row(index: usize, row_height: Pixels, scroll: &ScrollHandle) -> Option<Self> {
         // Only playlists have destination links in their track rows. The hero
-        // is their sole item preceding the first track.
-        let row = scroll.bounds_for_item(index + 1)?;
+        // is their sole item preceding the run of tracks.
+        let row = RowSlot {
+            item: 1,
+            offset: index,
+        }
+        .bounds(row_height, scroll)?;
         let viewport = scroll.bounds();
         let top = viewport.top() + px(COLLECTION_TOP_INSET);
         let bottom = viewport.bottom() - px(COLLECTION_BOTTOM_INSET);
@@ -142,6 +169,7 @@ struct ViewportTracks {
     app: WeakEntity<CortlandApp>,
     collection_id: String,
     show_album: bool,
+    has_links: bool,
     len: usize,
 }
 
@@ -173,14 +201,27 @@ struct FocusEndpoint {
 
 impl TrackViewportFocus {
     fn row(&mut self, index: usize, id: &str) -> &mut TrackLinkFocus {
-        &mut self
+        let row = self
             .links
             .entry(index)
             .or_insert_with(|| TrackOccurrenceFocus {
                 id: id.to_owned(),
                 handles: TrackLinkFocus::default(),
-            })
-            .handles
+                registered: false,
+            });
+        row.registered = true;
+        &mut row.handles
+    }
+
+    /// Scrolling registers new rows without end. Drop those out of reach once
+    /// enough collect, so a long scroll does not slow every later draw.
+    fn release_idle_links(&mut self) {
+        let excess = self.links.len() > IDLE_LINK_ROWS;
+        let focused = self.focused_row;
+        self.links.retain(|&index, row| {
+            let registered = std::mem::take(&mut row.registered);
+            !excess || registered || focused == Some(index)
+        });
     }
 }
 
@@ -199,6 +240,7 @@ impl TrackViewport {
         collection: &Collection,
         app: &CortlandApp,
         show_album: bool,
+        row_height: Pixels,
         entity: WeakEntity<CortlandApp>,
         window: &mut Window,
         cx: &mut App,
@@ -218,19 +260,10 @@ impl TrackViewport {
             let mut focus_state = focus.borrow_mut();
             let state = &mut *focus_state;
             state.links.retain(|&index, row| {
-                let Some(track) = collection
+                collection
                     .tracks
                     .get(index)
-                    .filter(|track| track.id == row.id)
-                else {
-                    return false;
-                };
-                let (artists, album) = track_links(app, track, playlist, show_album);
-                row.handles.artists.truncate(artists);
-                if !album {
-                    row.handles.album = None;
-                }
-                !row.handles.artists.is_empty() || row.handles.album.is_some()
+                    .is_some_and(|track| track.id == row.id)
             });
 
             let current = window.focused(cx);
@@ -245,8 +278,9 @@ impl TrackViewport {
                 state.reveal = state
                     .focused_row
                     .filter(|_| playlist && window.last_input_was_keyboard())
-                    .and_then(|index| FocusReveal::for_row(index, app.stage_scroll()));
+                    .and_then(|index| FocusReveal::for_row(index, row_height, app.stage_scroll()));
             }
+            state.release_idle_links();
             FocusReveal::advance(
                 &mut state.reveal,
                 app.stage_scroll(),
@@ -262,6 +296,7 @@ impl TrackViewport {
                 app: entity,
                 collection_id: collection.id.clone(),
                 show_album,
+                has_links: show_album || collection.kind == CollectionKind::Playlist,
                 len: collection.tracks.len(),
             }),
         }
@@ -294,7 +329,10 @@ impl TrackViewport {
         }
     }
 
-    fn gap_endpoints(&self, range: std::ops::Range<usize>, cx: &App) -> [Option<FocusEndpoint>; 2] {
+    fn gap_endpoints(&self, range: Range<usize>, cx: &App) -> [Option<FocusEndpoint>; 2] {
+        if !self.tracks.has_links {
+            return [None, None];
+        }
         self.tracks
             .app
             .read_with(cx, |app, _| {
@@ -368,39 +406,71 @@ impl TrackViewport {
         }
     }
 
-    pub(super) fn reserve(
+    /// Reserves the extent of consecutive rows and builds those near the clip.
+    pub(super) fn run(
         &self,
-        index: usize,
-        height: f32,
+        rows: Range<usize>,
+        row_height: Pixels,
+        window: &Window,
         build: Rc<DeferredTrackRenderer>,
     ) -> AnyElement {
         let viewport = self.clone();
-        viewport_elements(
-            size(relative(1.).into(), rems(height).into()),
-            move |bounds, window, cx| {
-                let overscan = bounds
-                    .size
-                    .height
-                    .max(rems(4.).to_pixels(window.rem_size()));
-                let clip = window.content_mask().bounds.dilate(overscan);
-                let state = viewport.focus.borrow();
-                let pinned = [state.focused_row, state.pressed_favorite, state.queue_swipe]
-                    .contains(&Some(index));
-                drop(state);
-                if pinned || clip.intersects(&bounds) {
-                    let [first, last] = viewport.close_gap(cx);
-                    return [first, last, build(index, window, cx)];
-                }
-                viewport.gap.borrow_mut().visit(index);
-                let [first, last] = if index + 1 == viewport.tracks.len {
-                    viewport.close_gap(cx)
-                } else {
-                    [None, None]
-                };
-                [first, last, None]
-            },
+        let overscan = row_height.max(rems(4.).to_pixels(window.rem_size()));
+        viewport_run(
+            rows.len(),
+            row_height,
+            Pixels::ZERO,
+            overscan,
+            move |nearby, window, cx| viewport.materialize(rows, nearby, &*build, window, cx),
         )
         .into_any_element()
+    }
+
+    fn materialize(
+        &self,
+        rows: Range<usize>,
+        nearby: Range<usize>,
+        build: &DeferredTrackRenderer,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> RunContent {
+        let state = self.focus.borrow();
+        let pinned = [state.focused_row, state.pressed_favorite, state.queue_swipe];
+        drop(state);
+        let mut mounted: Vec<_> = nearby
+            .map(|slot| rows.start + slot)
+            .chain(
+                pinned
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| rows.contains(row)),
+            )
+            .collect();
+        mounted.sort_unstable();
+        mounted.dedup();
+
+        let mut content = RunContent::with_capacity(mounted.len() + 4);
+        let mut place = |row: usize, elements: [Option<AnyElement>; 2]| {
+            let slot = row - rows.start;
+            content.extend(
+                elements
+                    .into_iter()
+                    .flatten()
+                    .map(|element| (slot, element)),
+            );
+        };
+        let mut next = rows.start;
+        for row in mounted {
+            self.gap.borrow_mut().visit(next..row);
+            place(row, self.close_gap(cx));
+            place(row, [build(row, window, cx), None]);
+            next = row + 1;
+        }
+        self.gap.borrow_mut().visit(next..rows.end);
+        if rows.end == self.tracks.len {
+            place(rows.end - 1, self.close_gap(cx));
+        }
+        content
     }
 }
 
@@ -412,11 +482,12 @@ mod tests {
     fn gap_spans_only_the_clipped_rows() {
         let mut gap = OffscreenGap::default();
         assert_eq!(gap.close(), None);
-        for index in 3..8 {
-            gap.visit(index);
-        }
+        gap.visit(2..2);
+        assert_eq!(gap.close(), None);
+        gap.visit(3..5);
+        gap.visit(5..8);
         assert_eq!(gap.close(), Some(3..8));
-        gap.visit(9);
+        gap.visit(9..10);
         assert_eq!(gap.close(), Some(9..10));
     }
 }

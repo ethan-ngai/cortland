@@ -115,9 +115,11 @@ pub(crate) struct OffscreenGap {
 }
 
 impl OffscreenGap {
-    pub(crate) fn visit(&mut self, index: usize) {
-        self.first.get_or_insert(index);
-        self.end = index + 1;
+    pub(crate) fn visit(&mut self, clipped: std::ops::Range<usize>) {
+        if !clipped.is_empty() {
+            self.first.get_or_insert(clipped.start);
+            self.end = clipped.end;
+        }
     }
 
     pub(crate) fn close(&mut self) -> Option<std::ops::Range<usize>> {
