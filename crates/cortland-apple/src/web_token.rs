@@ -6,11 +6,14 @@ use cortland_core::{CoreError, CoreResult, TokenProvider};
 use serde::Deserialize;
 use std::{
     sync::Mutex,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
 
 const SITE: &str = "https://music.apple.com";
+// Every page names the same entry module. The signed-out home shell is about
+// 76 KB, while /us/new embeds 2.5 MB of shelves.
+const PAGES: [&str; 2] = ["/us/home", "/us/new"];
 const SKEW: u64 = 60;
 const RECHECK_INTERVAL: u64 = 60;
 const FAILURE_BACKOFF: u64 = 5;
@@ -37,6 +40,8 @@ struct Cache {
 struct Developer {
     value: Zeroizing<String>,
     expires: u64,
+    // The hashed module filename that published this token.
+    module: Option<String>,
 }
 
 impl WebTokens {
@@ -70,7 +75,7 @@ impl WebDeveloperToken {
                 .then(|| token.value.to_string())
                 .ok_or_else(unavailable);
         }
-        self.get_or_fetch(unix_time, None, fetch)
+        self.get_or_fetch(unix_time, None, fetch_token)
     }
 
     /// Recheck a rejected public token subject to the shared refresh interval.
@@ -79,14 +84,14 @@ impl WebDeveloperToken {
         if self.supplied.is_some() {
             return self.get();
         }
-        self.get_or_fetch(unix_time, Some(rejected), fetch)
+        self.get_or_fetch(unix_time, Some(rejected), fetch_token)
     }
 
     fn get_or_fetch(
         &self,
         clock: impl Fn() -> CoreResult<u64>,
         rejected: Option<&str>,
-        load: impl FnOnce() -> CoreResult<Developer>,
+        load: impl FnOnce(Option<&Developer>) -> CoreResult<Developer>,
     ) -> CoreResult<String> {
         // Only one caller downloads the bundle when many views open at once.
         let mut cached = self.cached.lock().map_err(|_| unavailable())?;
@@ -104,7 +109,7 @@ impl WebDeveloperToken {
         }
         // Waiting on the lock and downloading the bundle can each outlast
         // the failure backoff. Measure freshness again before publication.
-        let result = load();
+        let result = load(cached.token.as_ref());
         let finished = clock()?;
         let token = result
             .and_then(|token| {
@@ -149,14 +154,9 @@ fn unavailable() -> CoreError {
     CoreError::Unavailable("Apple Music web developer token")
 }
 
-fn fetch() -> CoreResult<Developer> {
-    let agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build()
-        .new_agent();
-    let read = |path: &str| {
+fn fetch_token(current: Option<&Developer>) -> CoreResult<Developer> {
+    let agent = crate::http::agent();
+    fetch(current, |path| {
         let response = agent
             .get(format!("{SITE}{path}"))
             .call()
@@ -170,11 +170,46 @@ fn fetch() -> CoreResult<Developer> {
             .limit(8 * 1024 * 1024)
             .read_to_string()
             .map_err(map_http_error)
-    };
-    let page = read("/us/new")?;
-    let bundle =
-        read(entry_path(&page).ok_or(CoreError::Unavailable("Apple Music entry module"))?)?;
-    developer_from_module(&bundle, unix_time()?).ok_or_else(unavailable)
+    })
+}
+
+fn fetch(
+    current: Option<&Developer>,
+    read: impl Fn(&str) -> CoreResult<String>,
+) -> CoreResult<Developer> {
+    let mut entry = Err(CoreError::Unavailable("Apple Music entry module"));
+    for page in PAGES {
+        match read(page) {
+            Ok(html) => {
+                if let Some(path) = entry_path(&html) {
+                    entry = Ok(path.to_owned());
+                    break;
+                }
+            }
+            // Another page on an unreachable host would only double the wait.
+            Err(error @ CoreError::Network(_)) => return Err(error),
+            Err(error) => entry = Err(error),
+        }
+    }
+    let path = entry?;
+    let now = unix_time()?;
+    // Module names are content hashes, so an unchanged name means an unchanged
+    // token. Skip the 3.4 MB module when only a recheck was needed.
+    if let Some(current) = current
+        && current.module.as_ref() == Some(&path)
+        && let Some(token) = parse(&current.value, now)
+    {
+        return Ok(Developer {
+            module: Some(path),
+            ..token
+        });
+    }
+    let bundle = read(&path)?;
+    let token = developer_from_module(&bundle, now).ok_or_else(unavailable)?;
+    Ok(Developer {
+        module: Some(path),
+        ..token
+    })
 }
 
 // Restrict the asset to a single generated filename on the original host.
@@ -280,6 +315,7 @@ fn parse_for(value: &str, now: u64, origin: Option<&str>) -> Option<Developer> {
     Some(Developer {
         value: Zeroizing::new(value.into()),
         expires: claims.exp,
+        module: None,
     })
 }
 
@@ -287,6 +323,7 @@ fn parse_for(value: &str, now: u64, origin: Option<&str>) -> Option<Developer> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::Duration;
 
     #[test]
     #[ignore = "requires the live public Apple Music site and storefront API"]
@@ -379,12 +416,12 @@ mod tests {
         let cache = WebDeveloperToken::default();
         let count = AtomicUsize::new(0);
         let old = cache
-            .get_or_fetch(|| Ok(100), None, || Ok(parse(&fixture(500), 100).unwrap()))
+            .get_or_fetch(|| Ok(100), None, |_| Ok(parse(&fixture(500), 100).unwrap()))
             .unwrap();
         let new = fixture(600);
         assert_eq!(
             cache
-                .get_or_fetch(|| Ok(110), Some(&old), || panic!())
+                .get_or_fetch(|| Ok(110), Some(&old), |_| panic!())
                 .unwrap(),
             old
         );
@@ -394,7 +431,7 @@ mod tests {
                     let result = cache.get_or_fetch(
                         || Ok(170),
                         Some(&old),
-                        || {
+                        |_| {
                             count.fetch_add(1, Ordering::Relaxed);
                             Ok(parse(&new, 170).unwrap())
                         },
@@ -406,22 +443,22 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 1);
         assert_eq!(
             cache
-                .get_or_fetch(|| Ok(250), Some(&old), || panic!())
+                .get_or_fetch(|| Ok(250), Some(&old), |_| panic!())
                 .unwrap(),
             new
         );
         assert!(
             cache
-                .get_or_fetch(|| Ok(250), Some(&new), || Err(unavailable()))
+                .get_or_fetch(|| Ok(250), Some(&new), |_| Err(unavailable()))
                 .is_err()
         );
         assert!(
             cache
-                .get_or_fetch(|| Ok(251), Some(&new), || panic!())
+                .get_or_fetch(|| Ok(251), Some(&new), |_| panic!())
                 .is_err()
         );
         assert_eq!(
-            cache.get_or_fetch(|| Ok(251), None, || panic!()).unwrap(),
+            cache.get_or_fetch(|| Ok(251), None, |_| panic!()).unwrap(),
             new
         );
     }
@@ -433,17 +470,17 @@ mod tests {
         let clock = || Ok(now.get());
         assert!(
             cache
-                .get_or_fetch(clock, None, || {
+                .get_or_fetch(clock, None, |_| {
                     now.set(120);
                     Ok(parse(&fixture(180), 100).unwrap())
                 })
                 .is_err()
         );
         now.set(124);
-        assert!(cache.get_or_fetch(clock, None, || panic!()).is_err());
+        assert!(cache.get_or_fetch(clock, None, |_| panic!()).is_err());
         now.set(125);
         let token = cache
-            .get_or_fetch(clock, None, || {
+            .get_or_fetch(clock, None, |_| {
                 now.set(140);
                 Ok(parse(&fixture(500), 125).unwrap())
             })
@@ -451,7 +488,7 @@ mod tests {
         now.set(199);
         assert_eq!(
             cache
-                .get_or_fetch(clock, Some(&token), || panic!())
+                .get_or_fetch(clock, Some(&token), |_| panic!())
                 .unwrap(),
             token
         );
@@ -462,11 +499,12 @@ mod tests {
         let cache = WebDeveloperToken::default();
         assert!(
             cache
-                .get_or_fetch(|| Ok(100), None, || Err(unavailable()))
+                .get_or_fetch(|| Ok(100), None, |_| Err(unavailable()))
                 .is_err()
         );
-        assert!(cache.get_or_fetch(|| Ok(101), None, || panic!()).is_err());
-        let token = cache.get_or_fetch(|| Ok(105), None, || Ok(parse(&fixture(300), 105).unwrap()));
+        assert!(cache.get_or_fetch(|| Ok(101), None, |_| panic!()).is_err());
+        let token =
+            cache.get_or_fetch(|| Ok(105), None, |_| Ok(parse(&fixture(300), 105).unwrap()));
         assert_eq!(token.unwrap(), fixture(300));
     }
 
@@ -484,7 +522,7 @@ mod tests {
                             .get_or_fetch(
                                 || Ok(now),
                                 None,
-                                || {
+                                |_| {
                                     count.fetch_add(1, Ordering::Relaxed);
                                     Ok(parse(&fixture(now + 100), now).unwrap())
                                 },
@@ -499,8 +537,61 @@ mod tests {
         assert!(
             tokens
                 .developer
-                .get_or_fetch(|| Ok(180), None, || Err(unavailable()))
+                .get_or_fetch(|| Ok(180), None, |_| Err(unavailable()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn rechecks_reuse_an_unchanged_module_and_fall_back_to_the_larger_page() {
+        use std::cell::RefCell;
+        let expires = unix_time().unwrap() + 3600;
+        let (old, new) = (fixture(expires), fixture(expires + 60));
+        let requests = RefCell::new(Vec::new());
+        let page = |hash: &str| format!(r#"<script src="/assets/index~{hash}.js"></script>"#);
+        let site = |home: CoreResult<String>, hash: &str, token: &str| {
+            let home = RefCell::new(Some(home));
+            let (listing, token) = (page(hash), token.to_owned());
+            let requests = &requests;
+            move |path: &str| {
+                requests.borrow_mut().push(path.to_owned());
+                match path {
+                    "/us/home" => home.borrow_mut().take().unwrap(),
+                    "/us/new" => Ok(listing.clone()),
+                    _ => Ok(format!(
+                        r#"const x="{token}";init({{devToken:x,hostedAppMetadata:{{}}}})"#
+                    )),
+                }
+            }
+        };
+
+        let first = fetch(None, site(Ok(page("a")), "a", &old)).unwrap();
+        assert_eq!(first.value.as_str(), old);
+        assert_eq!(requests.take(), ["/us/home", "/assets/index~a.js"]);
+
+        let same = fetch(Some(&first), site(Ok(page("a")), "a", &new)).unwrap();
+        assert_eq!(same.value.as_str(), old);
+        assert_eq!(requests.take(), ["/us/home"]);
+
+        let changed = fetch(Some(&same), site(Ok(page("b")), "b", &new)).unwrap();
+        assert_eq!(changed.value.as_str(), new);
+        assert_eq!(requests.take(), ["/us/home", "/assets/index~b.js"]);
+
+        for home in [Err(unavailable()), Ok(String::new())] {
+            let token = fetch(None, site(home, "c", &new)).unwrap();
+            assert_eq!(token.value.as_str(), new);
+            assert_eq!(
+                requests.take(),
+                ["/us/home", "/us/new", "/assets/index~c.js"]
+            );
+        }
+
+        let expired = Developer {
+            expires: 0,
+            value: Zeroizing::new(fixture(200)),
+            module: Some("/assets/index~c.js".into()),
+        };
+        let renewed = fetch(Some(&expired), site(Ok(page("c")), "c", &new)).unwrap();
+        assert_eq!(renewed.value.as_str(), new);
     }
 }
