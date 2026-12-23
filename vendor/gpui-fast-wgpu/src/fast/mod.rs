@@ -21,6 +21,7 @@ pub(crate) mod globals;
 pub(crate) mod layers;
 pub(crate) mod native_gl;
 pub(crate) mod pass_state;
+pub(crate) mod retained;
 pub(crate) mod rounded_clip;
 pub(crate) mod synthetic_italic;
 #[cfg(not(target_family = "wasm"))]

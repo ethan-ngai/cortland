@@ -11,7 +11,8 @@
 
 use gpui::{Rgba, Scene, SceneLayers, TileCoord};
 
-use crate::fast::frame::{DrawGraph, FrameState, FrameTarget, SceneDraw, draw_scene};
+use crate::damage::Portion;
+use crate::fast::frame::{DrawGraph, FrameState, FrameTarget, SceneDraw, Under, draw_scene};
 use crate::wgpu_renderer::GlobalParams;
 
 /// A tile to rasterize this frame, with the part of its layer's content
@@ -75,6 +76,8 @@ pub(crate) fn rasterize(
             clear: clear_color(layer.background),
             label: "layer_tile_pass",
             graph,
+            under: Under::Clear,
+            portions: &[Portion::All],
         },
     );
 }

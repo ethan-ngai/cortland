@@ -1,5 +1,7 @@
 // Modified by Longbridge for gpui-fast.
 mod cosmic_text_system;
+#[path = "../../damage.rs"]
+mod damage;
 mod fast;
 mod wgpu_atlas;
 mod wgpu_context;

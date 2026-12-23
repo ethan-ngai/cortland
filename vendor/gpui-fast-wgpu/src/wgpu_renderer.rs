@@ -1135,6 +1135,7 @@ impl WgpuRenderer {
                 .observe_error(&mut self.observed_error_generation)
         }) {
             self.failed_frame_count += 1;
+            core.fast_frame.retained.release();
             log::error!(
                 "GPU error during frame (failure {} of 10): {error}",
                 self.failed_frame_count

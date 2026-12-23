@@ -33,10 +33,15 @@ use gpui::{
 };
 
 use crate::WgpuAtlas;
+use crate::damage::{
+    MONOCHROME, NATIVE_VIEWS, PATHS, POLYCHROME, Portion, QUADS, Repaint, SHADOWS, SUBPIXEL,
+    UNDERLINES,
+};
 use crate::fast::bind_groups::BindGroupCache;
 use crate::fast::globals::{DepthTargets, SceneGlobals};
 use crate::fast::layers::{TileCache, composite, raster};
 use crate::fast::pass_state::PassState;
+use crate::fast::retained::{Base, Retained, find_glass};
 use crate::wgpu_renderer::{
     GlobalParams, InstanceData, WgpuBindGroupLayouts, WgpuPipelines, WgpuRendererCore,
 };
@@ -49,6 +54,7 @@ pub(crate) struct FrameState {
     pub(crate) globals: SceneGlobals,
     pub(crate) depth: DepthTargets,
     pub(crate) layers: TileCache,
+    pub(crate) retained: Retained,
     paints: Vec<PathPaint>,
     curves: Vec<PathCurve>,
     tiles: Vec<PathTile>,
@@ -340,6 +346,21 @@ fn record_with(
                 uploads: &uploads,
                 paths: &paths,
             };
+            let mut retained = std::mem::take(&mut state.retained);
+            retained.fit(viewport, target.format, clear);
+            let repaint = retained.retention.plan(
+                scene,
+                viewport.into(),
+                &mut |id| {
+                    gpui::DynamicTextureId::from_atlas_texture_id(id)
+                        .is_none()
+                        .then(|| target.atlas.version(id))
+                },
+                |scene| find_glass(scene, viewport),
+            );
+            let base = repaint
+                .is_some()
+                .then(|| retained.base(target.device, viewport, target.format, clear));
             let submission = record(
                 &target,
                 state,
@@ -350,7 +371,12 @@ fn record_with(
                 &rasters,
                 &raster_indices,
                 &graph,
+                repaint.as_ref().zip(base),
             );
+            if let Some(repaint) = repaint {
+                retained.retention.repainted(repaint.history, true);
+            }
+            state.retained = retained;
             state.scene_globals = globals;
             Ok(submission)
         });
@@ -591,6 +617,7 @@ fn record(
     rasters: &[raster::TileRaster],
     raster_indices: &[usize],
     graph: &DrawGraph,
+    retained: Option<(&Repaint, &Base)>,
 ) -> wgpu::SubmissionIndex {
     let mut encoder = target
         .device
@@ -611,19 +638,40 @@ fn record(
         );
     }
     let main = graph.scenes.len() - 1;
-    draw_scene(
-        target,
-        state,
-        globals,
-        &mut encoder,
-        &SceneDraw {
-            scene: main,
-            view: frame_view,
-            clear,
-            label: "main_pass",
-            graph,
-        },
-    );
+    let mut draw = |view, under, portions: &[Portion]| {
+        draw_scene(
+            target,
+            state,
+            globals,
+            &mut encoder,
+            &SceneDraw {
+                scene: main,
+                view,
+                clear,
+                label: "main_pass",
+                graph,
+                under,
+                portions,
+            },
+        );
+    };
+    match retained {
+        None => draw(frame_view, Under::Clear, &[Portion::All]),
+        Some((repaint, base)) => {
+            let history = &repaint.history;
+            let portions: Vec<_> = repaint
+                .rects
+                .iter()
+                .map(|rect| Portion::Base(history, *rect))
+                .collect();
+            if repaint.renew {
+                draw(&base.view, Under::Clear, &portions);
+            } else if !portions.is_empty() {
+                draw(&base.view, Under::Kept(base), &portions);
+            }
+            draw(frame_view, Under::Copy(base), &[Portion::Over(history)]);
+        }
+    }
     target.queue.submit(std::iter::once(encoder.finish()))
 }
 
@@ -635,6 +683,19 @@ pub(crate) struct SceneDraw<'a> {
     pub(crate) clear: wgpu::Color,
     pub(crate) label: &'a str,
     pub(crate) graph: &'a DrawGraph<'a>,
+    pub(crate) under: Under<'a>,
+    /// What to draw of the scene, one after another.
+    pub(crate) portions: &'a [Portion<'a>],
+}
+
+/// What a scene is drawn over.
+#[derive(Clone, Copy)]
+pub(crate) enum Under<'a> {
+    Clear,
+    /// What the view holds, cleared inside each portion's rectangle.
+    Kept(&'a Base),
+    /// A copy of the base.
+    Copy(&'a Base),
 }
 
 enum StepKind {
@@ -649,8 +710,11 @@ struct DrawStep {
     clip: Option<usize>,
     /// The viewport depth range the step is drawn with.
     depth: (f32, f32),
-    /// For a path batch, its tiles in the frame's path tiles.
-    tiles: Range<u32>,
+    /// For a path batch, its first tile in the frame's path tiles.
+    tiles: u32,
+    /// For a rounded clip's content, the sprite that stands for the clip in
+    /// the scene being drawn.
+    owner: Option<usize>,
 }
 
 /// Collects the draws of scene `index`, whose depths map into `range` of the
@@ -669,6 +733,7 @@ fn collect_steps(
     graph: &DrawGraph,
     clips: &mut Vec<crate::fast::rounded_clip::Clip>,
     binding: Option<usize>,
+    owner: Option<usize>,
     range: (f32, f32),
     steps: &mut Vec<DrawStep>,
     clip_sets: &mut Vec<Vec<crate::fast::rounded_clip::Clip>>,
@@ -684,7 +749,8 @@ fn collect_steps(
             kind: StepKind::Opaque,
             clip: binding,
             depth: range,
-            tiles: 0..0,
+            tiles: 0,
+            owner,
         });
     }
     let mut quad_cursor = 0u32;
@@ -725,6 +791,7 @@ fn collect_steps(
                     graph,
                     clips,
                     Some(child_binding),
+                    owner.or(Some(index)),
                     child_range,
                     steps,
                     clip_sets,
@@ -733,7 +800,7 @@ fn collect_steps(
             }
             continue;
         }
-        let mut tiles = 0..0;
+        let tiles = tile_cursor;
         let depth = match &batch {
             PrimitiveBatch::Quads(range) => {
                 quad_cursor += range.len() as u32;
@@ -745,7 +812,6 @@ fn collect_steps(
                         .iter()
                         .map(gpui::PaintedPath::tile_count)
                         .sum::<usize>() as u32;
-                    tiles = tile_cursor..tile_cursor + count;
                     tile_cursor += count;
                 }
                 let depth = map(quad_depth(base + quad_cursor, scale));
@@ -758,6 +824,7 @@ fn collect_steps(
             clip: binding,
             depth,
             tiles,
+            owner,
         });
     }
 }
@@ -835,6 +902,7 @@ pub(crate) fn draw_scene(
         graph,
         &mut Vec::new(),
         None,
+        None,
         (0., 1.),
         &mut steps,
         &mut clip_sets,
@@ -853,31 +921,39 @@ pub(crate) fn draw_scene(
     let clip_alignment = clip_data.as_ref().map_or(0, |data| data.1);
 
     let mut cache = state.backdrop.borrow_mut();
-    let needs_glass = steps.iter().any(|step| match &step.kind {
-        StepKind::Batch(PrimitiveBatch::Quads(range)) => {
-            let quads = &graph.scenes[step.scene].scene.quads[range.clone()];
-            quads.iter().any(|quad| super::glass::angle(quad).is_some())
-        }
-        _ => false,
-    });
+    let shows_glass = |portion: &Portion| match portion {
+        Portion::All => true,
+        Portion::Base(history, rect) => history.glass(*rect).next().is_some(),
+        Portion::Over(_) => false,
+    };
+    let needs_glass = draw.portions.iter().any(shows_glass)
+        && steps.iter().any(|step| match &step.kind {
+            StepKind::Batch(PrimitiveBatch::Quads(range)) => {
+                let quads = &graph.scenes[step.scene].scene.quads[range.clone()];
+                quads.iter().any(|quad| super::glass::angle(quad).is_some())
+            }
+            _ => false,
+        });
+    let direct = draw
+        .view
+        .texture()
+        .usage()
+        .contains(wgpu::TextureUsages::COPY_SRC);
     let backdrop = needs_glass.then(|| {
-        let direct = draw
-            .view
-            .texture()
-            .usage()
-            .contains(wgpu::TextureUsages::COPY_SRC);
         if cache.as_ref().is_none_or(|b| {
             let tex = b.snapshot.texture();
             tex.width() != width
                 || tex.height() != height
                 || tex.format() != target.format
-                || b.intermediate.is_some() == direct
+                || (b.intermediate.is_none() && !direct)
         }) {
             *cache = Some(Backdrop::new(target, width, height, direct));
         }
         cache.as_ref().unwrap()
     });
-    let intermediate = backdrop.and_then(|b| b.intermediate.as_ref());
+    let intermediate = backdrop
+        .filter(|_| !direct)
+        .and_then(|b| b.intermediate.as_ref());
     let view = intermediate.map_or(draw.view, |(view, _)| view);
     let begin = |encoder: &mut wgpu::CommandEncoder, resume: bool| {
         encoder
@@ -887,7 +963,7 @@ pub(crate) fn draw_scene(
                     view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if resume {
+                        load: if resume || matches!(draw.under, Under::Kept(_)) {
                             wgpu::LoadOp::Load
                         } else {
                             wgpu::LoadOp::Clear(draw.clear)
@@ -917,202 +993,283 @@ pub(crate) fn draw_scene(
             .forget_lifetime()
     };
     let mut pass = begin(encoder, false);
-    let mut bound = PassState::default();
-    let mut viewport = None;
-    for step in steps {
-        let upload = &graph.uploads[step.scene];
-        let scene = graph.scenes[step.scene].scene;
-        let scene_globals = state.globals.bind_group(step.scene);
-        debug_assert!(step.scene < globals.len());
-        let clip_offset = step
-            .clip
-            .map_or(0, |index| (index as u32 + 1) * clip_alignment);
-        pass.set_bind_group(3, clip_binding, &[clip_offset]);
-        if viewport != Some(step.depth) {
-            pass.set_viewport(
-                0.,
-                0.,
-                width as f32,
-                height as f32,
-                step.depth.0.clamp(0., 1.),
-                step.depth.1.clamp(0., 1.),
-            );
-            viewport = Some(step.depth);
-        }
-        let batch = match step.kind {
-            StepKind::Opaque => {
-                bound.set_pipeline(&mut pass, &pipelines.opaque_quads);
-                bound.set_bind_group(&mut pass, 0, scene_globals);
-                bound.set_bind_group(&mut pass, 1, &upload.quads.group);
-                pass.draw(0..4, 0..scene.quads.len() as u32);
-                continue;
-            }
-            StepKind::Batch(batch) => batch,
+    let mut runs = Vec::new();
+    for portion in draw.portions {
+        let damage = match portion {
+            Portion::Base(_, rect) => Some(*rect),
+            _ => None,
         };
-        match batch {
-            PrimitiveBatch::Quads(range) => {
-                for (run, glass) in super::glass::runs(&scene.quads, range) {
-                    let texture = if glass {
-                        let Some([x, y, right, bottom]) =
-                            super::glass::region(&scene.quads[run.clone()], width, height)
+        let scissor = |pass: &mut wgpu::RenderPass<'_>| {
+            if let Some([left, top, right, bottom]) = damage {
+                pass.set_scissor_rect(
+                    left as u32,
+                    top as u32,
+                    (right - left) as u32,
+                    (bottom - top) as u32,
+                );
+            }
+        };
+        scissor(&mut pass);
+        match draw.under {
+            Under::Clear => {}
+            Under::Kept(base) => {
+                pass.set_viewport(0., 0., width as f32, height as f32, 0., 1.);
+                pass.set_pipeline(&base.clear);
+                pass.set_blend_constant(draw.clear);
+                pass.draw(0..3, 0..1);
+            }
+            Under::Copy(base) => {
+                pass.set_pipeline(&base.copy);
+                pass.set_bind_group(0, &base.group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        let mut bound = PassState::default();
+        let mut viewport = None;
+        for step in &steps {
+            let upload = &graph.uploads[step.scene];
+            let scene = graph.scenes[step.scene].scene;
+            let scene_globals = state.globals.bind_group(step.scene);
+            debug_assert!(step.scene < globals.len());
+            let clip_offset = step
+                .clip
+                .map_or(0, |index| (index as u32 + 1) * clip_alignment);
+            pass.set_bind_group(3, clip_binding, &[clip_offset]);
+            if viewport != Some(step.depth) {
+                pass.set_viewport(
+                    0.,
+                    0.,
+                    width as f32,
+                    height as f32,
+                    step.depth.0.clamp(0., 1.),
+                    step.depth.1.clamp(0., 1.),
+                );
+                viewport = Some(step.depth);
+            }
+            // A rounded clip's content is drawn along with its sprite, whole.
+            let whole = step.scene != draw.scene;
+            if let Some(owner) = step.owner.filter(|_| whole) {
+                runs.clear();
+                portion.runs(POLYCHROME, owner..owner + 1, &mut runs);
+                if runs.is_empty() {
+                    continue;
+                }
+            }
+            let portion = if whole { &Portion::All } else { portion };
+            runs.clear();
+            let batch = match &step.kind {
+                StepKind::Opaque => {
+                    bound.set_pipeline(&mut pass, &pipelines.opaque_quads);
+                    bound.set_bind_group(&mut pass, 0, scene_globals);
+                    bound.set_bind_group(&mut pass, 1, &upload.quads.group);
+                    // The shader counts quads down from the last, front to back.
+                    let count = scene.quads.len();
+                    portion.opaque(count, &mut runs);
+                    for run in &runs {
+                        pass.draw(0..4, (count - run.end) as u32..(count - run.start) as u32);
+                    }
+                    continue;
+                }
+                StepKind::Batch(batch) => batch,
+            };
+            let (kind, all) = match batch {
+                PrimitiveBatch::Shadows(range) => (SHADOWS, range),
+                PrimitiveBatch::Quads(range) => (QUADS, range),
+                PrimitiveBatch::Paths(range) => (PATHS, range),
+                PrimitiveBatch::Underlines(range) => (UNDERLINES, range),
+                PrimitiveBatch::MonochromeSprites { range, .. } => (MONOCHROME, range),
+                PrimitiveBatch::SubpixelSprites { range, .. } => (SUBPIXEL, range),
+                PrimitiveBatch::PolychromeSprites { range, .. } => (POLYCHROME, range),
+                PrimitiveBatch::Surfaces(range) | PrimitiveBatch::NativeViews(range) => {
+                    (NATIVE_VIEWS, range)
+                }
+            };
+            portion.runs(kind, all.clone(), &mut runs);
+            for range in runs.drain(..) {
+                match batch {
+                    PrimitiveBatch::Quads(_) => {
+                        for (run, glass) in super::glass::runs(&scene.quads, range) {
+                            // Glass the damage misses keeps its pixels.
+                            if glass
+                                && let Portion::Base(history, rect) = portion
+                                && !history.glass(*rect).any(|glass| run.contains(&glass.index))
+                            {
+                                continue;
+                            }
+                            let texture = if glass {
+                                let Some([x, y, right, bottom]) =
+                                    super::glass::region(&scene.quads[run.clone()], width, height)
+                                else {
+                                    continue;
+                                };
+                                let snapshot = &backdrop.unwrap().snapshot;
+                                let origin = wgpu::Origin3d { x, y, z: 0 };
+                                drop(pass);
+                                encoder.copy_texture_to_texture(
+                                    wgpu::TexelCopyTextureInfo {
+                                        origin,
+                                        ..view.texture().as_image_copy()
+                                    },
+                                    wgpu::TexelCopyTextureInfo {
+                                        origin,
+                                        ..snapshot.texture().as_image_copy()
+                                    },
+                                    wgpu::Extent3d {
+                                        width: right - x,
+                                        height: bottom - y,
+                                        depth_or_array_layers: 1,
+                                    },
+                                );
+                                pass = begin(encoder, true);
+                                scissor(&mut pass);
+                                bound = PassState::default();
+                                pass.set_bind_group(3, clip_binding, &[clip_offset]);
+                                pass.set_viewport(
+                                    0.,
+                                    0.,
+                                    width as f32,
+                                    height as f32,
+                                    step.depth.0.clamp(0., 1.),
+                                    step.depth.1.clamp(0., 1.),
+                                );
+                                Some(texture_bind_group("glass", snapshot))
+                            } else {
+                                None
+                            };
+                            draw_batch(
+                                &mut pass,
+                                &mut bound,
+                                scene_globals,
+                                if glass {
+                                    &pipelines.glass
+                                } else {
+                                    &pipelines.quads
+                                },
+                                &upload.quads,
+                                texture.as_ref(),
+                                run,
+                            );
+                        }
+                    }
+                    PrimitiveBatch::Shadows(_) => draw_batch(
+                        &mut pass,
+                        &mut bound,
+                        scene_globals,
+                        &pipelines.shadows,
+                        &upload.shadows,
+                        None,
+                        range,
+                    ),
+                    PrimitiveBatch::Paths(_) => {
+                        let Some(group) = &graph.paths.group else {
+                            continue;
+                        };
+                        let count = |paths: Range<usize>| {
+                            let tiles =
+                                scene.paths[paths].iter().map(gpui::PaintedPath::tile_count);
+                            tiles.sum::<usize>() as u32
+                        };
+                        let first =
+                            graph.paths.tiles_first + step.tiles + count(all.start..range.start);
+                        let tiles = first..first + count(range);
+                        if tiles.is_empty() {
+                            continue;
+                        }
+                        bound.set_pipeline(&mut pass, &pipelines.path_tiles);
+                        bound.set_bind_group(&mut pass, 0, scene_globals);
+                        bound.set_bind_group(&mut pass, 1, group);
+                        pass.draw(0..4, tiles);
+                    }
+                    PrimitiveBatch::Underlines(_) => draw_batch(
+                        &mut pass,
+                        &mut bound,
+                        scene_globals,
+                        &pipelines.underlines,
+                        &upload.underlines,
+                        None,
+                        range,
+                    ),
+                    PrimitiveBatch::MonochromeSprites { texture_id, .. } => {
+                        let Some(texture) =
+                            atlas_bind_group(target.atlas, &texture_bind_group, *texture_id)
                         else {
                             continue;
                         };
-                        let snapshot = &backdrop.unwrap().snapshot;
-                        let origin = wgpu::Origin3d { x, y, z: 0 };
-                        drop(pass);
-                        encoder.copy_texture_to_texture(
-                            wgpu::TexelCopyTextureInfo {
-                                origin,
-                                ..view.texture().as_image_copy()
-                            },
-                            wgpu::TexelCopyTextureInfo {
-                                origin,
-                                ..snapshot.texture().as_image_copy()
-                            },
-                            wgpu::Extent3d {
-                                width: right - x,
-                                height: bottom - y,
-                                depth_or_array_layers: 1,
-                            },
+                        draw_batch(
+                            &mut pass,
+                            &mut bound,
+                            scene_globals,
+                            &pipelines.mono_sprites,
+                            &upload.monochrome_sprites,
+                            Some(&texture),
+                            range,
                         );
-                        pass = begin(encoder, true);
-                        bound = PassState::default();
-                        pass.set_bind_group(3, clip_binding, &[clip_offset]);
-                        pass.set_viewport(
-                            0.,
-                            0.,
-                            width as f32,
-                            height as f32,
-                            step.depth.0.clamp(0., 1.),
-                            step.depth.1.clamp(0., 1.),
+                    }
+                    PrimitiveBatch::SubpixelSprites { texture_id, .. } => {
+                        let Some(texture) =
+                            atlas_bind_group(target.atlas, &texture_bind_group, *texture_id)
+                        else {
+                            continue;
+                        };
+                        draw_batch(
+                            &mut pass,
+                            &mut bound,
+                            scene_globals,
+                            pipelines
+                                .subpixel_sprites
+                                .as_ref()
+                                .unwrap_or(&pipelines.mono_sprites),
+                            &upload.subpixel_sprites,
+                            Some(&texture),
+                            range,
                         );
-                        Some(texture_bind_group("glass", snapshot))
-                    } else {
-                        None
-                    };
-                    draw_batch(
-                        &mut pass,
-                        &mut bound,
-                        scene_globals,
-                        if glass {
-                            &pipelines.glass
-                        } else {
-                            &pipelines.quads
-                        },
-                        &upload.quads,
-                        texture.as_ref(),
-                        run,
-                    );
+                    }
+                    PrimitiveBatch::PolychromeSprites { texture_id, .. }
+                        if composite::is_layer_texture(*texture_id) =>
+                    {
+                        let sprites = &scene.polychrome_sprites;
+                        for run in composite::tile_runs(sprites, range) {
+                            let Some(view) = composite::texture_for_batch(
+                                &state.layers,
+                                *texture_id,
+                                &sprites[run.clone()],
+                            ) else {
+                                continue;
+                            };
+                            draw_batch(
+                                &mut pass,
+                                &mut bound,
+                                scene_globals,
+                                &pipelines.poly_sprites,
+                                &upload.polychrome_sprites,
+                                Some(&texture_bind_group("layer_tile_bind_group", view)),
+                                run,
+                            );
+                        }
+                    }
+                    PrimitiveBatch::PolychromeSprites { texture_id, .. } => {
+                        let Some(texture) =
+                            polychrome_bind_group(target, &texture_bind_group, *texture_id)
+                        else {
+                            continue;
+                        };
+                        draw_batch(
+                            &mut pass,
+                            &mut bound,
+                            scene_globals,
+                            &pipelines.poly_sprites,
+                            &upload.polychrome_sprites,
+                            Some(&texture),
+                            range,
+                        );
+                    }
+                    // Surfaces are macOS-only for video playback and are not
+                    // implemented by the WGPU renderer.
+                    PrimitiveBatch::Surfaces(_surfaces) => {}
+                    // Native views are only composited by the Metal renderer.
+                    PrimitiveBatch::NativeViews(_) => {}
                 }
             }
-            PrimitiveBatch::Shadows(range) => draw_batch(
-                &mut pass,
-                &mut bound,
-                scene_globals,
-                &pipelines.shadows,
-                &upload.shadows,
-                None,
-                range,
-            ),
-            PrimitiveBatch::Paths(_) => {
-                let Some(group) = &graph.paths.group else {
-                    continue;
-                };
-                if step.tiles.is_empty() {
-                    continue;
-                }
-                bound.set_pipeline(&mut pass, &pipelines.path_tiles);
-                bound.set_bind_group(&mut pass, 0, scene_globals);
-                bound.set_bind_group(&mut pass, 1, group);
-                let first = graph.paths.tiles_first;
-                pass.draw(0..4, (first + step.tiles.start)..(first + step.tiles.end));
-            }
-            PrimitiveBatch::Underlines(range) => draw_batch(
-                &mut pass,
-                &mut bound,
-                scene_globals,
-                &pipelines.underlines,
-                &upload.underlines,
-                None,
-                range,
-            ),
-            PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                let Some(texture) = atlas_bind_group(target.atlas, &texture_bind_group, texture_id)
-                else {
-                    continue;
-                };
-                draw_batch(
-                    &mut pass,
-                    &mut bound,
-                    scene_globals,
-                    &pipelines.mono_sprites,
-                    &upload.monochrome_sprites,
-                    Some(&texture),
-                    range,
-                );
-            }
-            PrimitiveBatch::SubpixelSprites { texture_id, range } => {
-                let Some(texture) = atlas_bind_group(target.atlas, &texture_bind_group, texture_id)
-                else {
-                    continue;
-                };
-                draw_batch(
-                    &mut pass,
-                    &mut bound,
-                    scene_globals,
-                    pipelines
-                        .subpixel_sprites
-                        .as_ref()
-                        .unwrap_or(&pipelines.mono_sprites),
-                    &upload.subpixel_sprites,
-                    Some(&texture),
-                    range,
-                );
-            }
-            PrimitiveBatch::PolychromeSprites { texture_id, range }
-                if composite::is_layer_texture(texture_id) =>
-            {
-                let sprites = &scene.polychrome_sprites;
-                for run in composite::tile_runs(sprites, range) {
-                    let Some(view) = composite::texture_for_batch(
-                        &state.layers,
-                        texture_id,
-                        &sprites[run.clone()],
-                    ) else {
-                        continue;
-                    };
-                    draw_batch(
-                        &mut pass,
-                        &mut bound,
-                        scene_globals,
-                        &pipelines.poly_sprites,
-                        &upload.polychrome_sprites,
-                        Some(&texture_bind_group("layer_tile_bind_group", view)),
-                        run,
-                    );
-                }
-            }
-            PrimitiveBatch::PolychromeSprites { texture_id, range } => {
-                let Some(texture) = polychrome_bind_group(target, &texture_bind_group, texture_id)
-                else {
-                    continue;
-                };
-                draw_batch(
-                    &mut pass,
-                    &mut bound,
-                    scene_globals,
-                    &pipelines.poly_sprites,
-                    &upload.polychrome_sprites,
-                    Some(&texture),
-                    range,
-                );
-            }
-            // Surfaces are macOS-only for video playback and are not
-            // implemented by the WGPU renderer.
-            PrimitiveBatch::Surfaces(_surfaces) => {}
-            // Native views are only composited by the Metal renderer.
-            PrimitiveBatch::NativeViews(_) => {}
         }
     }
     drop(pass);

@@ -38,6 +38,8 @@ struct WgpuAtlasTextures {
     storage: WgpuAtlasStorage,
     pending_uploads: Vec<PendingUpload>,
     next_texture_generation: u64,
+    /// Counts textures made and tiles freed, never reused across textures.
+    versions: u64,
 }
 
 pub struct WgpuTextureInfo {
@@ -61,6 +63,7 @@ impl WgpuAtlas {
             storage: WgpuAtlasStorage::default(),
             pending_uploads: Vec::new(),
             next_texture_generation: 0,
+            versions: 0,
         })))
     }
 
@@ -88,6 +91,14 @@ impl WgpuAtlas {
             view: texture.view.clone(),
             generation: texture.generation,
         })
+    }
+
+    /// Changes whenever a place in the texture may show another image than
+    /// before under the same tile. Zero for a texture that does not exist.
+    pub(crate) fn version(&self, id: AtlasTextureId) -> u64 {
+        let lock = self.0.lock();
+        let texture = lock.backend.storage.get(id);
+        texture.map_or(0, |texture| texture.version)
     }
 
     /// Clears all cached textures and tiles, forcing them to be recreated.
@@ -147,6 +158,8 @@ impl AtlasBackend for WgpuAtlasTextures {
         if let Some(mut texture) = texture_slot.take() {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
+            self.versions += 1;
+            texture.version = self.versions;
             if texture.is_unreferenced() {
                 self.pending_uploads
                     .retain(|upload| upload.id != texture.id);
@@ -228,6 +241,8 @@ impl WgpuAtlasTextures {
         let generation = self.next_texture_generation;
         self.next_texture_generation = self.next_texture_generation.wrapping_add(1);
 
+        self.versions += 1;
+        let version = self.versions;
         let atlas_texture = WgpuAtlasTexture {
             id: AtlasTextureId {
                 index: index.unwrap_or(texture_list.textures.len()) as u32,
@@ -239,6 +254,7 @@ impl WgpuAtlasTextures {
             texture,
             view,
             live_atlas_keys: 0,
+            version,
         };
 
         if let Some(ix) = index {
@@ -348,6 +364,7 @@ struct WgpuAtlasTexture {
     view: wgpu::TextureView,
     format: wgpu::TextureFormat,
     live_atlas_keys: u32,
+    version: u64,
 }
 
 impl WgpuAtlasTexture {
