@@ -5,6 +5,22 @@ use super::{DecodeFailed, SampleTime, StreamConfig};
 use std::collections::{BTreeMap, btree_map::Entry};
 use videotoolbox::{Frame, Session};
 
+pub(super) fn prepare() {
+    // Parameter sets of a 128 × 128 baseline H.264 stream. Nothing is decoded.
+    const SEQUENCE: &[u8] = &[
+        0x67, 0x42, 0xc0, 0x0b, 0xd9, 0x02, 0x04, 0x6c, 0x04, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40,
+        0x00, 0x00, 0x0c, 0x83, 0xc5, 0x0a, 0x92,
+    ];
+    const PICTURE: &[u8] = &[0x68, 0xcb, 0x83, 0xcb, 0x20];
+    let _ = Session::open(StreamConfig {
+        codec: super::Codec::Avc,
+        parameter_sets: &[SEQUENCE, PICTURE],
+        nal_length: 4,
+        max_dimensions: (128, 128),
+        timescale: 25,
+    });
+}
+
 pub(super) struct Decoder {
     session: Session,
     next_pts: Option<i64>,

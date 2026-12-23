@@ -1,8 +1,16 @@
 #[cfg(target_os = "macos")]
-#[path = "hevc/macos.rs"]
+#[path = "video/macos.rs"]
 mod macos;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    /// Presented with the BT.601 limited-range matrix that OpenH264 applies.
+    Avc,
+    Hevc,
+}
+
 pub struct StreamConfig<'a> {
+    pub codec: Codec,
     pub parameter_sets: &'a [&'a [u8]],
     pub nal_length: u8,
     pub max_dimensions: (u32, u32),
@@ -22,13 +30,24 @@ pub struct DecodeFailed;
 pub trait Frame: Send {
     fn dimensions(&self) -> (u32, u32);
     fn duration(&self) -> std::time::Duration;
-    fn write_bgra(&self, pixels: &mut [u8]) -> Result<(), DecodeFailed>;
+    /// Scale to `size` and write tightly packed rows.
+    fn write_bgra(&self, size: (u32, u32), pixels: &mut [u8]) -> Result<(), DecodeFailed>;
 }
 
 pub trait Decoder: Send {
     fn submit(&mut self, sample: &[u8], time: SampleTime) -> Result<(), DecodeFailed>;
     fn next_frame(&mut self) -> Result<Option<Box<dyn Frame>>, DecodeFailed>;
     fn finish(&mut self) -> Result<(), DecodeFailed>;
+}
+
+/// Start the system decoder service, which takes about 100 ms the first time in a process.
+/// Call it off the main thread while the first stream downloads.
+pub fn prepare() {
+    #[cfg(target_os = "macos")]
+    {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(macos::prepare);
+    }
 }
 
 /// Open the actual stream. An advertised codec alone cannot establish that a session is usable.

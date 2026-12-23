@@ -1,6 +1,5 @@
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod activity;
-pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 #[cfg(target_os = "macos")]
@@ -17,6 +16,7 @@ pub mod share;
 pub mod share;
 #[cfg(target_os = "macos")]
 pub mod spatial;
+pub mod video;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod window_level;
 #[cfg(target_os = "windows")]

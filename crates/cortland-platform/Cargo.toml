@@ -43,8 +43,8 @@ objc2-core-audio = { version = "0.3.2", default-features = false, features = ["A
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFRunLoop"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["CMAttachment", "CMBlockBuffer", "CMFormatDescriptionBridge", "CMTime", "objc2-core-audio-types"] }
-objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVPixelBuffer", "CVReturn"] }
-objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["VTDecompressionProperties", "VTDecompressionSession", "VTErrors", "VTSession", "objc2-core-media", "objc2-core-video"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["VTDecompressionProperties", "VTDecompressionSession", "VTErrors", "VTPixelTransferSession", "VTSession", "objc2-core-media", "objc2-core-video"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSNotification", "NSOperation", "NSString", "NSURL", "block2"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

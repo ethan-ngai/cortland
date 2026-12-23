@@ -267,7 +267,14 @@ impl CortlandApp {
                         "fullscreen-motion".into(),
                         provider,
                         url.to_owned(),
-                        MotionArtworkShape::Fullscreen(presented.clone()),
+                        MotionArtworkShape::Fullscreen {
+                            presented: presented.clone(),
+                            side: if layout.artwork_opacity > 0. {
+                                artwork_size
+                            } else {
+                                px(0.)
+                            },
+                        },
                         0.5,
                         window,
                         cx,

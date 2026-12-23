@@ -8,7 +8,7 @@ use cortland_core::{
     CatalogProvider,
     traits::{HD_ARTWORK_VIDEO_SIZE, UHD_ARTWORK_VIDEO_SIZE, artwork_video_dimensions_supported},
 };
-use cortland_platform::hevc::{self as platform_hevc, SampleTime, StreamConfig};
+use cortland_platform::video::{self as platform_video, Codec, SampleTime, StreamConfig};
 use gpui_kit::{
     base::{Spring, spring},
     *,
@@ -16,7 +16,7 @@ use gpui_kit::{
 use hevc::{Hevc, HevcColor};
 use image::{Frame, RgbaImage};
 use mp4_demux::{
-    boxes::{HvccBox, SampleEntry, UnknownBox},
+    boxes::{AvccBox, HvccBox, SampleEntry, UnknownBox},
     demux::{DemuxError, Fmp4FileDemuxer, Input},
 };
 use openh264::{
@@ -27,19 +27,29 @@ use openh264::{
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix, yuv420_to_bgra};
 
 const BUFFERED_FRAMES: usize = 2;
+/// The fullscreen backdrop samples this many device pixels from each frame.
+const BACKDROP_VIDEO_SIDE: f32 = 288.;
 const MOTION_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(90));
 
 #[derive(Clone)]
 pub(crate) enum MotionArtworkShape {
     Rounded(Pixels),
     Squircle,
-    Fullscreen(Entity<Option<FullscreenCover>>),
+    Fullscreen {
+        presented: Entity<Option<FullscreenCover>>,
+        /// The visible cover's side, or zero when only the backdrop shows. The viewport
+        /// itself spans the whole window.
+        side: Pixels,
+    },
     Artist(Entity<Option<FullscreenCover>>, Arc<Mutex<HeroFraming>>),
 }
 
@@ -47,6 +57,7 @@ pub(crate) struct MotionArtwork {
     frame: Option<Arc<RenderImage>>,
     playing: bool,
     shape: MotionArtworkShape,
+    display: Arc<DisplayTarget>,
     _playback: Task<()>,
     _visibility: Subscription,
     _release: Subscription,
@@ -57,9 +68,11 @@ impl MotionArtwork {
         provider: Arc<dyn CatalogProvider>,
         url: String,
         shape: MotionArtworkShape,
+        display: DisplayTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let display = Arc::new(display);
         let visible = Rc::new(Cell::new(window.is_visible()));
         let (resume, resumed) = async_channel::bounded(1);
         let visibility = window.observe_window_visibility({
@@ -72,7 +85,7 @@ impl MotionArtwork {
             }
         });
         let squircle = matches!(shape, MotionArtworkShape::Squircle);
-        let fullscreen = matches!(shape, MotionArtworkShape::Fullscreen(_));
+        let fullscreen = matches!(shape, MotionArtworkShape::Fullscreen { .. });
         let artist = match &shape {
             MotionArtworkShape::Artist(_, framing) => Some(framing.clone()),
             _ => None,
@@ -82,6 +95,7 @@ impl MotionArtwork {
         } else {
             HD_ARTWORK_VIDEO_SIZE
         };
+        let target = display.clone();
         let playback = cx.spawn_in(window, async move |this, cx| {
             wait_until_visible(&visible, &resumed).await;
             let (frames, incoming) = async_channel::bounded(BUFFERED_FRAMES);
@@ -94,6 +108,9 @@ impl MotionArtwork {
                 slots,
                 return_slot: return_slot.clone(),
             };
+            cx.background_executor()
+                .spawn(async { platform_video::prepare() })
+                .detach();
             let (downloaded, downloads) = async_channel::bounded(2);
             let _download = cx.background_executor().spawn(async move {
                 let mut notified = false;
@@ -123,6 +140,7 @@ impl MotionArtwork {
                 let mut output = FrameOutput {
                     frames: &frames,
                     images: &mut images,
+                    display: &target,
                     squircle,
                     skip: 0,
                     shown: 0,
@@ -154,7 +172,7 @@ impl MotionArtwork {
                 if this
                     .update_in(cx, |motion, window, cx| match frame {
                         ArtworkFrame::Fullscreen(frame) => {
-                            if let MotionArtworkShape::Fullscreen(presented)
+                            if let MotionArtworkShape::Fullscreen { presented, .. }
                             | MotionArtworkShape::Artist(presented, _) = &motion.shape
                             {
                                 presented.update(cx, |presented, cx| {
@@ -199,6 +217,7 @@ impl MotionArtwork {
             frame: None,
             playing: false,
             shape,
+            display,
             _playback: playback,
             _visibility: visibility,
             _release: release,
@@ -221,6 +240,17 @@ impl MotionArtwork {
         let visibility = canvas(
             move |bounds, window, cx| {
                 let visible = bounds.intersect(&window.content_mask().bounds);
+                let scale = window.scale_factor();
+                let display = match &shape {
+                    MotionArtworkShape::Fullscreen { side, .. } => {
+                        let side = (*side).max(px(BACKDROP_VIDEO_SIDE / scale));
+                        size(side, side)
+                    }
+                    _ => bounds.size,
+                };
+                if let Some(motion) = state.read(cx) {
+                    motion.read(cx).display.set(display, scale);
+                }
                 let play = visible.size.width > Pixels::ZERO
                     && visible.size.height > Pixels::ZERO
                     && visible.size.width >= bounds.size.width * minimum_visible_fraction
@@ -231,7 +261,7 @@ impl MotionArtwork {
                     window.defer(cx, move |window, cx| {
                         state.update(cx, |motion, cx| {
                             if !play
-                                && let MotionArtworkShape::Fullscreen(presented)
+                                && let MotionArtworkShape::Fullscreen { presented, .. }
                                 | MotionArtworkShape::Artist(presented, _) = &shape
                             {
                                 presented.update(cx, |presented, cx| {
@@ -239,8 +269,11 @@ impl MotionArtwork {
                                     cx.notify();
                                 });
                             }
-                            let next = play
-                                .then(|| cx.new(|cx| Self::new(provider, url, shape, window, cx)));
+                            let next = play.then(|| {
+                                let target = DisplayTarget::default();
+                                target.set(display, scale);
+                                cx.new(|cx| Self::new(provider, url, shape, target, window, cx))
+                            });
                             *motion = next;
                             cx.notify();
                         });
@@ -256,6 +289,37 @@ impl MotionArtwork {
             .inset_0()
             .child(visibility)
             .children(motion)
+    }
+}
+
+/// How the artwork is shown. Layout updates it while frames decode.
+#[derive(Default)]
+struct DisplayTarget {
+    /// Width and height in device pixels.
+    size: AtomicU64,
+}
+
+impl DisplayTarget {
+    fn set(&self, size: Size<Pixels>, scale: f32) {
+        let pixels = |side: Pixels| (f32::from(side) * scale).round().max(0.) as u64;
+        self.size.store(
+            pixels(size.width) << 32 | pixels(size.height),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The smallest frame that covers the artwork without enlarging the video.
+    fn fit(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let packed = self.size.load(Ordering::Relaxed);
+        let (display_width, display_height) = (packed >> 32, packed & u64::from(u32::MAX));
+        let scale = (display_width as f64 / f64::from(width))
+            .max(display_height as f64 / f64::from(height));
+        if packed == 0 || scale >= 1. {
+            return (width, height);
+        }
+        [width, height]
+            .map(|side| ((f64::from(side) * scale).round() as u32).max(1))
+            .into()
     }
 }
 
@@ -285,7 +349,7 @@ impl Render for MotionArtwork {
                         .rounded(*radius)
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
-                    MotionArtworkShape::Fullscreen(_) | MotionArtworkShape::Artist(..) => {
+                    MotionArtworkShape::Fullscreen { .. } | MotionArtworkShape::Artist(..) => {
                         unreachable!("fullscreen paints its paired frame")
                     }
                     MotionArtworkShape::Squircle => {
@@ -410,12 +474,50 @@ enum MotionDecoder {
     Avc {
         decoder: Decoder,
         length_size: usize,
+        /// Parameter sets to prepend to the next packet.
+        headers: Vec<u8>,
     },
     Hevc(Box<Hevc>),
-    System(Box<dyn platform_hevc::Decoder>),
+    System(Box<dyn platform_video::Decoder>),
 }
 
 impl MotionDecoder {
+    fn avc(
+        config: &AvccBox,
+        fullscreen: bool,
+        timescale: u32,
+        prefer_system: &mut bool,
+    ) -> Option<Self> {
+        let parameter_sets: Vec<_> = config
+            .sps_list
+            .iter()
+            .chain(&config.pps_list)
+            .map(Vec::as_slice)
+            .collect();
+        let nal_length = config.length_size_minus_one.get() + 1;
+        if let Some(decoder) = Self::system(
+            Codec::Avc,
+            &parameter_sets,
+            nal_length,
+            fullscreen,
+            timescale,
+            prefer_system,
+        ) {
+            return Some(decoder);
+        }
+        let mut headers = Vec::new();
+        for nal in parameter_sets {
+            headers.extend_from_slice(&[0, 0, 0, 1]);
+            headers.extend_from_slice(nal);
+        }
+        let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+        Some(Self::Avc {
+            decoder: Decoder::with_api_config(OpenH264API::from_source(), config).ok()?,
+            length_size: nal_length.into(),
+            headers,
+        })
+    }
+
     fn hevc(
         hvcc: &HvccBox,
         boxes: &[UnknownBox],
@@ -423,31 +525,50 @@ impl MotionDecoder {
         timescale: u32,
         prefer_system: &mut bool,
     ) -> Option<Self> {
-        if *prefer_system {
-            let parameter_sets: Vec<_> = hvcc
-                .nalu_arrays
-                .iter()
-                .filter(|array| matches!(array.nal_unit_type.get(), 32..=34))
-                .flat_map(|array| array.nalus.iter().map(Vec::as_slice))
-                .collect();
-            let max_dimensions = if fullscreen {
-                UHD_ARTWORK_VIDEO_SIZE
-            } else {
-                HD_ARTWORK_VIDEO_SIZE
-            };
-            if let Ok(timescale) = i32::try_from(timescale)
-                && let Some(decoder) = platform_hevc::system_decoder(StreamConfig {
-                    parameter_sets: &parameter_sets,
-                    nal_length: hvcc.length_size_minus_one.get() + 1,
-                    max_dimensions,
-                    timescale,
-                })
-            {
-                return Some(Self::System(decoder));
-            }
-            *prefer_system = false;
+        let parameter_sets: Vec<_> = hvcc
+            .nalu_arrays
+            .iter()
+            .filter(|array| matches!(array.nal_unit_type.get(), 32..=34))
+            .flat_map(|array| array.nalus.iter().map(Vec::as_slice))
+            .collect();
+        Self::system(
+            Codec::Hevc,
+            &parameter_sets,
+            hvcc.length_size_minus_one.get() + 1,
+            fullscreen,
+            timescale,
+            prefer_system,
+        )
+        .or_else(|| Hevc::new(hvcc, boxes, fullscreen).map(|decoder| Self::Hevc(Box::new(decoder))))
+    }
+
+    fn system(
+        codec: Codec,
+        parameter_sets: &[&[u8]],
+        nal_length: u8,
+        fullscreen: bool,
+        timescale: u32,
+        prefer_system: &mut bool,
+    ) -> Option<Self> {
+        if !*prefer_system {
+            return None;
         }
-        Hevc::new(hvcc, boxes, fullscreen).map(|decoder| Self::Hevc(Box::new(decoder)))
+        let max_dimensions = if fullscreen {
+            UHD_ARTWORK_VIDEO_SIZE
+        } else {
+            HD_ARTWORK_VIDEO_SIZE
+        };
+        let decoder = i32::try_from(timescale).ok().and_then(|timescale| {
+            platform_video::system_decoder(StreamConfig {
+                codec,
+                parameter_sets,
+                nal_length,
+                max_dimensions,
+                timescale,
+            })
+        });
+        *prefer_system = decoder.is_some();
+        decoder.map(Self::System)
     }
 }
 
@@ -496,26 +617,18 @@ async fn decode_loop(
             Err(_) => return None,
         };
         let data = video.sample(sample.data_offset, sample.data_size).await?;
-        packet.clear();
         if let Some(entry) = sample.sample_entry {
             if matches!(decoder, Some(MotionDecoder::System(_))) {
                 // Restart in software if a mid-stream format change invalidates this session.
                 return None;
             }
             decoder = Some(match entry {
-                SampleEntry::Avc1(avc) => {
-                    let avcc = &avc.avcc_box;
-                    for nal in avcc.sps_list.iter().chain(&avcc.pps_list) {
-                        packet.extend_from_slice(&[0, 0, 0, 1]);
-                        packet.extend_from_slice(nal);
-                    }
-                    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
-                    MotionDecoder::Avc {
-                        decoder: Decoder::with_api_config(OpenH264API::from_source(), config)
-                            .ok()?,
-                        length_size: usize::from(avcc.length_size_minus_one.get()) + 1,
-                    }
-                }
+                SampleEntry::Avc1(avc) => MotionDecoder::avc(
+                    &avc.avcc_box,
+                    output.images.fullscreen,
+                    sample.track.timescale.get(),
+                    prefer_system,
+                )?,
                 SampleEntry::Hvc1(hevc) => MotionDecoder::hevc(
                     &hevc.hvcc_box,
                     &hevc.unknown_boxes,
@@ -542,7 +655,10 @@ async fn decode_loop(
             MotionDecoder::Avc {
                 decoder,
                 length_size,
+                headers,
             } => {
+                packet.clear();
+                packet.append(headers);
                 append_annex_b(data, *length_size, &mut packet)?;
                 if let Some(frame) = decoder.decode(&packet).ok()? {
                     output.avc(&frame, duration).await?;
@@ -619,6 +735,7 @@ fn append_annex_b(mut data: &[u8], length_size: usize, packet: &mut Vec<u8>) -> 
 struct FrameOutput<'a> {
     frames: &'a Frames,
     images: &'a mut FrameImages,
+    display: &'a DisplayTarget,
     squircle: bool,
     skip: usize,
     shown: usize,
@@ -627,10 +744,9 @@ struct FrameOutput<'a> {
 impl FrameOutput<'_> {
     async fn avc(&mut self, frame: &DecodedYUV<'_>, duration: Duration) -> Option<()> {
         let (width, height) = frame.dimensions();
-        self.send((width as u32, height as u32), duration, |pixels| {
-            write_bgra(frame, pixels)
-        })
-        .await
+        let size = (width as u32, height as u32);
+        self.send(size, size, duration, |pixels| write_bgra(frame, pixels))
+            .await
     }
 
     async fn hevc(
@@ -642,21 +758,30 @@ impl FrameOutput<'_> {
         if frame.chroma_format_idc != 1 {
             return None;
         }
-        self.send((frame.width, frame.height), duration, |pixels| {
+        let size = (frame.width, frame.height);
+        self.send(size, size, duration, |pixels| {
             color.write_bgra(frame, pixels)
         })
         .await
     }
 
-    async fn system(&mut self, decoder: &mut dyn platform_hevc::Decoder) -> Option<bool> {
+    async fn system(&mut self, decoder: &mut dyn platform_video::Decoder) -> Option<bool> {
         let mut decoded = false;
         while let Some(frame) = decoder.next_frame().ok()? {
             let dimensions = frame.dimensions();
             let duration = frame
                 .duration()
                 .clamp(Duration::from_millis(16), Duration::from_millis(100));
-            self.send(dimensions, duration, move |pixels| frame.write_bgra(pixels))
-                .await?;
+            let target = if self.images.artist.is_some() {
+                // The hero crops each frame to its own framing before it scales.
+                dimensions
+            } else {
+                self.display.fit(dimensions)
+            };
+            self.send(dimensions, target, duration, move |pixels| {
+                frame.write_bgra(target, pixels)
+            })
+            .await?;
             decoded = true;
         }
         Some(decoded)
@@ -664,6 +789,7 @@ impl FrameOutput<'_> {
 
     async fn send<E>(
         &mut self,
+        source: (u32, u32),
         (width, height): (u32, u32),
         duration: Duration,
         write: impl FnOnce(&mut [u8]) -> Result<(), E>,
@@ -673,8 +799,8 @@ impl FrameOutput<'_> {
         } else {
             HD_ARTWORK_VIDEO_SIZE
         };
-        if !artwork_video_dimensions_supported((width, height), limit)
-            || (self.squircle && width != height)
+        if !artwork_video_dimensions_supported(source, limit)
+            || (self.squircle && source.0 != source.1)
         {
             return None;
         }
@@ -684,9 +810,11 @@ impl FrameOutput<'_> {
         }
         // Wait before converting so a full queue does not retain another BGRA frame.
         self.frames.slots.recv().await.ok()?;
-        self.images
-            .pixels
-            .resize(width as usize * height as usize * 4, 0);
+        let len = width as usize * height as usize * 4;
+        if self.images.pixels.len() != len {
+            // Zeroed pages come from the allocator, so nothing writes the frame twice.
+            self.images.pixels = vec![0; len];
+        }
         let frame = write(&mut self.images.pixels)
             .ok()
             .and_then(|()| self.images.frame(width, height));
@@ -754,7 +882,7 @@ fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) -> Result<(), yuv::YuvE
 #[cfg(test)]
 mod tests {
     use super::{
-        ArtworkFrame, Decoder, FrameImages, MotionBytes, MotionVideo, YUVSource,
+        ArtworkFrame, Decoder, DisplayTarget, FrameImages, MotionBytes, MotionVideo, YUVSource,
         wait_until_visible, write_bgra,
     };
     use std::{
@@ -763,6 +891,23 @@ mod tests {
         sync::Arc,
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn frames_cover_the_display_without_enlarging_the_video() {
+        let display = DisplayTarget::default();
+        assert_eq!(display.fit((1080, 1080)), (1080, 1080));
+        for (points, video, frame) in [
+            ((232., 232.), (1080, 1080), (464, 464)),
+            ((240., 320.), (1080, 1920), (480, 853)),
+            ((240., 320.), (1440, 1080), (853, 640)),
+            ((600., 600.), (1080, 1080), (1080, 1080)),
+            ((0., 0.), (1080, 1080), (1080, 1080)),
+        ] {
+            let [width, height] = [points.0, points.1].map(gpui_kit::px);
+            display.set(gpui_kit::size(width, height), 2.);
+            assert_eq!(display.fit(video), frame);
+        }
+    }
 
     #[test]
     fn motion_bgra_matches_openh264_with_padded_strides() {
