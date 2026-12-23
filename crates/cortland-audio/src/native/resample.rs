@@ -4,6 +4,7 @@ use rubato::{
 };
 
 const BLOCK: usize = 1024;
+const OVERSAMPLING: usize = 128;
 
 pub(super) struct RateConverter {
     engine: SincFixedIn<f32>,
@@ -26,14 +27,22 @@ impl RateConverter {
             return Ok(None);
         }
         let channels = usize::from(channels);
+        let ratio = f64::from(device_rate) / f64::from(source_rate);
+        // When every step lands on a stored filter phase, the interpolation
+        // weight is always zero, so the second filter result is discarded.
+        let interpolation = if (OVERSAMPLING as f64 / ratio).fract() == 0.0 {
+            SincInterpolationType::Nearest
+        } else {
+            SincInterpolationType::Linear
+        };
         let engine = SincFixedIn::new(
-            f64::from(device_rate) / f64::from(source_rate),
+            ratio,
             1.0,
             SincInterpolationParameters {
                 sinc_len: 128,
                 f_cutoff: 0.95,
-                interpolation: SincInterpolationType::Linear,
-                oversampling_factor: 128,
+                interpolation,
+                oversampling_factor: OVERSAMPLING,
                 window: WindowFunction::BlackmanHarris2,
             },
             BLOCK,
@@ -224,6 +233,42 @@ mod tests {
             split.finish(&mut packet_output).unwrap();
             actual.extend_from_slice(&packet_output);
 
+            assert!(
+                expected
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .eq(actual.iter().map(|sample| sample.to_bits()))
+            );
+        }
+    }
+
+    #[test]
+    fn stored_phase_ratios_match_linear_interpolation() {
+        for (source, device) in [(96_000, 48_000), (192_000, 48_000), (48_000, 96_000)] {
+            let ratio = f64::from(device) / f64::from(source);
+            let mut linear = SincFixedIn::<f32>::new(
+                ratio,
+                1.0,
+                SincInterpolationParameters {
+                    sinc_len: 128,
+                    f_cutoff: 0.95,
+                    interpolation: SincInterpolationType::Linear,
+                    oversampling_factor: OVERSAMPLING,
+                    window: WindowFunction::BlackmanHarris2,
+                },
+                BLOCK,
+                1,
+            )
+            .unwrap();
+            let mut converter = RateConverter::new(source, device, 1).unwrap().unwrap();
+            let input: Vec<_> = (0..BLOCK * 4).map(|i| (i as f32 * 0.127).sin()).collect();
+            let mut expected = Vec::new();
+            for block in input.chunks(BLOCK) {
+                expected.extend(linear.process(&[block], None).unwrap().remove(0));
+            }
+            let mut actual = Vec::new();
+            converter.convert(&input, &mut actual).unwrap();
+            assert!(!actual.is_empty());
             assert!(
                 expected
                     .iter()
