@@ -3105,6 +3105,10 @@ impl Render for CortlandApp {
                 })
                 .detach();
             self.initialize_search(window, cx);
+            // Keys reach the app only through a focused element. Reclaim focus when the
+            // one that had it, such as a button that cleared its own list, goes away.
+            cx.on_focus_lost(window, |app, window, cx| app.focus_handle.focus(window, cx))
+                .detach();
             let focus = self.focus_handle.clone();
             window.defer(cx, move |window, cx| {
                 if window.focused(cx).is_none() {
