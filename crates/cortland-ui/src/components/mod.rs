@@ -21,6 +21,7 @@ pub(crate) mod prose;
 mod queue_layout;
 pub(crate) mod scroll_edge_blur;
 mod scroll_gesture;
+pub(crate) mod section_viewport;
 pub mod settings_controls;
 pub(crate) mod shelf;
 pub mod sidebar;

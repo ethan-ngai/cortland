@@ -1,6 +1,9 @@
 use crate::{
     app::{CortlandApp, StageView},
-    components::shelf::{Shelf, ShelfHeading, ShelfLayout},
+    components::{
+        section_viewport::{SectionKey, SectionViewport},
+        shelf::{Shelf, ShelfHeading, ShelfLayout},
+    },
     views::search::{ArtworkCaption, SearchHit, artwork_grid, artwork_tile},
 };
 use cortland_core::{Artist, CollectionKind};
@@ -58,45 +61,45 @@ impl ArtworkSection {
         app: &CortlandApp,
         artist: &Artist,
         layout: ShelfLayout,
+        viewport: &SectionViewport,
         window: &mut Window,
         cx: &mut Context<CortlandApp>,
     ) -> Option<Div> {
         let hits = self.hits(app, artist);
         let theme = app.theme();
         let visible = !hits.is_empty();
-        let id = format!("artist-{}-{}", artist.id, self.key());
+        let id = SharedString::from(format!("artist-{}-{}", artist.id, self.key()));
         let opacity = super::shelf_opacity(&id, visible, theme, window, cx);
+        let key = SectionKey::cards(&layout, window);
         visible.then(|| {
-            let width = px(layout.column_width);
-            let columns = hits
-                .iter()
-                .map(|&hit| {
-                    artwork_tile(
-                        app,
-                        self.key(),
-                        hit,
-                        width,
-                        ArtworkCaption::Creator,
+            viewport
+                .shelf(&id, key, window, cx, |window, cx| {
+                    let width = px(layout.column_width);
+                    Shelf::render_lazy_optional(
+                        id.clone(),
+                        self.heading(app, artist, window, cx),
+                        layout,
+                        hits.len(),
+                        |index, window, cx| {
+                            artwork_tile(
+                                app,
+                                self.key(),
+                                hits[index],
+                                width,
+                                ArtworkCaption::Creator,
+                                window,
+                                cx,
+                            )
+                            .into_any_element()
+                        },
+                        theme,
+                        app.displayed_ambient_stops(),
+                        Some(cx.listener(move |app, _, _, cx| app.open_section(self.stage(), cx))),
                         window,
                         cx,
                     )
-                    .into_any_element()
                 })
-                .collect();
-            Shelf {
-                id: id.into(),
-                heading: self.heading(app, artist, window, cx),
-                layout,
-                columns,
-            }
-            .render(
-                theme,
-                app.displayed_ambient_stops(),
-                cx.listener(move |app, _, _, cx| app.open_section(self.stage(), cx)),
-                window,
-                cx,
-            )
-            .opacity(opacity)
+                .opacity(opacity)
         })
     }
 

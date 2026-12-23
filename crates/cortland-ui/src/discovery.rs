@@ -16,6 +16,7 @@ use crate::{
         loading_indicator::loading_indicator,
         motion_artwork::{MotionArtwork, MotionArtworkShape},
         playback_glyph::PlaybackGlyph,
+        section_viewport::{SectionKey, SectionSlots, SectionViewport},
         shelf::{Shelf, ShelfHeading, ShelfLayout},
         song_artwork::{PlaybackArtworkOverlay, playback_glyph_size},
         song_row_text::{SongRowText, song_row_subtitle},
@@ -35,25 +36,91 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 const MUSIC_VIDEO_ASPECT: f32 =
     MUSIC_VIDEO_ARTWORK_SIZE.0 as f32 / MUSIC_VIDEO_ARTWORK_SIZE.1 as f32;
+/// Pages whose section geometry stays available for a return visit.
+const RETAINED_PAGES: usize = 32;
 const STATION_CARD_ARTWORK_SIZE: CardArtworkSize = CardArtworkSize::Natural(640);
 
 #[derive(Default)]
 pub(super) struct DiscoveryState {
     pages: HashMap<DiscoveryPage, DiscoveryLoad>,
+    /// Most recently used last.
+    sections: RefCell<Vec<(SharedString, Rc<RefCell<SectionSlots>>)>>,
+}
+
+impl DiscoveryState {
+    fn section_slots(&self, page: SharedString) -> Rc<RefCell<SectionSlots>> {
+        let mut pages = self.sections.borrow_mut();
+        let entry = match pages.iter().position(|(id, _)| *id == page) {
+            Some(index) => pages.remove(index),
+            None => (page, Rc::default()),
+        };
+        if pages.len() == RETAINED_PAGES {
+            pages.remove(0);
+        }
+        let slots = entry.1.clone();
+        pages.push(entry);
+        slots
+    }
 }
 
 enum DiscoveryLoad {
     Loading,
-    Preview(DiscoveryFeed),
+    Preview {
+        feed: DiscoveryFeed,
+        batches: Batches,
+    },
     Ready {
         feed: DiscoveryFeed,
         retrying: bool,
-        preview_sections: usize,
+        batches: Batches,
     },
     Failed(CoreError),
 }
 
+/// How many sections the page had after each delivery. Every batch fades in on arrival.
+#[derive(Default)]
+struct Batches(Vec<usize>);
+
+impl Batches {
+    fn deliver(&mut self, previous: &[DiscoverySection], next: &[DiscoverySection]) -> usize {
+        let extends = !self.0.is_empty()
+            && next.len() >= previous.len()
+            && previous.iter().zip(next).all(|(a, b)| a.id == b.id);
+        if !extends {
+            self.0.clear();
+        }
+        self.0.push(next.len());
+        if extends { previous.len() } else { 0 }
+    }
+
+    fn latest(&self) -> usize {
+        self.0.len().saturating_sub(1)
+    }
+
+    fn containing(&self, section: usize) -> usize {
+        self.0.partition_point(|&count| count <= section)
+    }
+
+    /// `progress` follows the latest batch, and the first batch belongs to the page's own reveal.
+    fn opacity(batch: usize, progress: f32) -> f32 {
+        (progress - batch as f32 + 1.).clamp(0., 1.)
+    }
+}
+
 impl CortlandApp {
+    pub(crate) fn section_viewport(
+        &self,
+        page: impl Into<SharedString>,
+        window: &Window,
+    ) -> SectionViewport {
+        SectionViewport::new(
+            self.discovery.section_slots(page.into()),
+            self.stage_scroll(),
+            &self.focus_handle,
+            window,
+        )
+    }
+
     pub(super) fn discovery_requested(&self, page: DiscoveryPage) -> bool {
         self.discovery.pages.contains_key(&page)
     }
@@ -72,42 +139,41 @@ impl CortlandApp {
             None,
             move |provider, publish| provider.discovery_progressively(page, publish),
             move |app, sections, _| {
-                if !matches!(app.discovery.pages.get(&page), Some(DiscoveryLoad::Loading)) {
-                    return;
-                }
-                app.cache_discovery(&sections);
+                let (previous, mut batches) = match app.discovery.pages.get_mut(&page) {
+                    Some(DiscoveryLoad::Loading) => Default::default(),
+                    Some(DiscoveryLoad::Preview { feed, batches }) => {
+                        (std::mem::take(feed), std::mem::take(batches))
+                    }
+                    _ => return,
+                };
+                let published = batches.deliver(&previous.sections, &sections);
+                app.cache_discovery(&sections[published..]);
                 app.discovery.pages.insert(
                     page,
-                    DiscoveryLoad::Preview(DiscoveryFeed {
-                        sections,
-                        ..DiscoveryFeed::default()
-                    }),
+                    DiscoveryLoad::Preview {
+                        feed: DiscoveryFeed {
+                            sections,
+                            ..DiscoveryFeed::default()
+                        },
+                        batches,
+                    },
                 );
             },
             move |app, result, _| {
                 let load = match result {
                     Ok(feed) => {
-                        let published = match app.discovery.pages.get(&page) {
-                            Some(DiscoveryLoad::Preview(preview)) => {
-                                let previous = preview.sections.iter().map(|section| &section.id);
-                                let next = feed
-                                    .sections
-                                    .iter()
-                                    .take(previous.len())
-                                    .map(|section| &section.id);
-                                if next.eq(previous) {
-                                    preview.sections.len()
-                                } else {
-                                    0
-                                }
+                        let (previous, mut batches) = match app.discovery.pages.get_mut(&page) {
+                            Some(DiscoveryLoad::Preview { feed, batches }) => {
+                                (std::mem::take(feed), std::mem::take(batches))
                             }
-                            _ => 0,
+                            _ => Default::default(),
                         };
+                        let published = batches.deliver(&previous.sections, &feed.sections);
                         app.cache_discovery(&feed.sections[published..]);
                         DiscoveryLoad::Ready {
                             feed,
                             retrying: false,
-                            preview_sections: published,
+                            batches,
                         }
                     }
                     Err(error) => {
@@ -133,7 +199,7 @@ impl CortlandApp {
         match self.discovery.pages.get_mut(&page) {
             Some(
                 DiscoveryLoad::Loading
-                | DiscoveryLoad::Preview(_)
+                | DiscoveryLoad::Preview { .. }
                 | DiscoveryLoad::Ready { retrying: true, .. },
             ) => return,
             Some(DiscoveryLoad::Ready { retrying, .. }) => *retrying = true,
@@ -194,7 +260,9 @@ impl CortlandApp {
         let settled = matches!(
             load,
             Some(
-                DiscoveryLoad::Preview(_) | DiscoveryLoad::Ready { .. } | DiscoveryLoad::Failed(_)
+                DiscoveryLoad::Preview { .. }
+                    | DiscoveryLoad::Ready { .. }
+                    | DiscoveryLoad::Failed(_)
             )
         );
         let reveal = spring(
@@ -206,26 +274,21 @@ impl CortlandApp {
             cx,
         )
         .clamp(0., 1.);
-        let (preview_sections, previewing) = match load {
-            Some(DiscoveryLoad::Preview(feed)) => (feed.sections.len(), true),
-            Some(DiscoveryLoad::Ready {
-                preview_sections, ..
-            }) => (*preview_sections, false),
-            _ => (0, false),
+        let latest_batch = match load {
+            Some(DiscoveryLoad::Preview { batches, .. } | DiscoveryLoad::Ready { batches, .. }) => {
+                batches.latest()
+            }
+            _ => 0,
         };
-        let append_reveal = if preview_sections > 0 {
-            spring(
-                (title, "discovery-remaining-shelves"),
-                f32::from(!previewing),
-                Spring::new(Duration::from_millis(220))
-                    .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
-                window,
-                cx,
-            )
-            .clamp(0., 1.)
-        } else {
-            1.
-        };
+        let batch_reveal = spring(
+            (title, "discovery-remaining-shelves"),
+            latest_batch as f32,
+            Spring::new(Duration::from_millis(220))
+                .with_travel(!theme.reduce_motion && !cx.reduce_motion()),
+            window,
+            cx,
+        );
+        let append_reveal = Batches::opacity(latest_batch, batch_reveal);
         let stage = self.viewport_metrics(window).stage_w;
         let inset = browse_page_inset(stage).to_pixels(window.rem_size());
         let content = match load {
@@ -252,37 +315,12 @@ impl CortlandApp {
                 .px(inset)
                 .opacity(reveal)
                 .into_any_element(),
-            Some(DiscoveryLoad::Preview(feed) | DiscoveryLoad::Ready { feed, .. }) => {
+            Some(
+                DiscoveryLoad::Preview { feed, batches }
+                | DiscoveryLoad::Ready { feed, batches, .. },
+            ) => {
                 let retrying = matches!(load, Some(DiscoveryLoad::Ready { retrying: true, .. }));
-                let heights_state = window
-                    .use_keyed_state(
-                        (ElementId::from("discovery-section-heights"), title),
-                        cx,
-                        |_, _| Rc::new(RefCell::new((0.0_f32, Vec::<Pixels>::new()))),
-                    )
-                    .read(cx)
-                    .clone();
-                {
-                    let mut state = heights_state.borrow_mut();
-                    if (state.0 - stage).abs() > 1.0 || state.1.len() != feed.sections.len() {
-                        state.0 = stage;
-                        state.1.clear();
-                        state.1.resize(feed.sections.len(), Pixels::ZERO);
-                    }
-                }
-                let scroll = self.stage_scroll();
-                let scroll_top = (-scroll.offset().y).max(Pixels::ZERO);
-                let viewport_h = scroll
-                    .bounds()
-                    .size
-                    .height
-                    .max(window.viewport_size().height);
-                let overscan = px(480.);
-                let visible_min = (scroll_top - overscan).max(Pixels::ZERO);
-                let visible_max = scroll_top + viewport_h + overscan;
-                let section_gap = rems(1.75).to_pixels(window.rem_size());
-                let a11y = window.is_a11y_active();
-
+                let viewport = self.section_viewport(title, window);
                 let mut content = div()
                     .w_full()
                     .min_w_0()
@@ -292,42 +330,26 @@ impl CortlandApp {
                     .gap_7()
                     .opacity(reveal);
                 let mut any_visible = false;
-                let mut cursor_y = rems(7.5).to_pixels(window.rem_size());
                 for (index, section) in feed.sections.iter().enumerate() {
                     if self.skips_explicit() && section.items.iter().all(explicit_item) {
                         continue;
                     }
                     any_visible = true;
-                    let measured = heights_state.borrow().1[index];
-                    let in_view = a11y
-                        || measured <= Pixels::ZERO
-                        || (cursor_y + measured >= visible_min && cursor_y <= visible_max);
-                    if in_view {
-                        let id = format!("discovery-section:{title}:{index}:{}", section.id);
-                        let shelf = self.render_discovery_section(id, section, stage, window, cx);
-                        let heights = heights_state.clone();
-                        let measure = canvas(
-                            move |bounds, _, _| {
-                                if bounds.size.height > Pixels::ZERO {
-                                    let mut state = heights.borrow_mut();
-                                    if let Some(slot) = state.1.get_mut(index) {
-                                        *slot = bounds.size.height;
-                                    }
-                                }
-                            },
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0();
-                        content =
-                            content.child(shelf.relative().child(measure).when(
-                                preview_sections > 0 && index >= preview_sections,
-                                |shelf| shelf.opacity(append_reveal),
-                            ));
-                    } else {
-                        content = content.child(div().w_full().h(measured).flex_none());
-                    }
-                    cursor_y += measured + section_gap;
+                    let id = SharedString::from(format!(
+                        "discovery-section:{title}:{index}:{}",
+                        section.id
+                    ));
+                    let shelf = viewport.shelf(
+                        &id,
+                        self.discovery_section_key(section, stage, window),
+                        window,
+                        cx,
+                        |window, cx| self.render_discovery_section(&id, section, stage, window, cx),
+                    );
+                    let batch = batches.containing(index);
+                    content = content.child(shelf.when(batch > 0, |shelf| {
+                        shelf.opacity(Batches::opacity(batch, batch_reveal))
+                    }));
                 }
                 if feed.account_required {
                     content = content.child(
@@ -423,9 +445,36 @@ impl CortlandApp {
             .child(control)
     }
 
+    fn discovery_section_key(
+        &self,
+        section: &DiscoverySection,
+        stage: f32,
+        window: &Window,
+    ) -> SectionKey {
+        let rem = window.rem_size();
+        let gutter = f32::from(browse_page_inset(stage).to_pixels(rem));
+        // Details wrap across the page. Wide artwork shrinks its whole shelf to fit.
+        let follows_page = section.detail.is_some()
+            || section.items.iter().any(|item| {
+                matches!(
+                    item,
+                    DiscoveryItem::MusicVideo(_) | DiscoveryItem::Station { .. }
+                )
+            });
+        SectionKey {
+            column_width: discovery_shelf_layout(section.layout, stage, gutter).column_width,
+            rem,
+            page_width: if follows_page { stage } else { 0. },
+            // A recommendation heading carries artwork.
+            variant: usize::from(self.skips_explicit())
+                + 2 * usize::from(section.recommendation.is_some()),
+            tab_stops: true,
+        }
+    }
+
     fn render_discovery_section(
         &self,
-        section_key: String,
+        section_key: &SharedString,
         section: &DiscoverySection,
         stage: f32,
         window: &mut Window,
@@ -433,23 +482,12 @@ impl CortlandApp {
     ) -> Div {
         let inset = browse_page_inset(stage).to_pixels(window.rem_size());
         let gutter = f32::from(inset);
-        let inner = stage - 2. * gutter;
         let items = section
             .items
             .iter()
             .filter(|item| !self.skips_explicit() || !explicit_item(item))
             .collect::<Vec<_>>();
-        let layout = match section.layout {
-            DiscoveryLayout::Covers => {
-                ShelfLayout::scaled_cards(stage, gutter, inner < 600., BROWSE_COVER_TILE_SCALE)
-            }
-            DiscoveryLayout::Portrait => ShelfLayout::editorial(stage, gutter, 224.),
-            DiscoveryLayout::Feature => {
-                ShelfLayout::editorial(stage, gutter, (inner * 0.68).clamp(340., 540.))
-            }
-            DiscoveryLayout::Stations => ShelfLayout::editorial(stage, gutter, 164.),
-            DiscoveryLayout::Rows => ShelfLayout::rows(stage, gutter, inner < 600.),
-        };
+        let layout = discovery_shelf_layout(section.layout, stage, gutter);
         let layout = if matches!(
             section.layout,
             DiscoveryLayout::Covers | DiscoveryLayout::Stations
@@ -501,7 +539,7 @@ impl CortlandApp {
             .map(|i| size(px(layout.width_for_column(i)), px(layout.column_width)))
             .collect();
         let shelf = Shelf::render_lazy_optional(
-            section_key.clone().into(),
+            section_key.clone(),
             heading,
             layout,
             column_count,
@@ -547,6 +585,10 @@ impl CortlandApp {
             .child(shelf)
     }
 
+    pub(crate) fn music_video_artwork_height(width: f32) -> f32 {
+        width / MUSIC_VIDEO_ASPECT
+    }
+
     pub(crate) fn render_music_video_card(
         &self,
         card_key: String,
@@ -559,7 +601,7 @@ impl CortlandApp {
             card_key,
             None,
             (&DiscoveryItem::MusicVideo(video.clone()), None),
-            size(px(width), px(width / MUSIC_VIDEO_ASPECT)),
+            size(px(width), px(Self::music_video_artwork_height(width))),
             window,
             cx,
         )
@@ -1056,6 +1098,21 @@ impl CortlandApp {
     }
 }
 
+fn discovery_shelf_layout(layout: DiscoveryLayout, stage: f32, gutter: f32) -> ShelfLayout {
+    let inner = stage - 2. * gutter;
+    match layout {
+        DiscoveryLayout::Covers => {
+            ShelfLayout::scaled_cards(stage, gutter, inner < 600., BROWSE_COVER_TILE_SCALE)
+        }
+        DiscoveryLayout::Portrait => ShelfLayout::editorial(stage, gutter, 224.),
+        DiscoveryLayout::Feature => {
+            ShelfLayout::editorial(stage, gutter, (inner * 0.68).clamp(340., 540.))
+        }
+        DiscoveryLayout::Stations => ShelfLayout::editorial(stage, gutter, 164.),
+        DiscoveryLayout::Rows => ShelfLayout::rows(stage, gutter, inner < 600.),
+    }
+}
+
 fn shelf_song_queue(scope: TrackPlayback, items: &[&DiscoveryItem]) -> Option<Vec<QueuedTrack>> {
     let tracks = items
         .iter()
@@ -1099,7 +1156,57 @@ fn discovery_message(text: impl Into<SharedString>, theme: CortlandTheme) -> Div
 
 #[cfg(test)]
 mod tests {
-    use super::{DiscoveryItem, sample_library, shelf_song_queue};
+    use super::{
+        Batches, DiscoveryItem, DiscoveryLayout, DiscoverySection, DiscoveryState, RETAINED_PAGES,
+        Rc, sample_library, shelf_song_queue,
+    };
+
+    #[test]
+    fn section_geometry_is_kept_for_recent_pages_only() {
+        let state = DiscoveryState::default();
+        let first = state.section_slots("0".into());
+        for page in 1..RETAINED_PAGES {
+            state.section_slots(page.to_string().into());
+        }
+        assert!(Rc::ptr_eq(&first, &state.section_slots("0".into())));
+        // The revisit made page 1 the oldest.
+        let second = state.section_slots("1".into());
+        for page in 0..RETAINED_PAGES {
+            state.section_slots(format!("new-{page}").into());
+        }
+        assert_eq!(state.sections.borrow().len(), RETAINED_PAGES);
+        assert!(!Rc::ptr_eq(&second, &state.section_slots("1".into())));
+    }
+
+    #[test]
+    fn each_delivery_reveals_only_the_shelves_it_added() {
+        let section = |id: usize| DiscoverySection {
+            id: id.to_string(),
+            title: String::new(),
+            detail: None,
+            recommendation: None,
+            layout: DiscoveryLayout::Covers,
+            url: None,
+            items: Vec::new(),
+        };
+        let page = |count| (0..count).map(section).collect::<Vec<_>>();
+        let mut batches = Batches::default();
+        assert_eq!(batches.deliver(&[], &page(1)), 0);
+        assert_eq!(batches.deliver(&page(1), &page(3)), 1);
+        assert_eq!(batches.deliver(&page(3), &page(4)), 3);
+        assert_eq!(
+            [0, 1, 2, 3].map(|index| batches.containing(index)),
+            [0, 1, 1, 2]
+        );
+        // Mid-fade, earlier shelves stay opaque while the newest is still arriving.
+        assert_eq!(
+            [0, 1, 2].map(|batch| Batches::opacity(batch, 1.5)),
+            [1., 1., 0.5]
+        );
+        // A page that no longer extends its preview starts over as one opaque batch.
+        assert_eq!(batches.deliver(&page(4), &[section(9), section(1)]), 0);
+        assert_eq!((batches.latest(), batches.containing(1)), (0, 0));
+    }
 
     #[test]
     fn only_song_shelves_form_a_source_and_preserve_occurrences() {

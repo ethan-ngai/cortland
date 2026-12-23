@@ -8,8 +8,8 @@ use crate::{
     components::{
         artwork_intent::ArtworkIntentTarget,
         artwork_tile::{
-            ArtworkTileLayout, TileCaption, TileCaptionStyle, album_subtitle_action,
-            album_subtitle_destination, artwork_subtitle,
+            ARTWORK_TILE_GAP, ArtworkTileLayout, TileCaption, TileCaptionStyle,
+            album_subtitle_action, album_subtitle_destination, artwork_subtitle,
         },
         collection_play::CollectionPlay,
         destination_link::DestinationLinkAction,
@@ -23,6 +23,7 @@ use crate::{
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::PlaybackGlyph,
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
+        section_viewport::{GridRow, SectionKey, SectionViewport},
         shelf::{SECTION_HEADING_HEIGHT, Shelf, ShelfLayout, section_heading},
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
@@ -38,7 +39,7 @@ use crate::{
         release_date::release_date_label,
     },
 };
-use cortland_core::{Artist, SearchResultId};
+use cortland_core::{Artist, Collection, SearchResultId};
 use cortland_core::{ArtistConcert, ArtistReleaseSummary, ArtistTopSong};
 use gpui_kit::{
     base::{Spring, spring},
@@ -66,7 +67,18 @@ const RELEASE_SHELF_STAGES: &[StageView] = &[
     StageView::AppearsOn,
 ];
 
+/// Rows of an expanded song list that are built together.
+const SONG_BAND: usize = 8;
+const RELEASE_CARD_WIDTH: Pixels = px(148.);
+/// Approximate top of an expanded section's content, used only before its first layout.
+const SECTION_CONTENT_TOP: Rems = rems(8.5);
+
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Captions truncate to one line unless the provider text breaks them.
+fn single_line(text: &str) -> bool {
+    !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
 
 fn shelf_opacity(
     id: &str,
@@ -127,7 +139,7 @@ pub(crate) fn render_artist_stage(
 ) -> impl IntoElement {
     let theme = app.theme();
     let (backdrop, backdrop_id) = app.active_backdrop();
-    let artist = app.active_artist().expect("artist stage is ready").clone();
+    let artist = app.active_artist().expect("artist stage is ready");
     let (logo, logo_loading) = app.artist_logo();
     // A cached portrait must not get ahead of the selected header artwork.
     let portrait = (app.artist_uses_portrait() && !logo_loading)
@@ -269,112 +281,158 @@ pub(crate) fn render_artist_stage(
         (None, None) => String::new(),
     };
 
-    let latest_section = artist.latest_release.clone().map(|latest| {
-        let cover = app.cover_for(&latest.id);
-        let demand = app.demand_registered_cover(&latest.id, cx);
-        let is_saved = app.is_collection_saved(&latest.id);
-        let target_collection = latest.collection_id.clone();
-        let save_id = latest.id.clone();
+    let latest_section = |cx: &mut Context<CortlandApp>| {
+        artist.latest_release.clone().map(|latest| {
+            let cover = app.cover_for(&latest.id);
+            let demand = app.demand_registered_cover(&latest.id, cx);
+            let is_saved = app.is_collection_saved(&latest.id);
+            let target_collection = latest.collection_id.clone();
+            let save_id = latest.id.clone();
 
-        div()
-            .w(px(band.release_width))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_3p5()
-            .relative()
-            .children(demand)
-            .child(section_heading("Latest Release", &theme))
-            .child(SpringLatestReleaseCard::new(
-                latest,
-                cover,
-                is_saved,
-                theme,
-                backdrop.clone(),
-                backdrop_id,
-                cx.weak_entity(),
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(cid) = &target_collection {
-                        this.select_collection(cid, cx);
-                    }
-                }),
-                cx.listener(move |this, _, _, cx| {
-                    this.toggle_save_by_id(&save_id, cx);
-                }),
-            ))
-    });
+            div()
+                .w(px(band.release_width))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_3p5()
+                .relative()
+                .children(demand)
+                .child(section_heading("Latest Release", &theme))
+                .child(SpringLatestReleaseCard::new(
+                    latest,
+                    cover,
+                    is_saved,
+                    theme,
+                    backdrop.clone(),
+                    backdrop_id,
+                    cx.weak_entity(),
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(cid) = &target_collection {
+                            this.select_collection(cid, cx);
+                        }
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        this.toggle_save_by_id(&save_id, cx);
+                    }),
+                ))
+        })
+    };
 
     let mut songs_layout = rows(stage_w - stage_px - band.songs_left);
     songs_layout.left_inset = 0.;
 
     let top_song_columns = artist.top_songs.len().div_ceil(3);
-    let top_songs_section = Shelf::render_lazy_optional(
-        format!("artist-{}-top-songs", artist.id).into(),
-        "Top Songs".into(),
-        songs_layout,
-        top_song_columns,
-        |col, _, cx| {
-            let start = col * 3;
-            let end = (start + 3).min(artist.top_songs.len());
-            let songs = &artist.top_songs[start..end];
-            div()
-                .flex()
-                .flex_col()
-                .children(songs.iter().cloned().enumerate().map(|(idx, song)| {
-                    render_top_song_row(song, start + idx, start..end, app, &theme, cx)
-                }))
-                .into_any_element()
-        },
-        theme,
-        app.displayed_ambient_stops(),
-        Some(cx.listener(|this, _, _, cx| this.open_section(StageView::TopSongs, cx))),
-        window,
-        cx,
-    )
-    .w_auto()
-    .flex_1()
-    .opacity(songs_opacity);
+    let top_songs_id = SharedString::from(format!("artist-{}-top-songs", artist.id));
+    let top_songs_section = |window: &mut Window, cx: &mut Context<CortlandApp>| {
+        Shelf::render_lazy_optional(
+            top_songs_id.clone(),
+            "Top Songs".into(),
+            songs_layout,
+            top_song_columns,
+            |col, _, cx| {
+                let start = col * 3;
+                let end = (start + 3).min(artist.top_songs.len());
+                let songs = &artist.top_songs[start..end];
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(songs.iter().cloned().enumerate().map(|(idx, song)| {
+                        render_top_song_row(song, start + idx, start..end, app, &theme, cx)
+                    }))
+                    .into_any_element()
+            },
+            theme,
+            app.displayed_ambient_stops(),
+            Some(cx.listener(|this, _, _, cx| this.open_section(StageView::TopSongs, cx))),
+            window,
+            cx,
+        )
+        .w_auto()
+        .flex_1()
+        .opacity(songs_opacity)
+    };
+    let viewport = app.section_viewport(format!("artist:{}", artist.id), window);
+    let band_key = SectionKey {
+        column_width: band.songs_margin,
+        rem: window.rem_size(),
+        page_width: stage_w,
+        variant: artist.top_songs.len().min(3) * 2 + usize::from(artist.latest_release.is_some()),
+        tab_stops: true,
+    };
+    // Latest Release and the Top Songs shelf, which bleeds to the right edge.
+    let songs_band = viewport.shelf(&top_songs_id, band_key, window, cx, |window, cx| {
+        div()
+            .w_full()
+            .min_w_0()
+            .pl(px(stage_px))
+            .min_h(px(band.min_height))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .children(latest_section(cx))
+            .when(has_songs, |row| {
+                row.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .mt(px(band.songs_margin))
+                        .pl(px(band.songs_left))
+                        .child(top_songs_section(window, cx)),
+                )
+            })
+    });
     let release_shelves = RELEASE_SHELF_STAGES
         .iter()
         .filter_map(|&stage| {
-            let (key, title, releases) = release_section(&artist, stage)?;
+            let (key, title, releases) = release_section(artist, stage)?;
             let visible = !releases.is_empty();
-            let id = format!("artist-{}-{key}", artist.id);
+            let id = SharedString::from(format!("artist-{}-{key}", artist.id));
             let opacity = shelf_opacity(&id, visible, theme, window, cx);
             visible.then(|| {
                 let mut layout = cards();
                 layout.vertical_padding = 18.;
                 let card_width = layout.column_width;
-                Shelf::render_lazy_optional(
-                    id.into(),
-                    title.into(),
-                    layout,
-                    releases.len(),
-                    |idx, _, cx| {
-                        SpringAlbumCard::new(&releases[idx], card_width, stage, app, cx)
-                            .into_any_element()
-                    },
-                    theme,
-                    app.displayed_ambient_stops(),
-                    Some(cx.listener(move |this, _, _, cx| this.open_section(stage, cx))),
-                    window,
-                    cx,
-                )
-                .gap_1()
-                .opacity(opacity)
+                let key = SectionKey::cards(&layout, window);
+                viewport
+                    .shelf(&id, key, window, cx, |window, cx| {
+                        Shelf::render_lazy_optional(
+                            id.clone(),
+                            title.into(),
+                            layout,
+                            releases.len(),
+                            |idx, _, cx| {
+                                SpringAlbumCard::new(&releases[idx], card_width, stage, app, cx)
+                                    .into_any_element()
+                            },
+                            theme,
+                            app.displayed_ambient_stops(),
+                            Some(cx.listener(move |this, _, _, cx| this.open_section(stage, cx))),
+                            window,
+                            cx,
+                        )
+                        .gap_1()
+                    })
+                    .opacity(opacity)
             })
         })
         .collect::<Vec<_>>();
 
     let similar_artists =
-        ArtworkSection::SimilarArtists.render_shelf(app, &artist, cards(), window, cx);
+        ArtworkSection::SimilarArtists.render_shelf(app, artist, cards(), &viewport, window, cx);
     let featured_playlists =
-        ArtworkSection::FeaturedPlaylists.render_shelf(app, &artist, cards(), window, cx);
+        ArtworkSection::FeaturedPlaylists.render_shelf(app, artist, cards(), &viewport, window, cx);
     let video_shelves = [StageView::TopMusicVideos, StageView::FeaturedMusicVideos]
         .into_iter()
         .filter_map(|stage| {
             music_videos::render_music_video_shelf(
-                app, &artist, stage, stage_w, stage_px, window, cx,
+                app,
+                artist,
+                stage,
+                (stage_w, stage_px),
+                &viewport,
+                window,
+                cx,
             )
         })
         .collect::<Vec<_>>();
@@ -393,7 +451,8 @@ pub(crate) fn render_artist_stage(
                 .flex_1()
                 .w_full()
                 .min_w_0()
-                .overflow_y_scroll().track_scroll(app.stage_scroll())
+                .overflow_y_scroll()
+                .track_scroll(app.stage_scroll())
                 .restrict_scroll_to_axis()
                 .pb(px(112.))
                 .flex()
@@ -404,7 +463,13 @@ pub(crate) fn render_artist_stage(
                         .relative()
                         .w_full()
                         .min_h(px(hero_h))
-                        .on_mouse_down(MouseButton::Right, menu_trigger(cx.weak_entity(), MenuTarget::new(SearchResultId::Artist(artist.id.clone()))))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            menu_trigger(
+                                cx.weak_entity(),
+                                MenuTarget::new(SearchResultId::Artist(artist.id.clone())),
+                            ),
+                        )
                         .when_some(portrait, |hero, portrait_img| {
                             hero.child(
                                 div()
@@ -422,7 +487,11 @@ pub(crate) fn render_artist_stage(
                             )
                         })
                         .when_some(wide, |hero, scene| {
-                            hero.child(scene.render(theme, window_edge, window, cx).opacity(wide_opacity))
+                            hero.child(
+                                scene
+                                    .render(theme, window_edge, window, cx)
+                                    .opacity(wide_opacity),
+                            )
                         })
                         .child(
                             div()
@@ -499,9 +568,11 @@ pub(crate) fn render_artist_stage(
                                             .text_size(px(14.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .opacity(0.55 + 0.45 * play_opacity)
-                                            .when(can_play_all, |button| button.on_click(cx.listener(|this, _, _, cx| {
-                                                this.play_artist_top_songs(cx)
-                                            })))
+                                            .when(can_play_all, |button| {
+                                                button.on_click(cx.listener(|this, _, _, cx| {
+                                                    this.play_artist_top_songs(cx)
+                                                }))
+                                            })
                                             .child(icon(
                                                 CortlandIcon::Play,
                                                 px(14.5),
@@ -523,11 +594,13 @@ pub(crate) fn render_artist_stage(
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_artist_bio(cx)
                                             }))
-                                            .child(icon(
-                                                CortlandIcon::Info,
-                                                px(16.),
-                                                theme.text_primary.alpha(0.92),
-                                            )),
+                                            .child(
+                                                icon(
+                                                    CortlandIcon::Info,
+                                                    px(16.),
+                                                    theme.text_primary.alpha(0.92),
+                                                ),
+                                            ),
                                         )
                                         .child(
                                             LiquidGlass::new(
@@ -552,38 +625,22 @@ pub(crate) fn render_artist_stage(
                                                     this.toggle_favorite_artist(cx)
                                                 }))
                                             })
-                                            .child(favorite_glyph(
-                                                "artist-hero-favorite-glyph",
-                                                is_fav_artist,
-                                                favorite_hovered,
-                                                px(16.),
-                                                theme,
-                                                window,
-                                                cx,
-                                            )),
+                                            .child(
+                                                favorite_glyph(
+                                                    "artist-hero-favorite-glyph",
+                                                    is_fav_artist,
+                                                    favorite_hovered,
+                                                    px(16.),
+                                                    theme,
+                                                    window,
+                                                    cx,
+                                                ),
+                                            ),
                                         ),
                                 ),
                         ),
                 )
-                // Latest Release + horizontally scrollable Top Songs band
-                // (Top Songs bleeds cleanly to the right edge so extra columns peek in)
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .pl(px(stage_px))
-                        .min_h(px(band.min_height))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .children(latest_section)
-                        .when(has_songs, |row| row.child(
-                            div().w_full().min_w_0().flex()
-                                .mt(px(band.songs_margin))
-                                .pl(px(band.songs_left))
-                                .child(top_songs_section)
-                        )),
-                )
+                .child(songs_band)
                 .children(release_shelves)
                 .children(featured_playlists)
                 .children(video_shelves)
@@ -595,6 +652,7 @@ pub(crate) fn render_artist_stage(
                             &artist.id,
                             concerts,
                             rows(stage_w),
+                            &viewport,
                             window,
                             cx,
                         )
@@ -806,6 +864,19 @@ fn release_section(
     }
 }
 
+/// Appears On cards credit their album artist in place of the year.
+fn release_credit<'a>(
+    app: &'a CortlandApp,
+    release: &ArtistReleaseSummary,
+    stage: StageView,
+) -> Option<&'a Collection> {
+    let id = release.collection_id.as_deref()?;
+    (stage == StageView::AppearsOn)
+        .then(|| app.library().collection(id))
+        .flatten()
+        .filter(|album| !album.subtitle.is_empty())
+}
+
 pub fn render_artist_section(
     app: &CortlandApp,
     window: &mut Window,
@@ -816,6 +887,8 @@ pub fn render_artist_section(
         return div().into_any_element();
     };
     let stage = app.stage_view();
+    let viewport = app.section_viewport(format!("artist:{}:{stage:?}", artist.id), window);
+    let rem = window.rem_size();
     let releases = release_section(artist, stage);
     let title = match stage {
         StageView::UpcomingConcerts => UPCOMING_CONCERTS,
@@ -867,7 +940,7 @@ pub fn render_artist_section(
             Some(ArtworkSection::FeaturedPlaylists.render_grid(app, artist, window, cx))
         }
         StageView::TopMusicVideos | StageView::FeaturedMusicVideos => Some(
-            music_videos::render_music_video_grid(app, artist, stage, window, cx),
+            music_videos::render_music_video_grid(app, artist, stage, &viewport, window, cx),
         ),
         _ => None,
     };
@@ -883,31 +956,97 @@ pub fn render_artist_section(
         .clamp(0., 1.);
         if !concerts_loading {
             page = page.child(
-                concerts::schedule(app.artist_concerts().unwrap_or_default(), theme)
-                    .opacity(opacity),
+                concerts::schedule(
+                    app.artist_concerts().unwrap_or_default(),
+                    app.viewport_metrics(window).stage_w,
+                    theme,
+                    &viewport,
+                    window,
+                    cx,
+                )
+                .opacity(opacity),
             );
         }
     } else if let Some(grid) = related_grid {
         page = page.child(grid);
     } else if let Some((_, _, releases)) = releases {
-        page = page.child(
-            div().flex().flex_wrap().gap_4().children(
-                releases
-                    .iter()
-                    .map(|release| SpringAlbumCard::new(release, 148., app.stage_view(), app, cx)),
-            ),
-        );
+        let available = px(app.viewport_metrics(window).stage_w) - rems(2.5).to_pixels(rem);
+        let artwork = RELEASE_CARD_WIDTH + ARTWORK_TILE_GAP.to_pixels(rem);
+        let captions =
+            [false, true].map(|subtitle| TileCaptionStyle::ArtistRelease.height(subtitle, window));
+        page = page.child(viewport.grid(
+            "releases",
+            releases.len(),
+            (available, RELEASE_CARD_WIDTH, rems(1.).to_pixels(rem)),
+            (SECTION_CONTENT_TOP.to_pixels(rem), |row| {
+                let (mut subtitles, mut tab_stops, mut one_line) = (false, false, true);
+                for release in &releases[row] {
+                    let credit = release_credit(app, release, stage);
+                    subtitles |= credit.is_some() || release.release_year > 0;
+                    // The play button and album artist link take focus. The card does not.
+                    tab_stops = tab_stops
+                        || release
+                            .collection_id
+                            .as_deref()
+                            .is_some_and(|id| app.can_request_collection_playback(id))
+                        || credit
+                            .is_some_and(|album| album_subtitle_destination(app, album).is_some());
+                    one_line &= single_line(&release.title)
+                        && credit.is_none_or(|album| single_line(&album.subtitle));
+                }
+                GridRow {
+                    height: one_line.then(|| artwork + captions[usize::from(subtitles)]),
+                    tab_stops,
+                }
+            }),
+            window,
+            cx,
+            |index, _, cx| {
+                SpringAlbumCard::new(&releases[index], RELEASE_CARD_WIDTH.into(), stage, app, cx)
+                    .into_any_element()
+            },
+        ));
     } else {
-        page = page.children(
-            artist
-                .top_songs
+        let songs = &artist.top_songs;
+        let row = |index: usize, cx: &mut Context<CortlandApp>| {
+            render_top_song_row(songs[index].clone(), index, 0..songs.len(), app, &theme, cx)
+        };
+        // Rows without a queue swipe can shrink to fit the page, so their height is not known.
+        let fixed_height = !app.playback_pending()
+            && songs
                 .iter()
-                .cloned()
-                .enumerate()
-                .map(|(index, song)| {
-                    render_top_song_row(song, index, 0..artist.top_songs.len(), app, &theme, cx)
-                }),
-        );
+                .all(|song| app.supports_song_id(song.playback_id()));
+        if fixed_height {
+            let row_height = rems(SONG_ROW_HEIGHT).to_pixels(rem);
+            let gap = rems(0.75).to_pixels(rem);
+            let mut top = SECTION_CONTENT_TOP.to_pixels(rem);
+            for start in (0..songs.len()).step_by(SONG_BAND) {
+                let end = (start + SONG_BAND).min(songs.len());
+                let height = (row_height + gap) * (end - start) as f32 - gap;
+                page = page.child(viewport.section(
+                    &format!("songs:{start}").into(),
+                    SectionKey {
+                        rem,
+                        variant: end - start,
+                        ..Default::default()
+                    },
+                    Some((top, height)),
+                    window,
+                    cx,
+                    |_, cx| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(gap)
+                            .children((start..end).map(|index| row(index, cx)))
+                    },
+                ));
+                top += height + gap;
+            }
+        } else {
+            page = page.children((0..songs.len()).map(|index| row(index, cx)));
+        }
     }
     let show_status = app.artist_needs_status()
         && (stage != StageView::TopSongs
@@ -1327,11 +1466,7 @@ impl SpringAlbumCard {
         cx: &mut Context<CortlandApp>,
     ) -> Self {
         let target = release.collection_id.clone();
-        let artist_credit = target
-            .as_deref()
-            .filter(|_| stage == StageView::AppearsOn)
-            .and_then(|id| app.library().collection(id))
-            .filter(|album| !album.subtitle.is_empty());
+        let artist_credit = release_credit(app, release, stage);
         Self {
             album: release.clone(),
             subtitle: artist_credit

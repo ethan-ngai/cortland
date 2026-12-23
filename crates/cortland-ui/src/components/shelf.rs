@@ -374,6 +374,20 @@ impl Shelf {
         )
     }
 
+    /// Keeps the horizontal position of a shelf that is not built this draw.
+    pub(crate) fn retain_scroll(
+        id: &SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ScrollHandle {
+        window
+            .use_keyed_state((ElementId::from(id.clone()), "handle"), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_lazy_optional(
         id: SharedString,
@@ -393,12 +407,7 @@ impl Shelf {
             .sum::<f32>()
             - layout.gap;
         let content = content.max(0.);
-        let scroll = window
-            .use_keyed_state((ElementId::from(id.clone()), "handle"), cx, |_, _| {
-                ScrollHandle::new()
-            })
-            .read(cx)
-            .clone();
+        let scroll = Self::retain_scroll(&id, window, cx);
         let page_target =
             window.use_keyed_state((ElementId::from(id.clone()), "page-target"), cx, |_, _| {
                 None::<f32>

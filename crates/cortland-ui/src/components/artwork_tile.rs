@@ -87,6 +87,21 @@ impl TileCaptionStyle {
             Self::Browse | Self::Feature => rems(0.125),
         }
     }
+
+    /// Height of a caption with a single-line title and an optional single-line subtitle.
+    pub(crate) fn height(self, subtitle: bool, window: &Window) -> Pixels {
+        let rem = window.rem_size();
+        let mut style = window.text_style();
+        if let Some(size) = self.title_size() {
+            style.font_size = size.into();
+        }
+        let title = style.line_height_in_pixels(rem);
+        if !subtitle {
+            return title;
+        }
+        style.font_size = self.subtitle_size().into();
+        title + self.gap().to_pixels(rem) + style.line_height_in_pixels(rem)
+    }
 }
 
 pub(crate) struct TileCaption<'a> {

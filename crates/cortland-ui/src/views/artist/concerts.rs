@@ -74,17 +74,26 @@ pub(super) fn shelf(
     artist_id: &str,
     concerts: &[ArtistConcert],
     layout: ShelfLayout,
+    viewport: &SectionViewport,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let theme = app.theme();
-    Shelf {
-        id: format!("artist-{artist_id}-concerts").into(),
-        heading: ShelfHeading::from(UPCOMING_CONCERTS).with_full_listing(),
-        layout,
-        columns: concerts
-            .chunks(3)
-            .map(|events| {
+    let id = SharedString::from(format!("artist-{artist_id}-concerts"));
+    // Undated events have a different row height.
+    let key = SectionKey {
+        variant: concerts.len(),
+        ..SectionKey::cards(&layout, window)
+    };
+    viewport.shelf(&id, key, window, cx, |window, cx| {
+        Shelf::render_lazy_optional(
+            id.clone(),
+            ShelfHeading::from(UPCOMING_CONCERTS).with_full_listing(),
+            layout,
+            concerts.len().div_ceil(3),
+            |column, _, _| {
+                let start = column * 3;
+                let events = &concerts[start..(start + 3).min(concerts.len())];
                 div()
                     .flex()
                     .flex_col()
@@ -95,16 +104,14 @@ pub(super) fn shelf(
                             .map(|(i, event)| row(event, theme, true, i + 1 < events.len())),
                     )
                     .into_any_element()
-            })
-            .collect(),
-    }
-    .render(
-        theme,
-        app.displayed_ambient_stops(),
-        cx.listener(|app, _, _, cx| app.open_section(StageView::UpcomingConcerts, cx)),
-        window,
-        cx,
-    )
+            },
+            theme,
+            app.displayed_ambient_stops(),
+            Some(cx.listener(|app, _, _, cx| app.open_section(StageView::UpcomingConcerts, cx))),
+            window,
+            cx,
+        )
+    })
 }
 
 fn dated(event: &ArtistConcert) -> Option<(&ConcertSchedule, NaiveDate)> {
@@ -112,7 +119,14 @@ fn dated(event: &ArtistConcert) -> Option<(&ConcertSchedule, NaiveDate)> {
     Some((schedule, schedule.local_date.parse().ok()?))
 }
 
-pub(super) fn schedule(events: &[ArtistConcert], theme: CortlandTheme) -> Div {
+pub(super) fn schedule(
+    events: &[ArtistConcert],
+    page_width: f32,
+    theme: CortlandTheme,
+    viewport: &SectionViewport,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
     let mut list = div().flex_none().flex().flex_col();
     if events.is_empty() {
         return list
@@ -123,19 +137,31 @@ pub(super) fn schedule(events: &[ArtistConcert], theme: CortlandTheme) -> Div {
     }
     let month = |event: &ArtistConcert| dated(event).map(|(_, date)| (date.year(), date.month()));
     for group in events.chunk_by(|a, b| month(a) == month(b)) {
-        if let Some((_, date)) = dated(&group[0]) {
-            list = list.child(
+        let key = SectionKey {
+            rem: window.rem_size(),
+            page_width,
+            variant: group.len(),
+            ..Default::default()
+        };
+        let id = SharedString::from(format!("concert-month:{}", group[0].id));
+        list = list.child(viewport.section(&id, key, None, window, cx, |_, _| {
+            let heading = dated(&group[0]).map(|(_, date)| {
                 section_heading(METADATA.concert_date(date, "%B %Y"), &theme)
                     .pt_4()
-                    .pb_1(),
-            );
-        }
-        list = list.children(
-            group
-                .iter()
-                .enumerate()
-                .map(|(i, event)| row(event, theme, false, i + 1 < group.len())),
-        );
+                    .pb_1()
+            });
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .children(heading)
+                .children(
+                    group
+                        .iter()
+                        .enumerate()
+                        .map(|(i, event)| row(event, theme, false, i + 1 < group.len())),
+                )
+        }));
     }
     list
 }
