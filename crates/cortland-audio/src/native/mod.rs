@@ -40,7 +40,11 @@ const PREFERENCES: &[PlaybackPreference] = &[
     PlaybackPreference::DolbyAtmos,
 ];
 const REFILL_INTERVAL: Duration = Duration::from_millis(10);
-const MAX_STREAMING_REFILL_INTERVAL: Duration = Duration::from_millis(40);
+// The packet channel holds enough spare audio to cover this wait.
+const MAX_STREAMING_REFILL_INTERVAL: Duration = Duration::from_millis(200);
+// Joining tracks reads both streams, so refill more often near the end.
+const JOIN_REFILL_INTERVAL: Duration = Duration::from_millis(40);
+const JOIN_LEAD: Duration = Duration::from_secs(16);
 
 pub fn parse_preference(value: &str) -> CoreResult<PlaybackPreference> {
     match value {
@@ -683,7 +687,20 @@ impl Worker {
         let interval = session.output.refill_interval(false);
         Some(match session.decoder {
             // Streaming refill also consumes producer messages, so limit its wait.
-            SessionDecoder::Streaming(_) => interval.min(MAX_STREAMING_REFILL_INTERVAL),
+            SessionDecoder::Streaming(_) => {
+                let joining = self.switching.is_some()
+                    || self.next_track.is_some()
+                        && session
+                            .format
+                            .duration
+                            .saturating_sub(session.buffered_end())
+                            <= JOIN_LEAD;
+                interval.min(if joining {
+                    JOIN_REFILL_INTERVAL
+                } else {
+                    MAX_STREAMING_REFILL_INTERVAL
+                })
+            }
             _ => interval,
         })
     }

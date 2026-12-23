@@ -416,6 +416,34 @@ fn streaming_output_waits_for_reserve_and_plays_a_short_final_packet() {
 }
 
 #[test]
+fn streaming_refills_more_often_only_while_tracks_can_join() {
+    let mut worker = worker_in_handoff(false);
+    let session = worker.session.as_mut().unwrap();
+    session.decoder = SessionDecoder::Streaming(StreamReader::test_packets().0);
+    session.format.duration = Duration::from_secs(60);
+    session.output.resume().unwrap();
+    session.output.push(&mut vec![0.; 96_000]).unwrap();
+    session.output.render_pcm(&mut [0.; 1024]);
+    assert_eq!(
+        worker.refill_interval(),
+        Some(MAX_STREAMING_REFILL_INTERVAL)
+    );
+
+    worker.next_track = Some(PreparedNextTrack {
+        transition: transition::Transition::new(12),
+        id: "next".into(),
+        selection: streaming::Selection::test_stereo(),
+        reader: StreamReader::test_packets().0,
+    });
+    assert_eq!(
+        worker.refill_interval(),
+        Some(MAX_STREAMING_REFILL_INTERVAL)
+    );
+    worker.session.as_mut().unwrap().start = Duration::from_secs(44);
+    assert_eq!(worker.refill_interval(), Some(JOIN_REFILL_INTERVAL));
+}
+
+#[test]
 fn unavailable_next_stream_does_not_interrupt_the_current_song() {
     for seconds in [0, 5] {
         let mut worker = worker_in_handoff(true);

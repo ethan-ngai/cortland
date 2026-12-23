@@ -47,7 +47,7 @@ const MAX_CACHED_SEGMENT_BYTES: usize = 12 * 1024 * 1024;
 const MAX_TRACK_SEGMENT_CACHE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_PREFETCHED_TRACKS: usize = 10;
 const MAX_CONCURRENT_PREFETCHES: usize = 3;
-const PACKET_CHANNEL_CAPACITY: usize = 64;
+const PACKET_CHANNEL_CAPACITY: usize = 72;
 
 // A typical 48 kHz EC-3 packet carries 32 ms of audio. Keep the initial
 // bursts small until at least 500 ms has been emitted, accounting for trims.
