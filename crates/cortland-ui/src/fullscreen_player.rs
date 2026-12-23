@@ -274,6 +274,7 @@ impl CortlandApp {
                             } else {
                                 px(0.)
                             },
+                            portrait: layout.portrait,
                         },
                         0.5,
                         window,

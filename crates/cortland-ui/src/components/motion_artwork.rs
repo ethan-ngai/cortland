@@ -29,7 +29,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -49,6 +49,7 @@ pub(crate) enum MotionArtworkShape {
         /// The visible cover's side, or zero when only the backdrop shows. The viewport
         /// itself spans the whole window.
         side: Pixels,
+        portrait: bool,
     },
     Artist(Entity<Option<FullscreenCover>>, Arc<Mutex<HeroFraming>>),
 }
@@ -241,15 +242,15 @@ impl MotionArtwork {
             move |bounds, window, cx| {
                 let visible = bounds.intersect(&window.content_mask().bounds);
                 let scale = window.scale_factor();
-                let display = match &shape {
-                    MotionArtworkShape::Fullscreen { side, .. } => {
+                let (display, portrait) = match &shape {
+                    MotionArtworkShape::Fullscreen { side, portrait, .. } => {
                         let side = (*side).max(px(BACKDROP_VIDEO_SIDE / scale));
-                        size(side, side)
+                        (size(side, side), *portrait)
                     }
-                    _ => bounds.size,
+                    _ => (bounds.size, false),
                 };
                 if let Some(motion) = state.read(cx) {
-                    motion.read(cx).display.set(display, scale);
+                    motion.read(cx).display.set(display, scale, portrait);
                 }
                 let play = visible.size.width > Pixels::ZERO
                     && visible.size.height > Pixels::ZERO
@@ -271,7 +272,7 @@ impl MotionArtwork {
                             }
                             let next = play.then(|| {
                                 let target = DisplayTarget::default();
-                                target.set(display, scale);
+                                target.set(display, scale, portrait);
                                 cx.new(|cx| Self::new(provider, url, shape, target, window, cx))
                             });
                             *motion = next;
@@ -297,15 +298,17 @@ impl MotionArtwork {
 struct DisplayTarget {
     /// Width and height in device pixels.
     size: AtomicU64,
+    portrait: AtomicBool,
 }
 
 impl DisplayTarget {
-    fn set(&self, size: Size<Pixels>, scale: f32) {
+    fn set(&self, size: Size<Pixels>, scale: f32, portrait: bool) {
         let pixels = |side: Pixels| (f32::from(side) * scale).round().max(0.) as u64;
         self.size.store(
             pixels(size.width) << 32 | pixels(size.height),
             Ordering::Relaxed,
         );
+        self.portrait.store(portrait, Ordering::Relaxed);
     }
 
     /// The smallest frame that covers the artwork without enlarging the video.
@@ -442,6 +445,7 @@ struct FrameImages {
     pixels: Vec<u8>,
     previous: Option<Arc<RenderImage>>,
     fullscreen: bool,
+    portrait: bool,
     artist: Option<Arc<Mutex<HeroFraming>>>,
 }
 
@@ -462,7 +466,10 @@ impl FrameImages {
             return Some(ArtworkFrame::Fullscreen(framing.bake(image)));
         }
         if self.fullscreen {
-            return Some(ArtworkFrame::Fullscreen(bake_fullscreen_motion(image)));
+            return Some(ArtworkFrame::Fullscreen(bake_fullscreen_motion(
+                image,
+                self.portrait,
+            )));
         }
         let frame = Arc::new(RenderImage::new([Frame::new(image)]));
         self.previous = Some(frame.clone());
@@ -815,6 +822,7 @@ impl FrameOutput<'_> {
             // Zeroed pages come from the allocator, so nothing writes the frame twice.
             self.images.pixels = vec![0; len];
         }
+        self.images.portrait = self.display.portrait.load(Ordering::Relaxed);
         let frame = write(&mut self.images.pixels)
             .ok()
             .and_then(|()| self.images.frame(width, height));
@@ -904,7 +912,7 @@ mod tests {
             ((0., 0.), (1080, 1080), (1080, 1080)),
         ] {
             let [width, height] = [points.0, points.1].map(gpui_kit::px);
-            display.set(gpui_kit::size(width, height), 2.);
+            display.set(gpui_kit::size(width, height), 2., false);
             assert_eq!(display.fit(video), frame);
         }
     }

@@ -253,11 +253,12 @@ fn bake_fullscreen_artwork(decoded: &image::DynamicImage) -> FullscreenCover {
     finish_fullscreen_cover(pixels, reduced, 144)
 }
 
-pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage) -> FullscreenCover {
+/// Bakes only the framing on screen. A layout change reaches the next decoded frame.
+pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage, portrait: bool) -> FullscreenCover {
     const BLUR_SIDE: u32 = 96;
     let (width, height) = source.dimensions();
     let side = width.min(height);
-    let sharp = if width == height {
+    let mut sharp = if width == height {
         source
     } else {
         image::imageops::crop_imm(&source, (width - side) / 2, (height - side) / 2, side, side)
@@ -267,7 +268,16 @@ pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage) -> FullscreenCove
     let sample_side = (BLUR_SIDE * 3).min(side);
     let sampled = resample::nearest(&sharp, sample_side, sample_side);
     let reduced = resample::resize(&sampled, (BLUR_SIDE, BLUR_SIDE), FilterType::Triangle);
-    finish_fullscreen_cover(sharp, reduced, BLUR_SIDE)
+    let (soft, diffuse, sigma) = artwork_blurs(&reduced);
+    feather_fullscreen_cover(&mut sharp, &soft, &diffuse, !portrait);
+    let image = CoverImage::from_bgra(sharp);
+    FullscreenCover {
+        portrait: image.clone(),
+        image,
+        exposure: Some(FullscreenExposure::new(&soft)),
+        window_edge: None,
+        backdrop: artwork_atmosphere(&diffuse, sigma, BLUR_SIDE, None),
+    }
 }
 
 fn fullscreen_horizontal_weights(u: f32) -> [f32; 3] {
@@ -1959,7 +1969,7 @@ mod tests {
         let source = image::RgbaImage::from_fn(256, 256, |x, _| {
             image::Rgba([if x % 2 == 0 { 0 } else { 255 }, 90, 120, 255])
         });
-        let cover = bake_fullscreen_motion(source);
+        let cover = bake_fullscreen_motion(source, false);
         assert_eq!(cover.image.size().width.0, 256);
         let pixels = cover.image.0.image.as_bytes(0).unwrap();
         assert_eq!(&pixels[0..8], &[0, 90, 120, 255, 255, 90, 120, 255]);
@@ -2031,13 +2041,14 @@ mod tests {
     #[test]
     fn fullscreen_portrait_keeps_its_right_edge_and_feathers_the_bottom() {
         let pixels = image::RgbaImage::from_pixel(256, 256, image::Rgba([60, 130, 170, 255]));
-        let cover = bake_fullscreen_motion(pixels);
+        let [landscape, portrait] =
+            [false, true].map(|portrait| bake_fullscreen_motion(pixels.clone(), portrait));
         let alpha = |image: &CoverImage, x: usize, y: usize| {
             image.render_image().as_bytes(0).unwrap()[(y * 256 + x) * 4 + 3]
         };
-        assert_eq!(alpha(&cover.image, 255, 0), 0);
-        assert_eq!(alpha(&cover.portrait, 255, 0), 255);
-        assert_eq!(alpha(&cover.portrait, 0, 255), 0);
+        assert_eq!(alpha(&landscape.image, 255, 0), 0);
+        assert_eq!(alpha(&portrait.portrait, 255, 0), 255);
+        assert_eq!(alpha(&portrait.portrait, 0, 255), 0);
     }
 
     #[test]
