@@ -9,6 +9,10 @@ use cortland_core::{
     traits::{HD_ARTWORK_VIDEO_SIZE, UHD_ARTWORK_VIDEO_SIZE, artwork_video_dimensions_supported},
 };
 use cortland_platform::video::{self as platform_video, Codec, SampleTime, StreamConfig};
+use futures_util::{
+    FutureExt,
+    future::{LocalBoxFuture, Shared},
+};
 use gpui_kit::{
     base::{Spring, spring},
     *,
@@ -25,10 +29,10 @@ use openh264::{
     formats::YUVSource,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -153,22 +157,22 @@ impl MotionArtwork {
             });
             // The scheduler timer wakes playback directly at its deadline.
             let executor = cx.background_executor().scheduler_executor();
-            let mut next_frame = Instant::now();
+            let mut clock = FrameClock::new(Instant::now());
             loop {
                 // Backpressure parks the decoder while preserving its current loop position.
                 if wait_until_visible(&visible, &resumed).await {
-                    next_frame = Instant::now();
+                    clock = FrameClock::new(Instant::now());
                 }
                 let Ok((frame, duration)) = incoming.recv().await else {
                     break;
                 };
                 let _ = return_slot.try_send(());
-                let wait = next_frame.saturating_duration_since(Instant::now());
+                let wait = clock.next.saturating_duration_since(Instant::now());
                 if !wait.is_zero() {
-                    executor.timer(wait).await;
+                    frame_due(clock.next, || executor.timer(wait)).await;
                 }
                 if wait_until_visible(&visible, &resumed).await {
-                    next_frame = Instant::now();
+                    clock = FrameClock::new(Instant::now());
                 }
                 if this
                     .update_in(cx, |motion, window, cx| match frame {
@@ -201,8 +205,7 @@ impl MotionArtwork {
                 {
                     return;
                 }
-                let now = Instant::now();
-                next_frame = (next_frame + duration).max(now);
+                clock.presented(duration, Instant::now());
             }
             let _ = this.update_in(cx, |motion, _, cx| {
                 motion.playing = false;
@@ -324,6 +327,58 @@ impl DisplayTarget {
             .map(|side| ((f64::from(side) * scale).round() as u32).max(1))
             .into()
     }
+}
+
+/// Paces one video. Videos with the same frame rate change on the same instants, so
+/// several visible at once share each window redraw.
+struct FrameClock {
+    next: Instant,
+    aligned: bool,
+}
+
+impl FrameClock {
+    fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            aligned: false,
+        }
+    }
+
+    fn presented(&mut self, duration: Duration, now: Instant) {
+        self.next += duration;
+        if self.next <= now {
+            // Behind schedule. Show the next frame as soon as it arrives.
+            *self = Self::new(now);
+        } else if !self.aligned {
+            static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+            let elapsed = self.next.saturating_duration_since(*EPOCH).as_nanos();
+            let frames = elapsed.div_ceil(duration.as_nanos().max(1));
+            self.next = *EPOCH + Duration::from_nanos((frames * duration.as_nanos()) as u64);
+            self.aligned = true;
+        }
+    }
+}
+
+type Tick = Shared<LocalBoxFuture<'static, ()>>;
+
+/// Wait on one timer per deadline, so videos due together wake and redraw together.
+fn frame_due<T: Future<Output = ()> + 'static>(
+    deadline: Instant,
+    timer: impl FnOnce() -> T,
+) -> Tick {
+    thread_local! {
+        static PENDING: RefCell<Vec<(Instant, Tick)>> = const { RefCell::new(Vec::new()) };
+    }
+    PENDING.with_borrow_mut(|pending| {
+        if let Some((_, tick)) = pending.iter().find(|(due, _)| *due == deadline) {
+            return tick.clone();
+        }
+        let now = Instant::now();
+        pending.retain(|(due, _)| *due > now);
+        let tick = timer().boxed_local().shared();
+        pending.push((deadline, tick.clone()));
+        tick
+    })
 }
 
 async fn wait_until_visible(visible: &Cell<bool>, resumed: &async_channel::Receiver<()>) -> bool {
@@ -890,14 +945,15 @@ fn write_bgra(frame: &DecodedYUV<'_>, target: &mut [u8]) -> Result<(), yuv::YuvE
 #[cfg(test)]
 mod tests {
     use super::{
-        ArtworkFrame, Decoder, DisplayTarget, FrameImages, MotionBytes, MotionVideo, YUVSource,
-        wait_until_visible, write_bgra,
+        ArtworkFrame, Decoder, DisplayTarget, FrameClock, FrameImages, MotionBytes, MotionVideo,
+        YUVSource, frame_due, wait_until_visible, write_bgra,
     };
     use std::{
         cell::Cell,
         pin::pin,
         sync::Arc,
         task::{Context, Poll, Waker},
+        time::{Duration, Instant},
     };
 
     #[test]
@@ -915,6 +971,58 @@ mod tests {
             display.set(gpui_kit::size(width, height), 2., false);
             assert_eq!(display.fit(video), frame);
         }
+    }
+
+    #[test]
+    fn videos_at_one_frame_rate_change_together_after_their_first_frame() {
+        let duration = Duration::from_nanos(33_366_667);
+        let start = Instant::now();
+        let deadline = |offset: u64| {
+            let now = start + Duration::from_millis(offset);
+            let mut clock = FrameClock::new(now);
+            assert_eq!(clock.next, now);
+            clock.presented(duration, now);
+            let hold = clock.next - now;
+            assert!(hold >= duration && hold < duration * 2);
+            clock.next
+        };
+        let first = deadline(0);
+        for offset in [5, 11, 32, 700] {
+            let distance = deadline(offset) - first;
+            assert_eq!(distance.as_nanos() % duration.as_nanos(), 0);
+        }
+    }
+
+    #[test]
+    fn videos_due_together_wait_on_one_timer() {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (fire, fired) = async_channel::bounded::<()>(1);
+        let timer = || async move {
+            let _ = fired.recv().await;
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        let mut leader = Box::pin(frame_due(deadline, timer));
+        let mut follower = pin!(frame_due(deadline, || async { panic!("second timer") }));
+        assert_eq!(leader.as_mut().poll(&mut context), Poll::Pending);
+        assert_eq!(follower.as_mut().poll(&mut context), Poll::Pending);
+        // A video that leaves the screen must not strand the others.
+        drop(leader);
+        fire.try_send(()).unwrap();
+        assert_eq!(follower.as_mut().poll(&mut context), Poll::Ready(()));
+    }
+
+    #[test]
+    fn late_frames_present_immediately_and_steady_frames_keep_their_cadence() {
+        let duration = Duration::from_millis(40);
+        let start = Instant::now();
+        let mut clock = FrameClock::new(start);
+        clock.presented(duration, start);
+        let due = clock.next;
+        clock.presented(duration, due + Duration::from_millis(3));
+        assert_eq!(clock.next, due + duration);
+        let late = due + duration * 3;
+        clock.presented(duration, late);
+        assert_eq!(clock.next, late);
     }
 
     #[test]

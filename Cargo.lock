@@ -1531,6 +1531,7 @@ dependencies = [
  "cortland-core",
  "cortland-platform",
  "flate2",
+ "futures-util",
  "gpui-fast-apple",
  "gpui-fast-wgpu",
  "gpui-kit",
