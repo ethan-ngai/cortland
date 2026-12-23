@@ -1,6 +1,6 @@
 //! Keep the trusted reply stream separate from all native library output.
 #![allow(unsafe_code)]
-use serde_json::Value;
+use serde::Serialize;
 use std::{
     fs::File,
     io::{self, Write},
@@ -47,12 +47,22 @@ pub fn init() -> io::Result<()> {
     Ok(())
 }
 
-pub fn emit(value: Value) -> bool {
+pub fn emit(value: impl Serialize) -> bool {
+    emit_with(&mut Vec::new(), value)
+}
+
+/// Sends one complete line per write. The unbuffered pipe would otherwise
+/// take a system call for every JSON token.
+pub fn emit_with(line: &mut Vec<u8>, value: impl Serialize) -> bool {
+    line.clear();
+    if serde_json::to_writer(&mut *line, &value).is_err() {
+        return false;
+    }
+    line.push(b'\n');
     let Some(mut out) = OUTPUT.get().and_then(|m| m.lock().ok()) else {
         return false;
     };
-    serde_json::to_writer(&mut *out, &value).is_ok()
-        && out.write_all(b"\n").and_then(|()| out.flush()).is_ok()
+    out.write_all(line).is_ok()
 }
 
 /// The SDK retains background workers. Exit only this dedicated child

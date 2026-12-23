@@ -1,7 +1,11 @@
-use super::{Failure, Result, console::emit, sdk::Sdk};
+use super::{
+    Failure, Result,
+    console::{emit, emit_with},
+    sdk::Sdk,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_native::protocol::{read_bounded, valid_code, valid_login};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     io::{self, BufRead},
@@ -124,9 +128,35 @@ struct Request<'a> {
     op: Operation<'a>,
 }
 
+#[derive(Serialize)]
+struct Decrypted<'a> {
+    data: &'a str,
+    id: u64,
+    ok: bool,
+}
+
+fn decrypt(
+    sdk: &mut Sdk,
+    data: &str,
+    sample: &mut Vec<u8>,
+    encoded: &mut String,
+) -> std::result::Result<(), i32> {
+    sample.clear();
+    STANDARD.decode_vec(data, sample).map_err(|_| -1)?;
+    if sample.is_empty() || sample.len() > SAMPLE || !sample.len().is_multiple_of(16) {
+        return Err(-1);
+    }
+    sdk.process(sample)?;
+    encoded.clear();
+    STANDARD.encode_string(sample, encoded);
+    Ok(())
+}
+
 pub fn serve(sdk: &mut Sdk) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut line = Vec::new();
+    // Consecutive samples have similar sizes, so reuse each stage's buffer.
+    let (mut sample, mut encoded, mut reply) = (Vec::new(), String::new(), Vec::new());
     let bad = Failure::new("serve", "invalid_request");
     loop {
         match read_bounded(&mut input, &mut line, 6 * 1024 * 1024 + 1024).map_err(|_| bad)? {
@@ -140,28 +170,19 @@ pub fn serve(sdk: &mut Sdk) -> Result<()> {
                 emit(json!({"id":id,"ok":true}));
                 return Ok(());
             }
-            Operation::OpenKey { id: track, uri } => {
-                sdk.open(track, uri).map(|()| json!({"id":id,"ok":true}))
-            }
+            Operation::OpenKey { id: track, uri } => sdk
+                .open(track, uri)
+                .map(|()| emit(json!({"id":id,"ok":true}))),
             Operation::Decrypt { data } => {
-                STANDARD
-                    .decode(data)
-                    .map_err(|_| -1)
-                    .and_then(|mut sample| {
-                        if sample.is_empty()
-                            || sample.len() > SAMPLE
-                            || !sample.len().is_multiple_of(16)
-                        {
-                            return Err(-1);
-                        }
-                        sdk.process(&mut sample)?;
-                        Ok(json!({"id":id,"ok":true,"data":STANDARD.encode(sample)}))
-                    })
+                decrypt(sdk, data, &mut sample, &mut encoded).map(|()| {
+                    let data = &encoded;
+                    emit_with(&mut reply, Decrypted { data, id, ok: true })
+                })
             }
         };
-        if !emit(result.unwrap_or_else(
-            |code| json!({"id":id,"ok":false,"code":code,"reason":"native_operation_failed"}),
-        )) {
+        if !result.unwrap_or_else(|code| {
+            emit(json!({"id":id,"ok":false,"code":code,"reason":"native_operation_failed"}))
+        }) {
             return Err(bad);
         }
     }

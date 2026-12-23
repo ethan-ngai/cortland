@@ -15,6 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(not(target_os = "macos"))]
+use pipe::Transport;
+#[cfg(target_os = "macos")]
 use platform::Transport;
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(40);
@@ -549,6 +552,61 @@ printf short >&3
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn json_helper_requests_are_single_lines_with_matching_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("helper.sh");
+        // Records requests. Replies include diagnostics and malformed lines.
+        std::fs::write(
+            &script,
+            r#"printf '%s\n' '{"event":"decryptPipeReady","authenticated":true}'
+read -r line; printf '%s\n' "$line" >> "$0.log"
+printf '%s\n' 'noise' '{"event":"state","state":"RUNNING"}' '{"id":1,"ok":true}'
+read -r line; printf '%s\n' "$line" >> "$0.log"
+printf '%s\n' '{"data":"AAECAwQFBgcICQoLDA0ODw==","id":2,"ok":true}'
+read -r line
+printf '%s\n' '{"code":-7,"id":3,"ok":false,"reason":"native_operation_failed"}'
+read -r line
+printf '%s\n' '{"data":"AAEC","id":4,"ok":true}'
+"#,
+        )
+        .unwrap();
+        let config = Runtime {
+            helper: "/bin/sh".into(),
+            runtime: dir.path().into(),
+            profile: dir.path().into(),
+        };
+        let mut command = Command::new(&config.helper);
+        command.arg(&script).stdout(Stdio::piped());
+        let (mut child, mut transport) = pipe::Transport::launch(command, &config).unwrap();
+        transport.wait_ready().unwrap();
+        transport
+            .open_key("123", "skd://itunes.apple.com/test")
+            .unwrap();
+
+        let mut framed = [0xaa; DECRYPT_HEADER_LEN + 16];
+        transport.decrypt_framed(&mut framed).unwrap();
+        assert_eq!(framed[..DECRYPT_HEADER_LEN], [0xaa; DECRYPT_HEADER_LEN]);
+        assert!(framed[DECRYPT_HEADER_LEN..].iter().copied().eq(0..16));
+        assert!(matches!(
+            transport.decrypt_framed(&mut framed),
+            Err(CoreError::Playback(message)) if message == "Native helper decrypt failed (code -7)"
+        ));
+        assert!(transport.decrypt_framed(&mut framed).is_err());
+        child.wait().unwrap();
+        assert!(matches!(
+            transport.decrypt_framed(&mut framed),
+            Err(CoreError::Unavailable(HELPER_CONNECTION))
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("helper.sh.log")).unwrap(),
+            r#"{"id":1,"method":"openKey","trackID":"123","uri":"skd://itunes.apple.com/test"}
+{"data":"qqqqqqqqqqqqqqqqqqqqqg==","id":2,"method":"decrypt"}
+"#
+        );
+    }
+
     #[test]
     fn a_seek_can_drain_an_in_flight_sample_reply() {
         let (send, receive) = mpsc::channel();
@@ -571,14 +629,6 @@ struct Reply {
     event: String,
     authenticated: bool,
     reason: String,
-    #[cfg(not(target_os = "macos"))]
-    id: u64,
-    #[cfg(not(target_os = "macos"))]
-    ok: bool,
-    #[cfg(not(target_os = "macos"))]
-    code: i64,
-    #[cfg(not(target_os = "macos"))]
-    data: String,
 }
 
 fn read_reply(reader: &mut impl BufRead) -> CoreResult<Reply> {
@@ -591,21 +641,26 @@ pub(super) fn read_event<T: serde::de::DeserializeOwned>(
 ) -> CoreResult<T> {
     let mut line = Vec::new();
     loop {
-        line.clear();
-        let count = reader
-            .take(limit)
-            .read_until(b'\n', &mut line)
-            .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
-        if count == 0 {
-            return Err(CoreError::Unavailable(HELPER_CONNECTION));
-        }
-        if line.len() as u64 == limit && line.last() != Some(&b'\n') {
-            return Err(playback_error("Native helper response exceeds size limit"));
-        }
+        read_line(reader, limit, &mut line)?;
         if let Ok(reply) = serde_json::from_slice(&line) {
             return Ok(reply);
         }
     }
+}
+
+fn read_line(reader: &mut impl BufRead, limit: u64, line: &mut Vec<u8>) -> CoreResult<()> {
+    line.clear();
+    let count = reader
+        .take(limit)
+        .read_until(b'\n', line)
+        .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
+    if count == 0 {
+        return Err(CoreError::Unavailable(HELPER_CONNECTION));
+    }
+    if line.len() as u64 == limit && line.last() != Some(&b'\n') {
+        return Err(playback_error("Native helper response exceeds size limit"));
+    }
+    Ok(())
 }
 
 fn wait_ready(reader: &mut impl BufRead) -> CoreResult<()> {
@@ -739,20 +794,51 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod platform {
+// JSON framing for the x64 helper. macOS builds it for tests only.
+#[cfg(any(not(target_os = "macos"), test))]
+mod pipe {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use serde_json::{Value, json};
+    use serde::Serialize;
     use std::{
+        borrow::Cow,
         io::Write,
         process::{ChildStdin, ChildStdout},
     };
+
+    /// Typical samples reuse one buffer. An unusually large one is released.
+    const RETAINED_LINE: usize = 1024 * 1024;
 
     pub(super) struct Transport {
         input: ChildStdin,
         output: BufReader<ChildStdout>,
         request_id: u64,
+        encoded: String,
+        line: Vec<u8>,
+    }
+
+    #[derive(Serialize)]
+    struct Request<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<&'a str>,
+        id: u64,
+        method: &'a str,
+        #[serde(rename = "trackID", skip_serializing_if = "Option::is_none")]
+        track: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uri: Option<&'a str>,
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Response<'a> {
+        #[serde(borrow)]
+        event: Cow<'a, str>,
+        id: u64,
+        ok: bool,
+        code: i64,
+        #[serde(borrow)]
+        data: Cow<'a, str>,
     }
 
     impl Transport {
@@ -778,6 +864,8 @@ mod platform {
                     input,
                     output: BufReader::new(output),
                     request_id: 0,
+                    encoded: String::new(),
+                    line: Vec::new(),
                 },
             ))
         }
@@ -787,35 +875,68 @@ mod platform {
         }
 
         pub(super) fn open_key(&mut self, id: &str, uri: &str) -> CoreResult<()> {
-            self.call("openKey", json!({ "trackID": id, "uri": uri }))?;
-            Ok(())
+            self.request_id += 1;
+            self.send(&Request {
+                data: None,
+                id: self.request_id,
+                method: "openKey",
+                track: Some(id),
+                uri: Some(uri),
+            })?;
+            self.receive("openKey", |_| Ok(()))
         }
 
         pub(super) fn decrypt_framed(&mut self, framed: &mut [u8]) -> CoreResult<()> {
-            let data = &mut framed[DECRYPT_HEADER_LEN..];
-            let reply = self.call("decrypt", json!({ "data": STANDARD.encode(&*data) }))?;
-            let length = STANDARD
-                .decode_slice(&reply.data, data)
-                .map_err(|_| playback_error("Invalid native helper sample response"))?;
-            if length != data.len() {
-                return Err(playback_error(
-                    "Invalid native helper sample response length",
-                ));
+            let sample = &mut framed[DECRYPT_HEADER_LEN..];
+            self.request_id += 1;
+            let mut encoded = std::mem::take(&mut self.encoded);
+            encoded.clear();
+            STANDARD.encode_string(&*sample, &mut encoded);
+            let sent = self.send(&Request {
+                data: Some(&encoded),
+                id: self.request_id,
+                method: "decrypt",
+                track: None,
+                uri: None,
+            });
+            if encoded.capacity() <= RETAINED_LINE {
+                self.encoded = encoded;
             }
-            Ok(())
+            sent?;
+            self.receive("decrypt", |data| {
+                let length = STANDARD
+                    .decode_slice(data, sample)
+                    .map_err(|_| playback_error("Invalid native helper sample response"))?;
+                if length != sample.len() {
+                    return Err(playback_error(
+                        "Invalid native helper sample response length",
+                    ));
+                }
+                Ok(())
+            })
         }
 
-        fn call(&mut self, method: &str, mut fields: Value) -> CoreResult<Reply> {
-            self.request_id += 1;
-            fields["id"] = self.request_id.into();
-            fields["method"] = method.into();
-            serde_json::to_writer(&mut self.input, &fields)
+        // The pipe is unbuffered. Write each request as one complete line.
+        fn send(&mut self, request: &Request<'_>) -> CoreResult<()> {
+            self.line.clear();
+            serde_json::to_writer(&mut self.line, request)
                 .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
+            self.line.push(b'\n');
             self.input
-                .write_all(b"\n")
-                .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
+                .write_all(&self.line)
+                .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))
+        }
+
+        fn receive(
+            &mut self,
+            method: &str,
+            accept: impl FnOnce(&str) -> CoreResult<()>,
+        ) -> CoreResult<()> {
             loop {
-                let reply = read_reply(&mut self.output)?;
+                read_line(&mut self.output, MAX_MESSAGE_SIZE, &mut self.line)?;
+                let Ok(reply) = serde_json::from_slice::<Response<'_>>(&self.line) else {
+                    continue;
+                };
                 if reply.id == 0 {
                     if reply.event == "failure" {
                         return Err(playback_error("Native Apple Music session failed"));
@@ -831,7 +952,11 @@ mod platform {
                         reply.code
                     )));
                 }
-                return Ok(reply);
+                accept(&reply.data)?;
+                if self.line.capacity() > RETAINED_LINE {
+                    self.line = Vec::new();
+                }
+                return Ok(());
             }
         }
     }
