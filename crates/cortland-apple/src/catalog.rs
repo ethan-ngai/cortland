@@ -274,14 +274,12 @@ impl AppleCatalog {
     }
 
     pub fn with_artwork_cache(mut self, directory: Option<PathBuf>) -> Self {
-        if directory.is_some() {
-            self.artwork.enable_async_writes();
-        }
         // The directory belongs to one account, so stored pages stay separated too.
         self.albums = directory
             .as_ref()
             .map(|directory| Arc::new(AlbumStore::new(directory.join("albums"))));
         self.artwork.directory = directory;
+        self.artwork.enable_async_writes();
         self
     }
 

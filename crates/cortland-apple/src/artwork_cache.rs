@@ -1,23 +1,28 @@
 use cortland_core::{CoreError, CoreResult, traits::ArtworkVideoPreview};
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, OnceLock, RwLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 const MAX_RECENT: usize = 256;
 const MAX_RECENT_BYTES: usize = 128 * 1024 * 1024;
-const MAX_DISK_ENTRIES: usize = 2048;
+// Thumbnails run about 5 KB, so a tighter count would strand most of the byte budget.
+const MAX_DISK_ENTRIES: usize = 8192;
 const MAX_DISK_BYTES: u64 = 256 * 1024 * 1024;
 const DISK_RESCAN_INTERVAL: usize = 256;
+/// Reads renew a file's age at most this often, keeping used artwork ahead of eviction.
+const DISK_RENEWAL_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+type Digest = [u8; 32];
 
 type Download = Arc<DownloadState>;
 type DownloadResult = CoreResult<Arc<Vec<u8>>>;
@@ -58,25 +63,33 @@ impl Drop for MotionLeader<'_> {
 pub(super) struct ArtworkCache {
     pub directory: Option<PathBuf>,
     recent: Mutex<RecentDownloads>,
-    disk: Arc<Mutex<Option<DiskIndex>>>,
-    known_files: Arc<RwLock<Option<HashSet<[u8; 32]>>>>,
+    disk: Arc<DiskCache>,
     disk_directory_seen: AtomicBool,
-    writer: Option<std::sync::mpsc::SyncSender<(PathBuf, Arc<Vec<u8>>)>>,
+    writer: Option<std::sync::mpsc::SyncSender<(Digest, Arc<Vec<u8>>)>>,
+}
+
+#[derive(Default)]
+struct DiskCache {
+    /// Held only for memory work so a lookup never waits on the filesystem.
+    index: Mutex<Option<DiskIndex>>,
+    /// Orders publishing, scanning and eviction. Taken before the index.
+    files: Mutex<()>,
 }
 
 impl ArtworkCache {
     pub(super) fn enable_async_writes(&mut self) {
-        if self.writer.is_some() {
+        let Some(directory) = self.directory.clone().filter(|_| self.writer.is_none()) else {
             return;
-        }
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Arc<Vec<u8>>)>(256);
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Digest, Arc<Vec<u8>>)>(256);
         let disk = self.disk.clone();
-        let known_files = self.known_files.clone();
         let _ = std::thread::Builder::new()
             .name("cortland-artwork-disk".into())
             .spawn(move || {
-                while let Ok((path, bytes)) = rx.recv() {
-                    let _ = write_image_to_disk(&disk, &known_files, &path, &bytes);
+                // Requests that beat this scan open their files directly.
+                let _ = disk.ensure_scanned(&directory);
+                while let Ok((digest, bytes)) = rx.recv() {
+                    let _ = disk.write(&directory, digest, &bytes);
                 }
             });
         self.writer = Some(tx);
@@ -126,47 +139,30 @@ impl ArtworkCache {
         let Some(directory) = self.directory.as_deref().filter(|_| public) else {
             return false;
         };
-        self.disk_contains(directory, url)
+        // This runs on the UI thread. An unread directory only costs a priority hint.
+        self.directory_exists(directory)
+            && self
+                .disk
+                .index
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|index| index.files.contains_key(&digest(url)))
     }
 
-    fn ensure_known_files(&self, directory: &Path) -> bool {
-        if self.known_files.read().unwrap().is_some() {
+    fn directory_exists(&self, directory: &Path) -> bool {
+        if self.disk_directory_seen.load(Ordering::Relaxed) {
             return true;
         }
-        let mut known = self.known_files.write().unwrap();
-        if known.is_some() {
-            return true;
-        }
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return false;
-        };
-        let mut set = HashSet::new();
-        for entry in entries.flatten() {
-            if let Some(digest) = parse_hex_digest(entry.file_name().to_str()) {
-                set.insert(digest);
+        match directory.try_exists() {
+            Ok(true) => {
+                self.disk_directory_seen.store(true, Ordering::Relaxed);
+                true
             }
+            // A later request can see a directory another instance creates.
+            Ok(false) => false,
+            Err(_) => true,
         }
-        *known = Some(set);
-        true
-    }
-
-    fn disk_contains(&self, directory: &Path, url: &str) -> bool {
-        if !self.disk_directory_seen.load(Ordering::Relaxed) {
-            match directory.try_exists() {
-                Ok(true) => self.disk_directory_seen.store(true, Ordering::Relaxed),
-                Ok(false) => return false,
-                Err(_) => return true,
-            }
-        }
-        if !self.ensure_known_files(directory) {
-            return true;
-        }
-        let digest: [u8; 32] = Sha256::digest(url.as_bytes()).into();
-        self.known_files
-            .read()
-            .unwrap()
-            .as_ref()
-            .is_none_or(|set| set.contains(&digest))
     }
 
     pub(super) fn load(
@@ -282,28 +278,17 @@ impl ArtworkCache {
         }
         let result = download.result.get_or_init(|| {
             let directory = self.directory.as_deref().filter(|_| public);
-            let read_directory = directory.filter(|directory| {
-                if self.disk_directory_seen.load(Ordering::Relaxed) {
-                    return true;
-                }
-                match directory.try_exists() {
-                    Ok(true) => {
-                        self.disk_directory_seen.store(true, Ordering::Relaxed);
-                        true
-                    }
-                    // A later request can see a directory another instance creates.
-                    Ok(false) => false,
-                    Err(_) => true,
-                }
-            });
+            let read_directory = directory.filter(|directory| self.directory_exists(directory));
+            if let Some(directory) = read_directory
+                && self.writer.is_none()
+            {
+                let _ = self.disk.ensure_scanned(directory);
+            }
             let prefer_cached = cached_alternatives.is_some();
             // A larger cached image saves a download only when the requested
             // size is absent. Avoid decoding a hero for every small row.
-            let file = read_directory.map(|directory| cache_path(directory, url));
-            if let Some(bytes) = read_directory
-                .filter(|directory| self.disk_contains(directory, url))
-                .and(file.as_deref())
-                .and_then(|path| read_image(path, limit))
+            if let Some(bytes) =
+                read_directory.and_then(|directory| self.disk.read(directory, url, limit))
             {
                 // Older caches wrote JPEG fallbacks under the WebP URL.
                 let aliased = url.ends_with(".webp") && bytes.starts_with(&[0xff, 0xd8, 0xff]);
@@ -322,11 +307,9 @@ impl ArtworkCache {
                     .and_then(|entry| entry.download.result.get()?.as_ref().ok())
                     .cloned();
                 if let Some(bytes) = ready.or_else(|| {
-                    let directory = read_directory?;
-                    if !self.disk_contains(directory, &candidate) {
-                        return None;
-                    }
-                    read_image(&cache_path(directory, &candidate), limit).map(Arc::new)
+                    self.disk
+                        .read(read_directory?, &candidate, limit)
+                        .map(Arc::new)
                 }) {
                     download.aliased.store(true, Ordering::Relaxed);
                     return Ok(bytes);
@@ -346,11 +329,10 @@ impl ArtworkCache {
             if let Some(directory) = directory
                 && looks_like_image(&bytes)
             {
-                let file = file.unwrap_or_else(|| cache_path(directory, url));
                 if let Some(writer) = &self.writer {
-                    let _ = writer.try_send((file, bytes.clone()));
+                    let _ = writer.try_send((digest(url), bytes.clone()));
                 } else {
-                    let _ = self.write_image(&file, &bytes);
+                    let _ = self.disk.write(directory, digest(url), &bytes);
                 }
             }
             Ok(bytes)
@@ -420,59 +402,111 @@ impl ArtworkCache {
             error => CoreError::Network(error.to_string()),
         })
     }
+}
 
-    fn write_image(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        write_image_to_disk(&self.disk, &self.known_files, path, bytes)
+impl DiskCache {
+    fn read(&self, directory: &Path, url: &str, limit: u64) -> Option<Vec<u8>> {
+        let digest = digest(url);
+        let modified = match self.index.lock().unwrap().as_ref() {
+            Some(index) => Some(index.files.get(&digest)?.0),
+            None => None,
+        };
+        let path = file_path(directory, &digest);
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound
+                    && let Some(index) = self.index.lock().unwrap().as_mut()
+                {
+                    index.remove(&digest);
+                }
+                return None;
+            }
+        };
+        let bytes = read_image(&mut file, limit)?;
+        let now = SystemTime::now();
+        if let Some(modified) = modified
+            && now
+                .duration_since(modified)
+                .is_ok_and(|age| age >= DISK_RENEWAL_INTERVAL)
+            && let Some(index) = self.index.lock().unwrap().as_mut()
+            && let Some(&(_, size)) = index.files.get(&digest)
+        {
+            // The age on disk carries recency into the next session.
+            let _ = file.set_modified(now);
+            index.insert(digest, now, size);
+        }
+        Some(bytes)
+    }
+
+    fn ensure_scanned(&self, directory: &Path) -> io::Result<()> {
+        let _files = self.files.lock().unwrap();
+        if self.index.lock().unwrap().is_none() {
+            let index = DiskIndex::scan(directory)?;
+            *self.index.lock().unwrap() = Some(index);
+        }
+        Ok(())
+    }
+
+    fn write(&self, directory: &Path, digest: Digest, bytes: &[u8]) -> io::Result<()> {
+        std::fs::create_dir_all(directory)?;
+        let mut entry = tempfile::NamedTempFile::new_in(directory)?;
+        entry.write_all(bytes)?;
+        let modified = entry.as_file().metadata()?.modified()?;
+
+        // Readers can open files during a write; only publish and eviction share this lock.
+        let _files = self.files.lock().unwrap();
+        entry.persist(file_path(directory, &digest))?;
+        let tracked = self
+            .index
+            .lock()
+            .unwrap()
+            .as_mut()
+            .filter(|index| index.writes_since_scan < DISK_RESCAN_INTERVAL - 1)
+            .map(|index| {
+                index.insert(digest, modified, bytes.len() as u64);
+                index.writes_since_scan += 1;
+            });
+        if tracked.is_none() {
+            // Adopt existing files and periodically pick up other instances' changes.
+            let (index, status) = match DiskIndex::scan(directory) {
+                Ok(index) => (Some(index), Ok(())),
+                Err(error) => (None, Err(error)),
+            };
+            *self.index.lock().unwrap() = index;
+            status?;
+        }
+        self.prune(directory)
+    }
+
+    fn prune(&self, directory: &Path) -> io::Result<()> {
+        let evicted = match self.index.lock().unwrap().as_mut() {
+            Some(index) => index.take_excess(),
+            None => return Ok(()),
+        };
+        let mut status = Ok(());
+        for digest in evicted {
+            match std::fs::remove_file(file_path(directory, &digest)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => status = Err(error),
+                _ => {}
+            }
+        }
+        if status.is_err() {
+            // Rescan on the next write so files that stayed behind are counted again.
+            *self.index.lock().unwrap() = None;
+        }
+        status
     }
 }
 
-fn write_image_to_disk(
-    disk: &Mutex<Option<DiskIndex>>,
-    known_files: &RwLock<Option<HashSet<[u8; 32]>>>,
-    path: &Path,
-    bytes: &[u8],
-) -> io::Result<()> {
-    let directory = path.parent().expect("artwork cache path has a directory");
-    std::fs::create_dir_all(directory)?;
-    let mut entry = tempfile::NamedTempFile::new_in(directory)?;
-    entry.write_all(bytes)?;
-    let modified = entry.as_file().metadata()?.modified()?;
-
-    // Readers can open files during a write; only publish and eviction share this lock.
-    let mut disk = disk.lock().unwrap();
-    entry.persist(path)?;
-    if let Some(index) = disk.as_mut()
-        && index.writes_since_scan < DISK_RESCAN_INTERVAL - 1
-    {
-        index.insert(path.to_owned(), modified, bytes.len() as u64);
-        index.writes_since_scan += 1;
-    } else {
-        // Adopt existing files and periodically pick up other instances' changes.
-        *disk = None;
-        *disk = Some(DiskIndex::scan(directory)?);
-    }
-
-    let result = disk.as_mut().unwrap().prune();
-    if result.is_err() {
-        *disk = None;
-        *known_files.write().unwrap() = None;
-    } else if let Some(known) = known_files.write().unwrap().as_mut()
-        && let Some(digest) = parse_hex_digest(path.file_name().and_then(|n| n.to_str()))
-    {
-        known.insert(digest);
-    }
-    result
-}
-
-fn parse_hex_digest(name: Option<&str>) -> Option<[u8; 32]> {
-    let bytes = name?.as_bytes();
+fn parse_hex_digest(name: &str) -> Option<Digest> {
+    let bytes = name.as_bytes();
     if bytes.len() != 64 {
         return None;
     }
     let hex_val = |b: u8| match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     };
     let mut out = [0u8; 32];
@@ -570,9 +604,12 @@ impl RecentDownloads {
     }
 }
 
-fn cache_path(directory: &Path, url: &str) -> PathBuf {
+fn digest(url: &str) -> Digest {
+    Sha256::digest(url.as_bytes()).into()
+}
+
+fn file_path(directory: &Path, digest: &Digest) -> PathBuf {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(url.as_bytes());
     let mut filename = [0; 64];
     for (pair, byte) in filename.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
         pair[0] = HEX[(byte >> 4) as usize];
@@ -590,8 +627,7 @@ fn looks_like_image(bytes: &[u8]) -> bool {
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
 }
 
-fn read_image(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
+fn read_image(file: &mut File, limit: u64) -> Option<Vec<u8>> {
     let capacity = file
         .metadata()
         .ok()
@@ -606,8 +642,8 @@ fn read_image(path: &Path, limit: u64) -> Option<Vec<u8>> {
 
 #[derive(Default)]
 struct DiskIndex {
-    by_age: BTreeMap<(SystemTime, PathBuf), u64>,
-    modified_by_path: HashMap<PathBuf, SystemTime>,
+    by_age: BTreeSet<(SystemTime, Digest)>,
+    files: HashMap<Digest, (SystemTime, u64)>,
     bytes: u64,
     writes_since_scan: usize,
 }
@@ -616,50 +652,43 @@ impl DiskIndex {
     fn scan(directory: &Path) -> io::Result<Self> {
         let mut index = Self::default();
         for entry in std::fs::read_dir(directory)?.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            let Some(digest) = entry.file_name().to_str().and_then(parse_hex_digest) else {
                 continue;
-            }
+            };
             if let Ok(metadata) = entry.metadata()
                 && metadata.is_file()
                 && let Ok(modified) = metadata.modified()
             {
-                index.insert(entry.path(), modified, metadata.len());
+                index.insert(digest, modified, metadata.len());
             }
         }
         Ok(index)
     }
 
-    fn insert(&mut self, path: PathBuf, modified: SystemTime, size: u64) {
-        if let Some(previous) = self.modified_by_path.insert(path.clone(), modified) {
-            self.bytes -= self.by_age.remove(&(previous, path.clone())).unwrap();
-        }
-        self.by_age.insert((modified, path), size);
+    fn insert(&mut self, digest: Digest, modified: SystemTime, size: u64) {
+        self.remove(&digest);
+        self.files.insert(digest, (modified, size));
+        self.by_age.insert((modified, digest));
         self.bytes += size;
     }
 
-    fn prune(&mut self) -> io::Result<()> {
-        let mut blocked = Vec::new();
-        let mut status = Ok(());
-        while self.by_age.len() + blocked.len() > MAX_DISK_ENTRIES || self.bytes > MAX_DISK_BYTES {
-            let Some(((modified, path), size)) = self.by_age.pop_first() else {
-                break;
-            };
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    blocked.push(((modified, path), size));
-                    status = Err(error);
-                    continue;
-                }
-            }
-            self.modified_by_path.remove(&path);
+    fn remove(&mut self, digest: &Digest) {
+        if let Some((modified, size)) = self.files.remove(digest) {
+            self.by_age.remove(&(modified, *digest));
             self.bytes -= size;
         }
-        self.by_age.extend(blocked);
-        status
+    }
+
+    fn take_excess(&mut self) -> Vec<Digest> {
+        let mut evicted = Vec::new();
+        while self.files.len() > MAX_DISK_ENTRIES || self.bytes > MAX_DISK_BYTES {
+            let Some(&(_, digest)) = self.by_age.first() else {
+                break;
+            };
+            self.remove(&digest);
+            evicted.push(digest);
+        }
+        evicted
     }
 }
 
@@ -849,7 +878,7 @@ mod tests {
         };
         let legacy_jpeg = [0xff, 0xd8, 0xff, 42];
         let exact_webp = b"RIFFdataWEBPactual";
-        let path = cache_path(directory.path(), "cover.webp");
+        let path = file_path(directory.path(), &digest("cover.webp"));
         std::fs::write(&path, legacy_jpeg).unwrap();
         let preferred = cache
             .load("cover.webp", true, 1024, [], || {
@@ -871,14 +900,15 @@ mod tests {
         let path = directory
             .path()
             .join(format!("{:x}", Sha256::digest(b"cached")));
-        assert_eq!(cache_path(directory.path(), "cached"), path);
+        assert_eq!(file_path(directory.path(), &digest("cached")), path);
 
         let jpeg = [0xff, 0xd8, 0xff, 42];
         std::fs::write(&path, jpeg).unwrap();
-        assert_eq!(read_image(&path, 4).unwrap(), jpeg);
-        assert!(read_image(&path, 3).is_none());
+        let read = |limit| DiskCache::default().read(directory.path(), "cached", limit);
+        assert_eq!(read(4).unwrap(), jpeg);
+        assert!(read(3).is_none());
         std::fs::write(&path, [0xff, 0xd8]).unwrap();
-        assert!(read_image(&path, 4).is_none());
+        assert!(read(4).is_none());
     }
 
     #[test]
@@ -922,7 +952,7 @@ mod tests {
             directory: Some(root.to_owned()),
             ..Default::default()
         };
-        let old = cache_path(root, "old");
+        let old = file_path(root, &digest("old"));
         let file = File::create(&old).unwrap();
         file.set_len(MAX_DISK_BYTES).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
@@ -934,18 +964,57 @@ mod tests {
         let unrelated = root.join("unrelated");
         File::create(&unrelated).unwrap();
 
-        let newest = cache_path(root, "new");
-        cache.write_image(&newest, &[1, 2, 3]).unwrap();
+        cache.disk.write(root, digest("new"), &[1, 2, 3]).unwrap();
         assert!(!old.exists());
         assert!(unrelated.exists());
-        let disk = cache.disk.lock().unwrap();
-        let index = disk.as_ref().unwrap();
+        let index = cache.disk.index.lock().unwrap();
+        let index = index.as_ref().unwrap();
+        assert_eq!(index.files.len(), MAX_DISK_ENTRIES);
         assert_eq!(index.by_age.len(), MAX_DISK_ENTRIES);
         assert_eq!(index.bytes, 3);
         assert_eq!(
             std::fs::read_dir(root).unwrap().count(),
             MAX_DISK_ENTRIES + 1
         );
+    }
+
+    #[test]
+    fn reading_artwork_keeps_it_ahead_of_unused_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let jpeg = [0xff, 0xd8, 0xff, 42];
+        let day = |days| SystemTime::now() - DISK_RENEWAL_INTERVAL * days;
+        for (url, age) in [("used", 3), ("unused", 2)] {
+            let path = file_path(root, &digest(url));
+            std::fs::write(&path, jpeg).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(day(age)).unwrap();
+        }
+        let disk = DiskCache::default();
+        disk.ensure_scanned(root).unwrap();
+        assert_eq!(disk.read(root, "used", 4).unwrap(), jpeg);
+
+        let oldest = |index: &DiskIndex| index.by_age.first().unwrap().1;
+        assert_eq!(
+            oldest(disk.index.lock().unwrap().as_ref().unwrap()),
+            digest("unused")
+        );
+        #[cfg(unix)]
+        assert_eq!(oldest(&DiskIndex::scan(root).unwrap()), digest("unused"));
+    }
+
+    #[test]
+    fn a_file_removed_by_another_process_leaves_the_index() {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, disk) = (directory.path(), DiskCache::default());
+        disk.write(root, digest("cover"), &[0xff, 0xd8, 0xff, 42])
+            .unwrap();
+        std::fs::remove_file(file_path(root, &digest("cover"))).unwrap();
+        assert!(disk.read(root, "cover", 4).is_none());
+        let index = disk.index.lock().unwrap();
+        let index = index.as_ref().unwrap();
+        assert!(index.files.is_empty() && index.by_age.is_empty());
+        assert_eq!(index.bytes, 0);
     }
 
     #[cfg(unix)]
@@ -979,46 +1048,44 @@ mod tests {
             directory: Some(root.to_owned()),
             ..Default::default()
         };
-        let old = cache_path(root, "old");
+        let old = file_path(root, &digest("old"));
         let small = [0xff, 0xd8, 0xff, 1];
-        cache.write_image(&old, &small).unwrap();
+        cache.disk.write(root, digest("old"), &small).unwrap();
         let mut image = vec![0; 8192];
         image[..4].copy_from_slice(&small);
-        assert!(cache.write_image(&old, &image).is_err());
+        assert!(cache.disk.write(root, digest("old"), &image).is_err());
         assert_eq!(std::fs::read(&old).unwrap(), small);
         let loaded = cache
             .load("new", true, 8192, [], || Ok(image.clone()))
             .unwrap();
         assert_eq!(*loaded, image);
-        assert!(!cache_path(root, "new").exists());
+        assert!(!file_path(root, &digest("new")).exists());
         assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
-        assert_eq!(cache.disk.lock().unwrap().as_ref().unwrap().bytes, 4);
+        assert_eq!(cache.disk.index.lock().unwrap().as_ref().unwrap().bytes, 4);
         let cached = cache
             .load("new", true, 8192, [], || panic!("already fetched"))
             .unwrap();
         assert_eq!(*cached, image);
-        cache
-            .write_image(&cache_path(root, "next"), &small)
-            .unwrap();
+        cache.disk.write(root, digest("next"), &small).unwrap();
         println!("quota checked");
     }
 
     #[test]
     fn concurrent_disk_writes_and_replacement_update_the_index() {
         let directory = tempfile::tempdir().unwrap();
-        let cache = ArtworkCache::default();
+        let (root, disk) = (directory.path(), DiskCache::default());
         std::thread::scope(|scope| {
             for index in 0..4 {
-                let path = cache_path(directory.path(), &index.to_string());
-                let cache = &cache;
-                scope.spawn(move || cache.write_image(&path, &[1, 2, 3]).unwrap());
+                let disk = &disk;
+                let digest = digest(&index.to_string());
+                scope.spawn(move || disk.write(root, digest, &[1, 2, 3]).unwrap());
             }
         });
 
-        let replaced = cache_path(directory.path(), "0");
-        cache.write_image(&replaced, &[4, 5]).unwrap();
-        let disk = cache.disk.lock().unwrap();
-        let index = disk.as_ref().unwrap();
+        let replaced = file_path(root, &digest("0"));
+        disk.write(root, digest("0"), &[4, 5]).unwrap();
+        let index = disk.index.lock().unwrap();
+        let index = index.as_ref().unwrap();
         assert_eq!(index.by_age.len(), 4);
         assert_eq!(index.bytes, 11);
         assert_eq!(index.writes_since_scan, 4);
