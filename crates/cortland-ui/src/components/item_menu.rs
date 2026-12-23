@@ -6,6 +6,7 @@ use crate::{
         liquid_glass::{GlassClarity, GlassKind, LiquidGlass},
         scroll_edge_blur::{ScrollEdgeSurface, vertical_scroll_viewport_with_edge_input},
         tooltip::{TooltipHint, hover_with_tooltip},
+        viewport_run::{RunContent, slot_bounds, viewport_run},
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, ITEM_MENU_ARTWORK_SIZE,
@@ -322,6 +323,8 @@ pub(crate) struct ItemMenu {
     pub(crate) rendered: Cell<bool>,
     pub(crate) opens_up: Cell<bool>,
     pub(crate) playlist_scroll: ScrollHandle,
+    /// The widest playlist label, with a hash of what it was measured from.
+    pub(crate) playlist_width: Cell<Option<(u64, Pixels)>>,
     pub(crate) panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) playlist_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) playlist_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -456,18 +459,40 @@ impl CortlandApp {
                     return true;
                 }
                 self.item_menu.selected = Some(action.clone());
-                let scroll = if in_playlist {
-                    &self.item_menu.playlist_scroll
+                if in_playlist {
+                    let row = ITEM_MENU_ROW_HEIGHT.to_pixels(window.rem_size());
+                    reveal_row(
+                        &self.item_menu.playlist_scroll,
+                        band,
+                        window.pixel_snap(row),
+                    );
                 } else {
-                    &self.item_menu.scroll
-                };
-                scroll.scroll_to_item(band);
+                    self.item_menu.scroll.scroll_to_item(band);
+                }
                 cx.notify();
             }
             _ => {}
         }
         true
     }
+}
+
+/// Scrolls the least distance that shows one row of the playlist run.
+fn reveal_row(scroll: &ScrollHandle, row: usize, height: Pixels) {
+    let Some(run) = scroll.bounds_for_item(0) else {
+        return;
+    };
+    let row = slot_bounds(run, row, height);
+    let viewport = scroll.bounds();
+    let offset = scroll.offset();
+    let y = if height > viewport.size.height || row.top() + offset.y < viewport.top() {
+        viewport.top() - row.top()
+    } else if row.bottom() + offset.y > viewport.bottom() {
+        viewport.bottom() - row.bottom()
+    } else {
+        return;
+    };
+    scroll.set_offset(point(offset.x, y));
 }
 
 mod panel;

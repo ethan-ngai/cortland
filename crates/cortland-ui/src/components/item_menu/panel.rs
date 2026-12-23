@@ -1,4 +1,6 @@
 use super::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use crate::components::{
     favorite_glyph::favorite_glyph,
     glass::{ArtworkShape, icon},
@@ -129,8 +131,9 @@ pub(crate) fn render_item_menu(
         .zip(menu.playlist_trigger.get())
         .filter(|_| has_playlists && (menu.playlists || side_progress > 0.01))
         .map(|(panel, trigger)| {
-            let bands = menu_bands(app.playlist_menu_rows());
-            let content_size = menu_content_size(&bands, rem, window);
+            let rows = app.playlist_menu_rows();
+            let content_size = playlist_content_size(&menu.playlist_width, &rows, rem, window);
+            let bands = menu_bands(rows);
             let max_width = ITEM_MENU_MAX_WIDTH.to_pixels(rem);
             let preferred = size(
                 (content_size.width + 2. * inset).min(max_width),
@@ -359,6 +362,39 @@ fn menu_content_size(bands: &[MenuBand], rem: Pixels, window: &Window) -> Size<P
     })
 }
 
+/// Playlist rows share one height, so only a changed label needs measuring.
+fn playlist_content_size(
+    cache: &Cell<Option<(u64, Pixels)>>,
+    rows: &[MenuRow],
+    rem: Pixels,
+    window: &Window,
+) -> Size<Pixels> {
+    let mut hasher = DefaultHasher::new();
+    f32::from(rem).to_bits().hash(&mut hasher);
+    for row in rows {
+        row.label.hash(&mut hasher);
+    }
+    let key = hasher.finish();
+    let width = cache
+        .get()
+        .filter(|(measured, _)| *measured == key)
+        .map_or_else(
+            || {
+                let font = ui_font();
+                rows.iter()
+                    .map(|row| row.content_width(&font, rem, window))
+                    .fold(Pixels::ZERO, Pixels::max)
+                    + 2. * ITEM_MENU_ROW_PADDING.to_pixels(rem)
+            },
+            |(_, width)| width,
+        );
+    cache.set(Some((key, width)));
+    size(
+        width,
+        ITEM_MENU_ROW_HEIGHT.to_pixels(rem) * rows.len() as f32,
+    )
+}
+
 struct MenuPanel<'a> {
     app: &'a CortlandApp,
     subject: &'a MenuSubject,
@@ -410,7 +446,7 @@ impl MenuPanel<'_> {
         let subject = self.subject;
         let theme = self.theme;
         let mut previous_group = None;
-        let groups = self.bands.into_iter().map(|band| {
+        let mut group = |band: MenuBand, window: &mut Window, cx: &mut Context<CortlandApp>| {
             let quick = band.group != MenuGroup::Main;
             let divider = previous_group
                 .replace(band.group)
@@ -420,70 +456,11 @@ impl MenuPanel<'_> {
                 .when(quick, |bar| {
                     bar.flex().items_center().h(ITEM_MENU_QUICK_SIZE)
                 })
-                .children(band.rows.into_iter().map(|row| {
-                    let selected = interactive
-                        && menu
-                            .selected
-                            .as_ref()
-                            .is_some_and(|action| row.command == *action);
-                    let opens_playlist = row.command == MenuAction::Playlists;
-                    let artwork = self.app.item_menu_artwork(
-                        &row.command,
-                        subject,
-                        ITEM_MENU_ARTWORK_SIZE.to_pixels(rem),
-                        cx,
-                    );
-                    let on_click = interactive.then(|| {
-                        let subject = subject.clone();
-                        let command = row.command.clone();
-                        let handler: ClickHandler =
-                            Box::new(cx.listener(move |app, _, window, cx| {
-                                if app.item_menu.serial == serial {
-                                    app.run_menu_action(command.clone(), &subject, window, cx);
-                                }
-                            }));
-                        handler
-                    });
-                    let on_hover = (!playlist && interactive).then(|| {
-                        let handler: HoverHandler =
-                            Box::new(cx.listener(move |app, entered: &bool, window, cx| {
-                                if app.item_menu.serial != serial {
-                                    return;
-                                }
-                                if *entered && opens_playlist {
-                                    app.set_playlist_menu_open(true, cx);
-                                } else if *entered || opens_playlist {
-                                    app.schedule_playlist_menu_close(window, cx);
-                                }
-                            }));
-                        handler
-                    });
-                    ItemMenuRow {
-                        id: format!(
-                            "item-menu-{serial}-{playlist}-{}",
-                            match &row.command {
-                                MenuAction::AppendTo(id) => id.as_str(),
-                                _ => row.label.as_ref(),
-                            }
-                        )
-                        .into(),
-                        destructive: row.destructive(),
-                        height: row.height(),
-                        command: row.command,
-                        label: row.label,
-                        subtitle: row.subtitle,
-                        quick,
-                        interactive,
-                        selected,
-                        theme,
-                        artwork,
-                        submenu: opens_playlist,
-                        trigger: opens_playlist.then(|| menu.playlist_trigger.clone()),
-                        expanded: opens_playlist && menu.playlists,
-                        on_click,
-                        on_hover,
-                    }
-                }));
+                .children(
+                    band.rows
+                        .into_iter()
+                        .map(|row| menu_row(self.app, row, subject, quick, playlist, window, cx)),
+                );
             div()
                 .flex_none()
                 .w_full()
@@ -499,7 +476,34 @@ impl MenuPanel<'_> {
                     )
                 })
                 .child(group)
-        });
+        };
+        let rows: Vec<AnyElement> = if playlist && !window.is_a11y_active() {
+            vec![playlist_run(
+                self.bands,
+                subject.clone(),
+                window,
+                cx.weak_entity(),
+            )]
+        } else {
+            let groups = self
+                .bands
+                .into_iter()
+                .map(|band| group(band, window, cx).into_any_element());
+            if playlist {
+                // Keyboard scrolling measures from a single run of rows.
+                vec![
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(groups)
+                        .into_any_element(),
+                ]
+            } else {
+                groups.collect()
+            }
+        };
         let content = div()
             .id(if self.playlist {
                 "playlist-menu-rows"
@@ -512,7 +516,7 @@ impl MenuPanel<'_> {
             .restrict_scroll_to_axis()
             .flex()
             .flex_col()
-            .children(groups);
+            .children(rows);
         div()
             .id(if self.playlist {
                 "playlist-context-menu"
@@ -594,6 +598,115 @@ impl MenuPanel<'_> {
                 ),
             )
             .into_any_element()
+    }
+}
+
+fn playlist_run(
+    bands: Vec<MenuBand>,
+    subject: MenuSubject,
+    window: &Window,
+    app: WeakEntity<CortlandApp>,
+) -> AnyElement {
+    let rows: Vec<_> = bands.into_iter().flat_map(|band| band.rows).collect();
+    let len = rows.len();
+    let height = window.pixel_snap(ITEM_MENU_ROW_HEIGHT.to_pixels(window.rem_size()));
+    viewport_run(
+        len,
+        height,
+        Pixels::ZERO,
+        height * 3.,
+        move |nearby, window, cx| {
+            app.update(cx, |app, cx| {
+                rows.into_iter()
+                    .enumerate()
+                    // Arrow keys wrap between the ends. Keep both mounted so the
+                    // highlight can move from its resting state.
+                    .filter(|(row, _)| nearby.contains(row) || *row == 0 || row + 1 == len)
+                    .map(|(slot, row)| {
+                        let row = menu_row(app, row, &subject, false, true, window, cx);
+                        let row = div().w_full().flex().flex_col().child(row);
+                        (slot, row.into_any_element())
+                    })
+                    .collect::<RunContent>()
+            })
+            .unwrap_or_default()
+        },
+    )
+    .into_any_element()
+}
+
+fn menu_row(
+    app: &CortlandApp,
+    row: MenuRow,
+    subject: &MenuSubject,
+    quick: bool,
+    playlist: bool,
+    window: &Window,
+    cx: &mut Context<CortlandApp>,
+) -> ItemMenuRow {
+    let menu = &app.item_menu;
+    let interactive = menu.open && (!playlist || menu.playlists);
+    let serial = menu.serial;
+    let selected = interactive
+        && menu
+            .selected
+            .as_ref()
+            .is_some_and(|action| row.command == *action);
+    let opens_playlist = row.command == MenuAction::Playlists;
+    let artwork = app.item_menu_artwork(
+        &row.command,
+        subject,
+        ITEM_MENU_ARTWORK_SIZE.to_pixels(window.rem_size()),
+        cx,
+    );
+    let on_click = interactive.then(|| {
+        let subject = subject.clone();
+        let command = row.command.clone();
+        let handler: ClickHandler = Box::new(cx.listener(move |app, _, window, cx| {
+            if app.item_menu.serial == serial {
+                app.run_menu_action(command.clone(), &subject, window, cx);
+            }
+        }));
+        handler
+    });
+    let on_hover = (!playlist && interactive).then(|| {
+        let handler: HoverHandler =
+            Box::new(cx.listener(move |app, entered: &bool, window, cx| {
+                if app.item_menu.serial != serial {
+                    return;
+                }
+                if *entered && opens_playlist {
+                    app.set_playlist_menu_open(true, cx);
+                } else if *entered || opens_playlist {
+                    app.schedule_playlist_menu_close(window, cx);
+                }
+            }));
+        handler
+    });
+    ItemMenuRow {
+        id: format!(
+            "item-menu-{serial}-{playlist}-{}",
+            match &row.command {
+                MenuAction::AppendTo(id) => id.as_str(),
+                _ => row.label.as_ref(),
+            }
+        )
+        .into(),
+        destructive: row.destructive(),
+        height: row.height(),
+        command: row.command,
+        label: row.label,
+        subtitle: row.subtitle,
+        quick,
+        interactive,
+        selected,
+        theme: app.theme(),
+        artwork,
+        submenu: opens_playlist,
+        trigger: opens_playlist.then(|| menu.playlist_trigger.clone()),
+        expanded: opens_playlist && menu.playlists,
+        on_click,
+        on_hover,
     }
 }
 
