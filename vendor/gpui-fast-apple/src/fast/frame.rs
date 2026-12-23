@@ -7,9 +7,8 @@ use super::{
     PrimitiveBatch, ProtocolObject, Result, Retained, Scene, Size, mem,
     new_command_encoder_for_texture, ptr, quad_depth, quad_depth_scale,
 };
-use crate::{
-    damage::{MONOCHROME, NATIVE_VIEWS, PATHS, POLYCHROME, QUADS, SHADOWS, UNDERLINES},
-    fast::retained::Portion,
+use crate::damage::{
+    MONOCHROME, NATIVE_VIEWS, PATHS, POLYCHROME, Portion, QUADS, SHADOWS, UNDERLINES,
 };
 use anyhow::Context as _;
 use std::ops::Range;
@@ -145,18 +144,10 @@ impl MetalRenderer {
         }
 
         if parent_depth.is_none() {
-            let all = 0..scene.quads.len();
-            let draw = |quads| self.draw_opaque_quads(quads, instance_bindings, command_encoder);
-            match portion {
-                Portion::All => draw(all),
-                Portion::Base(history, rect) => {
-                    // Glass can see the opaque quads above it.
-                    if history.covers(rect) {
-                        history.over(QUADS, all.clone()).for_each(draw);
-                    }
-                    history.base(QUADS, all, rect).for_each(draw);
-                }
-                Portion::Over(history) => history.over(QUADS, all).for_each(draw),
+            let mut runs = Vec::new();
+            portion.opaque(scene.quads.len(), &mut runs);
+            for quads in runs {
+                self.draw_opaque_quads(quads, instance_bindings, command_encoder);
             }
         }
         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
@@ -184,11 +175,7 @@ impl MetalRenderer {
             };
             let all = range.clone();
             runs.clear();
-            match portion {
-                Portion::All => runs.push(all.clone()),
-                Portion::Base(history, rect) => runs.extend(history.base(kind, all.clone(), rect)),
-                Portion::Over(history) => runs.extend(history.over(kind, all.clone())),
-            }
+            portion.runs(kind, all.clone(), &mut runs);
             if kind == QUADS {
                 quad_cursor += all.len() as u32;
             }

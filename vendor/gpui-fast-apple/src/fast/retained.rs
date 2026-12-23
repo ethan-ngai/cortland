@@ -28,15 +28,11 @@ use super::liquid_glass::{
     build_post_pipeline, create_private_texture, find_glass, is_liquid_glass_quad,
 };
 use crate::{
-    damage::{Change, History, Rect},
+    damage::{Portion, Rect, Repaint, Retention},
     metal_renderer::{
         InstanceBindings, InstanceBufferWriter, MetalRenderer, new_command_encoder_for_texture,
     },
 };
-
-/// Whole frames drawn between comparisons once most of the window keeps
-/// changing, as while scrolling.
-const BUSY_FRAMES: u32 = 6;
 
 /// Frames without new glass before its buffers are freed.
 const GLASS_IDLE_FRAMES: u32 = 240;
@@ -53,29 +49,12 @@ pub(crate) fn scissor([left, top, right, bottom]: Rect) -> MTLScissorRect {
     }
 }
 
-/// Which of a scene's primitives a pass draws.
-#[derive(Clone, Copy)]
-pub(crate) enum Portion<'a> {
-    All,
-    /// What the base holds inside a rectangle.
-    Base(&'a History, Rect),
-    /// What is painted above the base.
-    Over(&'a History),
-}
-
 pub(crate) struct Retained {
     copy: Rc<ProtocolObject<dyn MTLRenderPipelineState>>,
     clear: Rc<ProtocolObject<dyn MTLRenderPipelineState>>,
     no_depth: Rc<ProtocolObject<dyn MTLDepthStencilState>>,
-    history: History,
+    retention: Retention,
     base: Option<Rc<Texture>>,
-    /// Whether `base` holds the primitives in `history`.
-    current: bool,
-    /// Whether the last frame changed little.
-    calm: bool,
-    /// Whole frames in a row, and how many more to draw without comparing.
-    busy: u32,
-    skip: u32,
     clear_alpha: f64,
     frames_without_glass: u32,
     /// Set when the GPU abandoned a frame, which may have been repainting the base.
@@ -105,12 +84,8 @@ impl Retained {
             no_depth: device
                 .newDepthStencilStateWithDescriptor(&MTLDepthStencilDescriptor::new())
                 .context("creating depth stencil state")?,
-            history: History::default(),
+            retention: Retention::default(),
             base: None,
-            current: false,
-            calm: false,
-            busy: 0,
-            skip: 0,
             clear_alpha: 0.,
             frames_without_glass: 0,
             lost: Arc::default(),
@@ -118,10 +93,8 @@ impl Retained {
     }
 
     pub(crate) fn release(&mut self) {
-        self.history.forget();
+        self.retention.forget();
         self.base = None;
-        self.current = false;
-        self.calm = false;
     }
 
     pub(crate) fn lost(&self) -> Arc<AtomicBool> {
@@ -152,7 +125,7 @@ impl MetalRenderer {
     ) -> Result<bool> {
         let retained = &mut self.retained;
         if retained.lost.swap(false, Ordering::Relaxed) || retained.clear_alpha != clear.alpha {
-            retained.current = false;
+            retained.retention.forget();
         }
         retained.clear_alpha = clear.alpha;
         let (width, height) = (texture.width(), texture.height());
@@ -163,13 +136,8 @@ impl MetalRenderer {
         {
             retained.release();
         }
-        if retained.skip > 0 {
-            retained.skip -= 1;
-            self.note_glass(scene.quads.iter().any(is_liquid_glass_quad));
-            return Ok(false);
-        }
         let (atlas, device) = (&self.sprite_atlas, &self.device);
-        let change = retained.history.update(
+        let plan = retained.retention.plan(
             scene,
             [width as u32, height as u32],
             &mut |id| {
@@ -179,38 +147,20 @@ impl MetalRenderer {
             },
             |scene| find_glass(scene, viewport),
         );
-        let whole = [0, 0, width as i32, height as i32];
-        let was_calm = mem::replace(&mut retained.calm, change != Change::Whole);
-        // One busy frame among calm ones still renews the base, so that input
-        // slower than the display repaints once per change. In a longer run
-        // the base would cost a copy that nothing uses.
-        let damage = match change {
-            Change::Rects(rects) if retained.current => rects,
-            Change::Whole if !was_calm || !retained.history.known() => {
-                retained.current = false;
-                retained.busy += 1;
-                // The next comparison needs one frame to compare against.
-                if retained.busy.is_multiple_of(2) {
-                    retained.skip = BUSY_FRAMES;
-                    retained.history.forget();
-                }
-                self.note_glass(scene.quads.iter().any(is_liquid_glass_quad));
-                return Ok(false);
-            }
-            _ => vec![whole],
+        let Some(repaint) = plan else {
+            self.note_glass(scene.quads.iter().any(is_liquid_glass_quad));
+            return Ok(false);
         };
-        retained.busy = 0;
-        let renew = damage == [whole];
         let base = match &retained.base {
             Some(base) => base.clone(),
-            None => {
-                let base = create_private_texture(device, width, height, texture.pixelFormat())?;
-                retained.base = Some(base.clone());
-                base
-            }
+            None => match create_private_texture(device, width, height, texture.pixelFormat()) {
+                Ok(base) => retained.base.insert(base).clone(),
+                Err(error) => {
+                    retained.retention.repainted(repaint.history, false);
+                    return Err(error);
+                }
+            },
         };
-        retained.current = false;
-        let history = mem::take(&mut retained.history);
         let result = self.encode_base_and_over(
             scene,
             instance_bindings,
@@ -221,12 +171,11 @@ impl MetalRenderer {
             command_buffer,
             clear,
             surface_textures,
-            &history,
-            &damage,
-            renew,
+            &repaint,
         );
-        self.retained.history = history;
-        self.retained.current = result.is_ok();
+        self.retained
+            .retention
+            .repainted(repaint.history, result.is_ok());
         result.map(|()| true)
     }
 
@@ -250,18 +199,20 @@ impl MetalRenderer {
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
         clear: MTLClearColor,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
-        history: &History,
-        damage: &[Rect],
-        renew: bool,
+        Repaint {
+            history,
+            rects,
+            renew,
+        }: &Repaint,
     ) -> Result<()> {
-        let glass = damage
+        let glass = rects
             .iter()
             .any(|rect| history.glass(*rect).next().is_some());
         self.note_glass(glass);
-        if !damage.is_empty() {
+        if !rects.is_empty() {
             let (width, height) = (viewport.width.0, viewport.height.0);
             let depth = self.depth_texture_matching(base, glass)?;
-            let load = if renew {
+            let load = if *renew {
                 MTLLoadAction::Clear
             } else {
                 MTLLoadAction::Load
@@ -276,7 +227,7 @@ impl MetalRenderer {
                 clear,
             )?;
             super::rounded_clip::default_mask(&encoder);
-            for rect in damage {
+            for rect in rects {
                 encoder.setScissorRect(scissor(*rect));
                 // The last rectangle's batches left a viewport of a single depth.
                 encoder.setViewport(MTLViewport {
@@ -287,7 +238,7 @@ impl MetalRenderer {
                     znear: 0.,
                     zfar: 1.,
                 });
-                if !renew {
+                if !*renew {
                     let color = [clear.red, clear.green, clear.blue, clear.alpha].map(|c| c as f32);
                     encoder.setDepthStencilState(Some(&self.retained.no_depth));
                     // SAFETY: Metal copies the four floats the shader reads.

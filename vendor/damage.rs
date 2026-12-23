@@ -36,6 +36,9 @@ const COVERS: usize = 8;
 
 /// More rectangles than this are joined where that adds the least area.
 const MAX_RECTS: usize = 6;
+/// Whole frames drawn between comparisons once most of the window keeps
+/// changing, as while scrolling.
+const BUSY_FRAMES: u32 = 6;
 /// Changes further apart than this in a list are not matched up.
 const RESYNC: usize = 24;
 
@@ -47,7 +50,7 @@ struct Item {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Change {
+enum Change {
     /// Repaint these disjoint rectangles of the base. None: it is unchanged.
     Rects(Vec<Rect>),
     /// Too much changed, or the scene cannot be compared.
@@ -468,18 +471,18 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub(crate) fn forget(&mut self) {
+    fn forget(&mut self) {
         self.known = false;
     }
 
     /// Whether the last scene could be reduced, so it can be drawn in portions.
-    pub(crate) fn known(&self) -> bool {
+    fn known(&self) -> bool {
         self.known
     }
 
     /// Compares the base of `scene` with the last one. `find` lists the glass
     /// quads that paint anything.
-    pub(crate) fn update(
+    fn update(
         &mut self,
         scene: &Scene,
         [width, height]: [u32; 2],
@@ -596,7 +599,7 @@ impl History {
 
     /// Whether an opaque quad above the base lies in `rect`, where glass in
     /// the base can see it.
-    pub(crate) fn covers(&self, rect: Rect) -> bool {
+    fn covers(&self, rect: Rect) -> bool {
         self.now.base[COVERS]
             .iter()
             .any(|item| intersects(item.reach, rect))
@@ -610,11 +613,7 @@ impl History {
     }
 
     /// The parts of `range` that lie over the base.
-    pub(crate) fn over(
-        &self,
-        kind: usize,
-        range: Range<usize>,
-    ) -> impl Iterator<Item = Range<usize>> {
+    fn over(&self, kind: usize, range: Range<usize>) -> impl Iterator<Item = Range<usize>> {
         self.runs(
             kind,
             range,
@@ -623,7 +622,7 @@ impl History {
     }
 
     /// The parts of `range` in the base that may touch `rect`.
-    pub(crate) fn base(
+    fn base(
         &self,
         kind: usize,
         range: Range<usize>,
@@ -664,4 +663,114 @@ enum Pick {
     Draw,
     Either,
     Break,
+}
+
+/// Which of a scene's primitives a pass draws.
+#[derive(Clone, Copy)]
+pub(crate) enum Portion<'a> {
+    All,
+    /// What the base holds inside a rectangle.
+    Base(&'a History, Rect),
+    /// What is painted above the base.
+    Over(&'a History),
+}
+
+impl Portion<'_> {
+    /// Adds the parts of a batch to draw to `runs`.
+    pub(crate) fn runs(&self, kind: usize, range: Range<usize>, runs: &mut Vec<Range<usize>>) {
+        match self {
+            Portion::All => runs.push(range),
+            Portion::Base(history, rect) => runs.extend(history.base(kind, range, *rect)),
+            Portion::Over(history) => runs.extend(history.over(kind, range)),
+        }
+    }
+
+    /// Adds the quads whose opaque rectangles to lay down first to `runs`.
+    pub(crate) fn opaque(&self, count: usize, runs: &mut Vec<Range<usize>>) {
+        // Glass can see the opaque quads above it.
+        if let Portion::Base(history, rect) = self
+            && history.covers(*rect)
+        {
+            runs.extend(history.over(QUADS, 0..count));
+        }
+        self.runs(QUADS, 0..count, runs);
+    }
+}
+
+/// Decides, frame by frame, whether to draw through the base.
+#[derive(Default)]
+pub(crate) struct Retention {
+    history: History,
+    /// Whether the base holds the primitives in `history`.
+    current: bool,
+    /// Whether the last frame changed little.
+    calm: bool,
+    /// Whole frames in a row, and how many more to draw without comparing.
+    busy: u32,
+    skip: u32,
+}
+
+/// How to bring the base up to date. No rectangles: it is.
+pub(crate) struct Repaint {
+    pub(crate) history: History,
+    pub(crate) rects: Vec<Rect>,
+    /// Whether to repaint all of it, whatever it held.
+    pub(crate) renew: bool,
+}
+
+impl Retention {
+    /// Distrusts the base's pixels and the scene it was compared against.
+    pub(crate) fn forget(&mut self) {
+        self.history.forget();
+        self.current = false;
+        self.calm = false;
+    }
+
+    /// Returns `None` when so much changed that drawing the frame straight
+    /// into its target is cheaper. Otherwise the caller repaints the base and
+    /// returns the history through [`Self::repainted`].
+    pub(crate) fn plan(
+        &mut self,
+        scene: &Scene,
+        size: [u32; 2],
+        versions: Versions,
+        find: impl FnOnce(&Scene) -> Vec<Glass>,
+    ) -> Option<Repaint> {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return None;
+        }
+        let change = self.history.update(scene, size, versions, find);
+        let was_calm = std::mem::replace(&mut self.calm, change != Change::Whole);
+        // One busy frame among calm ones still renews the base, so that input
+        // slower than the display repaints once per change. In a longer run
+        // the base would cost a copy that nothing uses.
+        let rects = match change {
+            Change::Rects(rects) if self.current => Some(rects),
+            Change::Whole if !was_calm || !self.history.known() => {
+                self.current = false;
+                self.busy += 1;
+                // The next comparison needs one frame to compare against.
+                if self.busy.is_multiple_of(2) {
+                    self.skip = BUSY_FRAMES;
+                    self.history.forget();
+                }
+                return None;
+            }
+            _ => None,
+        };
+        self.busy = 0;
+        self.current = false;
+        Some(Repaint {
+            history: std::mem::take(&mut self.history),
+            renew: rects.is_none(),
+            rects: rects.unwrap_or_else(|| vec![[0, 0, size[0] as i32, size[1] as i32]]),
+        })
+    }
+
+    /// Takes the history back once the base was repainted, or was not.
+    pub(crate) fn repainted(&mut self, history: History, done: bool) {
+        self.history = history;
+        self.current = done;
+    }
 }
