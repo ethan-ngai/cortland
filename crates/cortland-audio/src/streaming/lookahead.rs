@@ -15,11 +15,18 @@ use super::{
     source::{MediaResource, StreamSource},
 };
 
-/// One speculative request or completed response across a player's stream generations.
+const LOOKAHEAD_SLOTS: usize = 2;
+
 #[derive(Default)]
-pub(super) struct SegmentLookahead {
+struct LookaheadSlot {
     occupied: Arc<AtomicBool>,
     worker: OnceLock<Option<SyncSender<Request>>>,
+}
+
+/// Bounded speculative segment prefetch across a player's stream generations.
+#[derive(Default)]
+pub(super) struct SegmentLookahead {
+    slots: [LookaheadSlot; LOOKAHEAD_SLOTS],
 }
 
 struct Lease(Arc<AtomicBool>);
@@ -65,18 +72,19 @@ impl SegmentLookahead {
         cancelled: &Arc<AtomicBool>,
     ) -> Option<Receiver<SegmentResponse>> {
         if cancelled.load(Ordering::Relaxed)
-            || !resource
+            || resource
                 .byte_range
-                .is_some_and(|range| (1..=MAX_CACHED_SEGMENT_BYTES as u64).contains(&range.length))
-            || self
-                .occupied
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_err()
+                .is_some_and(|range| !(1..=MAX_CACHED_SEGMENT_BYTES as u64).contains(&range.length))
         {
             return None;
         }
-        let lease = Lease(self.occupied.clone());
-        let worker = self
+        let slot = self.slots.iter().find(|slot| {
+            slot.occupied
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        })?;
+        let lease = Lease(slot.occupied.clone());
+        let worker = slot
             .worker
             .get_or_init(|| {
                 let source = source.clone();
@@ -148,30 +156,41 @@ mod tests {
     fn keeps_the_slot_until_the_request_or_saved_response_is_dropped() {
         let source = Arc::new(StreamSource::new(Arc::new(FixtureTokens), None));
         let lookahead = SegmentLookahead::default();
-        let (send, queued) = mpsc::sync_channel(1);
-        assert!(lookahead.worker.set(Some(send)).is_ok());
+        let (send0, queued0) = mpsc::sync_channel(1);
+        let (send1, queued1) = mpsc::sync_channel(1);
+        assert!(lookahead.slots[0].worker.set(Some(send0)).is_ok());
+        assert!(lookahead.slots[1].worker.set(Some(send1)).is_ok());
         let mut range = MediaResource {
             url: url::Url::parse("https://fixture.invalid/segment")
                 .unwrap()
                 .into(),
-            byte_range: None,
+            byte_range: Some(ByteRange {
+                offset: 0,
+                length: MAX_CACHED_SEGMENT_BYTES as u64 + 1,
+            }),
         };
         let old = Arc::new(AtomicBool::new(false));
         let next = Arc::new(AtomicBool::new(false));
         assert!(lookahead.start(&source, &range, &old).is_none());
+        range.byte_range = None;
+        let abandoned = lookahead.start(&source, &range, &old).unwrap();
+        let slow0 = queued0.try_recv().unwrap();
+        old.store(true, Ordering::Relaxed);
+        drop(abandoned);
+        // A cancelled request in slot 0 still allows a new stream to use slot 1.
         range.byte_range = Some(ByteRange {
             offset: 0,
             length: 1,
         });
-        let abandoned = lookahead.start(&source, &range, &old).unwrap();
-        let slow = queued.try_recv().unwrap();
-        old.store(true, Ordering::Relaxed);
-        drop(abandoned);
+        let active = lookahead.start(&source, &range, &next).unwrap();
+        let slow1 = queued1.try_recv().unwrap();
         assert!(lookahead.start(&source, &range, &next).is_none());
-        drop(slow);
+        drop(slow0);
+        drop(active);
+        drop(slow1);
 
         let waiting = lookahead.start(&source, &range, &next).unwrap();
-        let Request { reply, lease, .. } = queued.try_recv().unwrap();
+        let Request { reply, lease, .. } = queued0.try_recv().unwrap();
         assert!(
             reply
                 .try_send(SegmentResponse {
@@ -180,9 +199,8 @@ mod tests {
                 })
                 .is_ok()
         );
-        assert!(lookahead.start(&source, &range, &next).is_none());
         drop(waiting);
-        assert!(lookahead.start(&source, &range, &next).is_some());
+        assert!(!lookahead.slots[0].occupied.load(Ordering::Acquire));
     }
 
     #[test]
@@ -192,7 +210,7 @@ mod tests {
         let worker = SegmentLookahead::spawn(|_| {
             Err(cortland_core::CoreError::Network("fixture failure".into()))
         });
-        assert!(lookahead.worker.set(Some(worker.unwrap())).is_ok());
+        assert!(lookahead.slots[0].worker.set(Some(worker.unwrap())).is_ok());
         let resource = MediaResource {
             url: url::Url::parse("https://fixture.invalid/segment")
                 .unwrap()
@@ -210,7 +228,7 @@ mod tests {
             reply.recv_timeout(std::time::Duration::from_secs(1)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
-        assert!(!lookahead.occupied.load(Ordering::Acquire));
+        assert!(!lookahead.slots[0].occupied.load(Ordering::Acquire));
     }
 
     #[test]

@@ -1,6 +1,13 @@
 //! AVFoundation output, confined to the same worker thread as Core Audio output.
 
+use std::{
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
 use cortland_core::{CoreError, CoreResult};
+
+const SPATIAL_ROUTE_CACHE_TTL: Duration = Duration::from_secs(1);
 
 use cortland_platform::spatial as backend;
 
@@ -25,9 +32,19 @@ impl SpatialOutput {
         self.rate as u32
     }
 
-    pub(super) fn refill_target(&self) -> usize {
+    pub(super) fn start_reserve(&self) -> usize {
         // AVFoundation needs about 500 ms of EC-3 preroll on the tested AirPods route.
-        (self.sample_rate() as usize / 2).max(1)
+        crate::streaming::spatial_start_frames(self.sample_rate())
+    }
+
+    pub(super) fn refill_target(&self) -> usize {
+        // Keep ~2.5 s buffered ahead of the clock so Bluetooth/Spatial Audio pipelines
+        // and transient network jitter never starve the internal AudioQueue.
+        (self.sample_rate() as usize * 5 / 2).max(1)
+    }
+
+    pub(super) fn ready_for_more(&self) -> bool {
+        self.renderer.ready()
     }
 
     pub(super) fn open(description: &[u8], sample_rate: u32, volume: u8) -> CoreResult<Self> {
@@ -66,7 +83,7 @@ impl SpatialOutput {
         self.renderer.reset(gain(volume));
     }
 
-    pub(super) fn push(&mut self, packet: SpatialPacket) -> CoreResult<()> {
+    pub(super) fn push(&mut self, packet: SpatialPacket) -> CoreResult<bool> {
         let frames = packet
             .frames
             .checked_sub(packet.trim_start)
@@ -75,6 +92,7 @@ impl SpatialOutput {
             .ok_or_else(|| error("invalid EC-3 packet trim"))?;
         let underrun = self.playing && self.queued_frames() == 0;
         if underrun {
+            self.playing = false;
             self.renderer.set_rate(0., Some(self.enqueued));
         }
         self.renderer
@@ -87,10 +105,8 @@ impl SpatialOutput {
             )
             .map_err(|status| error(&format!("could not submit EC-3 packet ({status})")))?;
         self.enqueued += i64::from(frames);
-        if underrun {
-            self.renderer.set_rate(1., None);
-        }
-        self.check_error()
+        self.check_error()?;
+        Ok(underrun)
     }
 
     fn clock_frames(&self) -> i64 {
@@ -159,5 +175,21 @@ fn error(message: &str) -> CoreError {
 }
 
 pub(super) fn spatial_route() -> bool {
-    backend::spatial_route()
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((sampled_at, spatial)) = *guard
+        && sampled_at.elapsed() < SPATIAL_ROUTE_CACHE_TTL
+    {
+        return spatial;
+    }
+    let spatial = backend::spatial_route();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), spatial));
+    }
+    spatial
+}
+
+pub(crate) fn set_thread_qos(interactive: bool) {
+    backend::set_thread_qos(interactive);
 }

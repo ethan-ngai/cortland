@@ -76,20 +76,30 @@ struct BroadcastProducer {
 
 impl BroadcastProducer {
     fn play(&mut self, url: &Url) -> CoreResult<()> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(8)))
-            .build()
-            .into();
-        let stream_agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(8)))
-            .timeout_recv_response(Some(Duration::from_secs(8)))
-            .build()
-            .into();
-        let (url, response) = request(&stream_agent, url)?;
+        static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+        static STREAM_AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+        let agent = AGENT.get_or_init(|| {
+            ureq::Agent::config_builder()
+                .https_only(true)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(8)))
+                .max_idle_connections(16)
+                .max_idle_connections_per_host(8)
+                .build()
+                .into()
+        });
+        let stream_agent = STREAM_AGENT.get_or_init(|| {
+            ureq::Agent::config_builder()
+                .https_only(true)
+                .max_redirects(0)
+                .timeout_connect(Some(Duration::from_secs(8)))
+                .timeout_recv_response(Some(Duration::from_secs(8)))
+                .max_idle_connections(16)
+                .max_idle_connections_per_host(8)
+                .build()
+                .into()
+        });
+        let (url, response) = request(stream_agent, url)?;
         let content_type = response
             .headers()
             .get("Content-Type")
@@ -113,7 +123,7 @@ impl BroadcastProducer {
         }
         // Reopen playlist requests with a bounded body deadline.
         drop(response);
-        let (url, initial) = get(&agent, &url, PLAYLIST_LIMIT)?;
+        let (url, initial) = get(agent, &url, PLAYLIST_LIMIT)?;
         let (url, mut playlist) = match parse(&initial)? {
             Playlist::MediaPlaylist(media) => (url, media),
             Playlist::MasterPlaylist(master) => {
@@ -134,7 +144,7 @@ impl BroadcastProducer {
                 let rendition = url
                     .join(&rendition.uri)
                     .map_err(|_| failure("Invalid broadcast rendition"))?;
-                media_playlist(&agent, &rendition)?
+                media_playlist(agent, &rendition)?
             }
         };
         let mut next = playlist.media_sequence
@@ -175,7 +185,7 @@ impl BroadcastProducer {
                 let segment_url = url
                     .join(&segment.uri)
                     .map_err(|_| failure("Invalid broadcast segment"))?;
-                let (_, bytes) = get(&agent, &segment_url, SEGMENT_LIMIT)?;
+                let (_, bytes) = get(agent, &segment_url, SEGMENT_LIMIT)?;
                 self.decode(bytes)?;
                 next = playlist.media_sequence.saturating_add(index as u64 + 1);
             }
@@ -189,7 +199,7 @@ impl BroadcastProducer {
                 self.check_active()?;
                 thread::sleep(Duration::from_millis(100));
             }
-            playlist = media_playlist(&agent, &url)?.1;
+            playlist = media_playlist(agent, &url)?.1;
         }
     }
 

@@ -3,6 +3,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <CoreMedia/CoreMedia.h>
 #include <dlfcn.h>
+#include <pthread/qos.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -151,6 +152,18 @@ int32_t cortland_spatial_enqueue(void *handle, const uint8_t *bytes, uint32_t si
         CFRelease(sample);
         return noErr;
     }
+}
+
+bool cortland_spatial_ready(void *handle) {
+    @autoreleasepool {
+        CortlandSpatial *output = (__bridge CortlandSpatial *)handle;
+        return output.renderer.isReadyForMoreMediaData;
+    }
+}
+
+void cortland_set_thread_qos(bool interactive) {
+    pthread_set_qos_class_self_np(
+        interactive ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0);
 }
 
 int64_t cortland_spatial_position(void *handle, int32_t rate) {

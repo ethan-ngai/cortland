@@ -5,9 +5,9 @@ mod lookahead;
 mod source;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
     },
@@ -43,8 +43,45 @@ use std::path::PathBuf;
 // Warm the software renderer's overlap and headphone filters before exposing PCM.
 const ATMOS_PREROLL: Duration = Duration::from_millis(256);
 const MAX_CACHED_SEGMENTS: usize = 48;
-const MAX_CACHED_SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CACHED_SEGMENT_BYTES: usize = 12 * 1024 * 1024;
 const MAX_TRACK_SEGMENT_CACHE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_PREFETCHED_TRACKS: usize = 10;
+const MAX_CONCURRENT_PREFETCHES: usize = 3;
+const PACKET_CHANNEL_CAPACITY: usize = 64;
+
+// A typical 48 kHz EC-3 packet carries 32 ms of audio. Keep the initial
+// bursts small until at least 500 ms has been emitted, accounting for trims.
+#[cfg(target_os = "macos")]
+pub(crate) fn spatial_start_frames(rate: u32) -> usize {
+    (rate as usize / 2).max(1)
+}
+
+#[derive(Clone)]
+struct PrefetchedTrack {
+    id: String,
+    master: Arc<MasterPlaylist>,
+    media: Arc<PreparedStream>,
+}
+
+type PrefetchFlight = Arc<(Mutex<Option<Option<PrefetchedTrack>>>, Condvar)>;
+
+// A skip may reuse a nearly finished download, but cannot wait through
+// multiple background HTTP timeouts. The foreground reuses any cached stages.
+fn join_prefetch(flight: &PrefetchFlight, cancelled: &AtomicBool) -> Option<PrefetchedTrack> {
+    let (slot, cvar) = &**flight;
+    let (result, _) = cvar
+        .wait_timeout_while(slot.lock().ok()?, Duration::from_millis(25), |slot| {
+            slot.is_none() && !cancelled.load(Ordering::Relaxed)
+        })
+        .ok()?;
+    result.clone().flatten()
+}
+
+#[derive(Default)]
+struct PrefetchCache {
+    entries: VecDeque<PrefetchedTrack>,
+    in_flight: HashMap<String, PrefetchFlight>,
+}
 struct BinauralPreparation {
     result: Receiver<CoreResult<OpenJocSession>>,
     cancelled: Arc<AtomicBool>,
@@ -73,7 +110,7 @@ impl BinauralWarmup {
 // Only profile startup installs a catalog backend. Uploads never construct
 // or retain a helper, including when preparing the next track.
 trait CatalogPlayback: Send + Sync {
-    fn for_track(&self, independent: bool) -> Arc<dyn CatalogPlayback>;
+    fn independent(&self) -> Arc<dyn CatalogPlayback>;
     fn prewarm(&self, on_auth_required: Box<dyn FnOnce(CoreError) + Send>);
     fn license(&self) -> &Mutex<dyn SampleLicense>;
 }
@@ -83,7 +120,11 @@ trait CatalogPlayback: Send + Sync {
 trait SampleLicense: Send {
     fn rebind(&mut self, cancelled: Arc<AtomicBool>);
     fn open_key(&mut self, cancelled: &Arc<AtomicBool>, id: &str, key: &str) -> CoreResult<()>;
-    fn decrypt(&mut self, bytes: &mut [u8]) -> CoreResult<()>;
+    fn decrypt_batch(
+        &mut self,
+        bytes: &mut [u8],
+        regions: &[std::ops::Range<usize>],
+    ) -> CoreResult<()>;
 }
 
 struct CatalogRequest<'a> {
@@ -95,7 +136,6 @@ struct CatalogRequest<'a> {
     cached: Option<Arc<PreparedStream>>,
     track: &'a TrackMedia,
     prepared: &'a OnceLock<Arc<PreparedStream>>,
-    activation: Option<Receiver<()>>,
 }
 
 struct CatalogSession<'a> {
@@ -130,8 +170,12 @@ impl SampleLicense for LegacyLicense {
         self.stream.open_key(&mut worker, cancelled, id, key)
     }
 
-    fn decrypt(&mut self, bytes: &mut [u8]) -> CoreResult<()> {
-        self.stream.decrypt(bytes)
+    fn decrypt_batch(
+        &mut self,
+        bytes: &mut [u8],
+        regions: &[std::ops::Range<usize>],
+    ) -> CoreResult<()> {
+        self.stream.decrypt_batch(bytes, regions)
     }
 }
 
@@ -157,11 +201,8 @@ impl LicensedRuntime {
 
 #[cfg(legacy_account)]
 impl CatalogPlayback for LicensedRuntime {
-    fn for_track(&self, independent: bool) -> Arc<dyn CatalogPlayback> {
-        if independent {
-            return Arc::new(Self::new(self.config.clone()));
-        }
-        Arc::new(Self::with_worker(self.config.clone(), self.worker.clone()))
+    fn independent(&self) -> Arc<dyn CatalogPlayback> {
+        Arc::new(Self::new(self.config.clone()))
     }
 
     fn prewarm(&self, on_auth_required: Box<dyn FnOnce(CoreError) + Send>) {
@@ -186,23 +227,19 @@ impl dyn CatalogPlayback + '_ {
             cached,
             track,
             prepared,
-            activation,
         } = request;
         let session = CatalogSession {
             config,
             license: self.license(),
         };
-        let (media, start) = producer.prepare(config, id, selection, position, cached, track)?;
+        let (media, start) =
+            producer.prepare(&session, id, selection, position, handoff, cached, track)?;
         let _ = prepared.set(media.clone());
         let start = if handoff {
             producer.stage_custom_decoder(config, selection, &media)?;
             let position = producer.await_handoff()?;
             media.fetch_start(config, position, Some(start), &producer.cancelled)?
         } else {
-            activation
-                .expect("immediate stream has an activation gate")
-                .recv()
-                .map_err(|_| stopped())?;
             start
         };
         producer.run(&session, &media.song_id, selection, &media, start)
@@ -214,6 +251,8 @@ pub struct StreamConfig {
     source: Arc<StreamSource>,
     lookahead: Arc<SegmentLookahead>,
     licensed: Option<Arc<dyn CatalogPlayback>>,
+    prefetch: Arc<Mutex<PrefetchCache>>,
+    binaural_pool: Arc<Mutex<Option<OpenJocSession>>>,
     tokens: Arc<dyn TokenProvider>,
     system_spatial: bool,
     binaural: Arc<Mutex<BinauralWarmup>>,
@@ -303,6 +342,8 @@ impl StreamConfig {
             source: Arc::new(StreamSource::new(tokens.clone(), storefront)),
             lookahead: Arc::default(),
             licensed: runtime,
+            prefetch: Arc::default(),
+            binaural_pool: Arc::default(),
             tokens,
             system_spatial,
             binaural: Arc::new(Mutex::new(BinauralWarmup {
@@ -328,7 +369,151 @@ impl StreamConfig {
         let Some(licensed) = &self.licensed else {
             return;
         };
+        self.source.prewarm_storefront();
         licensed.prewarm(Box::new(move |error| wake.startup_auth_required(error)));
+    }
+
+    pub(crate) fn prefetch(&self, id: &str, selection: Selection) {
+        if self.licensed.is_none()
+            || id.is_empty()
+            || id.len() > 20
+            || !id.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return;
+        }
+        let flight = {
+            let Ok(mut cache) = self.prefetch.lock() else {
+                return;
+            };
+            if let Some(pos) = cache.entries.iter().position(|entry| entry.id == id) {
+                if let Some(entry) = cache.entries.remove(pos) {
+                    cache.entries.push_back(entry);
+                }
+                return;
+            }
+            if cache.in_flight.contains_key(id)
+                || cache.in_flight.len() >= MAX_CONCURRENT_PREFETCHES
+            {
+                return;
+            }
+            let flight: PrefetchFlight = Arc::new((Mutex::new(None), Condvar::new()));
+            cache.in_flight.insert(id.to_owned(), flight.clone());
+            flight
+        };
+        let mut config = self.clone();
+        config.system_spatial = selection.system_spatial;
+        let track_id = id.to_owned();
+        let spawn = thread::Builder::new()
+            .name("cortland-track-prefetch".into())
+            .spawn(move || {
+                let result = (|| -> CoreResult<PrefetchedTrack> {
+                    let master = Arc::new(config.source.master(&track_id)?);
+                    let rendition = master.select(selection.rendition)?;
+                    let playlist = config.source.playlist(rendition)?;
+                    if !playlist.protected {
+                        return Err(CoreError::Unavailable(
+                            "Protected Apple Music song rendition",
+                        ));
+                    }
+                    let last = playlist
+                        .segments
+                        .last()
+                        .ok_or_else(|| failure("Empty media playlist"))?;
+                    let duration = secs(last.start_seconds + last.duration_seconds)?;
+                    let (init, bytes) = thread::scope(|scope| -> CoreResult<_> {
+                        let first_segment = thread::Builder::new()
+                            .name("cortland-prefetch-segment".into())
+                            .spawn_scoped(scope, || {
+                                config.source.fetch(&playlist.segments[0].resource)
+                            })
+                            .map_err(|_| failure("Couldn't prefetch first segment"))?;
+                        let init = config
+                            .source
+                            .fetch(&playlist.init)
+                            .and_then(|bytes| Init::parse(&bytes));
+                        let bytes = first_segment
+                            .join()
+                            .map_err(|_| failure("Prefetch segment fetch failed"))??;
+                        Ok((init?, bytes))
+                    })?;
+                    let media = Arc::new(PreparedStream {
+                        song_id: master.song_id.clone(),
+                        rendition: rendition.clone(),
+                        playlist,
+                        init,
+                        duration,
+                        decoder: Mutex::default(),
+                        recent_segments: RecentSegments::default(),
+                        binaural_pool: config.binaural_pool.clone(),
+                    });
+                    media
+                        .recent_segments
+                        .insert(0, &bytes, &AtomicBool::new(false))?;
+                    Ok(PrefetchedTrack {
+                        id: track_id.clone(),
+                        master,
+                        media,
+                    })
+                })()
+                .ok();
+                if let Ok(mut cache) = config.prefetch.lock() {
+                    cache.in_flight.remove(&track_id);
+                    if let Some(entry) = result.clone() {
+                        cache.entries.retain(|existing| existing.id != entry.id);
+                        if cache.entries.len() >= MAX_PREFETCHED_TRACKS {
+                            cache.entries.pop_front();
+                        }
+                        cache.entries.push_back(entry);
+                    }
+                }
+                let (slot, cvar) = &*flight;
+                if let Ok(mut done) = slot.lock() {
+                    *done = Some(result);
+                    cvar.notify_all();
+                }
+            });
+        if spawn.is_err()
+            && let Ok(mut cache) = self.prefetch.lock()
+        {
+            cache.in_flight.remove(id);
+        }
+    }
+
+    pub(crate) fn retain_track(&self, id: &str, reader: &StreamReader) {
+        let Some(media) = reader.prepared.get().cloned() else {
+            return;
+        };
+        let Some(master) = reader.track.master.lock().ok().and_then(|m| m.clone()) else {
+            return;
+        };
+        if let Ok(mut cache) = self.prefetch.lock() {
+            cache.entries.retain(|existing| existing.id != id);
+            if cache.entries.len() >= MAX_PREFETCHED_TRACKS {
+                cache.entries.pop_front();
+            }
+            cache.entries.push_back(PrefetchedTrack {
+                id: id.to_owned(),
+                master,
+                media,
+            });
+        }
+    }
+
+    fn take_prefetched(&self, id: &str, cancelled: &AtomicBool) -> Option<PrefetchedTrack> {
+        let flight = {
+            let mut cache = self.prefetch.lock().ok()?;
+            if let Some(pos) = cache.entries.iter().position(|entry| entry.id == id) {
+                return cache.entries.remove(pos);
+            }
+            cache.in_flight.get(id).cloned()
+        }?;
+        let result = join_prefetch(&flight, cancelled);
+        if result.is_some()
+            && let Ok(mut cache) = self.prefetch.lock()
+        {
+            cache.entries.retain(|existing| existing.id != id);
+        }
+        result
     }
 
     pub(crate) fn set_binaural_prewarm(&self, settings: Option<PlaybackSettings>) {
@@ -392,6 +577,15 @@ impl StreamConfig {
         quality: AudioQuality,
         cancelled: &AtomicBool,
     ) -> CoreResult<OpenJocSession> {
+        if let Some(mut pooled) = self
+            .binaural_pool
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.take())
+            && pooled.try_reset().is_ok()
+        {
+            return Ok(pooled);
+        }
         if selection.prewarms_binaural(quality)
             && let Some(prepared) = self
                 .binaural
@@ -667,21 +861,17 @@ pub(crate) fn open(
     let mut config = config.clone();
     config.system_spatial = selection.system_spatial;
     let preparing_next = matches!(mode, StreamStartMode::Next);
-    let track = previous.map_or_else(Arc::default, |reader| reader.track.clone());
     if !cloud {
-        // Seeks and handoffs share the track's session. Speculative playback
-        // gets an independent worker so it cannot stall the current reader.
-        let provider = config.licensed()?;
-        config.licensed = Some(
-            track
-                .playback
-                .get_or_init(|| provider.for_track(preparing_next))
-                .clone(),
-        );
+        config.licensed()?;
+    }
+    if preparing_next && !cloud {
+        // Starting a speculative helper must not block the current reader's key requests.
+        config.licensed = Some(config.licensed()?.independent());
     }
     let id = id.to_owned();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cached = previous.and_then(|reader| reader.prepared.get()).cloned();
+    let track = previous.map_or_else(Arc::default, |reader| reader.track.clone());
     let producer_track = track.clone();
     let (position, handoff) = match mode {
         StreamStartMode::Immediate(position) => (position, false),
@@ -692,13 +882,13 @@ pub(crate) fn open(
     let prepared = Arc::new(OnceLock::new());
     let publish_prepared = prepared.clone();
     let (notify, events) = mpsc::sync_channel(1);
-    // A prepared boundary must have enough decoded packets for output preroll.
-    let packet_capacity = if preparing_next { 64 } else { 8 };
-    let (send, packets) = mpsc::sync_channel(packet_capacity);
+    let (send, packets) = mpsc::sync_channel(PACKET_CHANNEL_CAPACITY);
     let producer_cancelled = cancelled.clone();
     thread::Builder::new()
         .name("cortland-apple-stream".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            crate::native::macos::set_thread_qos(false);
             // The next reader has an isolated helper. Start its handshake
             // alongside catalog and media I/O, without blocking the output worker.
             if preparing_next && !cloud && !producer_cancelled.load(Ordering::Relaxed) {
@@ -706,35 +896,39 @@ pub(crate) fn open(
             }
             let mut producer = Producer {
                 send,
+                wake: wake.clone(),
+                startup_wakes: 0,
                 notify: Some(StreamEventSender::new(notify, wake)),
                 cancelled: producer_cancelled,
                 staged_decoder: None,
             };
-            let result = if cloud {
-                (|| {
-                    if let Some(activation) = wait_for_activation {
-                        activation.recv().map_err(|_| stopped())?;
-                    }
-                    producer.play_cloud(&config.source, &id, selection.rendition, position, handoff)
-                })()
-            } else {
-                config.licensed().and_then(|backend| {
-                    backend.play(
-                        &mut producer,
-                        CatalogRequest {
-                            config: &config,
-                            id: &id,
-                            selection,
-                            position,
-                            handoff,
-                            cached,
-                            track: &producer_track,
-                            prepared: &publish_prepared,
-                            activation: wait_for_activation,
-                        },
-                    )
-                })
-            };
+            let result = (|| {
+                if let Some(wait_for_activation) = wait_for_activation {
+                    wait_for_activation.recv().map_err(|_| stopped())?;
+                }
+                if cloud {
+                    return producer.play_cloud(
+                        &config.source,
+                        &id,
+                        selection.rendition,
+                        position,
+                        handoff,
+                    );
+                }
+                config.licensed()?.play(
+                    &mut producer,
+                    CatalogRequest {
+                        config: &config,
+                        id: &id,
+                        selection,
+                        position,
+                        handoff,
+                        cached,
+                        track: &producer_track,
+                        prepared: &publish_prepared,
+                    },
+                )
+            })();
             match result {
                 Ok(()) => {
                     let _ = producer.send.send(Ok(Packet::End));
@@ -764,7 +958,6 @@ pub(crate) fn open(
 #[derive(Default)]
 struct TrackMedia {
     master: Mutex<Option<Arc<MasterPlaylist>>>,
-    playback: OnceLock<Arc<dyn CatalogPlayback>>,
 }
 
 struct PreparedStream {
@@ -775,6 +968,20 @@ struct PreparedStream {
     duration: Duration,
     decoder: Mutex<Option<(bool, PacketDecoder)>>,
     recent_segments: RecentSegments,
+    binaural_pool: Arc<Mutex<Option<OpenJocSession>>>,
+}
+
+impl Drop for PreparedStream {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.decoder.lock()
+            && let Some((false, decoder)) = slot.take()
+            && let Some((false, session)) = decoder.into_atmos_session()
+            && let Ok(mut pool) = self.binaural_pool.lock()
+            && pool.is_none()
+        {
+            *pool = Some(session);
+        }
+    }
 }
 
 struct StreamStart {
@@ -932,39 +1139,72 @@ impl Drop for StreamEventSender {
 struct Producer {
     notify: Option<StreamEventSender>,
     send: SyncSender<CoreResult<Packet>>,
+    wake: WorkerWake,
+    startup_wakes: u8,
     cancelled: Arc<AtomicBool>,
     staged_decoder: Option<PacketDecoder>,
 }
 
 impl Producer {
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &self,
-        config: &StreamConfig,
+        session: &CatalogSession<'_>,
         id: &str,
         selection: Selection,
         position: Duration,
+        handoff: bool,
         cached: Option<Arc<PreparedStream>>,
         track: &TrackMedia,
     ) -> CoreResult<(Arc<PreparedStream>, StreamStart)> {
+        let config = session.config;
         self.check_cancelled()?;
         let master = track
             .master
             .lock()
             .map_err(|_| failure("Apple Music rendition cache failed"))?
             .clone();
-        if let Some(master) = master {
-            match self.prepare_rendition(config, selection, position, &master, cached.as_ref()) {
-                Ok(prepared) => return Ok(prepared),
-                Err(error) if refresh_signed_urls(&error) => {}
+        let prefetched = if master.is_none() && cached.is_none() {
+            config.take_prefetched(id, &self.cancelled)
+        } else {
+            None
+        };
+        let warm = master
+            .map(|master| (master, cached))
+            .or_else(|| prefetched.map(|entry| (entry.master, Some(entry.media))))
+            .or_else(|| {
+                config
+                    .source
+                    .cached_master(id)
+                    .map(|master| (Arc::new(master), None))
+            });
+        if let Some((master, media)) = warm {
+            match self.prepare_rendition(
+                session,
+                selection,
+                position,
+                handoff,
+                &master,
+                media.as_ref(),
+            ) {
+                Ok(prepared) => {
+                    self.check_cancelled()?;
+                    *track
+                        .master
+                        .lock()
+                        .map_err(|_| failure("Apple Music rendition cache failed"))? = Some(master);
+                    return Ok(prepared);
+                }
+                Err(error) if refresh_signed_urls(&error) => config.source.invalidate_song(id),
                 Err(error) => return Err(error),
             }
         }
         self.check_cancelled()?;
         let master = Arc::new(read_for_playback(&self.cancelled, || {
-            config.source.master(id)
+            config.source.fetch_master(id)
         })?);
-        // The refreshed master can advertise the same rendition URL with new segment URLs.
-        let prepared = self.prepare_rendition(config, selection, position, &master, None)?;
+        let prepared =
+            self.prepare_rendition(session, selection, position, handoff, &master, None)?;
         let mut cached_master = track
             .master
             .lock()
@@ -974,14 +1214,17 @@ impl Producer {
         Ok(prepared)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_rendition(
         &self,
-        config: &StreamConfig,
+        session: &CatalogSession<'_>,
         selection: Selection,
         position: Duration,
+        handoff: bool,
         master: &MasterPlaylist,
         cached: Option<&Arc<PreparedStream>>,
     ) -> CoreResult<(Arc<PreparedStream>, StreamStart)> {
+        let config = session.config;
         self.check_cancelled()?;
         let rendition = master.select(selection.rendition)?;
         if let Some(media) = cached.filter(|media| &media.rendition == rendition) {
@@ -1012,6 +1255,15 @@ impl Producer {
             .ok_or_else(|| failure("Empty media playlist"))?;
         let duration = secs(last.start_seconds + last.duration_seconds)?;
         let (position, decode_from, index) = start_segment(config, &playlist, duration, position);
+        let first_key = (!handoff)
+            .then(|| {
+                playlist.segments[index]
+                    .key_uri
+                    .split(',')
+                    .next()
+                    .filter(|key| !key.is_empty())
+            })
+            .flatten();
         let (init, bytes) = thread::scope(|scope| -> CoreResult<_> {
             let initial_audio = thread::Builder::new()
                 .name("cortland-first-segment".into())
@@ -1021,12 +1273,30 @@ impl Producer {
                     })
                 })
                 .map_err(|_| failure("Couldn't start fetching the first segment"))?;
+            // Overlap FairPlay key negotiation with the initial media downloads.
+            let key_warmup = first_key.and_then(|key| {
+                thread::Builder::new()
+                    .name("cortland-key-warmup".into())
+                    .spawn_scoped(scope, move || {
+                        if self.cancelled.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if let Ok(mut license) = session.license.lock() {
+                            license.rebind(self.cancelled.clone());
+                            let _ = license.open_key(&self.cancelled, &master.song_id, key);
+                        }
+                    })
+                    .ok()
+            });
             let init =
                 read_for_playback(&self.cancelled, || config.source.fetch_once(&playlist.init))
                     .and_then(|bytes| Init::parse(&bytes));
             let bytes = initial_audio
                 .join()
                 .map_err(|_| failure("First segment fetch failed"))??;
+            if let Some(handle) = key_warmup {
+                let _ = handle.join();
+            }
             Ok((init?, bytes))
         })?;
         self.check_cancelled()?;
@@ -1048,6 +1318,7 @@ impl Producer {
             duration,
             decoder: Mutex::default(),
             recent_segments: RecentSegments::default(),
+            binaural_pool: config.binaural_pool.clone(),
         });
         media
             .recent_segments
@@ -1195,17 +1466,6 @@ impl Producer {
                 .split(',')
                 .next()
                 .filter(|key| !key.is_empty());
-            let mut license = session
-                .license
-                .lock()
-                .map_err(|_| failure("Apple Music track worker failed"))?;
-            self.check_cancelled()?;
-            if first {
-                license.rebind(self.cancelled.clone());
-            }
-            if let Some(key) = key {
-                license.open_key(&self.cancelled, id, key)?;
-            }
             let mut decoder = if apple_bitstream {
                 None
             } else {
@@ -1235,36 +1495,77 @@ impl Producer {
                 .as_deref_mut()
                 .and_then(Option::as_mut)
                 .map(|(_, decoder)| decoder);
-            for sample in samples.drain(..).skip(skip) {
+            let mut key_ready = false;
+            let mut batch_regions = Vec::new();
+            let active_samples = &samples[skip..];
+            let mut offset_idx = 0;
+            while offset_idx < active_samples.len() {
                 self.check_cancelled()?;
-                let data = bytes
-                    .get_mut(sample.range)
-                    .ok_or_else(|| failure("Invalid media sample bounds"))?;
-                if !sample.protected.is_empty() {
-                    if segment.key_uri.is_empty() {
-                        return Err(failure("Encrypted sample has no key context"));
+                let chunk_len = emission.sample_batch_len(self.notify.is_some());
+                let chunk_end = (offset_idx + chunk_len).min(active_samples.len());
+                let chunk = &active_samples[offset_idx..chunk_end];
+                batch_regions.clear();
+                for sample in chunk {
+                    if !sample.protected.is_empty() {
+                        if segment.key_uri.is_empty() {
+                            return Err(failure("Encrypted sample has no key context"));
+                        }
+                        for region in &protected[sample.protected.clone()] {
+                            let abs_start = sample
+                                .range
+                                .start
+                                .checked_add(region.start)
+                                .ok_or_else(|| failure("Invalid protected sample bounds"))?;
+                            let abs_end = sample
+                                .range
+                                .start
+                                .checked_add(region.end)
+                                .filter(|&end| end <= sample.range.end && end <= bytes.len())
+                                .ok_or_else(|| failure("Invalid protected sample bounds"))?;
+                            batch_regions.push(abs_start..abs_end);
+                        }
                     }
-                    for region in protected[sample.protected].iter().cloned() {
-                        let region = data
-                            .get_mut(region)
-                            .ok_or_else(|| failure("Invalid protected sample bounds"))?;
-                        license.decrypt(region)?;
+                }
+                if !batch_regions.is_empty() || (!key_ready && key.is_some()) {
+                    // Release the license before decoding or channel backpressure.
+                    let mut license = session
+                        .license
+                        .lock()
+                        .map_err(|_| failure("Apple Music track worker failed"))?;
+                    self.check_cancelled()?;
+                    if first && !key_ready {
+                        license.rebind(self.cancelled.clone());
+                    }
+                    if !key_ready && let Some(key) = key {
+                        license.open_key(&self.cancelled, id, key)?;
+                        key_ready = true;
+                    }
+                    if !batch_regions.is_empty() {
+                        license.decrypt_batch(&mut bytes, &batch_regions)?;
                     }
                 }
-                if let Some(decoder) = decoder.as_deref_mut() {
-                    decoder.decode(data, sample.duration, |format, pcm| {
-                        self.emit(&mut emission, format, selection.rendition, pcm)
-                    })?;
-                } else {
-                    #[cfg(target_os = "macos")]
-                    self.emit_spatial(&mut emission, init, duration, sample.duration, data)?;
+                for sample in chunk {
+                    self.check_cancelled()?;
+                    let data = bytes
+                        .get(sample.range.clone())
+                        .ok_or_else(|| failure("Invalid media sample bounds"))?;
+                    if let Some(decoder) = decoder.as_deref_mut() {
+                        decoder.decode(data, sample.duration, |format, pcm| {
+                            self.emit(&mut emission, format, selection.rendition, pcm)
+                        })?;
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        self.emit_spatial(&mut emission, init, duration, sample.duration, data)?;
+                    }
+                    if start == duration
+                        && let Some(format) = emission.format
+                    {
+                        return self.announce(format, &mut emission);
+                    }
                 }
-                if start == duration
-                    && let Some(format) = emission.format
-                {
-                    return self.announce(format, &mut emission);
-                }
+                offset_idx = chunk_end;
             }
+            samples.clear();
             if relative_index + 1 == segments.len()
                 && let Some(decoder) = decoder
             {
@@ -1322,7 +1623,12 @@ impl Producer {
         self.send
             .send(Ok(Packet::Audio(pcm)))
             .map_err(|_| stopped())?;
-        self.announce(format, emission)
+        self.announce(format, emission)?;
+        if self.startup_wakes < 6 {
+            self.startup_wakes += 1;
+            self.wake.stream_opened();
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -1370,7 +1676,12 @@ impl Producer {
                 trim_end: (frames - skip - keep) as u32,
             })))
             .map_err(|_| stopped())?;
-        self.announce(format, emission)
+        self.announce(format, emission)?;
+        if emission.spatial_preroll_left > 0 {
+            emission.spatial_preroll_left = emission.spatial_preroll_left.saturating_sub(keep);
+            self.wake.stream_opened();
+        }
+        Ok(())
     }
 
     fn announce(&mut self, format: StreamFormat, emission: &mut Emission) -> CoreResult<()> {
@@ -1437,6 +1748,7 @@ fn initial_packet_skip(
 }
 
 struct Emission {
+    spatial_preroll_left: usize,
     sound_check_gain: f32,
     start: Duration,
     first_start: Duration,
@@ -1449,6 +1761,7 @@ struct Emission {
 impl Emission {
     fn new(start: Duration, first_start: Duration) -> Self {
         Self {
+            spatial_preroll_left: 0,
             start,
             first_start,
             sound_check_gain: 1.0,
@@ -1459,7 +1772,19 @@ impl Emission {
         }
     }
 
+    fn sample_batch_len(&self, opening: bool) -> usize {
+        if opening || self.spatial_preroll_left > 0 {
+            4
+        } else {
+            64
+        }
+    }
+
     fn set_format(&mut self, format: StreamFormat) {
+        #[cfg(target_os = "macos")]
+        if matches!(self.output, StreamOutput::Apple(_)) {
+            self.spatial_preroll_left = spatial_start_frames(format.sample_rate);
+        }
         self.format = Some(format);
         let frames = |duration: Duration| {
             (duration.as_secs_f64() * f64::from(format.sample_rate)).round() as usize
@@ -1492,6 +1817,38 @@ mod seek_tests {
         assert!(!refresh_signed_urls(&CoreError::RequestRejected(429)));
         assert!(!refresh_signed_urls(&CoreError::Network("timeout".into())));
         assert!(!refresh_signed_urls(&stopped()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_atmos_starts_before_the_first_large_batch() {
+        let mut emission = Emission::new(Duration::ZERO, Duration::ZERO);
+        emission.output = StreamOutput::Apple(Vec::new());
+        emission.set_format(StreamFormat {
+            sample_rate: 48_000,
+            channels: 2,
+            duration: Duration::from_secs(30),
+            quality: Some(AudioQuality::DolbyAtmos),
+        });
+        assert_eq!(emission.spatial_preroll_left, 24_000);
+        for batch in 0..4 {
+            let packets = emission.sample_batch_len(batch == 0);
+            assert_eq!(packets, 4);
+            emission.spatial_preroll_left =
+                emission.spatial_preroll_left.saturating_sub(packets * 1536);
+        }
+        assert_eq!(emission.sample_batch_len(false), 64);
+    }
+
+    #[test]
+    fn stalled_prefetch_cannot_hold_a_skip() {
+        let flight: PrefetchFlight = Arc::default();
+        let (send, recv) = mpsc::channel();
+        thread::spawn(move || {
+            send.send(join_prefetch(&flight, &AtomicBool::new(false)).is_none())
+                .unwrap();
+        });
+        assert!(recv.recv_timeout(Duration::from_millis(250)).unwrap());
     }
 
     #[test]

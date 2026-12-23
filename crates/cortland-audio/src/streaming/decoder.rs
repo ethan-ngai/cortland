@@ -133,14 +133,14 @@ impl PacketDecoder {
                 if frames == 0 {
                     return Ok(());
                 }
-                let pcm = decode::interleave(samples, audio);
+                let pcm = decode::interleave_owned(samples, audio, frames);
                 let format = StreamFormat {
                     sample_rate: spec.rate,
                     channels: channels as u16,
                     duration: self.duration,
                     quality: decode::quality(codec.codec_params(), params, spec.rate),
                 };
-                emit(format, pcm[..frames * channels].to_vec())
+                emit(format, pcm)
             }
             Backend::Atmos {
                 session,
@@ -191,6 +191,17 @@ impl PacketDecoder {
             emit_atmos(session, *format, *speaker_bed, &mut emit)?;
         }
         Ok(())
+    }
+
+    pub(super) fn into_atmos_session(self) -> Option<(bool, OpenJocSession)> {
+        match self.decoder {
+            Backend::Atmos {
+                session,
+                speaker_bed,
+                ..
+            } => Some((speaker_bed, *session)),
+            Backend::Standard { .. } => None,
+        }
     }
 }
 

@@ -3,7 +3,7 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 
-const BLOCK: usize = 256;
+const BLOCK: usize = 1024;
 
 pub(super) struct RateConverter {
     engine: SincFixedIn<f32>,
@@ -54,6 +54,19 @@ impl RateConverter {
             source_rate,
             device_rate,
         }))
+    }
+
+    pub(super) fn matches(&self, source_rate: u32, device_rate: u32, channels: u16) -> bool {
+        self.source_rate == source_rate
+            && self.device_rate == device_rate
+            && self.input.len() == usize::from(channels)
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.engine.reset();
+        self.filled = 0;
+        self.input_frames = 0;
+        self.output_frames = 0;
     }
 
     pub(super) fn convert(&mut self, samples: &[f32], converted: &mut Vec<f32>) -> CoreResult<()> {
@@ -243,5 +256,34 @@ mod tests {
                 "source {source}, peak {peak}, expected {expected}"
             );
         }
+    }
+
+    #[test]
+    fn rate_converter_reset_reuses_engine_with_identical_output() {
+        let mut fresh = RateConverter::new(96_000, 48_000, 2).unwrap().unwrap();
+        let mut reused = RateConverter::new(96_000, 48_000, 2).unwrap().unwrap();
+        assert!(reused.matches(96_000, 48_000, 2));
+        assert!(!reused.matches(44_100, 48_000, 2));
+        let input: Vec<_> = (0..3000 * 2).map(|i| (i as f32 * 0.031).sin()).collect();
+        let mut scratch = Vec::new();
+        reused.convert(&input, &mut scratch).unwrap();
+        reused.reset();
+
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        let mut tail = Vec::new();
+        fresh.convert(&input, &mut expected).unwrap();
+        fresh.finish(&mut tail).unwrap();
+        expected.extend_from_slice(&tail);
+
+        reused.convert(&input, &mut actual).unwrap();
+        reused.finish(&mut tail).unwrap();
+        actual.extend_from_slice(&tail);
+        assert!(
+            expected
+                .iter()
+                .map(|s| s.to_bits())
+                .eq(actual.iter().map(|s| s.to_bits()))
+        );
     }
 }

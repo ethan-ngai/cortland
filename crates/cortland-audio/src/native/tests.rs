@@ -267,6 +267,7 @@ fn worker_in_handoff(drain: bool) -> Worker {
         reusable_pcm: None,
         #[cfg(target_os = "macos")]
         reusable_spatial: None,
+        reusable_converter: None,
         local_path: None,
         opening: None,
         next_track: None,

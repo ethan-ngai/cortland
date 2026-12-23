@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     io::Read,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use ureq::http::{Response, header};
 use url::Url;
@@ -19,6 +19,8 @@ const PLAYLIST_LIMIT: u64 = 3 * 1024 * 1024;
 const RESOURCE_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_BODY_RESERVATION: u64 = 1024 * 1024;
 const MAX_REDIRECTS: u8 = 5;
+const STREAM_CACHE_TTL: Duration = Duration::from_secs(600);
+const MAX_STREAM_CACHE_ENTRIES: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ByteRange {
@@ -43,6 +45,7 @@ pub struct MediaResource {
     pub byte_range: Option<ByteRange>,
 }
 
+#[derive(Clone)]
 pub struct Segment {
     pub start_seconds: f64,
     pub duration_seconds: f64,
@@ -51,7 +54,7 @@ pub struct Segment {
     pub key_uri: Arc<str>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StreamPlaylist {
     pub init: MediaResource,
     pub segments: Vec<Segment>,
@@ -88,6 +91,8 @@ pub struct StreamSource {
     tokens: Arc<dyn TokenProvider>,
     storefront_override: Option<String>,
     user_storefront: Arc<Mutex<Option<String>>>,
+    master_cache: Arc<Mutex<HashMap<String, (Instant, MasterPlaylist)>>>,
+    playlist_cache: Arc<Mutex<HashMap<String, (Instant, StreamPlaylist)>>>,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +163,8 @@ impl StreamSource {
             .https_only(true)
             .max_redirects(0)
             .http_status_as_error(false)
+            .max_idle_connections(32)
+            .max_idle_connections_per_host(16)
             .build()
             .into();
         Self {
@@ -167,6 +174,37 @@ impl StreamSource {
             tokens,
             storefront_override: storefront,
             user_storefront: Arc::default(),
+            master_cache: Arc::default(),
+            playlist_cache: Arc::default(),
+        }
+    }
+
+    pub(super) fn prewarm_storefront(&self) {
+        if self.storefront_override.is_some()
+            || self
+                .user_storefront
+                .lock()
+                .ok()
+                .is_some_and(|slot| slot.is_some())
+        {
+            return;
+        }
+        let source = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("cortland-storefront-prewarm".into())
+            .spawn(move || {
+                let _ = source.storefront();
+            });
+    }
+
+    pub(super) fn invalidate_song(&self, song_id: &str) {
+        if let Ok(mut masters) = self.master_cache.lock()
+            && let Some((_, master)) = masters.remove(song_id)
+            && let Ok(mut playlists) = self.playlist_cache.lock()
+        {
+            for rendition in &master.renditions {
+                playlists.remove(rendition.url.as_str());
+            }
         }
     }
 
@@ -175,6 +213,25 @@ impl StreamSource {
         {
             return Err(CoreError::Unavailable("Playback for non-catalog songs"));
         }
+        if let Some(master) = self.cached_master(song_id) {
+            return Ok(master);
+        }
+        self.fetch_master(song_id)
+    }
+
+    pub(super) fn cached_master(&self, song_id: &str) -> Option<MasterPlaylist> {
+        if let Ok(mut cache) = self.master_cache.lock()
+            && let Some((expires_at, playlist)) = cache.get(song_id)
+        {
+            if Instant::now() < *expires_at {
+                return Some(playlist.clone());
+            }
+            cache.remove(song_id);
+        }
+        None
+    }
+
+    pub(super) fn fetch_master(&self, song_id: &str) -> CoreResult<MasterPlaylist> {
         let storefront = self.storefront()?;
         let song = playback_song(&storefront, song_id, |path| self.api(path))?;
         let master_uri = song
@@ -183,12 +240,60 @@ impl StreamSource {
             .and_then(|assets| assets.enhanced_hls)
             .ok_or(CoreError::Unavailable("A stream for this song"))?;
         let (url, body) = self.get_playlist(Url::parse(&master_uri).map_err(|_| bad_url())?)?;
-        MasterPlaylist::parse(song.id, &url, &body)
+        let master = MasterPlaylist::parse(song.id, &url, &body)?;
+        if let Ok(mut cache) = self.master_cache.lock() {
+            if cache.len() >= MAX_STREAM_CACHE_ENTRIES
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, (expires_at, _))| *expires_at)
+                    .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+            cache.insert(
+                song_id.to_owned(),
+                (Instant::now() + STREAM_CACHE_TTL, master.clone()),
+            );
+        }
+        Ok(master)
     }
 
     pub(super) fn playlist(&self, rendition: &Rendition) -> CoreResult<StreamPlaylist> {
+        let key = rendition.url.as_str();
+        if let Ok(mut cache) = self.playlist_cache.lock()
+            && let Some((expires_at, playlist)) = cache.get(key)
+        {
+            if Instant::now() < *expires_at {
+                return Ok(playlist.clone());
+            }
+            cache.remove(key);
+        }
         let (media_url, media) = self.get_playlist(rendition.url.clone())?;
-        parse_media_playlist(&media_url, &media, rendition.quality)
+        let playlist = parse_media_playlist(&media_url, &media, rendition.quality)?;
+        if let Ok(mut cache) = self.playlist_cache.lock() {
+            if cache.len() >= MAX_STREAM_CACHE_ENTRIES
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, (expires_at, _))| *expires_at)
+                    .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+            cache.insert(
+                key.to_owned(),
+                (Instant::now() + STREAM_CACHE_TTL, playlist.clone()),
+            );
+        }
+        Ok(playlist)
+    }
+
+    pub fn fetch(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
+        match self.fetch_once(resource) {
+            Ok(bytes) => Ok(bytes),
+            // Retry once on transient transport/CDN errors (e.g. a closed idle keep-alive socket).
+            Err(CoreError::Network(_)) => self.fetch_once(resource),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn fetch_once(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
@@ -467,6 +572,7 @@ impl RenditionChoice {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct MasterPlaylist {
     pub(super) song_id: String,
     renditions: Vec<Rendition>,

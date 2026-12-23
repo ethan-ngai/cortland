@@ -242,6 +242,30 @@ pub(crate) fn interleave<'a>(samples: &'a mut Interleaved, audio: AudioBufferRef
     buffer.samples()
 }
 
+pub(crate) fn interleave_owned(
+    samples: &mut Interleaved,
+    audio: AudioBufferRef<'_>,
+    frames: usize,
+) -> Vec<f32> {
+    let spec = *audio.spec();
+    let channels = spec.channels.count();
+    if channels == 2
+        && let AudioBufferRef::S32(audio) = &audio
+    {
+        const SCALE: f32 = 1.0 / 2_147_483_648.0;
+        let mut out = Vec::with_capacity(frames * 2);
+        let left = &audio.chan(0)[..frames];
+        let right = &audio.chan(1)[..frames];
+        for (&l, &r) in left.iter().zip(right) {
+            out.push(l as f32 * SCALE);
+            out.push(r as f32 * SCALE);
+        }
+        return out;
+    }
+    let pcm = interleave(samples, audio);
+    pcm[..frames * channels].to_vec()
+}
+
 pub(crate) fn oversized_alac_config(params: &CodecParameters) -> bool {
     if params.codec != CODEC_TYPE_ALAC {
         return false;

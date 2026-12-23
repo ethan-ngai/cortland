@@ -182,6 +182,7 @@ impl NativePlaybackEngine {
                     reusable_pcm: None,
                     #[cfg(target_os = "macos")]
                     reusable_spatial: None,
+                    reusable_converter: None,
                     local_path: None,
                     opening: None,
                     next_track: None,
@@ -316,6 +317,10 @@ impl PlaybackEngine for NativePlaybackEngine {
         ));
     }
 
+    fn prefetch_track(&mut self, track_id: &str) {
+        let _ = self.requests.send(Wake::Prefetch(track_id.to_owned()));
+    }
+
     fn play_broadcast(&mut self, id: &str, url: &str) -> CoreResult<()> {
         self.request(Command::Broadcast {
             id: id.to_owned(),
@@ -438,6 +443,7 @@ impl WorkerWake {
 
 enum Wake {
     Command(Command),
+    Prefetch(String),
     PrepareNext(Option<String>, u8),
     HintNext(String, PlaybackPreference),
     Subscribe(Box<dyn Fn() + Send>),
@@ -465,6 +471,7 @@ struct Worker {
     reusable_pcm: Option<output::PcmOutput>,
     #[cfg(target_os = "macos")]
     reusable_spatial: Option<macos::SpatialOutput>,
+    reusable_converter: Option<resample::RateConverter>,
     local_path: Option<PathBuf>,
     opening: Option<StreamReader>,
     next_track: Option<PreparedNextTrack>,
@@ -516,6 +523,8 @@ impl StreamSwitch {
 
 impl Worker {
     fn run(mut self, work: Receiver<Wake>, reply: SyncSender<Reply>) {
+        #[cfg(target_os = "macos")]
+        macos::set_thread_qos(true);
         if let Source::Streaming(config) = &self.source {
             config.prewarm_runtime(self.wake.clone());
         }
@@ -543,6 +552,20 @@ impl Worker {
                 }
                 Ok(Wake::HintNext(id, preference)) => {
                     self.prepare_next_track(Some(id), 0, Some(preference));
+                    continue;
+                }
+                Ok(Wake::Prefetch(id)) => {
+                    // PrepareNext already owns the reader a skip will promote.
+                    if self.next_track.as_ref().is_some_and(|next| next.id == id) {
+                        continue;
+                    }
+                    if let Source::Streaming(config) = &self.source {
+                        let selection = match self.settings {
+                            Some(settings) => config.preferred(settings),
+                            None => config.exact(self.preference),
+                        };
+                        config.prefetch(&id, selection);
+                    }
                     continue;
                 }
                 Ok(Wake::StartupAuthRequired(error)) => {
@@ -592,6 +615,7 @@ impl Worker {
         {
             self.reusable_spatial = None;
         }
+        self.reusable_converter = None;
         self.opening = None;
         self.next_track = None;
         self.switching = None;
@@ -703,10 +727,7 @@ impl Worker {
             Command::Stop => {
                 self.session = None;
                 self.reusable_pcm = None;
-                #[cfg(target_os = "macos")]
-                {
-                    self.reusable_spatial = None;
-                }
+                self.reusable_converter = None;
                 self.local_path = None;
                 self.opening = None;
                 self.next_track = None;
@@ -770,6 +791,20 @@ impl Worker {
                         let playing = self.state.is_playing || self.play_when_ready;
                         self.begin_stream(id, position, selection, playing)?;
                     }
+                    return Ok(());
+                }
+                if let Some(session) = &mut self.session
+                    && session.seek_local_in_place(position, self.state.volume, self.settings)?
+                {
+                    let playing = self.play_when_ready;
+                    if playing {
+                        session.resume()?;
+                    }
+                    self.state.position = session.start;
+                    self.state.finished = false;
+                    self.state.is_playing = playing;
+                    self.state.is_buffering = false;
+                    self.fault = None;
                     return Ok(());
                 }
                 if let (Some(id), Some(path)) = (&self.state.current_track_id, &self.local_path) {
@@ -965,6 +1000,16 @@ impl Worker {
             unreachable!("stream start requires a streaming source");
         };
         let same_track = self.state.current_track_id.as_deref() == Some(id.as_str());
+        if !same_track
+            && let Some(previous_id) = self.state.current_track_id.as_deref()
+            && let Some(outgoing) = self
+                .session
+                .as_ref()
+                .and_then(Session::reader)
+                .or(self.opening.as_ref())
+        {
+            config.retain_track(previous_id, outgoing);
+        }
         if let Some(mut next) = next
             && next.poll_ready().is_ok()
         {
@@ -1019,7 +1064,29 @@ impl Worker {
                     }
                 }
             }
+            if let Some(converter) = session.converter {
+                self.reusable_converter = Some(converter);
+            }
         }
+    }
+
+    fn take_converter(
+        &mut self,
+        source_rate: u32,
+        device_rate: u32,
+        channels: u16,
+    ) -> CoreResult<Option<resample::RateConverter>> {
+        if source_rate == device_rate {
+            return Ok(None);
+        }
+        if let Some(mut converter) = self
+            .reusable_converter
+            .take_if(|c| c.matches(source_rate, device_rate, channels))
+        {
+            converter.reset();
+            return Ok(Some(converter));
+        }
+        resample::RateConverter::new(source_rate, device_rate, channels)
     }
 
     fn install_opening(
@@ -1298,14 +1365,19 @@ impl Worker {
             }
             Err(error) => return Err(error),
         };
-        Session::from_stream(
+        let converter = self.take_converter(
+            ready.format.sample_rate,
+            output.sample_rate(),
+            ready.format.channels,
+        )?;
+        Ok(Some(Session::from_stream_with_converter(
             reader,
             ready.format,
             ready.start,
             ready.sound_check_gain,
             output,
-        )
-        .map(Some)
+            converter,
+        )))
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1505,17 +1577,56 @@ enum SessionDecoder {
 }
 
 impl Session {
+    fn seek_local_in_place(
+        &mut self,
+        position: Duration,
+        volume: u8,
+        settings: Option<PlaybackSettings>,
+    ) -> CoreResult<bool> {
+        let SessionDecoder::Local(decoder) = &mut self.decoder else {
+            return Ok(false);
+        };
+        let pcm = match &mut self.output {
+            output::Output::Pcm(pcm) if pcm.check_error().is_ok() => pcm,
+            _ => return Ok(false),
+        };
+        let start = if self.format.duration.is_zero() {
+            position
+        } else {
+            position.min(self.format.duration)
+        };
+        let eof = !start.is_zero() && start == self.format.duration;
+        if !eof {
+            decoder.seek(start)?;
+        }
+        pcm.reset(volume);
+        let gain = self.gain(volume, settings);
+        self.output.set_gain(gain);
+        if let Some(converter) = &mut self.converter {
+            converter.reset();
+        }
+        self.start = start;
+        self.submitted_frames = 0;
+        self.eof = eof;
+        self.waiting_for_audio = false;
+        self.pending.clear();
+        self.offset = 0;
+        self.fill()?;
+        Ok(true)
+    }
+
     fn resume(&mut self) -> CoreResult<()> {
         // A paused handoff has already committed to the held playhead.
         if self.holds_handoff() {
             return Ok(());
         }
         // Short streams must play their tail even when it cannot fill the reserve.
-        let reserve = self.output.refill_target();
+        let reserve = self.output.start_reserve();
         if !self.waiting_for_audio
             || self.eof
             || self.drains_handoff()
             || self.output.queued_frames() >= reserve
+            || (!self.output.ready_for_more() && self.output.queued_frames() > 0)
         {
             self.output.resume()?;
             self.waiting_for_audio = false;
@@ -1624,19 +1735,15 @@ impl Session {
         )
     }
 
-    fn from_stream(
+    fn from_stream_with_converter(
         reader: StreamReader,
         format: StreamFormat,
         start: Duration,
         sound_check_gain: f32,
         output: output::Output,
-    ) -> CoreResult<Self> {
-        let converter = resample::RateConverter::new(
-            format.sample_rate,
-            output.sample_rate(),
-            format.channels,
-        )?;
-        Ok(Self {
+        converter: Option<resample::RateConverter>,
+    ) -> Self {
+        Self {
             decoder: SessionDecoder::Streaming(reader),
             format,
             sound_check_gain,
@@ -1648,7 +1755,7 @@ impl Session {
             pending: Vec::new(),
             offset: 0,
             converter,
-        })
+        }
     }
 
     fn open(
@@ -1694,7 +1801,7 @@ impl Session {
         let channels = usize::from(format.channels);
         // Yield between blocks even if a slow decoder cannot fill the queue.
         for _ in 0..32 {
-            if self.output.queued_frames() >= target {
+            if self.output.queued_frames() >= target || !self.output.ready_for_more() {
                 break;
             }
             if self.offset == self.pending.len() {
@@ -1711,7 +1818,9 @@ impl Session {
                                 .frames
                                 .saturating_sub(packet.trim_start)
                                 .saturating_sub(packet.trim_end);
-                            self.output.push_spatial(packet)?;
+                            if self.output.push_spatial(packet)? {
+                                self.waiting_for_audio = true;
+                            }
                             self.submitted_frames += u64::from(frames);
                             continue;
                         }

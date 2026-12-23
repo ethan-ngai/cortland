@@ -1,7 +1,7 @@
 use std::{
     fmt::Display,
     fs::File,
-    io::{BufReader, Read, Seek},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
     time::Duration,
 };
@@ -17,16 +17,24 @@ use openjoc_eac3::{
 use super::StreamFormat;
 
 const SYNCFRAME_PREFIX_BYTES: usize = 6;
+const SEEK_PREROLL_MS: u64 = 256;
 pub(crate) const OUTPUT_CHANNELS: u16 = 2;
 pub(crate) const SPATIAL_BED_CHANNELS: [&str; 12] = [
     "FL", "FR", "FC", "LFE", "Lb", "Rb", "Ls", "Rs", "TFL", "TFR", "TBL", "TBR",
 ];
 
+#[derive(Clone, Copy)]
+struct AccessUnit {
+    offset: u64,
+    size: usize,
+    frame_start: u64,
+}
+
 /// Renders clear E-AC-3 JOC to binaural headphone PCM. AVR bitstream transport
 /// would require a separate output path.
 pub(super) struct AtmosDecoder {
     source: BufReader<File>,
-    units: Vec<usize>,
+    units: Vec<AccessUnit>,
     packet: Vec<u8>,
     session: OpenJocSession,
     next_unit: usize,
@@ -60,7 +68,11 @@ impl AtmosDecoder {
             if end - start > GENERAL_MAX_ACCESS_UNIT_BYTES {
                 return Err(atmos_error("E-AC-3 access unit exceeds the decoder limit"));
             }
-            units.push(end - start);
+            units.push(AccessUnit {
+                offset: start as u64,
+                size: end - start,
+                frame_start: total_frames,
+            });
             total_frames += u64::from(unit.samples);
         }
 
@@ -112,17 +124,28 @@ impl AtmosDecoder {
         } else {
             target
         };
-        if target < self.position {
-            // JOC object transforms and filters carry state across access units.
-            // Replay from the beginning to restore them on backward seeks.
-            self.session.try_reset().map_err(atmos_error)?;
-            self.source.rewind().map_err(atmos_error)?;
-            self.next_unit = 0;
-            self.pending_pcm = None;
-            self.position = 0;
-        }
+        let preroll = u64::from(self.sample_rate) * SEEK_PREROLL_MS / 1_000;
         if target == self.total_frames {
             self.position = target;
+            self.pending_pcm = None;
+            return Ok(());
+        }
+        // Jump directly to a nearby preroll unit for backward seeks or large forward jumps
+        // instead of decoding every access unit from the start of the file.
+        if target < self.position || target.saturating_sub(self.position) > preroll * 2 {
+            let decode_from = target.saturating_sub(preroll);
+            let unit_index = self
+                .units
+                .partition_point(|unit| unit.frame_start <= decode_from)
+                .saturating_sub(1);
+            let unit = self.units[unit_index];
+            self.session.try_reset().map_err(atmos_error)?;
+            self.source
+                .seek(SeekFrom::Start(unit.offset))
+                .map_err(atmos_error)?;
+            self.next_unit = unit_index;
+            self.pending_pcm = None;
+            self.position = unit.frame_start;
         }
         while self.position < target {
             let start = self.position;
@@ -165,7 +188,7 @@ impl AtmosDecoder {
     }
 
     fn push_next_unit(&mut self) -> CoreResult<()> {
-        self.packet.resize(self.units[self.next_unit], 0);
+        self.packet.resize(self.units[self.next_unit].size, 0);
         self.source
             .read_exact(&mut self.packet)
             .map_err(atmos_error)?;

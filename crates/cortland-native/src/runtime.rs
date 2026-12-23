@@ -9,7 +9,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -22,8 +22,17 @@ const CANCEL_INTERVAL: Duration = Duration::from_millis(50);
 const HELPER_CONNECTION: &str = "Native Apple Music helper connection";
 const MAX_SAMPLE_SIZE: usize = 4 << 20;
 const MAX_MESSAGE_SIZE: u64 = 8 << 20;
+const DECRYPT_HEADER_LEN: usize = 4;
 
-type Operation = Box<dyn FnOnce(&mut Transport) + Send>;
+enum HelperRequest {
+    OpenKey { id: String, uri: String },
+    DecryptBatch { buf: Vec<u8>, lengths: Vec<usize> },
+}
+
+enum HelperResponse {
+    Opened,
+    Decrypted(Vec<u8>),
+}
 
 #[derive(Clone)]
 pub struct Runtime {
@@ -77,16 +86,19 @@ impl Runtime {
         let mut command = Command::new(&self.helper);
         command.stdout(Stdio::piped()).stderr(Stdio::null());
         let (child, mut transport) = Transport::launch(command, self)?;
-        let (send, operations) = mpsc::channel::<Operation>();
+        let (send, operations) = mpsc::sync_channel::<HelperRequest>(1);
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<CoreResult<HelperResponse>>(1);
         let session = Session {
             runtime: self.clone(),
             child,
             operations: Some(send),
+            replies: reply_rx,
+            scratch: Some(Vec::with_capacity(64 * 1024)),
             canceled: Arc::default(),
         };
 
         // The caller can cancel while the helper blocks on a pipe.
-        let (ready, readiness) = mpsc::channel();
+        let (ready, readiness) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("cortland-native-helper".into())
             .spawn(move || {
@@ -96,8 +108,30 @@ impl Runtime {
                 }
                 let started = start.is_ok();
                 if ready.send(start).is_ok() && started {
-                    for operation in operations {
-                        operation(&mut transport);
+                    for request in operations {
+                        let response = match request {
+                            HelperRequest::OpenKey { id, uri } => transport
+                                .open_key(&id, &uri)
+                                .map(|()| HelperResponse::Opened),
+                            HelperRequest::DecryptBatch { mut buf, lengths } => {
+                                let mut cursor = 0;
+                                let mut result = Ok(());
+                                for len in lengths {
+                                    let end = cursor + DECRYPT_HEADER_LEN + len;
+                                    if let Err(error) =
+                                        transport.decrypt_framed(&mut buf[cursor..end])
+                                    {
+                                        result = Err(error);
+                                        break;
+                                    }
+                                    cursor = end;
+                                }
+                                result.map(|()| HelperResponse::Decrypted(buf))
+                            }
+                        };
+                        if reply_tx.send(response).is_err() {
+                            break;
+                        }
                     }
                 }
             })
@@ -150,7 +184,7 @@ struct PendingSession {
 impl PendingSession {
     fn wait(mut self, canceled: Arc<AtomicBool>) -> CoreResult<Session> {
         wait(
-            self.readiness,
+            &self.readiness,
             &canceled,
             "Native helper startup",
             Duration::ZERO,
@@ -163,7 +197,9 @@ impl PendingSession {
 struct Session {
     runtime: Runtime,
     child: Child,
-    operations: Option<Sender<Operation>>,
+    operations: Option<SyncSender<HelperRequest>>,
+    replies: Receiver<CoreResult<HelperResponse>>,
+    scratch: Option<Vec<u8>>,
     canceled: Arc<AtomicBool>,
 }
 
@@ -207,12 +243,16 @@ impl StreamLicense {
         Ok(())
     }
 
-    pub fn decrypt(&mut self, data: &mut [u8]) -> CoreResult<()> {
+    pub fn decrypt_batch(
+        &mut self,
+        bytes: &mut [u8],
+        regions: &[std::ops::Range<usize>],
+    ) -> CoreResult<()> {
         self.session
             .as_mut()
             .ok_or_else(|| playback_error("Missing licensed runtime"))?
             .retry_disconnect(Some((&self.content_id, &self.key)), |session| {
-                session.decrypt(data)
+                session.decrypt_batch(bytes, regions)
             })
     }
 }
@@ -247,62 +287,112 @@ impl Session {
         {
             return Err(playback_error("Invalid Apple Music playback key reference"));
         }
-        let id = id.to_owned();
-        let uri = uri.to_owned();
-        self.exchange(Duration::ZERO, move |transport| {
-            transport.open_key(&id, &uri)
-        })
+        let response = self.exchange(
+            Duration::ZERO,
+            HelperRequest::OpenKey {
+                id: id.to_owned(),
+                uri: uri.to_owned(),
+            },
+        )?;
+        match response {
+            HelperResponse::Opened => Ok(()),
+            HelperResponse::Decrypted(_) => {
+                Err(playback_error("Unexpected native helper response"))
+            }
+        }
     }
 
-    pub fn decrypt(&mut self, data: &mut [u8]) -> CoreResult<()> {
-        // The helper processes complete AES blocks, preserving the unencrypted tail.
-        let length = data.len() & !15;
-        if length == 0 {
+    pub fn decrypt_batch(
+        &mut self,
+        bytes: &mut [u8],
+        regions: &[std::ops::Range<usize>],
+    ) -> CoreResult<()> {
+        if regions.is_empty() {
             return Ok(());
         }
-        if length > MAX_SAMPLE_SIZE {
-            return Err(playback_error(
-                "Apple Music playback sample exceeds helper limit",
-            ));
+        let mut total_framed = 0usize;
+        let mut lengths = Vec::with_capacity(regions.len());
+        for region in regions {
+            let slice = bytes
+                .get(region.clone())
+                .ok_or_else(|| playback_error("Invalid protected sample bounds"))?;
+            let length = slice.len() & !15;
+            if length > MAX_SAMPLE_SIZE {
+                return Err(playback_error(
+                    "Apple Music playback sample exceeds helper limit",
+                ));
+            }
+            if length > 0 {
+                lengths.push(length);
+                total_framed += DECRYPT_HEADER_LEN + length;
+            }
         }
-        let mut sample = data[..length].to_vec();
-        // Drain a sample already in flight so a seek can keep its licensed session.
-        sample = self.exchange(CANCEL_INTERVAL, move |transport| {
-            transport.decrypt(&mut sample)?;
-            Ok(sample)
-        })?;
-        data[..length].copy_from_slice(&sample);
-        Ok(())
+        if lengths.is_empty() {
+            return Ok(());
+        }
+        let mut buf = self.scratch.take().unwrap_or_default();
+        buf.clear();
+        buf.reserve(total_framed);
+        for region in regions {
+            let length = (region.end - region.start) & !15;
+            if length == 0 {
+                continue;
+            }
+            buf.extend_from_slice(&(length as u32).to_le_bytes());
+            buf.extend_from_slice(&bytes[region.start..region.start + length]);
+        }
+        let response = self.exchange(
+            CANCEL_INTERVAL,
+            HelperRequest::DecryptBatch { buf, lengths },
+        )?;
+        match response {
+            HelperResponse::Decrypted(buf) => {
+                let mut cursor = 0;
+                for region in regions {
+                    let length = (region.end - region.start) & !15;
+                    if length == 0 {
+                        continue;
+                    }
+                    let payload_start = cursor + DECRYPT_HEADER_LEN;
+                    let payload_end = payload_start + length;
+                    bytes[region.start..region.start + length]
+                        .copy_from_slice(&buf[payload_start..payload_end]);
+                    cursor = payload_end;
+                }
+                if buf.capacity() <= 1024 * 1024 {
+                    self.scratch = Some(buf);
+                }
+                Ok(())
+            }
+            HelperResponse::Opened => Err(playback_error("Unexpected native helper response")),
+        }
     }
 
-    fn exchange<T: Send + 'static>(
+    fn exchange(
         &mut self,
         cancel_grace: Duration,
-        operation: impl FnOnce(&mut Transport) -> CoreResult<T> + Send + 'static,
-    ) -> CoreResult<T> {
+        request: HelperRequest,
+    ) -> CoreResult<HelperResponse> {
         check_canceled(&self.canceled)?;
-        let result = self.request(cancel_grace, operation);
+        let result = self.request(cancel_grace, request);
         if result.is_err() {
             self.stop();
         }
         result
     }
 
-    fn request<T: Send + 'static>(
+    fn request(
         &self,
         cancel_grace: Duration,
-        operation: impl FnOnce(&mut Transport) -> CoreResult<T> + Send + 'static,
-    ) -> CoreResult<T> {
-        let (reply, receive) = mpsc::channel();
+        request: HelperRequest,
+    ) -> CoreResult<HelperResponse> {
         self.operations
             .as_ref()
             .ok_or_else(|| playback_error("Native helper session is closed"))?
-            .send(Box::new(move |transport| {
-                let _ = reply.send(operation(transport));
-            }))
+            .send(request)
             .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))?;
         wait(
-            receive,
+            &self.replies,
             &self.canceled,
             "Native helper operation",
             cancel_grace,
@@ -335,7 +425,7 @@ fn check_canceled(canceled: &AtomicBool) -> CoreResult<()> {
 }
 
 fn wait<T>(
-    receiver: Receiver<CoreResult<T>>,
+    receiver: &Receiver<CoreResult<T>>,
     canceled: &AtomicBool,
     action: &str,
     cancel_grace: Duration,
@@ -425,7 +515,7 @@ if [ "$(wc -l < "$3/starts")" -eq 2 ]; then
 fi
 printf short >&3
 "#,
-                key.len() + 3 + size_of::<u32>()
+                key.len() + 3 + DECRYPT_HEADER_LEN
             ),
         )
         .unwrap();
@@ -439,9 +529,15 @@ printf short >&3
             .open_key(&mut runtime, &Arc::default(), "1", key)
             .unwrap();
         let mut sample = [42; 19];
-        license.decrypt(&mut sample).unwrap();
+        license
+            .decrypt_batch(&mut sample, std::slice::from_ref(&(0..19)))
+            .unwrap();
         assert_eq!(sample, [42; 19]);
-        assert!(license.decrypt(&mut sample).is_err());
+        assert!(
+            license
+                .decrypt_batch(&mut sample, std::slice::from_ref(&(0..19)))
+                .is_err()
+        );
         assert_eq!(sample, [42; 19]);
         assert_eq!(
             std::fs::read_to_string(dir.join("starts"))
@@ -459,13 +555,13 @@ printf short >&3
         send.send(Ok(7)).unwrap();
         let canceled = AtomicBool::new(true);
         assert_eq!(
-            wait(receive, &canceled, "sample", CANCEL_INTERVAL).unwrap(),
+            wait(&receive, &canceled, "sample", CANCEL_INTERVAL).unwrap(),
             7
         );
 
         let (send, receive) = mpsc::channel();
         send.send(Ok(7)).unwrap();
-        assert!(wait(receive, &canceled, "key", Duration::ZERO).is_err());
+        assert!(wait(&receive, &canceled, "key", Duration::ZERO).is_err());
     }
 }
 
@@ -625,14 +721,13 @@ mod platform {
             Ok(())
         }
 
-        pub(super) fn decrypt(&mut self, data: &mut [u8]) -> CoreResult<()> {
+        pub(super) fn decrypt_framed(&mut self, framed: &mut [u8]) -> CoreResult<()> {
             if !self.active {
                 return Err(playback_error("Native helper has no active playback key"));
             }
-            self.write(&(data.len() as u32).to_le_bytes())?;
-            self.write(data)?;
+            self.write(framed)?;
             self.socket
-                .read_exact(data)
+                .read_exact(&mut framed[DECRYPT_HEADER_LEN..])
                 .map_err(|_| CoreError::Unavailable(HELPER_CONNECTION))
         }
 
@@ -696,7 +791,8 @@ mod platform {
             Ok(())
         }
 
-        pub(super) fn decrypt(&mut self, data: &mut [u8]) -> CoreResult<()> {
+        pub(super) fn decrypt_framed(&mut self, framed: &mut [u8]) -> CoreResult<()> {
+            let data = &mut framed[DECRYPT_HEADER_LEN..];
             let reply = self.call("decrypt", json!({ "data": STANDARD.encode(&*data) }))?;
             let length = STANDARD
                 .decode_slice(&reply.data, data)

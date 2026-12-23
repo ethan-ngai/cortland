@@ -13,6 +13,8 @@ unsafe extern "C" {
         trim_start: u32,
         trim_end: u32,
     ) -> i32;
+    fn cortland_spatial_ready(handle: *mut libc::c_void) -> bool;
+    fn cortland_set_thread_qos(interactive: bool);
     fn cortland_spatial_position(handle: *mut libc::c_void, rate: i32) -> i64;
     fn cortland_spatial_rate(handle: *mut libc::c_void, rate: f32, position: i64, timescale: i32);
     fn cortland_spatial_route() -> bool;
@@ -94,6 +96,10 @@ impl Renderer {
         let status = unsafe { cortland_spatial_error(self.handle.as_ptr()) };
         (status != 0).then_some(status)
     }
+    pub(super) fn ready(&self) -> bool {
+        // SAFETY: The handle is live on this worker.
+        unsafe { cortland_spatial_ready(self.handle.as_ptr()) }
+    }
 }
 
 impl Drop for Renderer {
@@ -106,4 +112,8 @@ impl Drop for Renderer {
 pub(super) fn spatial_route() -> bool {
     // SAFETY: The bridge queries the current output without retaining Rust data.
     unsafe { cortland_spatial_route() }
+}
+pub(super) fn set_thread_qos(interactive: bool) {
+    // SAFETY: The call only affects the current worker.
+    unsafe { cortland_set_thread_qos(interactive) }
 }

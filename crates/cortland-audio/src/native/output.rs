@@ -16,15 +16,19 @@ use std::{
     time::Duration,
 };
 
-const PCM_REFILL_RESERVE: Duration = Duration::from_millis(160);
+const PCM_REFILL_RESERVE: Duration = Duration::from_millis(500);
 const MAX_ADAPTIVE_CALLBACK: Duration = Duration::from_millis(20);
 // Resume short polling before two callback bursts can empty the tail.
 const PCM_DRAIN_RESERVE: Duration = MAX_ADAPTIVE_CALLBACK
     .saturating_mul(2)
     .saturating_add(REFILL_INTERVAL);
 
+fn pcm_start_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / 20).max(1)
+}
+
 fn pcm_refill_frames(sample_rate: u32) -> usize {
-    (sample_rate as usize / 4).max(1)
+    (sample_rate as usize).max(1)
 }
 
 pub(super) enum Output {
@@ -94,7 +98,7 @@ impl Output {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn push_spatial(&mut self, packet: super::macos::SpatialPacket) -> CoreResult<()> {
+    pub(super) fn push_spatial(&mut self, packet: super::macos::SpatialPacket) -> CoreResult<bool> {
         match self {
             Self::System(output) => output.push(packet),
             Self::Pcm(_) => Err(CoreError::Playback("EC-3 sent to the PCM renderer".into())),
@@ -139,6 +143,10 @@ impl Output {
                 output.queue.max_callback_frames.load(Ordering::Relaxed),
                 draining,
             ),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => {
+                pcm_refill_interval(output.sample_rate(), output.queued_frames(), 1024, draining)
+            }
             _ => REFILL_INTERVAL,
         }
     }
@@ -151,11 +159,27 @@ impl Output {
         }
     }
 
+    pub(super) fn start_reserve(&self) -> usize {
+        match self {
+            Self::Pcm(output) => pcm_start_frames(output.rate),
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.start_reserve(),
+        }
+    }
+
     pub(super) fn refill_target(&self) -> usize {
         match self {
             Self::Pcm(output) => pcm_refill_frames(output.rate),
             #[cfg(target_os = "macos")]
             Self::System(output) => output.refill_target(),
+        }
+    }
+
+    pub(super) fn ready_for_more(&self) -> bool {
+        match self {
+            Self::Pcm(_) => true,
+            #[cfg(target_os = "macos")]
+            Self::System(output) => output.ready_for_more(),
         }
     }
 
@@ -942,15 +966,15 @@ mod tests {
         );
         assert_eq!(pcm_refill_interval(48_000, 0, 512, false), REFILL_INTERVAL);
         assert_eq!(
-            pcm_refill_interval(48_000, 8_640, 512, false),
+            pcm_refill_interval(48_000, 24_960, 512, false),
             Duration::from_millis(20)
         );
         assert_eq!(
-            pcm_refill_interval(48_000, 12_000, 512, false),
-            Duration::from_millis(90)
+            pcm_refill_interval(48_000, 48_000, 512, false),
+            Duration::from_millis(500)
         );
         assert_eq!(
-            pcm_refill_interval(96_000, 17_280, 1_024, false),
+            pcm_refill_interval(96_000, 49_920, 1_024, false),
             Duration::from_millis(20)
         );
     }
@@ -1034,7 +1058,7 @@ mod tests {
         let queue = PcmQueue::new(
             StreamFormat {
                 channels: 2,
-                sample_rate: 16,
+                sample_rate: 4,
                 duration: std::time::Duration::ZERO,
                 quality: None,
             },
@@ -1070,7 +1094,7 @@ mod tests {
         let queue = PcmQueue::new(
             StreamFormat {
                 channels: 2,
-                sample_rate: 16,
+                sample_rate: 4,
                 duration: std::time::Duration::ZERO,
                 quality: None,
             },
