@@ -1001,12 +1001,16 @@ impl Worker {
             return;
         }
         self.next_track = None;
+        // A repeated track shares the downloads of the pass that is playing.
+        let playing = (self.state.current_track_id.as_deref() == Some(id.as_str()))
+            .then(|| self.session.as_ref().and_then(Session::reader))
+            .flatten();
         if let Ok(mut reader) = streaming::open(
             config,
             &id,
             selection,
             StreamStartMode::Next,
-            None,
+            playing,
             self.wake.clone(),
         ) {
             reader.activate();
