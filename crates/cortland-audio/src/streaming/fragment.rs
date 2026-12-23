@@ -165,6 +165,19 @@ impl Init {
         segment_offset: u64,
         output: &mut FragmentSamples,
     ) -> CoreResult<()> {
+        self.read_prefix(segment, segment.len(), segment_offset, output)
+            .map(|_| ())
+    }
+
+    /// Index a segment of `size` bytes from the part that has arrived. Returns
+    /// false until the last fragment header is complete. Media can still be missing.
+    pub(super) fn read_prefix(
+        &self,
+        prefix: &[u8],
+        size: usize,
+        segment_offset: u64,
+        output: &mut FragmentSamples,
+    ) -> CoreResult<bool> {
         let FragmentSamples { samples, protected } = output;
         // Reuse normal tables without retaining unusually large fragment allocations.
         if samples.capacity() > MAX_REUSABLE_TABLE_ENTRIES {
@@ -175,34 +188,40 @@ impl Init {
         }
         samples.clear();
         protected.clear();
-        let mut input = Bytes(segment);
+        let partial = prefix.len() < size;
         let mut fragment = None;
         let mut range_budget = MAX_RANGES;
-        while !input.0.is_empty() {
-            let offset = segment.len() - input.0.len();
-            let atom = input.atom()?;
-            match &atom.kind {
+        let mut offset = 0;
+        while offset < size {
+            let mut input = Bytes(prefix.get(offset..).unwrap_or_default());
+            if partial && input.0.len() < 16 {
+                return Ok(false);
+            }
+            let (kind, header, end) = input.box_header(offset, size)?;
+            match &kind {
                 b"moof" if fragment.is_none() => {
-                    fragment = Some((offset, atom.child(b"traf")?));
+                    let Some(data) = prefix.get(header..end) else {
+                        return Ok(false);
+                    };
+                    fragment = Some((offset, Atom { kind, data }.child(b"traf")?));
                 }
                 b"moof" => return Err(invalid("fragment missing media data")),
                 b"mdat" => {
                     let (moof_offset, track) = fragment
                         .take()
                         .ok_or_else(|| invalid("audio data without fragment header"))?;
-                    let end = segment.len() - input.0.len();
-                    let start = end - atom.data.len();
                     let first = samples.len();
-                    self.read_runs(track, moof_offset, segment_offset, start..end, samples)?;
+                    self.read_runs(track, moof_offset, segment_offset, header..end, samples)?;
                     protection(track, &mut samples[first..], protected, &mut range_budget)?;
                 }
                 _ => {}
             }
+            offset = end;
         }
         if fragment.is_some() || samples.is_empty() {
             return Err(invalid("incomplete audio fragment"));
         }
-        Ok(())
+        Ok(true)
     }
 
     fn read_runs(
@@ -605,22 +624,34 @@ impl<'a> Bytes<'a> {
         Ok((version, u32::from_be_bytes([0, high, middle, low])))
     }
 
-    fn atom(&mut self) -> CoreResult<Atom<'a>> {
-        let remaining = self.0.len();
+    /// Read a box header at `offset`. Returns the bounds of the box's contents,
+    /// which must end within `size`.
+    fn box_header(&mut self, offset: usize, size: usize) -> CoreResult<([u8; 4], usize, usize)> {
         let length = self.u32()?;
         let kind = self.array()?;
         let (total, header) = match length {
-            0 => (remaining as u64, 8),
+            0 => ((size - offset) as u64, 8),
             1 => (self.u64()?, 16),
             other => (u64::from(other), 8),
         };
-        let len = total
-            .checked_sub(header)
-            .and_then(|size| usize::try_from(size).ok())
-            .ok_or_else(|| invalid("invalid audio box size"))?;
+        if total < header {
+            return Err(invalid("invalid audio box size"));
+        }
+        let end = usize::try_from(total)
+            .ok()
+            .and_then(|total| offset.checked_add(total))
+            .filter(|&end| end <= size)
+            .ok_or_else(|| invalid("truncated audio metadata"))?;
+        Ok((kind, offset + header as usize, end))
+    }
+
+    fn atom(&mut self) -> CoreResult<Atom<'a>> {
+        let data = self.0;
+        let (kind, header, end) = self.box_header(0, data.len())?;
+        self.0 = &data[end..];
         Ok(Atom {
             kind,
-            data: self.take(len)?,
+            data: &data[header..end],
         })
     }
 
@@ -763,6 +794,34 @@ mod tests {
             (tables.samples.capacity(), tables.protected.capacity()),
             capacities
         );
+    }
+
+    #[test]
+    fn an_arriving_segment_is_indexed_once_its_headers_are_complete() {
+        let init = Init::parse(&fixture_init(b"alac", b"alac", &[0; 28])).unwrap();
+        let one = fixture_fragment(&[], &[31, 34]);
+        let media = one.len() - 65;
+        let both = [one.clone(), one.clone()].concat();
+        for (segment, ready) in [(&one, media.max(16)), (&both, one.len() + media)] {
+            let whole = parse_samples(&init, segment, 0).unwrap();
+            let mut tables = FragmentSamples::default();
+            for len in 0..=segment.len() {
+                let indexed = init
+                    .read_prefix(&segment[..len], segment.len(), 0, &mut tables)
+                    .unwrap();
+                // The 16-byte minimum covers either size of box header.
+                assert!(indexed || len < ready + 8, "{len}");
+                assert!(!indexed || len >= ready - 8, "{len}");
+                if indexed {
+                    let ranges = |tables: &FragmentSamples| {
+                        let samples = tables.samples.iter();
+                        samples.map(|s| s.range.clone()).collect::<Vec<_>>()
+                    };
+                    assert_eq!(ranges(&tables), ranges(&whole));
+                    assert_eq!(tables.protected, whole.protected);
+                }
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
+mod abort;
 mod cloud;
 
+pub(super) use abort::{Abort, abortable};
 use cortland_core::{
     AudioQuality, CoreError, CoreResult, PlaybackPreference, StereoQuality, TokenProvider,
 };
@@ -11,13 +13,21 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use ureq::http::{Response, header};
+use ureq::{
+    http::{Response, header},
+    unversioned::{
+        resolver::DefaultResolver,
+        transport::{ConnectProxyConnector, Connector, RustlsConnector, TcpConnector},
+    },
+};
 use url::Url;
 
 const API: &str = "https://amp-api.music.apple.com";
 const PLAYLIST_LIMIT: u64 = 3 * 1024 * 1024;
 const RESOURCE_LIMIT: u64 = 32 * 1024 * 1024;
-const MAX_BODY_RESERVATION: u64 = 1024 * 1024;
+// Covers the largest cached segment. A shorter reservation would regrow the
+// buffer while reading and leave its slack in the segment cache.
+const MAX_BODY_RESERVATION: u64 = super::segments::MAX_CACHED_SEGMENT_BYTES as u64;
 const MAX_REDIRECTS: u8 = 5;
 const STREAM_CACHE_TTL: Duration = Duration::from_secs(600);
 const MAX_STREAM_CACHE_ENTRIES: usize = 64;
@@ -157,16 +167,29 @@ struct AssetUrls {
 }
 
 impl StreamSource {
-    pub fn new(tokens: Arc<dyn TokenProvider>, storefront: Option<String>) -> Self {
-        let agent = ureq::Agent::config_builder()
+    fn client_config() -> ureq::config::Config {
+        ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .https_only(true)
             .max_redirects(0)
             .http_status_as_error(false)
             .max_idle_connections(32)
             .max_idle_connections_per_host(16)
+            // Apple's audio CDN keeps idle connections for at least 95 seconds. Reuse
+            // one for a skip after a pause instead of repeating DNS, TCP and TLS.
+            .max_idle_age(Duration::from_secs(90))
             .build()
-            .into();
+    }
+
+    pub fn new(tokens: Arc<dyn TokenProvider>, storefront: Option<String>) -> Self {
+        // ureq's default chain, with aborts checked between TCP and TLS.
+        let connector =
+            ().chain(ConnectProxyConnector::default())
+                .chain(TcpConnector::default())
+                .chain(abort::AbortConnector)
+                .chain(RustlsConnector::default());
+        let agent =
+            ureq::Agent::with_parts(Self::client_config(), connector, DefaultResolver::default());
         Self {
             agent,
             upload_catalog: Arc::new(cortland_apple::AppleCatalog::new(tokens.clone(), None)),
@@ -176,6 +199,20 @@ impl StreamSource {
             user_storefront: Arc::default(),
             master_cache: Arc::default(),
             playlist_cache: Arc::default(),
+        }
+    }
+
+    /// The production client without TLS, sending every host to one local server.
+    #[cfg(test)]
+    pub(super) fn loopback(tokens: Arc<dyn TokenProvider>, server: std::net::SocketAddr) -> Self {
+        let connector =
+            ().chain(TcpConnector::default())
+                .chain(abort::AbortConnector)
+                .chain(tests::ClearMedia);
+        let resolver = tests::Loopback(server);
+        Self {
+            agent: ureq::Agent::with_parts(Self::client_config(), connector, resolver),
+            ..Self::new(tokens, Some("us".into()))
         }
     }
 
@@ -287,6 +324,39 @@ impl StreamSource {
         Ok(playlist)
     }
 
+    /// Look up new signed URLs for a playlist whose old ones were rejected.
+    /// Playback continues only if the segments and their keys are unchanged.
+    pub(super) fn renew_playlist(
+        &self,
+        song_id: &str,
+        rendition: &Rendition,
+        current: &StreamPlaylist,
+    ) -> Option<StreamPlaylist> {
+        self.invalidate_song(song_id);
+        if let Ok(mut playlists) = self.playlist_cache.lock() {
+            playlists.remove(rendition.url.as_str());
+        }
+        let master = self.fetch_master(song_id).ok()?;
+        let renewed = master
+            .renditions
+            .iter()
+            .find(|next| next.quality == rendition.quality && next.bandwidth == rendition.bandwidth)
+            .and_then(|next| self.playlist(next).ok())?;
+        let same = renewed.init.byte_range == current.init.byte_range
+            && renewed.segments.len() == current.segments.len()
+            && renewed
+                .segments
+                .iter()
+                .zip(&current.segments)
+                .all(|(new, old)| {
+                    new.key_uri == old.key_uri
+                        && new.start_seconds == old.start_seconds
+                        && new.duration_seconds == old.duration_seconds
+                        && new.resource.byte_range == old.resource.byte_range
+                });
+        same.then_some(renewed)
+    }
+
     pub fn fetch(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
         match self.fetch_once(resource) {
             Ok(bytes) => Ok(bytes),
@@ -299,6 +369,39 @@ impl StreamSource {
     pub(super) fn fetch_once(&self, resource: &MediaResource) -> CoreResult<Vec<u8>> {
         let (_, response) = self.cdn_request((*resource.url).clone(), resource.byte_range)?;
         media_bytes(response, resource.byte_range)
+    }
+
+    /// Download a segment into `sink`, which can be read before the end.
+    pub(super) fn fetch_into(&self, resource: &MediaResource, sink: &dyn Sink) -> CoreResult<()> {
+        let range = resource.byte_range;
+        let (_, mut response) = self.cdn_request((*resource.url).clone(), range)?;
+        let limit = media_limit(&response, range)?;
+        let declared = response.body().content_length();
+        let expected = range.map(|range| range.length).or(declared);
+        if declared.is_some_and(|length| length > limit) {
+            return Err(playback("Apple Music response exceeds its size limit"));
+        }
+        sink.begin(expected.map(|length| length as usize));
+        let mut body = response.body_mut().as_reader();
+        let mut block = vec![0; 64 * 1024];
+        let mut received = 0;
+        loop {
+            let count = body
+                .read(&mut block)
+                .map_err(|_| CoreError::Network("Apple Music response interrupted".into()))?;
+            if count == 0 {
+                break;
+            }
+            received += count as u64;
+            if received > limit {
+                return Err(playback("Apple Music response exceeds its size limit"));
+            }
+            sink.append(&block[..count]);
+        }
+        if received == 0 || expected.is_some_and(|length| length != received) {
+            return Err(CoreError::Network("Incomplete media byte range".into()));
+        }
+        Ok(())
     }
 
     fn storefront(&self) -> CoreResult<String> {
@@ -407,11 +510,11 @@ fn bad_url() -> CoreError {
 // Retry only idempotent foreground reads. Lookahead already falls back to demand
 // fetching. A long-running request must not start another full timeout on failure.
 pub(super) fn read_for_playback<T>(
-    cancelled: &std::sync::atomic::AtomicBool,
+    cancelled: &(impl Abort + ?Sized),
     mut read: impl FnMut() -> CoreResult<T>,
 ) -> CoreResult<T> {
     let check = || {
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancelled.aborted() {
             Err(super::stopped())
         } else {
             Ok(())
@@ -430,12 +533,29 @@ pub(super) fn read_for_playback<T>(
     result
 }
 
+/// Receives a media body while it downloads.
+pub(super) trait Sink {
+    /// Start over with an empty body. A retry replaces every earlier byte.
+    fn begin(&self, size: Option<usize>);
+    fn append(&self, bytes: &[u8]);
+}
+
 fn media_bytes(
     mut response: Response<ureq::Body>,
     range: Option<ByteRange>,
 ) -> CoreResult<Vec<u8>> {
+    let limit = media_limit(&response, range)?;
+    let bytes = limited_body(&mut response, limit)?;
+    if range.is_some_and(|range| bytes.len() as u64 != range.length) {
+        return Err(CoreError::Network("Incomplete media byte range".into()));
+    }
+    Ok(bytes)
+}
+
+/// Check that a response carries the requested media, and return its size limit.
+fn media_limit(response: &Response<ureq::Body>, range: Option<ByteRange>) -> CoreResult<u64> {
     if !response.status().is_success() {
-        return Err(response_error(&response));
+        return Err(response_error(response));
     }
     let limit = match range {
         Some(range) => {
@@ -451,7 +571,7 @@ fn media_bytes(
         }
         None => {
             if response.status() != 200 {
-                return Err(response_error(&response));
+                return Err(response_error(response));
             }
             RESOURCE_LIMIT
         }
@@ -463,11 +583,7 @@ fn media_bytes(
     {
         return Err(playback("Unexpected media content encoding"));
     }
-    let bytes = limited_body(&mut response, limit)?;
-    if range.is_some_and(|range| bytes.len() as u64 != range.length) {
-        return Err(CoreError::Network("Incomplete media byte range".into()));
-    }
-    Ok(bytes)
+    Ok(limit)
 }
 
 fn validate_storefront(value: &str) -> CoreResult<String> {
@@ -918,6 +1034,69 @@ fn parse_range(value: &str, previous_end: Option<u64>) -> CoreResult<ByteRange> 
 
 #[cfg(test)]
 mod tests {
+    use ureq::unversioned::transport::{Buffers, ConnectionDetails, NextTimeout, Transport};
+
+    /// Stands in for TLS, which ureq requires for the https URLs under test.
+    #[derive(Debug)]
+    pub(super) struct ClearMedia;
+
+    #[derive(Debug)]
+    pub(super) struct ClearTransport<In>(In);
+
+    impl<In: Transport> Connector<In> for ClearMedia {
+        type Out = ClearTransport<In>;
+
+        fn connect(
+            &self,
+            _: &ConnectionDetails,
+            chained: Option<In>,
+        ) -> Result<Option<Self::Out>, ureq::Error> {
+            Ok(chained.map(ClearTransport))
+        }
+    }
+
+    impl<In: Transport> Transport for ClearTransport<In> {
+        fn buffers(&mut self) -> &mut dyn Buffers {
+            self.0.buffers()
+        }
+
+        fn transmit_output(
+            &mut self,
+            amount: usize,
+            timeout: NextTimeout,
+        ) -> Result<(), ureq::Error> {
+            self.0.transmit_output(amount, timeout)
+        }
+
+        fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+            self.0.await_input(timeout)
+        }
+
+        fn is_open(&mut self) -> bool {
+            self.0.is_open()
+        }
+
+        fn is_tls(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Debug)]
+    pub(super) struct Loopback(pub(super) std::net::SocketAddr);
+
+    impl ureq::unversioned::resolver::Resolver for Loopback {
+        fn resolve(
+            &self,
+            _: &ureq::http::Uri,
+            _: &ureq::config::Config,
+            _: NextTimeout,
+        ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+            let mut addresses = self.empty();
+            addresses.push(self.0);
+            Ok(addresses)
+        }
+    }
+
     fn select_rendition(
         base: &Url,
         master: &str,

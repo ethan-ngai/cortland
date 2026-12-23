@@ -1,6 +1,6 @@
 use super::{
-    ByteRange, RenditionChoice, StreamSource, header, media_bytes, playback, read_for_playback,
-    response_error,
+    ByteRange, RenditionChoice, StreamSource, abortable, header, media_bytes, playback,
+    read_for_playback, response_error,
 };
 use crate::{
     native::decode::Decoder,
@@ -119,7 +119,7 @@ impl CloudFile {
             },
         };
         let fetch = |url: &Url| {
-            read_for_playback(&self.cancelled, || {
+            let read = || {
                 // A signed CDN URL can outlive the session that obtained it.
                 self.source.check_session()?;
                 let (final_url, response) = self.source.range(url, range)?;
@@ -145,6 +145,9 @@ impl CloudFile {
                 )?;
                 self.source.check_session()?;
                 Ok((final_url, length, bytes))
+            };
+            abortable(self.cancelled.clone(), || {
+                read_for_playback(&*self.cancelled, read)
             })
         };
         let (url, length, bytes) = match fetch(&self.url) {
