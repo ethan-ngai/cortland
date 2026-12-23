@@ -27,6 +27,9 @@ struct MountedItem {
     hover: Option<Entity<bool>>,
 }
 
+/// Finds the row again at prepaint, when the rendered borrow has ended.
+pub(super) type FindHit = for<'a> fn(&'a CortlandApp, &SearchResultId) -> Option<SearchHit<'a>>;
+
 pub(super) struct LibraryViewport {
     app: WeakEntity<CortlandApp>,
     group: &'static str,
@@ -215,6 +218,7 @@ impl LibraryViewport {
         index: usize,
         extent: Size<Length>,
         nearby: Pixels,
+        find: FindHit,
         build: impl FnOnce(
             &CortlandApp,
             SearchHit<'_>,
@@ -254,7 +258,7 @@ impl LibraryViewport {
                 let body = self
                     .app
                     .update(cx, |app, cx| {
-                        let hit = app.library_hit(item)?;
+                        let hit = find(app, item)?;
                         Some(build(app, hit, window, cx))
                     })
                     .ok()

@@ -50,6 +50,7 @@ mod library_viewport;
 use library_viewport::LibraryViewport;
 
 const SONG_RESULT_ROW_PADDING: Rems = rems(0.375);
+const SONG_RESULT_COVER: Pixels = px(38.);
 const SEARCH_HEIGHT: Rems = rems(2.);
 const SEARCH_INSET: Rems = rems(0.625);
 const SEARCH_SPRING: Spring = Spring::new(Duration::from_millis(175));
@@ -254,16 +255,22 @@ impl<'a> SearchHit<'a> {
     pub(crate) fn link_artists(app: &'a CortlandApp, hits: &mut Vec<Self>) {
         let mut seen = std::collections::HashSet::new();
         hits.retain_mut(|hit| {
-            let Self::Artist(artist) = hit else {
+            if !matches!(hit, Self::Artist(_)) {
                 return true;
-            };
-            if artist.id.starts_with("r.")
-                && let Some(profile) = app.linked_artist(artist.name)
-            {
-                *hit = Self::artist(profile);
             }
+            *hit = hit.linked(app);
             seen.insert(hit.id())
         });
+    }
+
+    /// The catalog profile found for a library-only artist.
+    fn linked(self, app: &'a CortlandApp) -> Self {
+        match self {
+            Self::Artist(artist) if artist.id.starts_with("r.") => {
+                app.linked_artist(artist.name).map_or(self, Self::artist)
+            }
+            _ => self,
+        }
     }
 
     fn favorite_badge(
@@ -1117,19 +1124,14 @@ pub fn render_search_results(
                         .flex()
                         .flex_wrap()
                         .gap(px(layout.gap))
-                        .children(matching.iter().copied().enumerate().map(|(index, hit)| {
-                            div().w(column_width).flex_none().child(search_result_item(
-                                app,
-                                hit,
-                                group,
-                                column_width,
-                                index + 1 < matching.len(),
-                                // This grid spaces its rows apart.
-                                [None, None],
-                                window,
-                                cx,
-                            ))
-                        })),
+                        .children(section_items(
+                            app,
+                            group,
+                            &matching,
+                            column_width,
+                            window,
+                            cx,
+                        )),
                 );
         } else {
             let columns = matching
@@ -1238,6 +1240,122 @@ pub fn render_search_results(
     viewport(page)
 }
 
+/// Paginated sections keep every slot in layout and mount only nearby results.
+fn section_items(
+    app: &CortlandApp,
+    group: SearchSection,
+    hits: &[SearchHit<'_>],
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Vec<AnyElement> {
+    let rem = window.rem_size();
+    let songs = group == SearchSection::Songs;
+    let side = if songs {
+        SONG_RESULT_COVER
+    } else {
+        (width - px(16.)).max(px(1.))
+    };
+    let nearby = if songs { rems(4.).to_pixels(rem) } else { side };
+    // Text snaps each line to device pixels, unlike the whole-pixel text style height.
+    let line_height = |font_size: Rems| {
+        let height = window.text_style().line_height;
+        window.pixel_snap(height.to_pixels(font_size.into(), rem))
+    };
+    let title_height = line_height(CATALOG_TITLE_SIZE);
+    let two_lines =
+        title_height + line_height(CATALOG_SUBTITLE_SIZE) + CATALOG_CAPTION_GAP.to_pixels(rem);
+    let song_text_fits = SongRowText::two_line_height(window) <= side;
+    let slot_height = |hit: SearchHit<'_>| {
+        let one_line = is_single_line(hit.title()) && hit.creator().is_none_or(is_single_line);
+        if !one_line {
+            None
+        } else if songs {
+            // The artwork is taller than both lines, so padding fixes the row height.
+            song_text_fits.then(|| side + SONG_RESULT_ROW_PADDING.to_pixels(rem) * 2.)
+        } else {
+            let subtitle = hit.creator().is_some() && hit.shows_artwork_subtitle(app);
+            let caption = if subtitle { two_lines } else { title_height };
+            Some(side + caption + artwork_tile_chrome(rem))
+        }
+    };
+    let most_columns = (app.viewport_metrics(window).stage_w / f32::from(width))
+        .floor()
+        .max(1.);
+    let fewest_rows = (hits.len() as f32 / most_columns).ceil();
+    let grid = if app.is_live() {
+        let defer = !window.is_a11y_active()
+            && fewest_rows * f32::from(side)
+                > f32::from(window.viewport_size().height + nearby * 2.);
+        LibraryViewport::prepare(group.title(), hits, defer, window, cx).map(Rc::new)
+    } else {
+        None
+    };
+    hits.iter()
+        .copied()
+        .enumerate()
+        .map(|(index, hit)| {
+            let show_divider = index + 1 < hits.len();
+            let build = move |app: &CortlandApp,
+                              hit: SearchHit<'_>,
+                              window: &mut Window,
+                              cx: &mut Context<CortlandApp>| {
+                search_result_item(
+                    app,
+                    hit,
+                    group,
+                    width,
+                    show_divider,
+                    // This grid spaces its rows apart.
+                    [None, None],
+                    window,
+                    cx,
+                )
+                .into_any_element()
+            };
+            let item = match (&grid, slot_height(hit)) {
+                (Some(grid), Some(height)) if grid.has_item(index) => {
+                    return grid.clone().reserve(
+                        index,
+                        size(width.into(), height.into()),
+                        nearby,
+                        displayed_hit,
+                        build,
+                    );
+                }
+                (Some(grid), _) => grid.clone().retain(index, build(app, hit, window, cx)),
+                (None, _) => build(app, hit, window, cx),
+            };
+            div().w(width).flex_none().child(item).into_any_element()
+        })
+        .collect()
+}
+
+/// Resolve the submitted row, not an older copy of the same item in the library.
+fn displayed_hit<'a>(app: &'a CortlandApp, id: &SearchResultId) -> Option<SearchHit<'a>> {
+    let results = &app.live_search(app.search_query())?.ok()?.results;
+    match id {
+        SearchResultId::Song(id) => results
+            .tracks
+            .iter()
+            .find(|track| track.id == *id)
+            .map(|track| SearchHit::Song(track, &track.id)),
+        SearchResultId::Album(key) | SearchResultId::Playlist(key) => {
+            let album = matches!(id, SearchResultId::Album(_));
+            results
+                .collections
+                .iter()
+                .find(|item| item.id == *key && (item.kind == CollectionKind::Album) == album)
+                .map(SearchHit::Collection)
+        }
+        SearchResultId::Artist(id) => results.artists.iter().find_map(|artist| {
+            let hit = SearchHit::artist(artist).linked(app);
+            (hit.id() == id).then_some(hit)
+        }),
+        SearchResultId::MusicVideo(_) => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn search_result_item(
     app: &CortlandApp,
@@ -1273,7 +1391,7 @@ fn search_result_item(
         SearchSection::Songs => hit_row(
             app,
             hit,
-            px(38.),
+            SONG_RESULT_COVER,
             f32::from(show_divider) * divider,
             (hovered, id.clone()),
             false,
@@ -1519,6 +1637,10 @@ fn artwork_tile_with_layout(
     )
 }
 
+fn artwork_tile_chrome(rem: Pixels) -> Pixels {
+    (ARTWORK_TILE_PADDING * 2. + ARTWORK_TILE_GAP).to_pixels(rem)
+}
+
 pub(crate) fn artwork_grid<'a>(
     app: &CortlandApp,
     id: &'static str,
@@ -1584,12 +1706,12 @@ pub(crate) fn artwork_grid<'a>(
                 && let Some(height) = clipped_caption_height
                 && grid.has_item(index)
             {
-                let height =
-                    side + height + (ARTWORK_TILE_PADDING * 2. + ARTWORK_TILE_GAP).to_pixels(rem);
+                let height = side + height + artwork_tile_chrome(rem);
                 return grid.clone().reserve(
                     index,
                     size(width.into(), height.into()),
                     side,
+                    CortlandApp::library_hit,
                     move |app, hit, window, cx| {
                         artwork_grid_cell(
                             width,
@@ -1683,7 +1805,7 @@ fn render_artwork_tile_grid(
     div().flex().flex_wrap().gap(gap).children(tiles)
 }
 
-const LIBRARY_SONG_COVER: Pixels = px(38.);
+const LIBRARY_SONG_COVER: Pixels = SONG_RESULT_COVER;
 
 pub(crate) fn library_song_rows(
     app: &CortlandApp,
@@ -1754,6 +1876,7 @@ pub(crate) fn library_song_rows(
                     index,
                     size(relative(1.).into(), row_height.into()),
                     nearby,
+                    CortlandApp::library_hit,
                     build,
                 )
             } else {
