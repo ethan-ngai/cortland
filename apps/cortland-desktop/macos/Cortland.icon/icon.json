@@ -1,44 +1,33 @@
 {
-  "fill": "none",
-  "fill-specializations": [
+  "fill" : "none",
+  "groups" : [
     {
-      "appearance": "dark",
-      "value": "none"
-    },
-    {
-      "appearance": "tinted",
-      "value": "none"
-    }
-  ],
-  "groups": [
-    {
-      "layers": [
+      "layers" : [
         {
-          "image-name": "Ribbon.png",
-          "name": "Ribbon",
-          "position": {
-            "scale": 1,
-            "translation-in-points": [
+          "image-name" : "Ribbon.png",
+          "name" : "Ribbon",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
               28.2,
               0
             ]
           }
         }
       ],
-      "name": "Cortland Ribbon",
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.5
+      "name" : "Cortland Ribbon",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
       },
-      "translucency": {
-        "enabled": true,
-        "value": 0.3
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.3
       }
     }
   ],
-  "supported-platforms": {
-    "circles": [],
-    "squares": [
+  "supported-platforms" : {
+    "squares" : [
       "macOS"
     ]
   }
