@@ -702,6 +702,26 @@ mod platform {
         active: bool,
     }
 
+    // The 8 KiB default splits a typical lossless sample into several blocking
+    // writes, each waiting for the other process. Playback still works with
+    // the default size, so a refusal is harmless.
+    #[allow(unsafe_code)]
+    fn reserve_samples(socket: &UnixStream) {
+        let capacity: libc::c_int = 256 * 1024;
+        for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+            // SAFETY: The option value is a live c_int and its exact size is passed.
+            unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&raw const capacity).cast(),
+                    size_of_val(&capacity) as libc::socklen_t,
+                );
+            }
+        }
+    }
+
     impl Transport {
         #[allow(unsafe_code)]
         pub(super) fn launch(mut command: Command, config: &Runtime) -> CoreResult<(Child, Self)> {
@@ -709,6 +729,9 @@ mod platform {
                 playback_error(format!("Could not create helper socket: {error}"))
             })?;
             let socket_fd = child_socket.as_raw_fd();
+            for socket in [&parent, &child_socket] {
+                reserve_samples(socket);
+            }
             command
                 .arg(&config.runtime)
                 .args(["wrapper-main", "--decrypt-fd"])
