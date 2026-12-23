@@ -57,16 +57,31 @@ opt-level = 3
 
 # Keep scrolling and artwork responsive with debug assertions enabled.
 [profile.dev.package.cortland-ui]
-opt-level = 1
+opt-level = 2
+
+[profile.dev.package.cortland-apple]
+opt-level = 2
 
 [profile.dev.package.gpui-fast]
-opt-level = 1
+opt-level = 2
+
+[profile.dev.package.gpui-fast-apple]
+opt-level = 2
 
 [profile.dev.package.taffy]
-opt-level = 1
+opt-level = 2
 
 [profile.dev.package.image]
-opt-level = 2
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.qoi]
+opt-level = 3
 
 [patch.crates-io]
 # Keep the continuous corner profile consistent across GPUI Fast renderers.
