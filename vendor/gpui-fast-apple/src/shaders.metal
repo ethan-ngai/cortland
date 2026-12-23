@@ -1443,11 +1443,12 @@ float3 lg_squircle_distance_and_normal(float2 p, float2 half_size, float r) {
 // Profile h(t) = (1 - (1 - t)^4)^(1/4) rises steeply from the rim (t=0) and flattens
 // at the interior (t=1). A straight-down view ray refracts INWARD toward the pill
 // center by angle (theta_i - theta_t) across the slab height (h * bezel_h + thickness).
-float lg_snell_displacement(float abs_slope, float ior, float remaining_h) {
-  float theta_i = atan(abs_slope);
-  float sin_t = min(sin(theta_i) / ior, 0.999);
-  float theta_t = asin(sin_t);
-  return remaining_h * tan(max(theta_i - theta_t, 0.0));
+float lg_snell_displacement(float sin_i, float cos_i, float ior, float remaining_h) {
+  float sin_t = min(sin_i / ior, 0.999);
+  float cos_t = sqrt(max(1.0 - sin_t * sin_t, 1e-6));
+  float num = max(sin_i * cos_t - cos_i * sin_t, 0.0);
+  float den = max(cos_i * cos_t + sin_i * sin_t, 1e-5);
+  return remaining_h * (num / den);
 }
 
 fragment float4 lg_glass_fragment(
@@ -1577,11 +1578,12 @@ fragment float4 lg_glass_fragment(
   float abs_slope = dh_dt * (bezel_h / bezel_w);
   float cos_theta = 1.0 / sqrt(1.0 + abs_slope * abs_slope);
   // END GENERATED glass.slang bezel
-  float sin_theta_t = min((abs_slope * cos_theta) / 1.50, 0.999);
+  float sin_theta = abs_slope * cos_theta;
+  float sin_theta_t = min(sin_theta / 1.50, 0.999);
   float cos_theta_t = sqrt(max(1.0 - sin_theta_t * sin_theta_t, 0.16));
   float remaining_h = (h * bezel_h + glass_thickness) * axis_fade;
 
-  float disp_g = lg_snell_displacement(abs_slope, 1.50, remaining_h);
+  float disp_g = lg_snell_displacement(sin_theta, cos_theta, 1.50, remaining_h);
   if (tinted) {
     // BEGIN GENERATED glass.slang tinted
     // The diffuse texture removes fine detail before refraction or tint.
@@ -1657,28 +1659,36 @@ fragment float4 lg_glass_fragment(
 
   // 1. Physical 3-channel Cauchy dispersion (R bends less, B bends more) sampled
   //    INWARD (-n) so the convex glass rim stretches & magnifies background text/art.
-  float disp_r = lg_snell_displacement(abs_slope, 1.43, remaining_h);
-  float disp_b = lg_snell_displacement(abs_slope, 1.59, remaining_h);
+  //    Flat interior pixels (t >= 0.999) have zero refraction and zero rim crispness,
+  //    so a single blurred tap is exact.
+  float3 color;
+  if (t >= 0.999) {
+    float2 uv = clamp(base_uv, float2(0.001), float2(0.999));
+    color = backdrop_blur.sample(linear_clamp, uv).rgb;
+  } else {
+    float disp_r = lg_snell_displacement(sin_theta, cos_theta, 1.43, remaining_h);
+    float disp_b = lg_snell_displacement(sin_theta, cos_theta, 1.59, remaining_h);
 
-  float2 uv_r = clamp(base_uv - n * disp_r * inv_vp, float2(0.001), float2(0.999));
-  float2 uv_g = clamp(base_uv - n * disp_g * inv_vp, float2(0.001), float2(0.999));
-  float2 uv_b = clamp(base_uv - n * disp_b * inv_vp, float2(0.001), float2(0.999));
+    float2 uv_r = clamp(base_uv - n * disp_r * inv_vp, float2(0.001), float2(0.999));
+    float2 uv_g = clamp(base_uv - n * disp_g * inv_vp, float2(0.001), float2(0.999));
+    float2 uv_b = clamp(base_uv - n * disp_b * inv_vp, float2(0.001), float2(0.999));
 
-  // Sample BOTH sharp live framebuffer (crisp stretched bevel) and light ~2.5pt frost
-  // (softly frosted interior where underlying text remains subtly recognizable).
-  float3 sharp_col = float3(
-    backdrop_sharp.sample(linear_clamp, uv_r).r,
-    backdrop_sharp.sample(linear_clamp, uv_g).g,
-    backdrop_sharp.sample(linear_clamp, uv_b).b
-  );
-  float3 blur_col = float3(
-    backdrop_blur.sample(linear_clamp, uv_r).r,
-    backdrop_blur.sample(linear_clamp, uv_g).g,
-    backdrop_blur.sample(linear_clamp, uv_b).b
-  );
+    // Sample BOTH sharp live framebuffer (crisp stretched bevel) and light ~2.5pt frost
+    // (softly frosted interior where underlying text remains subtly recognizable).
+    float3 sharp_col = float3(
+      backdrop_sharp.sample(linear_clamp, uv_r).r,
+      backdrop_sharp.sample(linear_clamp, uv_g).g,
+      backdrop_sharp.sample(linear_clamp, uv_b).b
+    );
+    float3 blur_col = float3(
+      backdrop_blur.sample(linear_clamp, uv_r).r,
+      backdrop_blur.sample(linear_clamp, uv_g).g,
+      backdrop_blur.sample(linear_clamp, uv_b).b
+    );
 
-  float rim_crispness = pow(1.0 - t, 1.45) * (frosted ? 0.18 : 0.82);
-  float3 color = mix(blur_col, sharp_col, rim_crispness);
+    float rim_crispness = pow(1.0 - t, 1.45) * (frosted ? 0.18 : 0.82);
+    color = mix(blur_col, sharp_col, rim_crispness);
+  }
 
   // 2. Optical glass vibrancy: refracted colors retain richness instead of washing out
   // BEGIN GENERATED glass.slang reflection

@@ -132,16 +132,24 @@ impl MetalAtlasTextures {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> Result<&mut MetalAtlasTexture> {
-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
+        const DEFAULT_MONOCHROME_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
             height: DevicePixels(1024),
+        };
+        const DEFAULT_POLYCHROME_ATLAS_SIZE: Size<DevicePixels> = Size {
+            width: DevicePixels(2048),
+            height: DevicePixels(2048),
         };
         // Max texture size on all modern Apple GPUs. Anything bigger than that crashes in validateWithDevice.
         const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(16384),
             height: DevicePixels(16384),
         };
-        let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
+        let default_size = match kind {
+            AtlasTextureKind::Polychrome => DEFAULT_POLYCHROME_ATLAS_SIZE,
+            _ => DEFAULT_MONOCHROME_ATLAS_SIZE,
+        };
+        let size = min_size.min(&MAX_ATLAS_SIZE).max(&default_size);
         let texture_descriptor = MTLTextureDescriptor::new();
         // SAFETY: Both dimensions are clamped to the existing 1024..=16384 atlas size limits.
         unsafe {

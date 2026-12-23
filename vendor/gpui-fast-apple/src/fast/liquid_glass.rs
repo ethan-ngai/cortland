@@ -181,13 +181,13 @@ fn glass_blur_regions(
     width: usize,
     height: usize,
     union: BlurScissors,
-) -> Option<([BlurScissors; 8], usize)> {
-    if !(2..=8).contains(&quads.len()) {
+) -> Option<([BlurScissors; 16], usize)> {
+    if !(2..=16).contains(&quads.len()) {
         return None;
     }
     // Each pane keeps its original kernel padding and viewport UVs. Overlap writes identical texels.
     let area = |rect: MTLScissorRect| rect.width * rect.height;
-    let mut regions = [union; 8];
+    let mut regions = [union; 16];
     let mut count = 0;
     let mut covered = 0;
     for quad in quads {
@@ -202,7 +202,7 @@ fn glass_blur_regions(
     let total = area(union.0) + area(union.1);
     let saved = total.saturating_sub(covered);
     // Each extra draw should skip enough blur texels to pay for its setup.
-    (count > 1 && saved >= total.div_ceil(4) && saved >= (count - 1) * 65_536)
+    (count > 1 && saved >= total.div_ceil(4) && saved >= (count - 1) * 4_096)
         .then_some((regions, count))
 }
 
@@ -567,11 +567,19 @@ pub(crate) fn draw_quads_or_glass(
         if !is_glass {
             renderer.draw_quads(i..j, instance_bindings, encoder);
         } else {
+            let quads = &scene.quads[i..j];
+            if !quads
+                .iter()
+                .any(|quad| !quad.bounds.intersect(&quad.content_mask.bounds).is_empty())
+            {
+                i = j;
+                continue;
+            }
+
             // 1. End current render pass so all background primitives are flushed to `texture`.
             encoder.endEncoding();
 
             // 2. Ensure private snapshot & half-res blur textures match `texture`.
-            let quads = &scene.quads[i..j];
             let diffuse_scale = quads
                 .iter()
                 .find(|quad| is_tinted_glass_quad(quad))
@@ -617,9 +625,16 @@ pub(crate) fn draw_quads_or_glass(
                     .blitCommandEncoder()
                     .context("creating Liquid Glass blit encoder")?;
                 let (width, height) = (texture.width(), texture.height());
-                let region = read_target
-                    .then(|| glass_sample_bounds(quads, viewport_size, true))
-                    .flatten()
+                let sample_bounds = if read_target {
+                    glass_sample_bounds(quads, viewport_size, true)
+                } else if needs_diffuse_blur {
+                    // The wide kernel can read outside the ordinary panes' snapshot region.
+                    None
+                } else {
+                    glass_sample_bounds(quads, viewport_size, false)
+                        .map(|bounds| bounds.dilate(ScaledPixels(16.0)))
+                };
+                let region = sample_bounds
                     .and_then(|bounds| texture_scissor(bounds, viewport_size, width, height))
                     .unwrap_or(MTLScissorRect {
                         x: 0,
@@ -701,29 +716,33 @@ pub(crate) fn draw_quads_or_glass(
                 Some((regions, count)) => &regions[..*count],
                 None => scissors.as_slice(),
             };
-            encode_blur_pass(
-                command_buffer,
-                &renderer.liquid_glass.blur_h_pipeline,
-                if read_target {
-                    texture
-                } else {
-                    snap.as_deref().expect("render-only target uses a snapshot")
-                },
-                &blur_a,
-                1.0,
-                regions.iter().map(|&(horizontal, _)| horizontal),
-            )?;
-            encode_blur_pass(
-                command_buffer,
-                &renderer.liquid_glass.blur_v_pipeline,
-                &blur_a,
-                &blur_b,
-                1.0,
-                regions.iter().map(|&(_, vertical)| vertical),
-            )?;
+            if !regions.is_empty() {
+                encode_blur_pass(
+                    command_buffer,
+                    &renderer.liquid_glass.blur_h_pipeline,
+                    if read_target {
+                        texture
+                    } else {
+                        snap.as_deref().expect("render-only target uses a snapshot")
+                    },
+                    &blur_a,
+                    1.0,
+                    regions.iter().map(|&(horizontal, _)| horizontal),
+                )?;
+                encode_blur_pass(
+                    command_buffer,
+                    &renderer.liquid_glass.blur_v_pipeline,
+                    &blur_a,
+                    &blur_b,
+                    1.0,
+                    regions.iter().map(|&(_, vertical)| vertical),
+                )?;
+            }
 
             let glass = &renderer.liquid_glass;
-            let diffuse = if let Some((chain, display_scale)) = diffuse_chain {
+            let diffuse = if let Some((chain, display_scale)) = diffuse_chain
+                && let Some((_, diffuse_rects)) = diffuse_scissors
+            {
                 let axes = [&glass.blur_h_pipeline, &glass.blur_v_pipeline];
                 for (index, (axis, textures)) in
                     axes.into_iter().cycle().zip(chain.windows(2)).enumerate()
@@ -734,9 +753,7 @@ pub(crate) fn draw_quads_or_glass(
                         textures[0],
                         textures[1],
                         diffuse_sample_step(index, display_scale),
-                        diffuse_scissors
-                            .map(|(_, scissors)| scissors[index])
-                            .into_iter(),
+                        std::iter::once(diffuse_rects[index]),
                     )?;
                 }
                 chain[6]
