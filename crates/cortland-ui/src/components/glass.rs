@@ -1160,9 +1160,11 @@ pub struct HairlineSlider {
     hit_height: Pixels,
     scroll_epoch: Option<Rc<Cell<u64>>>,
     on_scroll_change: Option<Box<SliderScrollChange>>,
-    linear_progress: Option<(f32, bool)>,
+    linear_progress: Option<f32>,
+    on_moving: Option<Box<SliderMoving>>,
 }
 
+type SliderMoving = dyn Fn(Pixels, &mut Window, &mut App);
 type SliderScrollChange = dyn Fn(&f32, &mut Window, &mut App);
 
 impl HairlineSlider {
@@ -1187,6 +1189,7 @@ impl HairlineSlider {
             scroll_epoch: None,
             on_scroll_change: None,
             linear_progress: None,
+            on_moving: None,
         }
     }
 
@@ -1200,8 +1203,19 @@ impl HairlineSlider {
         self
     }
 
-    pub(crate) fn linear_progress(mut self, progress: Option<(f32, bool)>) -> Self {
+    /// Follow this position exactly instead of springing to the slider's value.
+    pub(crate) fn linear_progress(mut self, progress: Option<f32>) -> Self {
         self.linear_progress = progress;
+        self
+    }
+
+    /// Called with the track width each time a visible slider draws, so that
+    /// the caller can schedule its next position.
+    pub(crate) fn on_moving(
+        mut self,
+        handler: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_moving = Some(Box::new(handler));
         self
     }
 
@@ -1292,8 +1306,7 @@ impl RenderOnce for HairlineSlider {
         // lyric to seek, or skipping tracks glides crisply without overshoot.
         let ratio = spring(
             ("sl-val", self.id.clone()),
-            self.linear_progress
-                .map_or(target_ratio, |(ratio, _)| ratio),
+            self.linear_progress.unwrap_or(target_ratio),
             SLIDER_VALUE_SPRING.with_travel(self.linear_progress.is_none()),
             window,
             cx,
@@ -1319,11 +1332,11 @@ impl RenderOnce for HairlineSlider {
             .alpha((self.thumb_color.a * hover_t).min(0.99));
 
         let bar_canvas = canvas(
-            move |bounds, window, _| {
-                if self.linear_progress.is_some_and(|(_, moving)| moving)
+            move |bounds, window, cx| {
+                if let Some(on_moving) = &self.on_moving
                     && !bounds.intersect(&window.content_mask().bounds).is_empty()
                 {
-                    window.request_animation_frame();
+                    on_moving(bounds.size.width, window, cx);
                 }
             },
             move |bounds, _, window, _| {

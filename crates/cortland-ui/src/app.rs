@@ -116,6 +116,14 @@ const DEMO_PLAYBACK_TICK: Duration = Duration::from_millis(250);
 /// Views that follow the playhead read this instead of redrawing the player.
 pub struct PlaybackProgress;
 
+fn only_position_changed(before: &PlaybackState, after: &PlaybackState) -> bool {
+    *before
+        == PlaybackState {
+            position: before.position,
+            ..after.clone()
+        }
+}
+
 const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
 /// The toolbar floats over the top of each page.
 const STAGE_SCROLL_TOP: Pixels = px(48.);
@@ -901,8 +909,15 @@ impl CortlandApp {
                             let now = std::time::Instant::now();
                             let elapsed = now.saturating_duration_since(app.playback_sampled_at);
                             app.playback_sampled_at = now;
+                            let before = (app.playback.clone(), app.playback_position_epoch);
                             app.advance_playback(elapsed, cx);
-                            cx.notify();
+                            if before.1 == app.playback_position_epoch
+                                && only_position_changed(&before.0, &app.playback)
+                            {
+                                app.notify_progress(before.0.position, cx);
+                            } else {
+                                cx.notify();
+                            }
                         }
                     }
                     app.playback_tick()
@@ -1306,6 +1321,14 @@ impl CortlandApp {
     /// is all that the clock labels show.
     pub fn playback_progress(&self) -> &Entity<PlaybackProgress> {
         &self.playback_progress
+    }
+
+    fn notify_progress(&self, previous: Duration, cx: &mut Context<Self>) {
+        if previous.as_secs() == self.playback.position.as_secs() {
+            self.playback_progress.update(cx, |_, cx| cx.notify());
+        } else {
+            cx.notify();
+        }
     }
 
     pub(crate) fn scrub_sample(&self) -> Option<ScrubSample> {
@@ -2858,7 +2881,8 @@ impl CortlandApp {
         }
     }
 
-    fn sync_sliders(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The scrub slider and the value it should adopt from playback, if it is behind.
+    pub(crate) fn scrub_slider_update(&self, cx: &App) -> Option<(Entity<SliderState>, f32)> {
         let target_ratio = if self.playback.duration.is_zero() {
             0.0
         } else {
@@ -2870,11 +2894,11 @@ impl CortlandApp {
             SliderValue::Range(_, end) => end,
         };
         // Slider release reads the current value, so let user input own it until commit.
-        if !self.scrub_active && self.seek_task.is_none() && current_ratio != target_ratio {
-            self.scrub_slider
-                .update(cx, |state, cx| state.set_value(target_ratio, window, cx));
-        }
+        (!self.scrub_active && self.seek_task.is_none() && current_ratio != target_ratio)
+            .then(|| (self.scrub_slider.clone(), target_ratio))
+    }
 
+    fn sync_sliders(&self, window: &mut Window, cx: &mut Context<Self>) {
         let target_vol = f32::from(self.playback.volume);
         let current_vol = match self.volume_slider.read(cx).value() {
             SliderValue::Single(v) => v,

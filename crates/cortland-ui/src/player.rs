@@ -885,6 +885,10 @@ impl CortlandApp {
                     self.last_nonzero_volume = state.volume;
                 }
                 if self.playback != state || !refresh {
+                    let previous = self.playback.position;
+                    let only_position = refresh
+                        && !self.history_pending
+                        && only_position_changed(&self.playback, &state);
                     self.playback = state;
                     match &command {
                         PlayerCommand::Play {
@@ -942,7 +946,11 @@ impl CortlandApp {
                     {
                         self.playback_error = None;
                     }
-                    cx.notify();
+                    if only_position {
+                        self.notify_progress(previous, cx);
+                    } else {
+                        cx.notify();
+                    }
                 }
                 if finished
                     && self

@@ -120,9 +120,15 @@ pub(super) fn attach(app: &Entity<CortlandApp>, window: &mut Window, cx: &mut Ap
         }));
         bridge.borrow_mut().update(app, &work);
         let observer = Rc::clone(&bridge);
+        let progress = Rc::clone(&bridge);
         let retry_work = work.downgrade();
         cx.observe_self(move |app, _| observer.borrow_mut().update(app, &work))
             .detach();
+        // System players also follow samples that leave the rest of the app unchanged.
+        cx.observe(&app.playback_progress().clone(), move |app, _, _| {
+            progress.borrow_mut().publish(app.media_session_state());
+        })
+        .detach();
         cx.spawn(async move |app, cx| {
             while artwork_wakeups.recv().await.is_ok() {
                 // Work follows the latest generation, even when several changes queued one wake.

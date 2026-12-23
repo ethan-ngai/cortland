@@ -35,6 +35,7 @@ use gpui_kit::{
     *,
 };
 use std::{
+    cell::Cell,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -862,38 +863,44 @@ pub(crate) fn scrub_slider_with_target(
     cx: &mut Context<CortlandApp>,
 ) -> impl IntoElement {
     let app = cx.weak_entity();
+    let style = ScrubberStyle {
+        height,
+        track_height,
+        track_color,
+    };
     let state = window.use_keyed_state(id, cx, |_, cx| {
         // Keep frame-rate updates in the slider view while playback samples refresh the app.
-        cx.new(|_| PlaybackScrubber {
+        let style = Rc::new(Cell::new(style));
+        let scrubber = cx.new(|_| PlaybackScrubber {
             app,
-            height,
-            track_height,
-            track_color,
+            style: style.clone(),
             interpolation: None,
-        })
-    });
-    let scrubber = state.read(cx).clone();
-    let current = scrubber.read(cx);
-    if current.height != height
-        || current.track_height != track_height
-        || current.track_color != track_color
-    {
-        scrubber.update(cx, |scrubber, cx| {
-            scrubber.height = height;
-            scrubber.track_height = track_height;
-            scrubber.track_color = track_color;
-            cx.notify();
+            next_step: None,
+            follow: None,
         });
+        (style, scrubber)
+    });
+    // Reading the scrubber itself here would redraw the player with each of its steps.
+    let (current, scrubber) = state.read(cx).clone();
+    if current.replace(style) != style {
+        scrubber.update(cx, |_, cx| cx.notify());
     }
     scrubber.cached(StyleRefinement::default().w_full().h(height))
 }
 
-struct PlaybackScrubber {
-    app: WeakEntity<CortlandApp>,
+#[derive(Clone, Copy, PartialEq)]
+struct ScrubberStyle {
     height: Pixels,
     track_height: f32,
     track_color: Option<Hsla>,
+}
+
+struct PlaybackScrubber {
+    app: WeakEntity<CortlandApp>,
+    style: Rc<Cell<ScrubberStyle>>,
     interpolation: Option<ScrubInterpolation>,
+    next_step: Option<Task<()>>,
+    follow: Option<[Subscription; 2]>,
 }
 
 pub(crate) struct ScrubSample {
@@ -925,7 +932,7 @@ impl ScrubInterpolation {
             *self = Self::new(sample, now);
         } else if sample.ratio > self.sample.ratio {
             // Start at the visible position if a new sample arrives mid-segment.
-            self.from = self.position(now).0;
+            self.from = self.position(now);
             self.start = now;
             self.duration = sample
                 .sampled_at
@@ -935,13 +942,62 @@ impl ScrubInterpolation {
         }
     }
 
-    fn position(&self, now: Instant) -> (f32, bool) {
+    fn position(&self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.start);
         if elapsed >= self.duration {
-            return (self.sample.ratio, false);
+            return self.sample.ratio;
         }
         let t = (elapsed.as_secs_f64() / self.duration.as_secs_f64()) as f32;
-        (self.from + (self.sample.ratio - self.from) * t, true)
+        self.from + (self.sample.ratio - self.from) * t
+    }
+
+    /// When the playhead will next look different, unless it has arrived.
+    /// Paint antialiases its edge, but steps this small cannot be told apart.
+    fn next_step(&self, now: Instant, device_width: f32) -> Option<Duration> {
+        const STEP: f32 = 1. / 8.;
+        let left = self
+            .duration
+            .checked_sub(now.saturating_duration_since(self.start))
+            .filter(|left| !left.is_zero())?;
+        let travel = (self.sample.ratio - self.from).abs() * device_width;
+        Some(if travel > STEP {
+            left.min(self.duration.mul_f32(STEP / travel))
+        } else {
+            left
+        })
+    }
+}
+
+impl PlaybackScrubber {
+    fn sync_slider(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(app) = self.app.upgrade()
+            && let Some((slider, ratio)) = app.read(cx).scrub_slider_update(cx)
+        {
+            slider.update(cx, |state, cx| state.set_value(ratio, window, cx));
+        }
+    }
+
+    /// A long song moves the playhead a few pixels each second, so most display
+    /// frames would repeat the previous one.
+    fn schedule_step(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        const DISPLAY_FRAME: Duration = Duration::from_millis(9);
+        let device_width = f32::from(width) * window.scale_factor();
+        self.next_step = None;
+        let Some(wait) = self
+            .interpolation
+            .as_ref()
+            .and_then(|scrub| scrub.next_step(Instant::now(), device_width))
+        else {
+            return;
+        };
+        if wait <= DISPLAY_FRAME {
+            window.request_animation_frame();
+        } else {
+            self.next_step = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
     }
 }
 
@@ -950,6 +1006,22 @@ impl Render for PlaybackScrubber {
         let Some(app) = self.app.upgrade() else {
             return div();
         };
+        let app_state = app.read(cx);
+        // Redraw for position samples that leave the rest of the player alone.
+        let progress = app_state.playback_progress().clone();
+        progress.read(cx);
+        // Moving the slider's value while drawing would cost a second draw.
+        self.follow.get_or_insert_with(|| {
+            [
+                cx.observe_in(&progress, window, |this, _, window, cx| {
+                    this.sync_slider(window, cx);
+                }),
+                cx.observe_in(&app, window, |this, _, window, cx| {
+                    this.sync_slider(window, cx);
+                }),
+            ]
+        });
+        self.sync_slider(window, cx);
         let app_state = app.read(cx);
         let theme = app_state.theme();
         let sample = (!theme.reduce_motion && !cx.reduce_motion())
@@ -971,17 +1043,26 @@ impl Render for PlaybackScrubber {
             self.interpolation = None;
             None
         };
+        let style = self.style.get();
         div().size_full().child(
             HairlineSlider::new(
                 "playback-scrub-slider",
                 app_state.scrub_slider(),
                 theme.scrubber_fill,
-                self.track_color.unwrap_or(theme.scrubber_track),
+                style.track_color.unwrap_or(theme.scrubber_track),
                 theme.text_primary,
-                self.track_height,
-                self.height,
+                style.track_height,
+                style.height,
             )
             .linear_progress(linear_progress)
+            .on_moving({
+                let scrubber = cx.weak_entity();
+                move |width, window, cx| {
+                    let _ = scrubber.update(cx, |scrubber, cx| {
+                        scrubber.schedule_step(width, window, cx);
+                    });
+                }
+            })
             .accessibility_label(crate::labels::POSITION.text())
             .scroll_epoch(app_state.scrub_epoch())
             .on_scroll_change(window.listener_for(&app, |app, ratio, _, cx| {
@@ -1057,15 +1138,23 @@ mod scrub_interpolation_tests {
         let mut scrub = ScrubInterpolation::new(sample(0.125, 0, 1), at(0));
 
         scrub.retarget(sample(0.25, 100, 1), at(100));
-        assert_eq!(scrub.position(at(125)), (0.15625, true));
-        assert_eq!(scrub.position(at(150)), (0.1875, true));
+        assert_eq!(scrub.position(at(125)), 0.15625);
+        assert_eq!(scrub.position(at(150)), 0.1875);
+        // One eighth of a pixel along a track that moves two in 100 ms.
+        let wait = |scrub: &ScrubInterpolation, elapsed| scrub.next_step(at(elapsed), 16.);
+        assert_eq!(wait(&scrub, 125), Some(Duration::from_micros(6250)));
+        assert_eq!(wait(&scrub, 197), Some(Duration::from_millis(3)));
+        assert_eq!(wait(&scrub, 200), None);
 
         scrub.retarget(sample(0.3125, 150, 1), at(150));
-        assert_eq!(scrub.position(at(150)), (0.1875, true));
-        assert_eq!(scrub.position(at(175)), (0.25, true));
-        assert_eq!(scrub.position(at(300)), (0.3125, false));
+        assert_eq!(scrub.position(at(150)), 0.1875);
+        assert_eq!(scrub.position(at(175)), 0.25);
+        assert!(wait(&scrub, 175).is_some());
+        assert_eq!(scrub.position(at(300)), 0.3125);
+        assert_eq!(wait(&scrub, 300), None);
 
         scrub.retarget(sample(0.75, 310, 2), at(310));
-        assert_eq!(scrub.position(at(310)), (0.75, false));
+        assert_eq!(scrub.position(at(310)), 0.75);
+        assert_eq!(wait(&scrub, 310), None);
     }
 }
