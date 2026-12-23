@@ -1650,16 +1650,22 @@ pub(crate) fn artwork_grid<'a>(
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let hits: Vec<_> = hits.into_iter().collect();
-    let live_library = app.is_live() && matches!(app.stage_view(), StageView::Library(_));
+    // Tiles on these pages can be found again by ID when they scroll into view.
+    let live_library = app.is_live()
+        && matches!(
+            app.stage_view(),
+            StageView::Library(_) | StageView::AllPlaylists | StageView::PlaylistFolder
+        );
     let rem = window.rem_size();
-    // Fixed caption slots must reserve the same inherited line heights as
-    // the eager caption so wrapped rows keep their scroll positions.
-    let mut style = window.text_style();
-    style.font_size = CATALOG_TITLE_SIZE.into();
-    let title_height = style.line_height_in_pixels(rem);
-    style.font_size = CATALOG_SUBTITLE_SIZE.into();
+    // Fixed caption slots must match the eager caption so wrapped rows keep their
+    // scroll positions. Text snaps each line to device pixels.
+    let line_height = |font_size: Rems| {
+        let height = window.text_style().line_height;
+        window.pixel_snap(height.to_pixels(font_size.into(), rem))
+    };
+    let title_height = line_height(CATALOG_TITLE_SIZE);
     let two_lines =
-        title_height + style.line_height_in_pixels(rem) + CATALOG_CAPTION_GAP.to_pixels(rem);
+        title_height + line_height(CATALOG_SUBTITLE_SIZE) + CATALOG_CAPTION_GAP.to_pixels(rem);
     let viewport = window.viewport_size();
     let (width, gap) = artwork_grid_geometry(app, window);
     let side = (width - px(16.)).max(px(1.));
