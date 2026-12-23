@@ -1524,10 +1524,12 @@ dependencies = [
 name = "cortland-ui"
 version = "0.1.0"
 dependencies = [
+ "arrayvec",
  "async-channel",
  "chrono",
  "cortland-core",
  "cortland-platform",
+ "flate2",
  "gpui-fast-apple",
  "gpui-fast-wgpu",
  "gpui-kit",
@@ -1537,11 +1539,15 @@ dependencies = [
  "icu_properties",
  "image",
  "markup5ever_rcdom",
+ "num-traits",
  "openh264",
+ "percent-encoding",
  "qoi",
  "rand 0.9.5",
  "rust_h265",
  "serde",
+ "serde_core",
+ "serde_json",
  "shiguredo_mp4",
  "unicode-script",
  "unicode-segmentation",

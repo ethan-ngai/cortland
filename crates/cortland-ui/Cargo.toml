@@ -41,5 +41,16 @@ openh264 = "0.9"
 rust_h265 = "0.4.1"
 yuv = "0.8.21"
 
+# Cargo picks features per command, so testing this crate alone used to compile a
+# second GPUI stack next to the desktop's. Request what the desktop build enables
+# in crates below GPUI so both share one.
+[target.'cfg(target_os = "macos")'.dependencies]
+arrayvec = "0.7"
+flate2 = { version = "1", features = ["zlib-rs"] }
+num-traits = { version = "0.2", features = ["i128"] }
+percent-encoding = "2"
+serde_core = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-fast-apple = "0.1.19"
