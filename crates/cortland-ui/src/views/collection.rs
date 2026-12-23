@@ -1,5 +1,9 @@
 use crate::{
-    app::{CortlandApp, TrackJump},
+    app::{
+        CortlandApp, TrackJump,
+        song_drag::{SongDropTarget, song_gap_zones},
+        song_selection::SongRowLink,
+    },
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
     components::{
@@ -13,7 +17,7 @@ use crate::{
             ArtworkReveal, SpringIconButton, cover_image, format_duration, icon, opaque_sheet,
             sheet_progress,
         },
-        item_menu::{MenuTarget, MenuTrigger, menu_trigger},
+        item_menu::{MenuTarget, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::{PlaybackGlyph, PlaybackIndicator},
         prose::Prose,
@@ -54,6 +58,7 @@ const TRACK_JUMP_SPRING: Spring = Spring::new(Duration::from_millis(260))
     .with_epsilon(0.5);
 const ROW_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const ROW_ACTIVE_SPRING: Spring = Spring::new(Duration::from_millis(240)).with_damping(0.84);
+const ROW_SHIFT_SPRING: Spring = Spring::new(Duration::from_millis(280)).with_damping(0.9);
 const FAVORITE_FADE_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.86);
 const FAVORITE_POP_SPRING: Spring = Spring::new(Duration::from_millis(290)).with_damping(0.40);
 const FAVORITE_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(180)).with_damping(0.68);
@@ -286,7 +291,8 @@ pub fn render_collection_stage(
                     .items_start()
                     .gap(px(hero_gap))
                     .child(
-                        div()
+                        MenuTarget::collection(collection)
+                            .bind(div().id("collection-hero-cover"), cx.weak_entity())
                             .relative()
                             .flex_none()
                             .child(
@@ -863,6 +869,8 @@ struct TracklistRows {
     placeholder: CoverImage,
     row_height: f32,
     can_play: bool,
+    /// How far rows have settled after the last edit.
+    shift_progress: f32,
 }
 
 impl TracklistRows {
@@ -894,6 +902,15 @@ impl TracklistRows {
             window,
             cx,
         );
+        let shifts = app.playlist_shift_count() as f32;
+        let shift_progress = (spring(
+            ("tracklist-shift", SharedString::from(collection.id.clone())),
+            shifts,
+            ROW_SHIFT_SPRING.with_travel(!theme.reduce_motion),
+            window,
+            cx,
+        ) - (shifts - 1.))
+            .clamp(0., 1.);
         Self {
             theme,
             album_column_width,
@@ -902,6 +919,7 @@ impl TracklistRows {
             placeholder,
             row_height,
             can_play: app.can_play_collection_row(collection),
+            shift_progress,
         }
     }
 
@@ -922,6 +940,7 @@ impl TracklistRows {
             ref placeholder,
             row_height,
             can_play,
+            shift_progress,
         } = *self;
         let pin = track_viewport.map(|rows| rows.pin(idx));
         let tracks = &collection.tracks;
@@ -968,7 +987,7 @@ impl TracklistRows {
                     }
                 }),
             pin,
-            on_menu: menu_trigger(cx.weak_entity(), menu_target),
+            link: SongRowLink::new(app, menu_target, cx.weak_entity()),
             row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
             title: track.title.clone().into(),
             artist,
@@ -1010,16 +1029,34 @@ impl TracklistRows {
                 this.toggle_favorite_track(&track_id_fav, cx);
             })),
         };
+        let gaps = (playlist && app.playlist_can_edit(collection)).then(|| {
+            let gap = |before| SongDropTarget::PlaylistGap {
+                id: collection.id.clone(),
+                before,
+            };
+            song_gap_zones(
+                app,
+                SharedString::from(format!("{}-{idx}", collection.id)),
+                gap(idx),
+                gap(idx + 1),
+                idx + 1 == tracks.len(),
+                window,
+                cx,
+            )
+        });
+        let motion = app.playlist_row_motion(&collection.id, idx);
         div()
             .flex_none()
-            .opacity(reveal.read(cx).opacity(idx))
+            .opacity(reveal.read(cx).opacity(idx) * motion.opacity(shift_progress))
             .relative()
+            .top(rems(row_height * motion.offset(shift_progress)))
             .when(playlist, |row| {
                 let size =
                     rems(SONG_ROW_HEIGHT - SONG_ROW_ARTWORK_INSET).to_pixels(window.rem_size());
                 row.children(app.demand_track_cover(track, size, cx.weak_entity()))
             })
             .child(row)
+            .children(gaps)
             .into_any_element()
     }
 }
@@ -1260,7 +1297,7 @@ struct SpringTrackRow {
     show_popularity_dot: bool,
     row_height: f32,
     theme: CortlandTheme,
-    on_menu: MenuTrigger,
+    link: SongRowLink,
     on_play: Option<ClickHandler>,
     can_favorite: bool,
     on_fav: ClickHandler,
@@ -1359,7 +1396,9 @@ impl RenderOnce for SpringTrackRow {
         let subtle_hover = theme
             .row_hover
             .alpha(theme.row_hover.a * 0.32 * row_hover_t * (1.0 - active_t * 0.7));
-        let row_bg = subtle_hover.blend(theme.row_active.alpha(theme.row_active.a * active_t));
+        let look = self.link.look(track_key.clone(), &theme, window, cx);
+        let row_bg =
+            look.over(subtle_hover.blend(theme.row_active.alpha(theme.row_active.a * active_t)));
 
         let glyph = PlaybackGlyph::for_song(
             self.is_current,
@@ -1481,7 +1520,7 @@ impl RenderOnce for SpringTrackRow {
             .bg(row_bg)
             .flex()
             .items_center()
-            .opacity(availability)
+            .opacity(availability * look.opacity)
             .when(self.playable, |row| row.on_hover(move |entered, _, cx| {
                 let entered = *entered;
                 row_hover_st.update(cx, |s, cx| {
@@ -1495,8 +1534,8 @@ impl RenderOnce for SpringTrackRow {
                     }
                 });
             }))
-            .on_mouse_down(MouseButton::Right, self.on_menu)
-            .when_some(self.on_play, |row, play| row.cursor_pointer().on_click(play))
+            .when(self.on_play.is_some(), |row| row.cursor_pointer())
+            .map(|row| self.link.bind(row, self.on_play))
             .when(!playlist, |row| {
                 row.child(
                     div()

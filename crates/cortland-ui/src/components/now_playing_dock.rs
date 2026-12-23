@@ -1,5 +1,8 @@
 use crate::{
-    app::CortlandApp,
+    app::{
+        CortlandApp,
+        song_drag::{SongDropTarget, drop_highlight, song_drop_zone},
+    },
     assets::{CORTLAND_GLASS_RIBBON, CortlandIcon},
     components::{
         artist_credit_line::ArtistCreditLine,
@@ -11,7 +14,7 @@ use crate::{
             HairlineSlider, PlayPauseButton, SpringButtonGlyph, SpringIconButton, VolumeIconButton,
             cover_image, format_duration, icon, icon_wh,
         },
-        item_menu::{MenuTarget, menu_trigger},
+        item_menu::MenuTarget,
         liquid_glass::{GlassKind, LiquidGlass},
         loading_indicator::loading_indicator,
         lyrics_panel::CompanionTab,
@@ -21,10 +24,11 @@ use crate::{
         CortlandTheme, DOCK_ARTIST_LINE_HEIGHT, DOCK_ARTIST_SIZE, DOCK_COVER_RADIUS,
         DOCK_COVER_SIZE, DOCK_EXPAND_HIT_HEIGHT, DOCK_EXPAND_TOP_INSET, DOCK_HEIGHT,
         DOCK_PLAY_ICON_SIZE, DOCK_RIGHT_ICON_SIZE, DOCK_SKIP_ICON_SIZE, DOCK_SKIP_TRAVEL,
-        DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE, EXPLICIT_BADGE_GAP, tabular_sans_font,
+        DOCK_TITLE_LINE_HEIGHT, DOCK_TITLE_SIZE, EXPLICIT_BADGE_GAP, RADIUS_FULL,
+        tabular_sans_font,
     },
 };
-use cortland_core::{AudioQuality, PcmRate, RepeatMode, Track};
+use cortland_core::{AudioQuality, PcmRate, QueuePlacement, RepeatMode, Track};
 use gpui_kit::{
     base::{Spring, spring},
     prelude::FluentBuilder as _,
@@ -50,7 +54,7 @@ fn render_track_details(
     dock_hovered: bool,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
-) -> Div {
+) -> Stateful<Div> {
     let title = SharedString::from(track.title.as_str());
     let artist = ArtistCreditLine::for_track(app, track);
     let artist_app = cx.weak_entity();
@@ -152,10 +156,8 @@ fn render_track_details(
         let title = destination_link("dock-track-title", title, title_link, theme, window, cx);
 
         div()
-            .on_mouse_down(
-                MouseButton::Right,
-                menu_trigger(cx.weak_entity(), MenuTarget::playing_song(&track.id)),
-            )
+            .id("dock-track")
+            .map(|row| MenuTarget::playing_song(&track.id).bind(row, cx.weak_entity()))
             .h(DOCK_COVER_SIZE)
             .flex_none()
             .flex()
@@ -517,6 +519,11 @@ pub(crate) fn render_now_playing_dock_with_bounds(
     let vol_w = if compact { 36.0 } else { 52.0 };
     let lyrics_open = app.companion_open() && app.companion_tab() == CompanionTab::Lyrics;
     let queue_open = app.companion_open() && app.companion_tab() == CompanionTab::Queue;
+    let play_next = SongDropTarget::Queue(QueuePlacement::Next);
+    let play_later = SongDropTarget::Queue(QueuePlacement::Append);
+    let next_highlight = drop_highlight(app, "dock-drop", &play_next, RADIUS_FULL, window, cx);
+    let later_highlight =
+        drop_highlight(app, "dock-queue-drop", &play_later, RADIUS_FULL, window, cx);
 
     let dock = div()
         .absolute()
@@ -544,6 +551,12 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                 .flex()
                 .items_center()
                 .gap(rems(utility_gap))
+                .child(
+                    song_drop_zone(div(), play_next, cx.weak_entity())
+                        .absolute()
+                        .inset_0()
+                        .children(next_highlight),
+                )
                 // Left: Sculpted filled transport controls with spring bounce
                 .child(transport_controls(app, &theme, if compact { TransportSize::Compact } else { TransportSize::Dock }, window, cx).flex_none().mr(rems(track_gap - utility_gap)))
                 .child(div().flex_1().min_w_0().h_full().children(track_content))
@@ -570,7 +583,10 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                             )
                             .active_glyph(CortlandIcon::LyricsFilled, theme.accent_text),
                         )
-                        .child(SpringIconButton::new(
+                        .child(
+                            song_drop_zone(div(), play_later, cx.weak_entity())
+                                .relative()
+                                .child(SpringIconButton::new(
                             "dock-queue",
                             CortlandIcon::QueueList,
                             28.0,
@@ -587,6 +603,8 @@ pub(crate) fn render_now_playing_dock_with_bounds(
                                 this.toggle_companion(CompanionTab::Queue, cx)
                             }),
                         ))
+                                .children(later_highlight),
+                        )
                         .when(app.can_adjust_volume(), |controls| {
                             controls.child(volume_controls(app, &theme, px(vol_w), cx))
                         })

@@ -162,16 +162,11 @@ pub enum LibraryUpdate {
     DeletePlaylist {
         playlist: String,
     },
-    MovePlaylistTrack {
+    /// Rewrite the whole track list, but only over the `expected` one.
+    ReplaceTracks {
         playlist: String,
-        from: usize,
-        to: usize,
-        visible_tracks: Vec<String>,
-    },
-    RemovePlaylistTrack {
-        playlist: String,
-        index: usize,
-        visible_tracks: Vec<String>,
+        expected: Vec<crate::PlaylistEntry>,
+        entries: Vec<crate::PlaylistEntry>,
     },
 }
 

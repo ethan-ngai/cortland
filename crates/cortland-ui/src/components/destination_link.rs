@@ -83,6 +83,10 @@ fn activate_destination(
     activate: DestinationLinkAction,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
     move |event, window, cx| {
+        // Modified clicks select the row that holds the link.
+        if event.modifiers().shift || event.modifiers().secondary(cx) {
+            return;
+        }
         cx.stop_propagation();
         activate(event, window, cx);
     }

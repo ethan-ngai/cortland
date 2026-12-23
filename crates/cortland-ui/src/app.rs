@@ -35,8 +35,18 @@ mod playlist_pages;
 mod queue;
 #[path = "settings.rs"]
 mod settings;
+#[path = "song_action_bar.rs"]
+mod song_action_bar;
+#[path = "song_drag.rs"]
+pub(crate) mod song_drag;
+#[path = "song_edits.rs"]
+mod song_edits;
+#[path = "song_selection.rs"]
+pub(crate) mod song_selection;
 #[path = "song_source.rs"]
 mod song_source;
+use song_drag::{SongDropTarget, drop_highlight, song_drop_zone};
+pub(crate) use song_selection::{SongRow, SongScope};
 use song_source::QueueSource;
 pub(crate) use song_source::{SongList, SongOrigin};
 #[path = "station.rs"]
@@ -104,6 +114,8 @@ const LIVE_PLAYBACK_TICK_MS: u64 = 100;
 const DEMO_PLAYBACK_TICK: Duration = Duration::from_millis(250);
 
 const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
+/// The toolbar floats over the top of each page.
+const STAGE_SCROLL_TOP: Pixels = px(48.);
 const SEARCH_BACKDROP_ID: &str = "stage:search";
 const NEUTRAL_BACKDROP_ID: &str = "stage:neutral";
 
@@ -254,6 +266,9 @@ pub struct CortlandApp {
     playlist_pages: playlist_pages::PlaylistPages,
     playlist_footers: HashMap<String, playlist_footer::PlaylistFooter>,
     playlist_writes: HashSet<String>,
+    song_selection: song_selection::SongSelection,
+    song_edits: song_edits::SongEdits,
+    song_drag: song_drag::SongDragState,
     playlist_editor: playlist_editor::PlaylistEditorState,
     item_library: item_library::ItemLibrary,
     live_player: Option<LivePlayer>,
@@ -671,6 +686,9 @@ impl CortlandApp {
             playlist_pages: Default::default(),
             playlist_footers: HashMap::new(),
             playlist_writes: HashSet::new(),
+            song_selection: song_selection::SongSelection::default(),
+            song_edits: song_edits::SongEdits::default(),
+            song_drag: song_drag::SongDragState::default(),
             playlist_editor: playlist_editor::PlaylistEditorState::default(),
             item_library: item_library::ItemLibrary::default(),
             live_player,
@@ -2865,7 +2883,8 @@ impl CortlandApp {
         }
 
         if key == "escape" {
-            if self.fullscreen_player.is_open() {
+            if self.cancel_song_drag(window, cx) {
+            } else if self.fullscreen_player.is_open() {
                 self.toggle_fullscreen_player(window, cx);
             } else if self.artist_bio_open {
                 self.close_artist_bio(cx);
@@ -2874,6 +2893,10 @@ impl CortlandApp {
             } else if self.search_preview_open {
                 self.dismiss_search_preview(cx);
                 self.focus_handle.focus(window, cx);
+            } else if self.has_song_selection() {
+                self.clear_song_selection();
+                self.focus_handle.focus(window, cx);
+                cx.notify();
             } else {
                 self.focus_handle.focus(window, cx);
                 if self.stage_view.is_search() {
@@ -2892,6 +2915,9 @@ impl CortlandApp {
             return;
         }
 
+        if self.handle_selection_key(event, window, cx) {
+            return;
+        }
         self.handle_playback_key(event, window, cx);
     }
 
@@ -3037,6 +3063,7 @@ mod ambient_gradient_tests {
 impl Render for CortlandApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tooltips.bind_window(window, cx);
+        self.begin_drag_scroll_frame();
         self.sync_fullscreen_player(window, cx);
         self.begin_stage_artwork_draw(window, cx);
         self.sync_sliders(window, cx);
@@ -3177,7 +3204,8 @@ impl Render for CortlandApp {
                     .map(|sheet| sheet.when(inset > Pixels::ZERO, |sheet| sheet.pt(inset))),
             )
             .children(render_item_menu(self, &protected_bounds, window, cx))
-            .children(playlist_editor::render(self, cx));
+            .children(playlist_editor::render(self, cx))
+            .child(song_drag::song_drag_events(cx.weak_entity()));
         root.when(inset > Pixels::ZERO, |root| {
             app_menu::with_app_menu(root, self, window, cx)
         })
@@ -3193,6 +3221,22 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> (Div, [Option<Bounds<Pixels>>; 2]) {
         let menu_inset = self.app_menu_inset(window);
+        self.scroll_during_drag(
+            &self.stage_scroll,
+            Edges {
+                top: menu_inset + STAGE_SCROLL_TOP,
+                bottom: crate::theme::DOCK_HEIGHT,
+                ..Edges::default()
+            },
+        );
+        // Dropping on the page around the rows adds to the end of an open playlist.
+        let page_drop = (self.stage_view == StageView::Collection)
+            .then(|| SongDropTarget::Playlist(self.active_collection_id.clone()));
+        let page_highlight = page_drop
+            .as_ref()
+            .and_then(|target| drop_highlight(self, "stage-drop", target, rems(0.75), window, cx));
+        let page_drop = page_drop
+            .map(|target| song_drop_zone(div().absolute().inset_0(), target, cx.weak_entity()));
         let (companion, companion_bounds) = render_companion_with_bounds(self, window, cx);
         let stage_right =
             companion_bounds.map_or(window.viewport_size().width, |bounds| bounds.left());
@@ -3214,6 +3258,7 @@ impl CortlandApp {
                             .size_full()
                             .overflow_hidden()
                             .flex()
+                            .children(page_drop)
                             .child(div().size_full().flex().opacity(stage_opacity).child(match self.stage_view {
                                 StageView::Collection => render_collection_stage(self, &self.active_collection_id, window, cx),
                                 StageView::Discovery(page) => self.render_discovery(page, window, cx),
@@ -3227,8 +3272,10 @@ impl CortlandApp {
                                 | StageView::TopMusicVideos | StageView::FeaturedMusicVideos => render_artist_section(self, window, cx),
                                 StageView::Search | StageView::SearchSection(_) => render_search_results(self, window, cx),
                             }))
+                            .children(page_highlight.map(|ring| ring.m_2()))
                             .child(render_toolbar(self, window, cx))
                             .child(dock)
+                            .children(self.render_song_action_bar(window, cx))
                             .children(self.render_playback_error(window, cx)),
                         ),
                     )

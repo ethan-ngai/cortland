@@ -6,6 +6,7 @@ pub mod model;
 mod music_access;
 mod music_link;
 mod playlist;
+mod playlist_edit;
 pub mod sample;
 mod selection;
 mod settings;
@@ -32,6 +33,9 @@ pub use model::{
 pub use music_access::MusicAccessCheck;
 pub use music_link::MusicLink;
 pub use playlist::{PlaylistChange, PlaylistDraft, PlaylistEntry};
+pub use playlist_edit::{
+    IncomingTrack, PlaylistGap, PlaylistRevision, TrackEdit, TrackEditOutcome,
+};
 pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};
 pub use selection::{Selection, SelectionGesture};
 pub use settings::{

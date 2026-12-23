@@ -1,5 +1,5 @@
 use crate::{
-    app::{CortlandApp, StageView},
+    app::{CortlandApp, StageView, song_selection::SongRowLink},
     artwork::{CoverImage, PORTRAIT_ASPECT_RATIO},
     assets::CortlandIcon,
     components::{
@@ -16,7 +16,7 @@ use crate::{
             SpringIconButton, artist_portrait, cover_image, icon, opaque_sheet, sheet_progress,
         },
         image_replacement::image_replacement,
-        item_menu::{MenuTarget, MenuTrigger, menu_trigger},
+        item_menu::{MenuTarget, menu_trigger},
         liquid_glass::{GlassKind, LiquidGlass},
         playback_glyph::PlaybackGlyph,
         scroll_edge_blur::{scroll_edge_blur, scroll_handle, vertical_scroll_viewport},
@@ -975,9 +975,10 @@ fn render_top_song_row(
                 )
             })
             .flatten(),
-        on_menu: menu_trigger(
-            cx.weak_entity(),
+        link: SongRowLink::new(
+            app,
             MenuTarget::artist_song(artist_id, &song).with_origin(Some(origin.clone())),
+            cx.weak_entity(),
         ),
         demand: app.demand_song_release_covers(song.playback_id(), &song.album_id, cx),
         song,
@@ -1061,9 +1062,9 @@ impl RenderOnce for SpringLatestReleaseCard {
         let cover_size = ARTIST_LATEST_RELEASE_HEIGHT.to_pixels(window.rem_size()) - 2. * inset;
         let collection_id = self.release.collection_id.as_deref();
         let menu = collection_id.map(|id| {
-            menu_trigger(
-                self.app.clone(),
+            (
                 MenuTarget::new(SearchResultId::Album(id.to_owned())),
+                self.app.clone(),
             )
         });
         let play = collection_id.map(|id| {
@@ -1106,9 +1107,7 @@ impl RenderOnce for SpringLatestReleaseCard {
                     }
                 });
             })
-            .when_some(menu, |card, menu| {
-                card.on_mouse_down(MouseButton::Right, menu)
-            })
+            .when_some(menu, |card, (target, app)| target.bind(card, app))
             .on_click(self.on_open)
             .child(lifted_artwork_slot(
                 cover_size,
@@ -1195,7 +1194,7 @@ struct SpringTopSongRow {
     is_playing: bool,
     show_divider: bool,
     theme: CortlandTheme,
-    on_menu: MenuTrigger,
+    link: SongRowLink,
     on_play: Option<ClickHandler>,
 }
 
@@ -1225,10 +1224,18 @@ impl RenderOnce for SpringTopSongRow {
         .clamp(0.0, 1.0);
 
         let theme = self.theme;
-        let row_bg = theme
-            .row_hover
-            .alpha(theme.row_hover.a * hover_t * (1.0 - active_t * 0.6))
-            .blend(theme.row_active.alpha(theme.row_active.a * active_t));
+        let look = self.link.look(
+            SharedString::from(format!("top-song-{}", self.song.id)),
+            &theme,
+            window,
+            cx,
+        );
+        let row_bg = look.over(
+            theme
+                .row_hover
+                .alpha(theme.row_hover.a * hover_t * (1.0 - active_t * 0.6))
+                .blend(theme.row_active.alpha(theme.row_active.a * active_t)),
+        );
 
         let subtitle = if self.song.release_year > 0 {
             format!("{} · {}", self.song.album_title, self.song.release_year)
@@ -1245,6 +1252,7 @@ impl RenderOnce for SpringTopSongRow {
             .px_2()
             .rounded(px(10.))
             .bg(row_bg)
+            .opacity(look.opacity)
             .flex()
             .items_center()
             .gap_3()
@@ -1257,10 +1265,8 @@ impl RenderOnce for SpringTopSongRow {
                     }
                 });
             })
-            .on_mouse_down(MouseButton::Right, self.on_menu)
-            .when_some(self.on_play, |row, play| {
-                row.cursor_pointer().on_click(play)
-            })
+            .when(self.on_play.is_some(), |row| row.cursor_pointer())
+            .map(|row| self.link.bind(row, self.on_play))
             .child(SongArtwork {
                 id: format!("artist-song-{}", self.song.id).into(),
                 cover: self.cover,
@@ -1383,9 +1389,9 @@ impl RenderOnce for SpringAlbumCard {
         let theme = self.theme;
         let collection_id = self.album.collection_id.as_deref();
         let menu = collection_id.map(|id| {
-            menu_trigger(
-                self.app.clone(),
+            (
                 MenuTarget::new(SearchResultId::Album(id.to_owned())),
+                self.app.clone(),
             )
         });
         let play = collection_id.map(|id| {
@@ -1446,9 +1452,7 @@ impl RenderOnce for SpringAlbumCard {
                     }
                 });
             })
-            .when_some(menu, |card, menu| {
-                card.on_mouse_down(MouseButton::Right, menu)
-            })
+            .when_some(menu, |card, (target, app)| target.bind(card, app))
             .on_click(self.on_open)
             .child(
                 ArtworkTileLayout::Shelf.render(

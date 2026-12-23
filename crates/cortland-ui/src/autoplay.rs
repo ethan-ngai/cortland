@@ -111,20 +111,26 @@ impl CortlandApp {
         self.autoplay.offered_ids[&track.id]
     }
 
-    pub(crate) fn move_autoplay_track(
+    /// Drop a recommendation in the gap above another one, or at the end.
+    pub(super) fn move_autoplay_before(
         &mut self,
         revision: u64,
-        from: usize,
-        to: usize,
+        occurrence: usize,
+        before: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        let occurrence = |id| {
+        let position = |id| {
             self.autoplay
                 .upcoming
                 .iter()
                 .position(|track| self.autoplay.offered_ids.get(&track.id) == Some(&id))
         };
-        self.move_autoplay_at(revision, occurrence(from), occurrence(to), cx);
+        let from = position(occurrence);
+        let gap = before.map_or(Some(self.autoplay.upcoming.len()), position);
+        let to = from
+            .zip(gap)
+            .map(|(from, gap)| gap - usize::from(from < gap));
+        self.move_autoplay_at(revision, from, to, cx);
     }
 
     pub(crate) fn move_autoplay_track_to_edge(

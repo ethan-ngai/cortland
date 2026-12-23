@@ -273,6 +273,18 @@ impl CortlandApp {
             }
             QueuePlacement::Last => self.playback_order.len(),
         };
+        self.insert_queue_ids(ids, insert_at, placement, cx);
+        true
+    }
+
+    fn insert_queue_ids(
+        &mut self,
+        ids: Vec<String>,
+        insert_at: usize,
+        placement: QueuePlacement,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.playback_order.clone();
         // Manually queued occurrences have their own IDs, even if the source playlist is still paging.
         let first_id = self
             .playback_order
@@ -295,6 +307,82 @@ impl CortlandApp {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
         self.prepare_playback_boundary();
+        self.record_queue_edit(before);
+        cx.notify();
+    }
+
+    /// Queue songs in the gap above an upcoming occurrence, or at the end.
+    pub(super) fn insert_upcoming(
+        &mut self,
+        generation: u64,
+        mut ids: Vec<String>,
+        before: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        ids.retain(|id| self.supports_song_id(id));
+        if ids.is_empty() || generation != self.queue_generation || !self.can_queue_from_menu() {
+            return false;
+        }
+        let start = self.upcoming_queue_start();
+        let Some(gap) = gap_index(&self.playback_order[start..], before) else {
+            return false;
+        };
+        let placement = gap_placement(&self.playback_order[start..], gap);
+        self.insert_queue_ids(ids, start + gap, placement, cx);
+        true
+    }
+
+    /// Gather upcoming occurrences, in queue order, in the gap above another one.
+    pub(crate) fn move_upcoming_tracks(
+        &mut self,
+        generation: u64,
+        occurrences: &[usize],
+        before: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if generation != self.queue_generation || self.playback_pending() {
+            return false;
+        }
+        let undo = self.playback_order.clone();
+        let start = self.upcoming_queue_start();
+        let Some(moved) = move_upcoming_block(&self.playback_order[start..], occurrences, before)
+        else {
+            return false;
+        };
+        Arc::make_mut(&mut self.playback_order).splice(start.., moved);
+        self.queue_pins.extend(occurrences);
+        self.prepare_playback_boundary();
+        self.record_queue_edit(undo);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn remove_upcoming_tracks(
+        &mut self,
+        generation: u64,
+        occurrences: &[usize],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if generation != self.queue_generation || self.playback_pending() {
+            return false;
+        }
+        let removed: HashSet<_> = occurrences.iter().copied().collect();
+        let start = self.upcoming_queue_start();
+        if !self.playback_order[start..]
+            .iter()
+            .any(|entry| removed.contains(&entry.source_index))
+        {
+            return false;
+        }
+        let undo = self.playback_order.clone();
+        let mut index = 0;
+        Arc::make_mut(&mut self.playback_order).retain(|entry| {
+            index += 1;
+            index <= start || !removed.contains(&entry.source_index)
+        });
+        self.queue_pins.retain(|pin| !removed.contains(pin));
+        self.prepare_playback_boundary();
+        self.record_queue_edit(undo);
         cx.notify();
         true
     }
@@ -340,6 +428,7 @@ impl CortlandApp {
             return;
         }
         let start = self.upcoming_queue_start();
+        let undo = self.playback_order.clone();
         if move_upcoming_occurrence(
             &mut Arc::make_mut(&mut self.playback_order)[start..],
             from,
@@ -347,6 +436,7 @@ impl CortlandApp {
         ) {
             self.queue_pins.insert(from);
             self.prepare_playback_boundary();
+            self.record_queue_edit(undo);
             cx.notify();
         }
     }
@@ -520,27 +610,6 @@ impl CortlandApp {
                     cx.notify();
                 }
             }
-        }
-    }
-
-    pub(crate) fn remove_upcoming(
-        &mut self,
-        generation: u64,
-        occurrence: usize,
-        cx: &mut Context<Self>,
-    ) {
-        if generation != self.queue_generation || self.playback_pending() {
-            return;
-        }
-        let start = self.upcoming_queue_start();
-        if let Some(index) = self.playback_order[start..]
-            .iter()
-            .position(|entry| entry.source_index == occurrence)
-        {
-            Arc::make_mut(&mut self.playback_order).remove(start + index);
-            self.queue_pins.remove(&occurrence);
-            self.prepare_playback_boundary();
-            cx.notify();
         }
     }
 
@@ -812,6 +881,64 @@ impl CortlandApp {
     }
 }
 
+fn gap_index(upcoming: &[QueuedTrack], before: Option<usize>) -> Option<usize> {
+    before.map_or(Some(upcoming.len()), |before| {
+        upcoming
+            .iter()
+            .position(|entry| entry.source_index == before)
+    })
+}
+
+/// A dropped pick joins the manual section it touches. Between source songs it
+/// plays once at that spot, like Play Next.
+fn gap_placement(upcoming: &[QueuedTrack], gap: usize) -> QueuePlacement {
+    let previous = gap.checked_sub(1).map(|index| upcoming[index].placement);
+    let next = upcoming.get(gap).map(|entry| entry.placement);
+    let touches = |placement| previous == Some(Some(placement)) || next == Some(Some(placement));
+    if previous.is_some_and(is_front_pick) || next.is_some_and(is_front_pick) {
+        QueuePlacement::Append
+    } else if touches(QueuePlacement::AfterSource) || (previous == Some(None) && next.is_none()) {
+        QueuePlacement::AfterSource
+    } else if touches(QueuePlacement::Last) {
+        QueuePlacement::Last
+    } else {
+        QueuePlacement::Next
+    }
+}
+
+fn move_upcoming_block(
+    upcoming: &[QueuedTrack],
+    occurrences: &[usize],
+    before: Option<usize>,
+) -> Option<Vec<QueuedTrack>> {
+    let wanted: HashSet<_> = occurrences.iter().copied().collect();
+    let picked: Vec<_> = (0..upcoming.len())
+        .filter(|&index| wanted.contains(&upcoming[index].source_index))
+        .collect();
+    let gap = gap_index(upcoming, before)?;
+    let order = cortland_core::move_block(upcoming.len(), &picked, gap)?;
+    let rest: Vec<_> = upcoming
+        .iter()
+        .filter(|entry| !wanted.contains(&entry.source_index))
+        .cloned()
+        .collect();
+    let gap = gap - picked.iter().filter(|&&index| index < gap).count();
+    let placement = gap_placement(&rest, gap);
+    Some(
+        order
+            .into_iter()
+            .map(|index| {
+                let mut entry = upcoming[index].clone();
+                // Source songs stay part of their source wherever they move.
+                if wanted.contains(&entry.source_index) && entry.placement.is_some() {
+                    entry.placement = Some(placement);
+                }
+                entry
+            })
+            .collect(),
+    )
+}
+
 fn move_upcoming_occurrence(queue: &mut [QueuedTrack], from: usize, to: usize) -> bool {
     if from == to {
         return false;
@@ -1055,6 +1182,64 @@ mod tests {
         assert_eq!(
             entries.map(|entry| entry.source_index),
             [1, 3, 100, 2, 4, 6]
+        );
+    }
+
+    #[test]
+    fn dropped_songs_join_the_section_they_touch() {
+        use cortland_core::QueuePlacement::{AfterSource, Append, Last, Next};
+        let queue = |placements: &[Option<super::QueuePlacement>]| {
+            placements
+                .iter()
+                .enumerate()
+                .map(|(source_index, &placement)| QueuedTrack {
+                    id: source_index.to_string(),
+                    source_index,
+                    placement,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mixed = queue(&[
+            Some(Next),
+            None,
+            None,
+            Some(AfterSource),
+            Some(Last),
+            Some(Last),
+        ]);
+        let placements: Vec<_> = (0..=mixed.len())
+            .map(|gap| super::gap_placement(&mixed, gap))
+            .collect();
+        assert_eq!(
+            placements,
+            [Append, Append, Next, AfterSource, AfterSource, Last, Last]
+        );
+        assert_eq!(super::gap_placement(&queue(&[None, None]), 2), AfterSource);
+        assert_eq!(super::gap_placement(&[], 0), Next);
+
+        let order = |queue: Vec<QueuedTrack>| {
+            queue
+                .into_iter()
+                .map(|entry| (entry.source_index, entry.placement))
+                .collect::<Vec<_>>()
+        };
+        let moved = super::move_upcoming_block(&mixed, &[5, 1], Some(3)).unwrap();
+        assert_eq!(
+            order(moved),
+            [
+                (0, Some(Next)),
+                (2, None),
+                (1, None),
+                (5, Some(AfterSource)),
+                (3, Some(AfterSource)),
+                (4, Some(Last)),
+            ]
+        );
+        assert!(super::move_upcoming_block(&mixed, &[1, 2], Some(3)).is_none());
+        assert!(super::move_upcoming_block(&mixed, &[1], Some(99)).is_none());
+        assert_eq!(
+            order(super::move_upcoming_block(&mixed, &[0], None).unwrap()).last(),
+            Some(&(0, Some(Last)))
         );
     }
 

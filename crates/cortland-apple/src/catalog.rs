@@ -692,15 +692,28 @@ impl AppleCatalog {
         Ok((raw_tracks, token))
     }
 
-    fn replace_playlist_tracks(
+    fn replace_tracks(
         &self,
         id: &str,
-        index: usize,
-        destination: Option<usize>,
-        visible_tracks: &[String],
+        expected: &[PlaylistEntry],
+        entries: impl Iterator<Item = PlaylistEntry>,
     ) -> CoreResult<()> {
-        let (raw_tracks, token) = self.editable_resources(id)?;
-        let body = playlist_track_replacement(raw_tracks, index, destination, visible_tracks)?;
+        let (current, token) = self.editable_resources(id)?;
+        let current: Vec<_> = current.iter().map(Resource::playlist_entry).collect();
+        PlaylistEntry::validate_snapshot(expected, &current)?;
+        let entries: Vec<_> = entries.collect();
+        if PlaylistEntry::same_order(&current, &entries) {
+            return Ok(());
+        }
+        let body = PlaylistTracks {
+            data: entries
+                .into_iter()
+                .map(|entry| PlaylistTrack {
+                    id: entry.id,
+                    r#type: entry.kind,
+                })
+                .collect(),
+        };
         self.update_tracks(
             id,
             &[],
@@ -1567,28 +1580,14 @@ impl CatalogProvider for AppleCatalog {
                 },
             ),
             LibraryUpdate::ReviseTracks { playlist, draft } => {
-                let (entries, token) = self.editable_resources(&playlist)?;
-                let current: Vec<_> = entries.iter().map(Resource::playlist_entry).collect();
-                draft.validate(&current)?;
-                if !draft.changed() {
-                    return Ok(());
-                }
-                let body = PlaylistTracks {
-                    data: draft
-                        .rows()
-                        .map(|(_, entry)| PlaylistTrack {
-                            id: entry.id.clone(),
-                            r#type: entry.kind.clone(),
-                        })
-                        .collect(),
-                };
-                return self.update_tracks(
-                    &playlist,
-                    &[],
-                    body,
-                    LibraryWrite::Web(&token, WebPlaylistMethod::Put),
-                );
+                let entries = draft.rows().map(|(_, entry)| entry.clone());
+                return self.replace_tracks(&playlist, draft.original(), entries);
             }
+            LibraryUpdate::ReplaceTracks {
+                playlist,
+                expected,
+                entries,
+            } => return self.replace_tracks(&playlist, &expected, entries.into_iter()),
             LibraryUpdate::AppendTracks {
                 playlist,
                 tracks,
@@ -1638,19 +1637,6 @@ impl CatalogProvider for AppleCatalog {
                     LibraryWrite::Web(&token, WebPlaylistMethod::Delete),
                 )
             }
-            LibraryUpdate::MovePlaylistTrack {
-                playlist,
-                from,
-                to,
-                visible_tracks,
-            } => {
-                return self.replace_playlist_tracks(&playlist, from, Some(to), &visible_tracks);
-            }
-            LibraryUpdate::RemovePlaylistTrack {
-                playlist,
-                index,
-                visible_tracks,
-            } => return self.replace_playlist_tracks(&playlist, index, None, &visible_tracks),
         }
         .map(drop)
     }
@@ -2259,64 +2245,6 @@ fn attach_playlist_songs(entries: &mut [Resource], slots: impl Iterator<Item = R
     for (entry, song) in entries.iter_mut().zip(slots) {
         entry.attach_playlist_song(song);
     }
-}
-
-fn playlist_track_replacement(
-    mut raw_tracks: Vec<Resource>,
-    index: usize,
-    destination: Option<usize>,
-    visible_tracks: &[String],
-) -> CoreResult<PlaylistTracks> {
-    // The UI omits non-song entries. Compare its full snapshot and map its index back.
-    let mut visible_entries = Vec::with_capacity(visible_tracks.len());
-    let matches_snapshot = raw_tracks
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let id = entry.playlist_song_id()?;
-            visible_entries.push(index);
-            Some(id)
-        })
-        .eq(visible_tracks);
-    let Some(&raw_index) = visible_entries.get(index).filter(|_| matches_snapshot) else {
-        return Err(CoreError::PlaylistChanged);
-    };
-    if let Some(to) = destination {
-        // Rotate only song slots so unsupported entries stay at their original positions.
-        let slots = visible_entries
-            .get(index.min(to)..=index.max(to))
-            .ok_or_else(|| {
-                CoreError::Network("The playlist position is no longer available".into())
-            })?;
-        if index < to {
-            for pair in slots.windows(2) {
-                raw_tracks.swap(pair[0], pair[1]);
-            }
-        } else {
-            for pair in slots.windows(2).rev() {
-                raw_tracks.swap(pair[0], pair[1]);
-            }
-        }
-    } else {
-        raw_tracks.remove(raw_index);
-    }
-    if raw_tracks
-        .iter()
-        .any(|entry| entry.id.is_empty() || entry.kind.is_empty())
-    {
-        return Err(CoreError::Network(
-            "Apple Music returned an incomplete playlist entry".into(),
-        ));
-    }
-    Ok(PlaylistTracks {
-        data: raw_tracks
-            .into_iter()
-            .map(|entry| PlaylistTrack {
-                id: entry.id,
-                r#type: entry.kind,
-            })
-            .collect(),
-    })
 }
 
 fn library_artwork_identity(location: &str) -> Option<String> {
@@ -3214,7 +3142,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let mut library = vec![
+        let mut library = [
             row("library-songs", "i.a", "A"),
             row("library-music-videos", "i.video", "Video"),
             row("library-songs", "i.b", "B"),
@@ -3239,25 +3167,11 @@ mod tests {
         assert_eq!(
             library
                 .iter()
-                .filter_map(Resource::playlist_song_id)
+                .filter_map(|entry| entry.playlist_entry().track_id().map(str::to_owned))
                 .collect::<Vec<_>>(),
             ["1", "3", "1", "i.other"]
         );
         assert_eq!(library[2].playlist_entry().catalog_id.as_deref(), Some("3"));
-        let edited = playlist_track_replacement(
-            library,
-            1,
-            None,
-            &["1".into(), "3".into(), "1".into(), "i.other".into()],
-        )
-        .unwrap();
-        assert!(
-            edited
-                .data
-                .iter()
-                .map(|item| item.id.as_str())
-                .eq(["i.a", "i.video", "i.a", "i.other"])
-        );
     }
 
     #[test]
@@ -3277,15 +3191,9 @@ mod tests {
             visible.iter().map(Track::is_playable).collect::<Vec<_>>(),
             [false, true, false, false]
         );
-        let ids: Vec<_> = visible.into_iter().map(|t| t.id).collect();
-        let edited = playlist_track_replacement(raw, 3, None, &ids).unwrap();
-        assert!(
-            edited
-                .data
-                .iter()
-                .map(|row| row.id.as_str())
-                .eq(["i.local", "i.ok", "i.old"])
-        );
+        for (entry, track) in raw.iter().zip(&visible) {
+            assert_eq!(entry.playlist_entry().track_id(), Some(track.id.as_str()));
+        }
     }
 
     #[test]
@@ -3315,46 +3223,25 @@ mod tests {
     }
 
     #[test]
-    fn playlist_replacement_preserves_hidden_entries_and_removes_one_occurrence() {
-        let tracks = || {
-            serde_json::from_value::<Vec<Resource>>(serde_json::json!([
-                {"id": "i.first", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}},
-                {"id": "i.video", "type": "library-music-videos"},
-                {"id": "i.second", "type": "library-songs", "attributes": {"playParams": {"catalogId": "20"}}},
-                {"id": "i.duplicate", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}}
-            ])).unwrap()
-        };
-        let body =
-            playlist_track_replacement(tracks(), 2, None, &["10".into(), "20".into(), "10".into()])
-                .unwrap();
-        assert_eq!(
-            serde_json::to_value(body).unwrap(),
-            serde_json::json!({"data": [
-                {"id": "i.first", "type": "library-songs"},
-                {"id": "i.video", "type": "library-music-videos"},
-                {"id": "i.second", "type": "library-songs"}
-            ]}),
-        );
-        assert!(
-            playlist_track_replacement(tracks(), 1, None, &["20".into(), "10".into(), "10".into()])
-                .is_err()
-        );
-
-        let snapshot = ["10".into(), "20".into(), "10".into()];
-        for (from, to, expected) in [
-            (0, 1, ["i.second", "i.video", "i.first", "i.duplicate"]),
-            (2, 0, ["i.duplicate", "i.video", "i.first", "i.second"]),
-        ] {
-            let moved = playlist_track_replacement(tracks(), from, Some(to), &snapshot).unwrap();
-            assert!(
-                moved
-                    .data
-                    .iter()
-                    .map(|track| track.id.as_str())
-                    .eq(expected)
+    fn editable_entries_name_the_same_rows_as_the_track_list() {
+        let entries: Vec<Resource> = serde_json::from_value(serde_json::json!([
+            {"id": "i.first", "type": "library-songs", "attributes": {"playParams": {"catalogId": "10"}}},
+            {"id": "i.video", "type": "library-music-videos", "attributes": {"playParams": {"catalogId": "11"}}},
+            {"id": "i.unmatched", "type": "library-songs"},
+            {"id": "i.related", "type": "library-songs", "relationships": {"catalog": {"data": [
+                {"id": "20", "type": "songs", "attributes": {"name": "Song"}}
+            ]}}},
+            {"id": "30", "type": "songs"}
+        ]))
+        .unwrap();
+        // Gestures address visible rows, so both views must agree on them.
+        for entry in &entries {
+            let track = entry.playlist_song();
+            assert_eq!(
+                entry.playlist_entry().track_id(),
+                track.as_ref().map(|track| track.id.as_str())
             );
         }
-        assert!(playlist_track_replacement(tracks(), 0, Some(3), &snapshot).is_err());
     }
 
     #[test]

@@ -437,7 +437,7 @@ impl CortlandApp {
             false,
             None,
             window,
-            move |app, _, cx| app.select_playlist_folder(target.clone(), cx),
+            move |app, _, _, cx| app.select_playlist_folder(target.clone(), cx),
             cx,
         );
         let side = (width - px(16.)).max(px(1.));

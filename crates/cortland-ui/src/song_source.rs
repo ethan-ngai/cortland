@@ -24,12 +24,14 @@ impl CortlandApp {
 }
 
 /// Carry the row's actual origin through both activation and the item menu.
-/// Search and isolated recommendations intentionally have no list origin.
+/// Search results have no list to play through, and isolated recommendations have
+/// no origin at all.
 #[derive(Clone)]
 pub(crate) enum SongOrigin {
     Artist(String, usize),
     Library,
     Shelf(Rc<SongList>, usize),
+    Search,
 }
 
 pub(crate) struct SongList {
@@ -79,8 +81,9 @@ impl CortlandApp {
             }
             SongOrigin::Library => (self.library_song_source().id, None),
             SongOrigin::Shelf(list, index) => (list.source.id.clone(), Some(*index)),
+            SongOrigin::Search => (String::new(), None),
         };
-        if single {
+        if single || matches!(origin, SongOrigin::Search) {
             if toggle {
                 self.play_or_toggle_track(id, cx);
             } else {
@@ -105,6 +108,7 @@ impl CortlandApp {
             SongOrigin::Shelf(list, index) => {
                 self.play_list(list.queue.clone(), list.source.clone(), Some(*index), cx)
             }
+            SongOrigin::Search => {}
         }
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::item_menu::MenuAction;
 use cortland_core::{SettingsSection, media_session::MediaCommand};
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
@@ -407,6 +408,21 @@ impl CortlandApp {
                     }))
                 },
             )
+            // Text fields handle these first while they have focus.
+            .when(browsing, |root| {
+                root.on_action(cx.listener(|app, _: &SelectAll, _, cx| app.select_all_songs(cx)))
+                    .on_action(cx.listener(|app, _: &Undo, _, cx| {
+                        app.replay_song_edit(song_edits::Direction::Undo, cx);
+                    }))
+                    .on_action(cx.listener(|app, _: &Redo, _, cx| {
+                        app.replay_song_edit(song_edits::Direction::Redo, cx);
+                    }))
+            })
+            .when(browsing && self.has_selected_songs(), |root| {
+                root.on_action(cx.listener(|app, _: &Copy, window, cx| {
+                    app.run_selection_action(MenuAction::CopyLink, window, cx);
+                }))
+            })
             .when(browsing && self.can_create_playlist(), |root| {
                 root.on_action(cx.listener(|app, _: &NewPlaylist, window, cx| {
                     app.open_new_playlist(Vec::new(), window, cx);

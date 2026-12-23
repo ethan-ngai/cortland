@@ -36,6 +36,31 @@ impl PlaylistEntry {
             && (self.is_video() || matches!(self.kind.as_str(), "songs" | "library-songs"))
     }
 
+    /// The song ID a track list shows for this entry. Videos have no row.
+    pub fn track_id(&self) -> Option<&str> {
+        let catalog = self.catalog_id.as_deref().filter(|id| !id.is_empty());
+        match self.kind.as_str() {
+            "songs" => Some(&self.id),
+            "library-songs" => Some(catalog.unwrap_or(&self.id)),
+            _ => None,
+        }
+    }
+
+    /// Reject a full replacement if another client changed the playlist, or if
+    /// the write would drop an entry Apple described incompletely.
+    pub fn validate_snapshot(expected: &[Self], current: &[Self]) -> CoreResult<()> {
+        if !Self::same_order(expected, current) {
+            return Err(CoreError::PlaylistChanged);
+        }
+        if current
+            .iter()
+            .any(|entry| entry.kind.is_empty() || entry.id.is_empty())
+        {
+            return Err(CoreError::Unavailable("Complete playlist metadata"));
+        }
+        Ok(())
+    }
+
     pub fn same_order(left: &[Self], right: &[Self]) -> bool {
         left.len() == right.len()
             && left
@@ -194,16 +219,7 @@ impl PlaylistDraft {
     }
 
     pub fn validate(&self, current: &[PlaylistEntry]) -> CoreResult<()> {
-        if !PlaylistEntry::same_order(self.original(), current) {
-            return Err(CoreError::PlaylistChanged);
-        }
-        if current
-            .iter()
-            .any(|entry| entry.kind.is_empty() || entry.id.is_empty())
-        {
-            return Err(CoreError::Unavailable("Complete playlist metadata"));
-        }
-        Ok(())
+        PlaylistEntry::validate_snapshot(self.original(), current)
     }
 }
 

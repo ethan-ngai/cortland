@@ -1,5 +1,8 @@
 use crate::{
-    app::CortlandApp,
+    app::{
+        CortlandApp,
+        song_drag::{SongDropTarget, drop_highlight, song_drop_zone},
+    },
     artwork::CoverImage,
     assets::CortlandIcon,
     components::{
@@ -7,7 +10,7 @@ use crate::{
         favorite_glyph::favorite_glyph,
         glass::{ArtworkReveal, SpringIconButton, icon},
         image_replacement::image_replacement,
-        item_menu::{MenuTarget, MenuTrigger, menu_trigger},
+        item_menu::MenuTarget,
         loading_indicator::loading_indicator,
         scroll_edge_blur::{scroll_handle, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
@@ -92,6 +95,16 @@ pub fn render_sidebar(
     )
     .max(0.);
     let scroll = scroll_handle("sidebar-scroll-handle", window, cx);
+    app.scroll_during_drag(&scroll, Edges::default());
+    let new_playlist = SongDropTarget::NewPlaylist;
+    let new_playlist_highlight = drop_highlight(
+        app,
+        "sidebar-new-playlist",
+        &new_playlist,
+        px(9.),
+        window,
+        cx,
+    );
 
     let metrics = app.viewport_metrics(window);
     let menu_inset = app.app_menu_inset(window);
@@ -197,9 +210,11 @@ pub fn render_sidebar(
                         .flex_col()
                         .gap(px(2.))
                         .child(
-                            div()
+                            song_drop_zone(div(), new_playlist, cx.weak_entity())
+                                .relative()
                                 .flex()
                                 .items_center()
+                                .children(new_playlist_highlight)
                                 .child(
                                     div()
                                         .flex_1()
@@ -344,10 +359,21 @@ fn navigation_rows(
             } else {
                 NavGlyph::Icon(icon)
             };
-            SpringNavRow::navigation(id, label, glyph, nav, app, cx).visible(
+            let row = SpringNavRow::navigation(id, label, glyph, nav, app, cx).visible(
                 item.visible(&appearance.sidebar_entries),
                 window,
                 cx,
+            )?;
+            let target = match item {
+                SidebarItem::Songs => SongDropTarget::Library,
+                SidebarItem::FavoriteSongs => SongDropTarget::Favorites,
+                _ => return Some(row),
+            };
+            let highlight = drop_highlight(app, id, &target, px(9.), window, cx);
+            Some(
+                song_drop_zone(row, target, cx.weak_entity())
+                    .relative()
+                    .children(highlight),
             )
         })
         .collect()
@@ -516,13 +542,25 @@ fn sidebar_playlist(
     playlist: &Collection,
     group: &str,
     active: bool,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let id = playlist.id.clone();
-    div()
+    let row_id = SharedString::from(format!("{group}-{id}"));
+    let target = SongDropTarget::Playlist(id.clone());
+    let highlight = drop_highlight(app, row_id.clone(), &target, px(9.), window, cx);
+    let dimmed = spring(
+        ("sidebar-drop-unavailable", row_id.clone()),
+        f32::from(app.drop_unavailable(&target)),
+        ITEM_ACTIVE_SPRING.with_travel(!app.theme().reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    song_drop_zone(div(), target, cx.weak_entity())
         .relative()
         .flex_none()
+        .opacity(1. - 0.55 * dimmed)
         .children(app.demand_cover(
             &id,
             playlist.artwork_url.as_deref(),
@@ -538,7 +576,7 @@ fn sidebar_playlist(
         )
         .child(
             SidebarCoverRow::new(
-                SharedString::from(format!("{group}-{id}")),
+                row_id,
                 playlist.title.clone(),
                 (app.cover_for(&id), app.placeholder_cover()),
                 active,
@@ -548,6 +586,7 @@ fn sidebar_playlist(
             )
             .for_collection(Some(playlist), cx.weak_entity()),
         )
+        .children(highlight)
 }
 
 fn sidebar_chrome(
@@ -850,7 +889,7 @@ struct SidebarCoverRow {
     labels: f32,
     on_click: ClickHandler,
     prefetch: Option<ArtworkIntentTarget>,
-    on_menu: Option<MenuTrigger>,
+    menu: Option<(MenuTarget, WeakEntity<CortlandApp>)>,
 }
 
 impl SidebarCoverRow {
@@ -872,7 +911,7 @@ impl SidebarCoverRow {
             labels,
             on_click: Box::new(on_click),
             prefetch: None,
-            on_menu: None,
+            menu: None,
         }
     }
 
@@ -882,10 +921,7 @@ impl SidebarCoverRow {
         app: WeakEntity<CortlandApp>,
     ) -> Self {
         if let Some(collection) = collection {
-            self.on_menu = Some(menu_trigger(
-                app.clone(),
-                MenuTarget::collection(collection),
-            ));
+            self.menu = Some((MenuTarget::collection(collection), app.clone()));
             self.prefetch = Some(ArtworkIntentTarget::new(app, &collection.id));
         }
         self
@@ -972,9 +1008,7 @@ impl RenderOnce for SidebarCoverRow {
                     },
                 )
             })
-            .when_some(self.on_menu, |row, menu| {
-                row.on_mouse_down(MouseButton::Right, menu)
-            })
+            .when_some(self.menu, |row, (target, app)| target.bind(row, app))
             .on_click(self.on_click)
             .child(
                 div()

@@ -1,7 +1,7 @@
 use crate::labels::dialogs;
 #[path = "playlist_editor/tracks.rs"]
 mod tracks;
-use super::item_actions::PendingAppend;
+use super::song_edits::PendingInsert;
 use super::*;
 use crate::components::{
     glass::opaque_sheet,
@@ -42,7 +42,7 @@ enum DialogMode {
         generation: u64,
     },
     Duplicates {
-        pending: Option<Box<PendingAppend>>,
+        pending: Option<Box<PendingInsert>>,
         name: String,
         count: usize,
     },
@@ -318,7 +318,7 @@ impl CortlandApp {
 
     pub(super) fn confirm_duplicates(
         &mut self,
-        pending: PendingAppend,
+        pending: PendingInsert,
         name: String,
         count: usize,
         window: &mut Window,
@@ -471,7 +471,7 @@ impl CortlandApp {
             DialogMode::Duplicates { pending, .. } => {
                 if let Some(pending) = pending.take() {
                     self.finish_playlist_dialog(cx);
-                    self.append_checked(*pending, cx);
+                    self.insert_duplicates(*pending, cx);
                     cx.notify();
                 }
             }
@@ -522,7 +522,7 @@ impl CortlandApp {
         index: usize,
         direction: i8,
     ) -> Option<usize> {
-        if !self.can_manage_playlist(id) || !self.collection_load_complete(id) {
+        if !self.can_reorder_playlist(id) {
             return None;
         }
         let to = index.checked_add_signed(isize::from(direction))?;
@@ -535,37 +535,21 @@ impl CortlandApp {
         direction: i8,
         cx: &mut Context<Self>,
     ) {
-        let Some((id, from)) = &target.collection_row else {
+        let Some((SongScope::Collection(id), row)) = target.song_row() else {
             return;
         };
-        let Some(to) = self.playlist_move_destination(id, *from, direction) else {
-            return;
-        };
-        let collection = self.library.collection(id).unwrap();
-        if collection
-            .tracks
-            .get(*from)
-            .is_none_or(|track| track.id != target.id())
+        if self
+            .playlist_move_destination(&id, row.index, direction)
+            .is_none()
         {
             return;
         }
-        let id = id.clone();
-        let update = LibraryUpdate::MovePlaylistTrack {
-            playlist: id.clone(),
-            from: *from,
-            to,
-            visible_tracks: collection
-                .tracks
-                .iter()
-                .map(|track| track.id.clone())
-                .collect(),
+        let before = if direction < 0 {
+            row.index - 1
+        } else {
+            row.index + 2
         };
-        self.request_library_update(cx, update, move |app, result, cx| {
-            app.refresh_edited_playlist(id, cx);
-            if let Err(error) = result {
-                app.playback_error = Some(error.into());
-            }
-        });
+        self.move_playlist_rows(&id, &[row], before, cx);
     }
 }
 

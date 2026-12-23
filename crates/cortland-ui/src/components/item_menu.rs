@@ -1,5 +1,5 @@
 use crate::{
-    app::CortlandApp,
+    app::{CortlandApp, song_drag::draggable_item},
     artwork::CoverImage,
     assets::CortlandIcon,
     components::{
@@ -118,7 +118,13 @@ impl MenuTarget {
         target
     }
 
-    pub fn bind<E: InteractiveElement>(self, element: E, app: WeakEntity<CortlandApp>) -> E {
+    /// Give an element this item's context menu, and let it be dragged.
+    pub fn bind<E: StatefulInteractiveElement>(
+        self,
+        element: E,
+        app: WeakEntity<CortlandApp>,
+    ) -> E {
+        let element = draggable_item(element, Rc::new(self.clone()), app.clone());
         element.on_mouse_down(MouseButton::Right, menu_trigger(app, self))
     }
 }
@@ -299,6 +305,8 @@ pub(crate) enum MenuSubject {
     Item(Rc<MenuTarget>),
     Station(Rc<DiscoveryLink>),
     Account(Rc<Cell<Bounds<Pixels>>>),
+    /// Every selected song.
+    Selection,
 }
 
 #[derive(Default)]

@@ -611,7 +611,13 @@ impl Resource {
             id: self.id.clone(),
             catalog_id: match self.kind.as_str() {
                 "music-videos" | "songs" => Some(self.id.clone()),
-                "library-music-videos" | "library-songs" => self.catalog_id(),
+                // Match the ID the track list shows, so edits can find this row.
+                "library-songs" => self
+                    .playable_source()
+                    .map(|(_, id)| id)
+                    .filter(|id| *id != self.id)
+                    .map(str::to_owned),
+                "library-music-videos" => self.catalog_id(),
                 _ => None,
             },
             title: details.attributes.name.clone(),
@@ -657,10 +663,6 @@ impl Resource {
     fn playlist_source(&self) -> Option<(&Self, &str)> {
         self.playable_source()
             .or_else(|| (self.kind == "library-songs").then_some((self, self.id.as_str())))
-    }
-
-    pub(crate) fn playlist_song_id(&self) -> Option<&str> {
-        self.playlist_source().map(|(_, id)| id)
     }
 
     // Playlist requests explicitly include playParams on catalog songs. Keep
@@ -1161,9 +1163,15 @@ mod tests {
         let expected = [Some("1"), Some("2"), Some("3"), Some("4"), None, None];
         for (song, id) in songs.iter().zip(expected) {
             assert_eq!(
-                song.playlist_song_id(),
+                song.playlist_source().map(|(_, id)| id),
                 id.or_else(|| (song.kind == "library-songs").then_some(song.id.as_str()))
             );
+            if song.kind == "library-songs" {
+                assert_eq!(
+                    song.playlist_entry().track_id(),
+                    song.playlist_source().map(|(_, id)| id)
+                );
+            }
             assert_eq!(
                 song.playable_track()
                     .as_ref()

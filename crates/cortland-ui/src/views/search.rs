@@ -1,6 +1,6 @@
 use crate::metadata::search_key;
 use crate::{
-    app::{CortlandApp, StageView},
+    app::{CortlandApp, StageView, song_selection::SongRowLink},
     assets::CortlandIcon,
     components::{
         artwork_intent::ArtworkIntentTarget,
@@ -822,7 +822,7 @@ pub(crate) fn render_search_preview(
                         false,
                         None,
                         window,
-                        move |this, window, cx| this.submit_search(&submit, window, cx),
+                        move |this, _, window, cx| this.submit_search(&submit, window, cx),
                         cx,
                     )
                     .0
@@ -1242,7 +1242,7 @@ fn search_result_item(
     cx: &mut Context<CortlandApp>,
 ) -> Link {
     let (link, hovered, id) = hit_link(
-        None,
+        (group == SearchSection::Songs).then_some(crate::app::SongOrigin::Search),
         group.title(),
         hit,
         group == SearchSection::TopResults,
@@ -1692,6 +1692,14 @@ pub(crate) fn library_song_rows(
         window,
         cx,
     );
+    let checks = spring(
+        "library-song-checks",
+        f32::from(selecting),
+        SEARCH_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
     let side = LIBRARY_SONG_COVER;
     let rem = window.rem_size();
     let row_height = side + SONG_RESULT_ROW_PADDING.to_pixels(rem) * 2.;
@@ -1701,13 +1709,8 @@ pub(crate) fn library_song_rows(
         // The unwrapped text fits within the artwork, so the padding fixes the row height.
         && SongRowText::two_line_height(window) <= side
         && row_height * hits.len() as f32 > window.viewport_size().height + 2. * nearby;
-    let group = if selecting {
-        "selection"
-    } else {
-        SearchSection::Songs.title()
-    };
     let viewport = if app.is_live() {
-        LibraryViewport::prepare(group, hits, defer, window, cx).map(Rc::new)
+        LibraryViewport::prepare(SearchSection::Songs.title(), hits, defer, window, cx).map(Rc::new)
     } else {
         None
     };
@@ -1721,7 +1724,7 @@ pub(crate) fn library_song_rows(
                               hit: SearchHit<'_>,
                               window: &mut Window,
                               cx: &mut Context<CortlandApp>| {
-                library_song_row(app, group, hit, show_divider, opacity, window, cx)
+                library_song_row(app, checks, hit, show_divider, opacity, window, cx)
             };
             let Some(viewport) = &viewport else {
                 return build(app, hit, window, cx);
@@ -1744,7 +1747,7 @@ pub(crate) fn library_song_rows(
 
 fn library_song_row(
     app: &CortlandApp,
-    group: &'static str,
+    checks: f32,
     hit: SearchHit<'_>,
     show_divider: bool,
     opacity: f32,
@@ -1753,51 +1756,29 @@ fn library_song_row(
 ) -> AnyElement {
     let theme = app.theme();
     let side = LIBRARY_SONG_COVER;
-    let selection = if hit.library_only() {
-        None
-    } else {
-        app.library_selected(hit.id())
-    };
-    let (link, hovered, id) = if let Some(checked) = selection {
-        let song = hit.id().to_owned();
-        let key = hit_key(group, hit.kind(), &song);
-        let (link, _) = result_link(
-            key.clone(),
-            theme,
-            false,
-            None,
-            window,
-            move |app, _, cx| app.toggle_library_selection(&song, cx),
-            cx,
-        );
-        let state = if checked { "Selected" } else { "Select" };
-        (
-            link.accessibility_label(format!("{state} {}", hit.title()))
-                .disabled(hit.playback_id().is_none()),
-            false,
-            key,
+    let checked = hit.playback_id().is_some_and(|id| {
+        app.song_selected(
+            &crate::app::SongScope::Library,
+            &crate::app::SongRow::unique(id),
         )
-    } else {
-        hit_link(
-            Some(crate::app::SongOrigin::Library),
-            SearchSection::Songs.title(),
-            hit,
-            false,
-            app,
-            window,
-            cx,
-        )
-    };
-    let check = selection.map(|checked| {
-        spring(
-            (id.clone(), "checked"),
-            f32::from(checked),
-            SEARCH_SPRING.with_travel(!theme.reduce_motion),
-            window,
-            cx,
-        )
-        .clamp(0., 1.)
     });
+    let (link, hovered, id) = hit_link(
+        Some(crate::app::SongOrigin::Library),
+        SearchSection::Songs.title(),
+        hit,
+        false,
+        app,
+        window,
+        cx,
+    );
+    let checked = spring(
+        (id.clone(), "checked"),
+        f32::from(checked),
+        SEARCH_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
     let content = hit_row(
         app,
         hit,
@@ -1807,11 +1788,13 @@ fn library_song_row(
         false,
         (window, cx),
     )
-    .when_some(check, |row, alpha| {
+    .when(checks > 0.01 && !hit.library_only(), |row| {
         row.child(
             div()
                 .flex_none()
                 .size_5()
+                .mr(rems(-1.25 * (1. - checks)))
+                .opacity(checks)
                 .rounded_full()
                 .border_1()
                 .border_color(theme.row_divider)
@@ -1824,7 +1807,7 @@ fn library_song_row(
                         rems(0.875).to_pixels(window.rem_size()),
                         theme.accent_text,
                     )
-                    .opacity(alpha),
+                    .opacity(checked),
                 ),
         )
     })
@@ -1873,21 +1856,33 @@ fn hit_link(
             SearchAction::ArtistSong(artist.id.clone(), song.clone())
         }
     };
-    let click_origin = origin.clone();
+    let target = match hit {
+        SearchHit::Artist(artist) => MenuTarget::artist(artist.id),
+        SearchHit::Collection(collection) => MenuTarget::collection(collection),
+        SearchHit::Song(track, _) => MenuTarget::song(&track.id),
+        SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),
+    }
+    .with_origin(origin.clone());
+    let click_target = target.clone();
     let (link, hovered) = result_link(
         key.clone(),
         app.theme(),
         card,
         prefetch,
         window,
-        move |app, _, cx| match &action {
-            SearchAction::Artist(id, name) => app.open_artist_credit(Some(id), name, cx),
-            SearchAction::Collection(id) => app.select_collection(id, cx),
-            SearchAction::Song(id) => match &click_origin {
-                Some(origin) => app.play_song_origin(origin, id, true, cx),
-                None => app.play_or_toggle_track(id, cx),
-            },
-            SearchAction::ArtistSong(artist, song) => app.play_artist_song(artist, song, cx),
+        move |app, event, window, cx| {
+            if app.click_selects(&click_target, event.modifiers(), window, cx) {
+                return;
+            }
+            match &action {
+                SearchAction::Artist(id, name) => app.open_artist_credit(Some(id), name, cx),
+                SearchAction::Collection(id) => app.select_collection(id, cx),
+                SearchAction::Song(id) => match &origin {
+                    Some(origin) => app.play_song_origin(origin, id, true, cx),
+                    None => app.play_or_toggle_track(id, cx),
+                },
+                SearchAction::ArtistSong(artist, song) => app.play_artist_song(artist, song, cx),
+            }
         },
         cx,
     );
@@ -1899,12 +1894,7 @@ fn hit_link(
             key,
         );
     }
-    let target = match hit {
-        SearchHit::Artist(artist) => MenuTarget::artist(artist.id),
-        SearchHit::Collection(collection) => MenuTarget::collection(collection),
-        SearchHit::Song(track, _) => MenuTarget::song(&track.id),
-        SearchHit::ArtistSong(artist, song) => MenuTarget::artist_song(&artist.id, song),
-    };
+    let link = song_link_look(link, &target, key.clone(), app, window, cx);
     let link = link.accessibility_label(if hit.is_explicit() {
         format!("{}, Explicit", hit.title())
     } else {
@@ -1912,12 +1902,49 @@ fn hit_link(
     });
     let disabled = hit.playback_unavailable(app);
     (
-        target
-            .with_origin(origin)
-            .bind(link.disabled(disabled), cx.weak_entity()),
+        target.bind(link.disabled(disabled), cx.weak_entity()),
         hovered && !disabled,
         key,
     )
+}
+
+/// Tint a selected song's link, and fade it while its song is dragged.
+fn song_link_look(
+    link: Link,
+    target: &MenuTarget,
+    key: SharedString,
+    app: &CortlandApp,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Link {
+    let Some((scope, row)) = target.song_row() else {
+        return link;
+    };
+    let theme = app.theme();
+    let look =
+        SongRowLink::new(app, target.clone(), cx.weak_entity()).look(key, &theme, window, cx);
+    link.aria_selected(app.song_selected(&scope, &row))
+        .opacity(look.opacity)
+        .child(div().absolute().inset_0().rounded_md().bg(look.tint))
+}
+
+/// Songs in the current search, in the order its Songs page lists them.
+pub(crate) fn search_song_ids(app: &CortlandApp) -> Vec<String> {
+    let query = app.search_query();
+    let hits = match app.live_search(query) {
+        Some(Ok(results)) => catalog_hits(&results.results).collect(),
+        Some(Err(_)) => Vec::new(),
+        None => search(app.library(), query),
+    };
+    let mut seen = std::collections::HashSet::new();
+    SearchSection::Songs
+        .hits(&[], &hits)
+        .into_iter()
+        .filter(|hit| !app.skips_explicit() || !hit.is_explicit())
+        .filter_map(SearchHit::playback_id)
+        .filter(|id| seen.insert(*id))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn result_hover(id: &SharedString, window: &mut Window, cx: &mut App) -> Entity<bool> {
@@ -1930,7 +1957,7 @@ pub(crate) fn result_link(
     card: bool,
     prefetch: Option<ArtworkIntentTarget>,
     window: &mut Window,
-    activate: impl Fn(&mut CortlandApp, &mut Window, &mut Context<CortlandApp>) + 'static,
+    activate: impl Fn(&mut CortlandApp, &ClickEvent, &mut Window, &mut Context<CortlandApp>) + 'static,
     cx: &mut Context<CortlandApp>,
 ) -> (Link, bool) {
     let hover = result_hover(&id, window, cx);
@@ -1966,9 +1993,9 @@ pub(crate) fn result_link(
                 }
             });
         })
-        .on_activate(cx.listener(move |app, _, window, cx| {
+        .on_activate(cx.listener(move |app, event, window, cx| {
             app.dismiss_search_preview(cx);
-            activate(app, window, cx);
+            activate(app, event, window, cx);
         }))
         .when(card, |link| {
             link.child(
