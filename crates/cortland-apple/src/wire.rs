@@ -19,10 +19,17 @@ use url::Url;
 pub(crate) struct Page {
     pub data: Vec<Resource>,
     pub next: Option<String>,
+    /// Endpoints disagree on this object's fields, so keep it untyped.
+    pub meta: serde_json::Value,
     pub resources: HashMap<String, HashMap<String, Resource>>,
 }
 
 impl Page {
+    /// Rows across every page, when the endpoint reports it.
+    pub fn total(&self) -> Option<u64> {
+        self.meta.get("total")?.as_u64()
+    }
+
     pub fn resolve_resources(mut self) -> Self {
         let mut resources = std::mem::take(&mut self.resources);
         if resources.is_empty() {

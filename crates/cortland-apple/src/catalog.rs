@@ -13,6 +13,7 @@ use cortland_core::{
     CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistDetails,
     PlaylistEntry, PlaylistPage, PlaylistPreview, SearchResultId, TokenProvider, Track,
 };
+use page_reader::PageReader;
 use serde::de::DeserializeOwned;
 use std::{
     borrow::Cow,
@@ -24,6 +25,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    thread::Scope,
     time::Duration,
 };
 use url::Url;
@@ -33,6 +35,8 @@ use zeroize::Zeroizing;
 mod artist_presentation;
 #[path = "library.rs"]
 mod library;
+#[path = "page_reader.rs"]
+mod page_reader;
 #[path = "playlist_discovery.rs"]
 mod playlist_discovery;
 #[path = "search.rs"]
@@ -735,16 +739,29 @@ impl AppleCatalog {
 
     // Consume one catalog slot per raw library entry, including videos and
     // duplicates. The two relationships can have different page boundaries.
-    fn playlist_catalog_slots<'a>(
-        &'a self,
+    fn playlist_catalog_slots<'scope, 'env>(
+        &'env self,
         playlist: &mut Resource,
-    ) -> impl Iterator<Item = Resource> + use<'a> {
+        library: &Page,
+        scope: &'scope Scope<'scope, 'env>,
+    ) -> impl Iterator<Item = Resource> + use<'scope, 'env> {
         let page = playlist
             .relationships
             .get_mut("catalog")
             .and_then(|page| page.data.iter_mut().find(|item| item.kind == "playlists"))
             .and_then(|catalog| catalog.relationships.remove("tracks"))
             .unwrap_or_default();
+        // Slots mirror raw library rows, so the library's count sizes both.
+        let total = page.total().or_else(|| library.total());
+        let mut pages = PageReader::new(self, scope, None, PLAYLIST_TRACK_OPTIONS, total);
+        if library.next.is_some()
+            && let Some(path) = page
+                .next
+                .as_deref()
+                .filter(|path| path.starts_with("/v1/catalog/"))
+        {
+            pages.start(path);
+        }
         let mut entries = page.data.into_iter();
         let mut next = page.next;
         let mut seen = HashSet::new();
@@ -757,8 +774,7 @@ impl AppleCatalog {
                 if !path.starts_with("/v1/catalog/") || !seen.insert(path.clone()) {
                     return None;
                 }
-                let url = continuation_url(&path, PLAYLIST_TRACK_OPTIONS).ok()?;
-                let page = self.get::<Page>(&url).ok()?.resolve_resources();
+                let page = pages.read(&path).ok()?.resolve_resources();
                 next = page.next;
                 entries = page.data.into_iter();
             }
@@ -770,9 +786,13 @@ impl AppleCatalog {
         let page = playlist.relationships.remove("tracks").ok_or_else(|| {
             CoreError::Network("Apple Music did not return the playlist tracks".into())
         })?;
-        let mut raw_tracks =
-            self.pages_with_query(page, Some(&token), PERSONAL_PLAYLIST_TRACK_OPTIONS)?;
-        attach_playlist_songs(&mut raw_tracks, self.playlist_catalog_slots(&mut playlist));
+        let raw_tracks = std::thread::scope(|scope| {
+            let slots = self.playlist_catalog_slots(&mut playlist, &page, scope);
+            let mut raw_tracks =
+                self.pages_with_query(page, Some(&token), PERSONAL_PLAYLIST_TRACK_OPTIONS)?;
+            attach_playlist_songs(&mut raw_tracks, slots);
+            Ok::<_, CoreError>(raw_tracks)
+        })?;
         Ok((raw_tracks, token))
     }
 
@@ -827,6 +847,65 @@ impl AppleCatalog {
             },
             || self.editable_entries(id),
         )
+    }
+
+    fn load_playlist<'scope, 'env>(
+        &'env self,
+        id: &str,
+        personal: bool,
+        preview: &mut dyn FnMut(PlaylistPreview),
+        scope: &'scope Scope<'scope, 'env>,
+    ) -> CoreResult<Collection> {
+        let (url, token) = self.playlist_request(id, personal)?;
+        let mut playlist = first(self.request(&url, token.as_deref())?, id)?;
+        let options = if personal {
+            PERSONAL_PLAYLIST_TRACK_OPTIONS
+        } else {
+            PLAYLIST_TRACK_OPTIONS
+        };
+        let mut page = playlist.relationships.remove("tracks").unwrap_or_default();
+        let mut slots = self.playlist_catalog_slots(&mut playlist, &page, scope);
+        if personal {
+            attach_playlist_songs(&mut page.data, &mut slots);
+        }
+        let playable = |song: &Resource| {
+            if personal || song.kind == "songs" {
+                song.playlist_song()
+            } else {
+                None
+            }
+        };
+        let mut tracks: Vec<_> = page.data.iter().filter_map(playable).collect();
+        let mut needs_enrichment = personal && tracks.iter().any(needs_catalog_links);
+        if page.next.is_some() || needs_enrichment {
+            preview(PlaylistPreview::Initial(Box::new(
+                playlist.collection(tracks.clone()),
+            )));
+        }
+        let total = page.total();
+        self.visit_continuation(
+            (page.next, total),
+            token.as_deref(),
+            options,
+            None,
+            |mut page, has_more| {
+                if personal {
+                    attach_playlist_songs(&mut page, &mut slots);
+                }
+                let previous_len = tracks.len();
+                tracks.extend(page.iter().filter_map(playable));
+                let added = &tracks[previous_len..];
+                needs_enrichment |= personal && added.iter().any(needs_catalog_links);
+                if !added.is_empty() && (has_more || needs_enrichment) {
+                    preview(PlaylistPreview::Append(added.to_vec()));
+                }
+                ControlFlow::Continue(())
+            },
+        )?;
+        if personal {
+            self.enrich_library_tracks(&mut tracks);
+        }
+        Ok(playlist.collection(tracks))
     }
 
     fn enrich_library_tracks(&self, tracks: &mut [Track]) {
@@ -937,9 +1016,10 @@ impl AppleCatalog {
         token: Option<&str>,
         include: &[(&str, &str)],
     ) -> CoreResult<Vec<Resource>> {
+        let total = page.total();
         let mut data = page.data;
         drop(page.resources);
-        self.visit_continuation(page.next, token, include, None, |page, _| {
+        self.visit_continuation((page.next, total), token, include, None, |page, _| {
             data.extend(page);
             ControlFlow::Continue(())
         })?;
@@ -948,34 +1028,42 @@ impl AppleCatalog {
 
     fn visit_continuation(
         &self,
-        mut next: Option<String>,
+        (mut next, total): (Option<String>, Option<u64>),
         token: Option<&str>,
         include: &[(&str, &str)],
         active: Option<&dyn Fn() -> bool>,
         mut visit: impl FnMut(Vec<Resource>, bool) -> ControlFlow<()>,
     ) -> CoreResult<()> {
-        let mut seen = HashSet::new();
-        while let Some(path) = next {
-            let allowed = path.starts_with("/v1/catalog/")
-                || (token.is_some() && path.starts_with("/v1/me/library/"));
-            if !allowed || !seen.insert(path.clone()) {
-                return Err(CoreError::Network("Invalid Apple Music pagination".into()));
-            }
-            let url = continuation_url(&path, include)?;
-            let page = match active {
-                Some(active) => self.request_while(&url, token, None, active)?,
-                None => Some(self.request::<Page>(&url, token)?),
-            };
-            let Some(page) = page else {
-                break;
-            };
-            let page = page.resolve_resources();
-            next = page.next;
-            if visit(page.data, next.is_some()).is_break() {
-                break;
-            }
+        if next.is_none() {
+            return Ok(());
         }
-        Ok(())
+        std::thread::scope(|scope| {
+            let mut pages = PageReader::new(self, scope, token, include, total);
+            let mut seen = HashSet::new();
+            while let Some(path) = next {
+                let allowed = path.starts_with("/v1/catalog/")
+                    || (token.is_some() && path.starts_with("/v1/me/library/"));
+                if !allowed || !seen.insert(path.clone()) {
+                    return Err(CoreError::Network("Invalid Apple Music pagination".into()));
+                }
+                let page = match active {
+                    Some(active) => {
+                        let url = continuation_url(&path, include)?;
+                        self.request_while(&url, token, None, active)?
+                    }
+                    None => Some(pages.read(&path)?),
+                };
+                let Some(page) = page else {
+                    break;
+                };
+                let page = page.resolve_resources();
+                next = page.next;
+                if visit(page.data, next.is_some()).is_break() {
+                    break;
+                }
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1142,7 +1230,7 @@ impl AppleCatalog {
         let load_view = |page: Page| {
             let mut resources = page.data;
             // Optional shelves keep their loaded results if a continuation fails.
-            let _ = self.visit_continuation(page.next, None, &[], None, |page, _| {
+            let _ = self.visit_continuation((page.next, None), None, &[], None, |page, _| {
                 resources.extend(page);
                 ControlFlow::Continue(())
             });
@@ -1501,7 +1589,7 @@ impl CatalogProvider for AppleCatalog {
             return Ok(());
         }
         self.visit_continuation(
-            page.next,
+            (page.next, None),
             Some(&token),
             LIBRARY_PLAYLIST_OPTIONS,
             Some(active),
@@ -1817,55 +1905,7 @@ impl CatalogProvider for AppleCatalog {
         personal: bool,
         preview: &mut dyn FnMut(PlaylistPreview),
     ) -> CoreResult<Collection> {
-        let (url, token) = self.playlist_request(id, personal)?;
-        let mut playlist = first(self.request(&url, token.as_deref())?, id)?;
-        let options = if personal {
-            PERSONAL_PLAYLIST_TRACK_OPTIONS
-        } else {
-            PLAYLIST_TRACK_OPTIONS
-        };
-        let mut page = playlist.relationships.remove("tracks").unwrap_or_default();
-        let mut slots = self.playlist_catalog_slots(&mut playlist);
-        if personal {
-            attach_playlist_songs(&mut page.data, &mut slots);
-        }
-        let playable = |song: &Resource| {
-            if personal || song.kind == "songs" {
-                song.playlist_song()
-            } else {
-                None
-            }
-        };
-        let mut tracks: Vec<_> = page.data.iter().filter_map(playable).collect();
-        let mut needs_enrichment = personal && tracks.iter().any(needs_catalog_links);
-        if page.next.is_some() || needs_enrichment {
-            preview(PlaylistPreview::Initial(Box::new(
-                playlist.collection(tracks.clone()),
-            )));
-        }
-        self.visit_continuation(
-            page.next,
-            token.as_deref(),
-            options,
-            None,
-            |mut page, has_more| {
-                if personal {
-                    attach_playlist_songs(&mut page, &mut slots);
-                }
-                let previous_len = tracks.len();
-                tracks.extend(page.iter().filter_map(playable));
-                let added = &tracks[previous_len..];
-                needs_enrichment |= personal && added.iter().any(needs_catalog_links);
-                if !added.is_empty() && (has_more || needs_enrichment) {
-                    preview(PlaylistPreview::Append(added.to_vec()));
-                }
-                ControlFlow::Continue(())
-            },
-        )?;
-        if personal {
-            self.enrich_library_tracks(&mut tracks);
-        }
-        Ok(playlist.collection(tracks))
+        std::thread::scope(|scope| self.load_playlist(id, personal, preview, scope))
     }
 
     fn fetch_artist(&self, id: &str) -> CoreResult<ArtistPage> {
@@ -2033,7 +2073,7 @@ impl CatalogProvider for AppleCatalog {
                             // Keep earlier pages if a later supplemental request fails.
                             let mut items = Vec::new();
                             let _ = self.visit_continuation(
-                                Some(next),
+                                (Some(next), None),
                                 None,
                                 album_query,
                                 None,
