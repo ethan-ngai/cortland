@@ -6,8 +6,15 @@ on:
   pull_request:
     branches: [dev, main]
 
+# A newer push replaces the branch's running checks. Every commit on main finishes.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  # Runners never attach a debugger. Panics still report their file and line.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   conventional-pr:
@@ -71,6 +78,9 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Pull requests can read these caches. Only branches write them.
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Format check
         if: runner.os == 'Linux'
@@ -85,7 +95,8 @@ jobs:
       - name: Check desktop and audio playback diagnostics with synthetic credentials
         shell: bash
         run: |
-          cargo build --locked -p cortland-desktop -p cortland-audio --bins
+          # Select the workspace as the test step did, so its crates are reused.
+          cargo build --locked --workspace --bins
           interpreter=python3
           desktop=target/debug/cortland-desktop
           audio=target/debug/cortland-audio
