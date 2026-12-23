@@ -120,6 +120,7 @@ pub struct AppleCatalog {
     artwork: ArtworkCache,
     pub(crate) responses: Arc<ResponseCache>,
     albums: Option<Arc<AlbumStore>>,
+    pub(crate) library_run: Mutex<library::LibraryRun>,
     enriched_tracks: Mutex<HashMap<String, EnrichedTrack>>,
     pub(crate) lyrics_cache: Mutex<HashMap<String, Vec<cortland_core::LyricLine>>>,
 }
@@ -164,6 +165,7 @@ impl AppleCatalog {
             artwork: ArtworkCache::default(),
             responses: Arc::default(),
             albums: None,
+            library_run: Mutex::default(),
             enriched_tracks: Mutex::default(),
             lyrics_cache: Mutex::default(),
         }

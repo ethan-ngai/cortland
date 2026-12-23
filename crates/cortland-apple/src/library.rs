@@ -1,5 +1,6 @@
 use super::*;
 use cortland_core::LibraryItem;
+use std::time::Instant;
 
 const CATALOG_OPTIONS: &[(&str, &str)] = &[("include", "catalog")];
 const LIBRARY_PAGE_CATALOG_OPTIONS: &[(&str, &str)] = &[("include", "catalog"), ("limit", "100")];
@@ -46,6 +47,70 @@ struct LibraryCursor {
     kind: String,
     id: String,
     total: Option<u64>,
+}
+
+/// Continuation pages to read together while a whole section is loading.
+const READ_AHEAD: u64 = 4;
+/// A continuation requested this soon after its page is a full load, not scrolling.
+const FULL_LOAD_GAP: Duration = Duration::from_millis(250);
+
+/// Detects a full library load from the time between consecutive pages.
+#[derive(Default)]
+pub(crate) struct LibraryRun {
+    served: Option<Instant>,
+    predicted: Option<Url>,
+    stopped: bool,
+}
+
+impl LibraryRun {
+    /// Whether to read more pages with this one. Stops for this load if Apple's
+    /// continuation URLs differ from the predicted ones.
+    fn start(&mut self, url: &Url, now: Instant) -> bool {
+        if let Some(predicted) = self.predicted.take()
+            && predicted.path() == url.path()
+            && predicted != *url
+        {
+            self.stopped = true;
+        }
+        !self.stopped
+            && self
+                .served
+                .is_some_and(|served| now.saturating_duration_since(served) < FULL_LOAD_GAP)
+    }
+}
+
+/// Continuations that follow `url`. Each one overlaps its predecessor by a row.
+fn following_pages(url: &Url, total: u64) -> CoreResult<Vec<Url>> {
+    let start = page_offset(url)?;
+    let Some(limit) = url
+        .query_pairs()
+        .find(|(key, _)| key == "limit")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .filter(|limit| *limit > 1)
+    else {
+        return Ok(Vec::new());
+    };
+    Ok((1..READ_AHEAD)
+        .filter_map(|page| start.checked_add(page * (limit - 1)))
+        // The overlapping row alone is not another page.
+        .take_while(|offset| offset + 1 < total)
+        .map(|offset| {
+            let pairs: Vec<_> = url
+                .query_pairs()
+                .map(|(key, value)| {
+                    let value = if key == "offset" {
+                        offset.to_string()
+                    } else {
+                        value.into_owned()
+                    };
+                    (key.into_owned(), value)
+                })
+                .collect();
+            let mut next = url.clone();
+            next.query_pairs_mut().clear().extend_pairs(pairs);
+            next
+        })
+        .collect())
 }
 
 fn invalid_cursor() -> CoreError {
@@ -280,7 +345,7 @@ impl AppleCatalog {
         previous: Option<&LibraryCursor>,
         preview: Option<&mut dyn FnMut(LibraryPage)>,
     ) -> CoreResult<LibraryPage> {
-        let (page, next) = self.library_batch(url, previous)?;
+        let (page, next) = self.library_batch_ahead(url, previous)?;
         let mut items = library_items(page.data);
         let song_needs_links = |item: &LibraryItem| matches!(item, LibraryItem::Song(track) if track.cloud_upload || needs_catalog_links(track));
         let mut tracks: Vec<_> = items
@@ -308,7 +373,56 @@ impl AppleCatalog {
         {
             *item = LibraryItem::Song(track);
         }
+        self.library_run.lock().unwrap().served = next.is_some().then(Instant::now);
         Ok(LibraryPage { items, next })
+    }
+
+    /// Reads the next few pages alongside this one during a full load. They wait
+    /// in the response cache, where each still passes the same overlap and total
+    /// checks when its own cursor asks for it.
+    fn library_batch_ahead(
+        &self,
+        url: Url,
+        previous: Option<&LibraryCursor>,
+    ) -> CoreResult<(LibraryBatch, Option<String>)> {
+        let full_load = {
+            let mut run = self.library_run.lock().unwrap();
+            if previous.is_none() {
+                *run = LibraryRun::default();
+            }
+            run.start(&url, Instant::now())
+        };
+        let Some(total) = previous
+            .and_then(|previous| previous.total)
+            .filter(|_| full_load)
+        else {
+            return self.library_batch(url, previous);
+        };
+        let token = self.library_token()?;
+        let following = following_pages(&url, total)?;
+        self.library_run.lock().unwrap().predicted = following.first().cloned();
+        if self
+            .responses
+            .lookup(url.as_str(), Some(&token))
+            .0
+            .is_some()
+        {
+            return self.library_batch(url, previous);
+        }
+        std::thread::scope(|scope| {
+            for next in &following {
+                let token = &token;
+                scope.spawn(move || {
+                    let read = self.request::<serde::de::IgnoredAny>(next, Some(token));
+                    if read.is_err() {
+                        // Apple may be limiting this client, so finish one page at a time.
+                        // The failure is not cached. Its own cursor retries and reports it.
+                        self.library_run.lock().unwrap().stopped = true;
+                    }
+                });
+            }
+            self.library_batch(url, previous)
+        })
     }
 
     pub(super) fn library_album_url(id: &str) -> Url {
@@ -659,6 +773,144 @@ mod tests {
                     == Some("Example Records")
                 && imported.id == "i.imported"
         ));
+    }
+
+    #[derive(Default)]
+    struct Server {
+        requests: Vec<String>,
+        active: usize,
+        peak: usize,
+        failed: bool,
+    }
+
+    /// Serves `total` songs through Apple's paging rules without a network.
+    fn served_library(
+        total: usize,
+        delay: Duration,
+        fail_at: Option<u64>,
+    ) -> (AppleCatalog, Arc<Mutex<Server>>) {
+        let mut catalog = AppleCatalog::new(
+            Arc::new(crate::StaticTokenProvider::new(
+                "developer".into(),
+                Some("user".into()),
+            )),
+            Some("us".into()),
+        );
+        let server = Arc::new(Mutex::new(Server::default()));
+        let state = server.clone();
+        catalog.agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .middleware(
+                move |request: ureq::http::Request<ureq::SendBody>,
+                      _: ureq::middleware::MiddlewareNext| {
+                    let url = Url::parse(&request.uri().to_string()).unwrap();
+                    let offset = page_offset(&url).unwrap_or(0);
+                    let fail = {
+                        let mut state = state.lock().unwrap();
+                        state.requests.push(url.to_string());
+                        state.active += 1;
+                        state.peak = state.peak.max(state.active);
+                        fail_at == Some(offset) && !std::mem::replace(&mut state.failed, true)
+                    };
+                    std::thread::sleep(delay);
+                    state.lock().unwrap().active -= 1;
+                    let end = (offset as usize + 100).min(total);
+                    let data: Vec<_> = (offset as usize..end)
+                        .map(|id| {
+                            serde_json::json!({"id": format!("i.{id}"), "type": "library-songs",
+                                "attributes": {"name": format!("Song {id}")}})
+                        })
+                        .collect();
+                    let mut body = serde_json::json!({"data": data, "meta": {"total": total}});
+                    if end < total {
+                        body["next"] = format!("/v1/me/library/songs?offset={end}").into();
+                    }
+                    Ok(ureq::http::Response::builder()
+                        .status(if fail { 503 } else { 200 })
+                        .body(ureq::Body::builder().data(body.to_string()))
+                        .unwrap())
+                },
+            )
+            .build()
+            .into();
+        (catalog, server)
+    }
+
+    fn load_all(catalog: &AppleCatalog, gap: Duration) -> CoreResult<Vec<String>> {
+        let (mut ids, mut cursor) = (Vec::new(), None::<String>);
+        loop {
+            let page = catalog.library_page(LibrarySection::Songs, cursor.as_deref(), None)?;
+            ids.extend(page.items.into_iter().map(|item| match item {
+                LibraryItem::Song(track) => track.id,
+                _ => unreachable!(),
+            }));
+            cursor = page.next;
+            if cursor.is_none() {
+                return Ok(ids);
+            }
+            std::thread::sleep(gap);
+        }
+    }
+
+    #[test]
+    fn full_loads_read_ahead_without_extra_or_reordered_requests() {
+        for total in [100, 101, 199, 200, 1000, 1234] {
+            let expected: Vec<_> = (0..total).map(|id| format!("i.{id}")).collect();
+            let (catalog, server) = served_library(total, Duration::from_millis(5), None);
+            assert_eq!(load_all(&catalog, Duration::ZERO).unwrap(), expected);
+            let server = server.lock().unwrap();
+            let unique: HashSet<_> = server.requests.iter().collect();
+            assert_eq!(unique.len(), server.requests.len());
+            // The first page holds 100 songs and each continuation adds 99.
+            assert_eq!(unique.len(), 1 + (total - 100).div_ceil(99));
+            assert!(server.peak <= READ_AHEAD as usize);
+            assert!(total < 1000 || server.peak > 1);
+        }
+    }
+
+    #[test]
+    fn scrolling_reads_one_page_at_a_time() {
+        let (catalog, server) = served_library(500, Duration::ZERO, None);
+        let first = catalog
+            .library_page(LibrarySection::Songs, None, None)
+            .unwrap();
+        catalog.library_run.lock().unwrap().served = Instant::now().checked_sub(FULL_LOAD_GAP);
+        catalog
+            .library_page(LibrarySection::Songs, first.next.as_deref(), None)
+            .unwrap();
+        assert_eq!(server.lock().unwrap().requests.len(), 2);
+    }
+
+    #[test]
+    fn failed_read_ahead_is_retried_by_its_own_cursor() {
+        let (catalog, server) = served_library(700, Duration::from_millis(5), Some(99 + 99));
+        assert_eq!(load_all(&catalog, Duration::ZERO).unwrap().len(), 700);
+        let server = server.lock().unwrap();
+        assert!(server.failed);
+        assert_eq!(server.requests.len(), 1 + 600_usize.div_ceil(99) + 1);
+    }
+
+    #[test]
+    fn unexpected_continuations_stop_read_ahead() {
+        let url = AppleCatalog::library_url(&["songs"], &[("offset", "99"), ("limit", "100")]);
+        let next = following_pages(&url, 400).unwrap();
+        assert_eq!(
+            next.iter()
+                .map(|url| page_offset(url).unwrap())
+                .collect::<Vec<_>>(),
+            [198, 297, 396]
+        );
+        assert_eq!(following_pages(&url, 199).unwrap().len(), 0);
+        let now = Instant::now();
+        let mut run = LibraryRun {
+            served: Some(now),
+            predicted: Some(next[0].clone()),
+            ..Default::default()
+        };
+        assert!(run.start(&next[0], now));
+        run.predicted = Some(next[0].clone());
+        assert!(!run.start(&next[1], now));
+        assert!(!run.start(&next[0], now));
     }
 
     fn songs_page(ids: &[usize], offset: usize, limit: usize) -> LibraryBatch {
