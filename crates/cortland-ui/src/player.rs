@@ -415,6 +415,41 @@ impl PlaybackCheckpoint {
     pub fn same_session(&self, other: &Self) -> bool {
         self.session == other.session
     }
+
+    pub fn queue(&self) -> &Arc<Vec<QueuedTrack>> {
+        &self.session.queue
+    }
+
+    pub fn history(&self) -> &Arc<Vec<HistoryEntry>> {
+        &self.session.history
+    }
+
+    /// The transport and queue state without its queue, history or track lists.
+    pub fn state(&self) -> PlaybackSession {
+        let session = &self.session;
+        PlaybackSession {
+            history: Vec::new(),
+            history_cursor: session.history_cursor,
+            track_id: session.track_id.clone(),
+            position: self.position,
+            volume: session.volume,
+            last_nonzero_volume: session.last_nonzero_volume,
+            shuffle: session.shuffle,
+            repeat: session.repeat,
+            queue: Vec::new(),
+            cursor: session.cursor,
+            collection: session.collection.clone(),
+            loading_playlist_queue: session.loading_playlist_queue,
+            playlist_queue_loaded: Some(session.playlist_queue_loaded),
+            queue_pins: session.queue_pins.clone(),
+            queue_stopped: session.queue_stopped,
+            autoplay_cleared: session.autoplay_cleared,
+            queue_collection: session.queue_collection.clone(),
+            queue_list: session.queue_list.clone(),
+            station_id: session.station_id.clone(),
+            tracks: Vec::new(),
+        }
+    }
 }
 
 impl CortlandApp {
@@ -467,45 +502,18 @@ impl CortlandApp {
         })
     }
 
-    pub fn playback_session(&self) -> Option<PlaybackSession> {
-        let PlaybackCheckpoint {
-            session, position, ..
-        } = self.playback_checkpoint()?;
-        let mut seen = HashSet::new();
-        let tracks = self
-            .current_track()
-            .into_iter()
-            .chain(
-                session
-                    .queue
-                    .iter()
-                    .filter_map(|entry| self.library_track(&entry.id)),
-            )
-            .filter(|track| seen.insert(track.id.as_str()))
-            .cloned()
-            .collect();
-        Some(PlaybackSession {
-            history: session.history.as_ref().clone(),
-            history_cursor: session.history_cursor,
-            track_id: session.track_id,
-            position,
-            volume: session.volume,
-            last_nonzero_volume: session.last_nonzero_volume,
-            shuffle: session.shuffle,
-            repeat: session.repeat,
-            queue: session.queue.as_ref().clone(),
-            cursor: session.cursor,
-            collection: session.collection,
-            loading_playlist_queue: session.loading_playlist_queue,
-            playlist_queue_loaded: Some(session.playlist_queue_loaded),
-            queue_pins: session.queue_pins,
-            queue_stopped: session.queue_stopped,
-            autoplay_cleared: session.autoplay_cleared,
-            queue_collection: session.queue_collection,
-            queue_list: session.queue_list,
-            station_id: session.station_id,
-            tracks,
-        })
+    /// Details for the current track and the given queue rows. Rows that repeat
+    /// the current track are skipped because its playing details take precedence.
+    pub fn playback_tracks<'a>(
+        &'a self,
+        rows: &'a [QueuedTrack],
+    ) -> impl Iterator<Item = &'a Track> {
+        let current = self.current_track();
+        current.into_iter().chain(
+            rows.iter()
+                .filter(move |row| current.is_none_or(|track| track.id != row.id))
+                .filter_map(|row| self.library_track(&row.id)),
+        )
     }
 
     pub fn restore_playback(&mut self, mut session: PlaybackSession, cx: &mut Context<Self>) {

@@ -548,6 +548,7 @@ impl PendingProfile {
             }
             for file in [
                 "cortland-session.json",
+                "cortland-session.changes.json",
                 "cortland-session.playhead-v1",
                 "cortland-session.position.json",
             ] {
@@ -660,6 +661,7 @@ mod tests {
         // Successful re-auth replaces tokens atomically and preserves legacy playback settings.
         fs::write(target.join("cortland-playback.json"), "{}").unwrap();
         fs::write(target.join("cortland-session.json"), "queue").unwrap();
+        fs::write(target.join("cortland-session.changes.json"), "changes").unwrap();
         fs::write(target.join("cortland-session.playhead-v1"), "position").unwrap();
         fs::write(target.join(crate::daap::SESSION_FILE), "saved").unwrap();
         let conflict = PendingProfile::create_staging(&target).unwrap();
@@ -690,6 +692,10 @@ mod tests {
             "queue"
         );
         assert_eq!(
+            fs::read_to_string(target.join("cortland-session.changes.json")).unwrap(),
+            "changes"
+        );
+        assert_eq!(
             fs::read_to_string(target.join("cortland-session.playhead-v1")).unwrap(),
             "position"
         );
@@ -701,6 +707,7 @@ mod tests {
                 "MUSIC_TOKEN",
                 crate::daap::SESSION_FILE,
                 "cortland-session.json",
+                "cortland-session.changes.json",
                 "cortland-session.playhead-v1",
                 "cortland-playback.json",
             ] {
@@ -731,6 +738,7 @@ mod tests {
         other.commit(false).unwrap();
         assert!(!target.join(crate::daap::SESSION_FILE).exists());
         assert!(!target.join("cortland-session.json").exists());
+        assert!(!target.join("cortland-session.changes.json").exists());
         assert!(!target.join("cortland-session.playhead-v1").exists());
         let _ = fs::remove_dir_all(&root);
     }

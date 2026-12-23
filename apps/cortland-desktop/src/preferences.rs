@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 #[cfg(legacy_account)]
@@ -122,31 +123,71 @@ pub(crate) fn save(path: &Path, value: &impl Serialize) -> CoreResult<()> {
     save_with_limit(path, value, LOCAL_FILE_LIMIT)
 }
 
+/// Large machine-written files skip the indentation.
+pub(crate) fn save_compact(path: &Path, value: &impl Serialize) -> CoreResult<fs::Metadata> {
+    replace_checkpoint(path, LOCAL_FILE_LIMIT, |file| {
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer(&mut writer, value).map_err(io::Error::from)?;
+        writer.flush()
+    })
+}
+
+pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> CoreResult<()> {
+    replace_checkpoint(path, LOCAL_FILE_LIMIT, |file| file.write_all(bytes)).map(drop)
+}
+
+/// Tells whether another writer replaced a file since it was read or saved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl FileStamp {
+    pub(crate) fn new(metadata: &fs::Metadata) -> Self {
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(metadata),
+        }
+    }
+
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        fs::symlink_metadata(path).ok().as_ref().map(Self::new)
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+}
+
 fn save_with_limit(path: &Path, value: &impl Serialize, limit: u64) -> CoreResult<()> {
     replace_checkpoint(path, limit, |file| {
         let mut writer = BufWriter::new(file);
         serde_json::to_writer_pretty(&mut writer, value).map_err(io::Error::from)?;
         writer.flush()
     })
+    .map(drop)
 }
 
 fn replace_checkpoint(
     path: &Path,
     limit: u64,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
-) -> CoreResult<()> {
+) -> CoreResult<fs::Metadata> {
     let directory = path.parent().expect("settings file has a parent directory");
     fs::create_dir_all(directory).map_err(|error| io_error("save", path, error))?;
     let mut file = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| io_error("save", path, error))?;
     write(file.as_file_mut()).map_err(|error| io_error("save", path, error))?;
-    if file
+    let metadata = file
         .as_file()
         .metadata()
-        .map_err(|error| io_error("save", path, error))?
-        .len()
-        > limit
-    {
+        .map_err(|error| io_error("save", path, error))?;
+    if metadata.len() > limit {
         return Err(io_error("save", path, "file exceeds the local data limit"));
     }
     file.as_file()
@@ -154,7 +195,7 @@ fn replace_checkpoint(
         .map_err(|error| io_error("save", path, error))?;
     file.persist(path)
         .map_err(|error| io_error("save", path, error))?;
-    Ok(())
+    Ok(metadata)
 }
 
 pub(crate) fn io_error(action: &str, path: &Path, error: impl std::fmt::Display) -> CoreError {

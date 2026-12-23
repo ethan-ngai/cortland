@@ -166,6 +166,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Read the saved session while the app starts.
+    let session = match &startup {
+        Startup::Player(services) => services.open_session(),
+        #[cfg(legacy_account)]
+        Startup::Connect(_) => None,
+    };
     let application = application().with_assets(CortlandAssets);
     application.on_open_urls(move |urls| {
         for url in urls {
@@ -184,7 +190,7 @@ fn main() -> ExitCode {
         gpui_kit::component::Theme::global_mut(cx).font_family = "Cortland Sans UI".into();
 
         match startup {
-            Startup::Player(services) => open_player(services, cx),
+            Startup::Player(services) => open_player_with(services, session, cx),
             #[cfg(legacy_account)]
             Startup::Connect(setup) => connect::open(setup, cx),
         }
@@ -194,7 +200,17 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[cfg(legacy_account)]
 fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
+    let session = services.open_session();
+    open_player_with(services, session, cx)
+}
+
+fn open_player_with(
+    services: Services,
+    session: Option<session::Opening>,
+    cx: &mut App,
+) -> gpui_kit::Result<()> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
         titlebar: Some(TitlebarOptions {
@@ -208,13 +224,11 @@ fn open_player(services: Services, cx: &mut App) -> gpui_kit::Result<()> {
         ..cortland_ui::player_window_options(app_window_defaults())
     };
     open_window(options, cx, |_window, cx| {
-        let session_path = services.session_path.clone();
-        let restore = services.settings.general.startup_behavior
-            == cortland_core::StartupBehavior::RestoreLastSession;
+        let restore = services.restores_session();
         let app = cx.new(|cx| create_app(services, cx));
         app.update(cx, |app, cx| {
-            if let Some(path) = session_path {
-                session::attach(app, path, restore, cx);
+            if let Some(session) = session {
+                session::attach(app, session, restore, cx);
             }
             let inbox = cx.global::<LinkInbox>().0.clone();
             cx.spawn_in(_window, async move |view, cx| {
@@ -288,6 +302,15 @@ enum Startup {
 }
 
 impl Services {
+    fn restores_session(&self) -> bool {
+        self.settings.general.startup_behavior == cortland_core::StartupBehavior::RestoreLastSession
+    }
+
+    fn open_session(&self) -> Option<session::Opening> {
+        let path = self.session_path.clone()?;
+        Some(session::Opening::start(path, self.restores_session()))
+    }
+
     pub(crate) fn demo() -> CoreResult<Self> {
         let (settings, settings_path) = standalone_settings()?;
         let session_path = settings_path.with_file_name("demo-session.json").into();

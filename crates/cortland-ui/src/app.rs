@@ -206,6 +206,11 @@ pub struct SavedPage {
 }
 
 impl SavedPage {
+    /// Whether searches were removed since `previous`, rather than replaced.
+    pub fn forgets_searches(&self, previous: &Self) -> bool {
+        self.recent_searches.len() < previous.recent_searches.len()
+    }
+
     pub fn sanitize_links(&mut self) -> bool {
         let count = self.recent_searches.len();
         self.recent_searches.retain(|query| !query.contains("://"));
