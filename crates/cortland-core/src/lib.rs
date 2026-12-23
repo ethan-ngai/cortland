@@ -1,3 +1,4 @@
+mod arrange;
 mod catalog;
 mod discovery;
 pub mod media_session;
@@ -6,10 +7,12 @@ mod music_access;
 mod music_link;
 mod playlist;
 pub mod sample;
+mod selection;
 mod settings;
 mod track_playback;
 pub mod traits;
 
+pub use arrange::{ListPatch, move_block};
 pub use catalog::{
     AccountProfile, AlbumDiscovery, CatalogCache, LibraryItem, LibraryPage, LibrarySection,
     PlaylistFolder, PlaylistPage,
@@ -30,6 +33,7 @@ pub use music_access::MusicAccessCheck;
 pub use music_link::MusicLink;
 pub use playlist::{PlaylistChange, PlaylistDraft, PlaylistEntry};
 pub use sample::{SampleCatalogProvider, SampleLibrary, sample_library};
+pub use selection::{Selection, SelectionGesture};
 pub use settings::{
     AccentMode, AppSettings, AppearanceSettings, AtmosMode, AtmosRenderer, CompanionDefaultTab,
     EqPreset, ExplicitContentMode, FavoriteIconStyle, GeneralSettings, IntegrationsSettings,
