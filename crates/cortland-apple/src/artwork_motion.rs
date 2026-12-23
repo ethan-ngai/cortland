@@ -28,7 +28,7 @@ impl AppleCatalog {
         preview: Option<ArtworkVideoPreview<'_>>,
     ) -> CoreResult<Vec<u8>> {
         let master_url = Url::parse(url).map_err(|_| UNAVAILABLE)?;
-        let master = self.motion_bytes(&master_url, MANIFEST_LIMIT)?;
+        let master = self.motion_manifest(&master_url)?;
         let manifest = parse_master_playlist_res(&master).map_err(|_| UNAVAILABLE)?;
         let variant = motion_variant(&manifest.variants, display_size).ok_or(UNAVAILABLE)?;
 
@@ -53,7 +53,7 @@ impl AppleCatalog {
             return Ok(bytes);
         }
 
-        let media = self.motion_bytes(&media_url, MANIFEST_LIMIT)?;
+        let media = self.motion_manifest(&media_url)?;
         let playlist = parse_media_playlist_res(&media).map_err(|_| UNAVAILABLE)?;
         let file = byte_range_asset(&playlist).ok_or(UNAVAILABLE)?;
         let asset = media_url.join(file).map_err(|_| UNAVAILABLE)?;
@@ -74,6 +74,18 @@ impl AppleCatalog {
         let body = body.into_with_config().limit(VIDEO_LIMIT).reader();
         read_motion_asset(body, bytes, preview_end, publish)
             .map_err(|_| CoreError::Network("Couldn't read Apple artwork".into()))
+    }
+
+    fn motion_manifest(&self, url: &Url) -> CoreResult<std::sync::Arc<Vec<u8>>> {
+        if !motion_host(url) {
+            return Err(UNAVAILABLE);
+        }
+        self.responses.get_or_fetch(
+            url.as_str(),
+            None,
+            crate::response_cache::CATALOG_TTL,
+            || self.download_artwork(url, MANIFEST_LIMIT),
+        )
     }
 
     fn open_direct_motion(

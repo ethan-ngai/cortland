@@ -25,8 +25,9 @@ impl AppleCatalog {
         }
 
         // The public artist page carries the wide artwork, concert preview, and biography.
-        let html = self.catalog_web_page(id, &["artist"], web_url, ARTIST_PAGE_UNAVAILABLE)?;
-        artist_from_page(&html, id).ok_or(ARTIST_PAGE_UNAVAILABLE)
+        let bytes = self.catalog_web_page(id, &["artist"], web_url, ARTIST_PAGE_UNAVAILABLE)?;
+        let html = std::str::from_utf8(&bytes).map_err(|_| ARTIST_PAGE_UNAVAILABLE)?;
+        artist_from_page(html, id).ok_or(ARTIST_PAGE_UNAVAILABLE)
     }
 
     pub(super) fn fetch_artist_concerts(&self, id: &str) -> CoreResult<Vec<ArtistConcert>> {
@@ -34,9 +35,10 @@ impl AppleCatalog {
             return Ok(Vec::new());
         }
 
-        let html =
+        let bytes =
             self.catalog_web_page(id, &["concerts", "artist"], None, CONCERTS_UNAVAILABLE)?;
-        concerts_from_page(&html, id).ok_or(CONCERTS_UNAVAILABLE)
+        let html = std::str::from_utf8(&bytes).map_err(|_| CONCERTS_UNAVAILABLE)?;
+        concerts_from_page(html, id).ok_or(CONCERTS_UNAVAILABLE)
     }
 
     pub(super) fn album_presentation(
@@ -51,7 +53,7 @@ impl AppleCatalog {
         // The public album page includes the square motion asset and track popularity.
         let unavailable = CoreError::Unavailable("Album presentation");
         let page = self.catalog_web_page(id, &["album"], web_url, unavailable.clone())?;
-        let html = &page;
+        let html = std::str::from_utf8(&page).map_err(|_| unavailable.clone())?;
         album_from_page(html, id).ok_or(unavailable)
     }
 
@@ -61,7 +63,7 @@ impl AppleCatalog {
         page: &[&str],
         web_url: Option<&str>,
         unavailable: CoreError,
-    ) -> CoreResult<String> {
+    ) -> CoreResult<std::sync::Arc<Vec<u8>>> {
         let mut url = Url::parse("https://music.apple.com").unwrap();
         let storefront = self.storefront()?;
         url.path_segments_mut()
@@ -72,43 +74,47 @@ impl AppleCatalog {
         // Catalog summaries carry a canonical slug and can skip Apple's ID-only redirect.
         let canonical =
             web_url.and_then(|web_url| canonical_catalog_url(web_url, &url, &storefront, page, id));
-        let deadline = Instant::now() + PAGE_TIMEOUT;
-        let get = |url: &Url| {
-            self.agent
-                .get(url.as_str())
-                .config()
-                .timeout_global(Some(deadline.saturating_duration_since(Instant::now())))
-                .build()
-                .call()
-                .map_err(map_http_error)
-        };
-        let (mut response, url) = match canonical {
-            Some(canonical) => match get(&canonical) {
-                Ok(response) => (response, canonical),
-                Err(CoreError::NotFound(_)) => (get(&url)?, url),
-                Err(error) => return Err(error),
-            },
-            None => (get(&url)?, url),
-        };
-        if response.status().is_redirection() {
-            let location = response
-                .headers()
-                .get("location")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| url.join(value).ok())
-                .filter(|target| target.origin() == url.origin())
-                .filter(|target| {
-                    target.path_segments().and_then(|mut path| path.next_back()) == Some(id)
-                })
-                .ok_or(unavailable.clone())?;
-            response = get(&location)?;
-        }
-        response
-            .into_body()
-            .into_with_config()
-            .limit(PAGE_LIMIT)
-            .read_to_string()
-            .map_err(|_| unavailable)
+        let cache_key = url.as_str().to_owned();
+        self.responses
+            .get_or_fetch(&cache_key, None, crate::response_cache::CATALOG_TTL, || {
+                let deadline = Instant::now() + PAGE_TIMEOUT;
+                let get = |url: &Url| {
+                    self.agent
+                        .get(url.as_str())
+                        .config()
+                        .timeout_global(Some(deadline.saturating_duration_since(Instant::now())))
+                        .build()
+                        .call()
+                        .map_err(map_http_error)
+                };
+                let (mut response, url) = match canonical {
+                    Some(canonical) => match get(&canonical) {
+                        Ok(response) => (response, canonical),
+                        Err(CoreError::NotFound(_)) => (get(&url)?, url),
+                        Err(error) => return Err(error),
+                    },
+                    None => (get(&url)?, url),
+                };
+                if response.status().is_redirection() {
+                    let location = response
+                        .headers()
+                        .get("location")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| url.join(value).ok())
+                        .filter(|target| target.origin() == url.origin())
+                        .filter(|target| {
+                            target.path_segments().and_then(|mut path| path.next_back()) == Some(id)
+                        })
+                        .ok_or(unavailable.clone())?;
+                    response = get(&location)?;
+                }
+                response
+                    .into_body()
+                    .into_with_config()
+                    .limit(PAGE_LIMIT)
+                    .read_to_vec()
+                    .map_err(|_| unavailable)
+            })
     }
 }
 

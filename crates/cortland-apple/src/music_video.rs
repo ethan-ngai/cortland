@@ -145,22 +145,9 @@ impl AppleCatalog {
         let asset = self.station_asset(&attributes, &subscriber)?;
         // Apple supplies partner broadcast URLs as well as its own HLS URLs.
         let mut stream = video_url(Some(asset.url), |host| host.contains('.'))?;
-        if !has_video && attributes.is_live && apple_radio_host(stream.host_str().unwrap()) {
-            let playlist = self
-                .agent
-                .get(stream.as_str())
-                .call()
-                .map_err(map_http_error)?
-                .into_body()
-                .into_with_config()
-                .limit(MAX_RESPONSE)
-                .read_to_string()
-                .map_err(|_| CoreError::Network("Could not read the radio playlist".into()))?;
-            if let Some(rendition) = live_audio_rendition(&stream, &playlist) {
-                stream = rendition;
-            }
-        }
-        let keys = match (asset.fair_play_key_certificate_url, asset.key_server_url) {
+        let needs_live_playlist =
+            !has_video && attributes.is_live && apple_radio_host(stream.host_str().unwrap());
+        let key_urls = match (asset.fair_play_key_certificate_url, asset.key_server_url) {
             (None, None) => None,
             (certificate, license) => {
                 let certificate = video_url(certificate, |host| host.ends_with(".mzstatic.com"))?;
@@ -170,9 +157,40 @@ impl AppleCatalog {
                         "play.itunes.apple.com" | "play.music.apple.com" | "linear.tv.apple.com"
                     )
                 })?;
-                Some(self.playback_keys(id, certificate, license)?)
+                Some((certificate, license))
             }
         };
+        let (rendition, keys) = std::thread::scope(|scope| {
+            let keys_worker = key_urls.map(|(certificate, license)| {
+                scope.spawn(|| self.playback_keys(id, certificate, license))
+            });
+            let rendition = if needs_live_playlist {
+                let playlist = self
+                    .agent
+                    .get(stream.as_str())
+                    .call()
+                    .map_err(map_http_error)?
+                    .into_body()
+                    .into_with_config()
+                    .limit(MAX_RESPONSE)
+                    .read_to_string()
+                    .map_err(|_| CoreError::Network("Could not read the radio playlist".into()))?;
+                Ok::<_, CoreError>(live_audio_rendition(&stream, &playlist))
+            } else {
+                Ok(None)
+            };
+            let keys = keys_worker
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|_| Err(CoreError::Network("Key worker failed".into())))
+                })
+                .transpose()?;
+            Ok::<_, CoreError>((rendition?, keys))
+        })?;
+        if let Some(rendition) = rendition {
+            stream = rendition;
+        }
         Ok(AppleMusicVideo {
             stream,
             has_video,
@@ -335,22 +353,28 @@ impl AppleCatalog {
         certificate_url: Url,
         license_server: Url,
     ) -> CoreResult<PlaybackKeys> {
-        let certificate = self
-            .agent
-            .get(certificate_url.as_str())
-            .call()
-            .map_err(map_http_error)?
-            .into_body()
-            .into_with_config()
-            .limit(MAX_RESPONSE)
-            .read_to_vec()
-            .map_err(|_| CoreError::Network("Could not read the video certificate".into()))?;
+        let certificate = self.responses.get_or_fetch(
+            certificate_url.as_str(),
+            None,
+            std::time::Duration::from_secs(3600),
+            || {
+                self.agent
+                    .get(certificate_url.as_str())
+                    .call()
+                    .map_err(map_http_error)?
+                    .into_body()
+                    .into_with_config()
+                    .limit(MAX_RESPONSE)
+                    .read_to_vec()
+                    .map_err(|_| CoreError::Network("Could not read the video certificate".into()))
+            },
+        )?;
         if certificate.is_empty() {
             return Err(CoreError::Unavailable("Apple Music video certificate"));
         }
         Ok(PlaybackKeys {
             id: id.to_owned(),
-            certificate,
+            certificate: certificate.as_ref().clone(),
             license_server,
         })
     }

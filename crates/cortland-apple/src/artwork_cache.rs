@@ -2,22 +2,22 @@ use cortland_core::{CoreError, CoreResult, traits::ArtworkVideoPreview};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::SystemTime,
 };
 
-const MAX_RECENT: usize = 32;
-const MAX_RECENT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_DISK_ENTRIES: usize = 512;
-const MAX_DISK_BYTES: u64 = 64 * 1024 * 1024;
-const DISK_RESCAN_INTERVAL: usize = 64;
+const MAX_RECENT: usize = 256;
+const MAX_RECENT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_DISK_ENTRIES: usize = 2048;
+const MAX_DISK_BYTES: u64 = 256 * 1024 * 1024;
+const DISK_RESCAN_INTERVAL: usize = 256;
 
 type Download = Arc<DownloadState>;
 type DownloadResult = CoreResult<Arc<Vec<u8>>>;
@@ -58,8 +58,29 @@ impl Drop for MotionLeader<'_> {
 pub(super) struct ArtworkCache {
     pub directory: Option<PathBuf>,
     recent: Mutex<RecentDownloads>,
-    disk: Mutex<Option<DiskIndex>>,
+    disk: Arc<Mutex<Option<DiskIndex>>>,
+    known_files: Arc<RwLock<Option<HashSet<[u8; 32]>>>>,
     disk_directory_seen: AtomicBool,
+    writer: Option<std::sync::mpsc::SyncSender<(PathBuf, Arc<Vec<u8>>)>>,
+}
+
+impl ArtworkCache {
+    pub(super) fn enable_async_writes(&mut self) {
+        if self.writer.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Arc<Vec<u8>>)>(256);
+        let disk = self.disk.clone();
+        let known_files = self.known_files.clone();
+        let _ = std::thread::Builder::new()
+            .name("cortland-artwork-disk".into())
+            .spawn(move || {
+                while let Ok((path, bytes)) = rx.recv() {
+                    let _ = write_image_to_disk(&disk, &known_files, &path, &bytes);
+                }
+            });
+        self.writer = Some(tx);
+    }
 }
 
 #[derive(Default)]
@@ -90,6 +111,64 @@ struct ArtworkFetch<'a> {
 }
 
 impl ArtworkCache {
+    pub(super) fn is_cached(&self, url: &str, public: bool) -> bool {
+        if self
+            .recent
+            .lock()
+            .unwrap()
+            .downloads
+            .get(url)
+            .and_then(|entry| entry.download.result.get()?.as_ref().ok())
+            .is_some()
+        {
+            return true;
+        }
+        let Some(directory) = self.directory.as_deref().filter(|_| public) else {
+            return false;
+        };
+        self.disk_contains(directory, url)
+    }
+
+    fn ensure_known_files(&self, directory: &Path) -> bool {
+        if self.known_files.read().unwrap().is_some() {
+            return true;
+        }
+        let mut known = self.known_files.write().unwrap();
+        if known.is_some() {
+            return true;
+        }
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return false;
+        };
+        let mut set = HashSet::new();
+        for entry in entries.flatten() {
+            if let Some(digest) = parse_hex_digest(entry.file_name().to_str()) {
+                set.insert(digest);
+            }
+        }
+        *known = Some(set);
+        true
+    }
+
+    fn disk_contains(&self, directory: &Path, url: &str) -> bool {
+        if !self.disk_directory_seen.load(Ordering::Relaxed) {
+            match directory.try_exists() {
+                Ok(true) => self.disk_directory_seen.store(true, Ordering::Relaxed),
+                Ok(false) => return false,
+                Err(_) => return true,
+            }
+        }
+        if !self.ensure_known_files(directory) {
+            return true;
+        }
+        let digest: [u8; 32] = Sha256::digest(url.as_bytes()).into();
+        self.known_files
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|set| set.contains(&digest))
+    }
+
     pub(super) fn load(
         &self,
         url: &str,
@@ -221,7 +300,11 @@ impl ArtworkCache {
             // A larger cached image saves a download only when the requested
             // size is absent. Avoid decoding a hero for every small row.
             let file = read_directory.map(|directory| cache_path(directory, url));
-            if let Some(bytes) = file.as_deref().and_then(|path| read_image(path, limit)) {
+            if let Some(bytes) = read_directory
+                .filter(|directory| self.disk_contains(directory, url))
+                .and(file.as_deref())
+                .and_then(|path| read_image(path, limit))
+            {
                 // Older caches wrote JPEG fallbacks under the WebP URL.
                 let aliased = url.ends_with(".webp") && bytes.starts_with(&[0xff, 0xd8, 0xff]);
                 if prefer_cached || !aliased {
@@ -240,6 +323,9 @@ impl ArtworkCache {
                     .cloned();
                 if let Some(bytes) = ready.or_else(|| {
                     let directory = read_directory?;
+                    if !self.disk_contains(directory, &candidate) {
+                        return None;
+                    }
                     read_image(&cache_path(directory, &candidate), limit).map(Arc::new)
                 }) {
                     download.aliased.store(true, Ordering::Relaxed);
@@ -256,13 +342,18 @@ impl ArtworkCache {
                 }
                 result => result?,
             };
+            let bytes = Arc::new(bytes);
             if let Some(directory) = directory
                 && looks_like_image(&bytes)
             {
                 let file = file.unwrap_or_else(|| cache_path(directory, url));
-                let _ = self.write_image(&file, &bytes);
+                if let Some(writer) = &self.writer {
+                    let _ = writer.try_send((file, bytes.clone()));
+                } else {
+                    let _ = self.write_image(&file, &bytes);
+                }
             }
-            Ok(Arc::new(bytes))
+            Ok(bytes)
         });
         self.finish(key, download, result)
     }
@@ -331,32 +422,64 @@ impl ArtworkCache {
     }
 
     fn write_image(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let directory = path.parent().expect("artwork cache path has a directory");
-        std::fs::create_dir_all(directory)?;
-        let mut entry = tempfile::NamedTempFile::new_in(directory)?;
-        entry.write_all(bytes)?;
-        let modified = entry.as_file().metadata()?.modified()?;
-
-        // Readers can open files during a write; only publish and eviction share this lock.
-        let mut disk = self.disk.lock().unwrap();
-        entry.persist(path)?;
-        if let Some(index) = disk.as_mut()
-            && index.writes_since_scan < DISK_RESCAN_INTERVAL - 1
-        {
-            index.insert(path.to_owned(), modified, bytes.len() as u64);
-            index.writes_since_scan += 1;
-        } else {
-            // Adopt existing files and periodically pick up other instances' changes.
-            *disk = None;
-            *disk = Some(DiskIndex::scan(directory)?);
-        }
-
-        let result = disk.as_mut().unwrap().prune();
-        if result.is_err() {
-            *disk = None;
-        }
-        result
+        write_image_to_disk(&self.disk, &self.known_files, path, bytes)
     }
+}
+
+fn write_image_to_disk(
+    disk: &Mutex<Option<DiskIndex>>,
+    known_files: &RwLock<Option<HashSet<[u8; 32]>>>,
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let directory = path.parent().expect("artwork cache path has a directory");
+    std::fs::create_dir_all(directory)?;
+    let mut entry = tempfile::NamedTempFile::new_in(directory)?;
+    entry.write_all(bytes)?;
+    let modified = entry.as_file().metadata()?.modified()?;
+
+    // Readers can open files during a write; only publish and eviction share this lock.
+    let mut disk = disk.lock().unwrap();
+    entry.persist(path)?;
+    if let Some(index) = disk.as_mut()
+        && index.writes_since_scan < DISK_RESCAN_INTERVAL - 1
+    {
+        index.insert(path.to_owned(), modified, bytes.len() as u64);
+        index.writes_since_scan += 1;
+    } else {
+        // Adopt existing files and periodically pick up other instances' changes.
+        *disk = None;
+        *disk = Some(DiskIndex::scan(directory)?);
+    }
+
+    let result = disk.as_mut().unwrap().prune();
+    if result.is_err() {
+        *disk = None;
+        *known_files.write().unwrap() = None;
+    } else if let Some(known) = known_files.write().unwrap().as_mut()
+        && let Some(digest) = parse_hex_digest(path.file_name().and_then(|n| n.to_str()))
+    {
+        known.insert(digest);
+    }
+    result
+}
+
+fn parse_hex_digest(name: Option<&str>) -> Option<[u8; 32]> {
+    let bytes = name?.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let hex_val = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        *slot = (hex_val(pair[0])? << 4) | hex_val(pair[1])?;
+    }
+    Some(out)
 }
 
 fn exact_artwork_key(url: &str) -> String {

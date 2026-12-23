@@ -303,29 +303,31 @@ impl AppleCatalog {
                 publish(first);
             }
         }
-        let subjects = if mixes_only {
-            HashMap::new()
-        } else {
-            self.recommendation_subjects(&page)
-        };
-        let mut sections = recommendation_sections(&page, mixes_only, &subjects, usize::MAX);
-        let mixes: HashSet<_> = sections
+        let mix_ids: HashSet<String> = page
+            .data
             .iter()
-            .flat_map(|section| &section.items)
-            .filter_map(|item| match item {
-                DiscoveryItem::Collection {
-                    collection,
-                    mix: Some(_),
-                    ..
-                } => Some(collection.id.as_str()),
-                _ => None,
+            .flat_map(|rec| rec.related("contents"))
+            .filter(|item| {
+                item.kind == "playlists" && item.attributes.playlist_type == "personal-mix"
             })
+            .map(|item| item.id.clone())
             .collect();
-        if !mixes.is_empty() {
-            let ids = mixes.into_iter().collect::<Vec<_>>().join(",");
-            if let Ok(page) = self.mix_card_resources(token, &ids) {
-                apply_mix_card_resources(&mut sections, page);
-            }
+        let (subjects, mix_page) = std::thread::scope(|scope| {
+            let mix_worker = (!mix_ids.is_empty()).then(|| {
+                let ids = mix_ids.iter().cloned().collect::<Vec<_>>().join(",");
+                scope.spawn(move || self.mix_card_resources(token, &ids).ok())
+            });
+            let subjects = if mixes_only {
+                HashMap::new()
+            } else {
+                self.recommendation_subjects(&page)
+            };
+            let mix_page = mix_worker.and_then(|worker| worker.join().ok().flatten());
+            (subjects, mix_page)
+        });
+        let mut sections = recommendation_sections(&page, mixes_only, &subjects, usize::MAX);
+        if let Some(page) = mix_page {
+            apply_mix_card_resources(&mut sections, page);
         }
         Ok(sections)
     }
@@ -338,28 +340,45 @@ impl AppleCatalog {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut subjects = HashMap::new();
+        if ids.is_empty() {
+            return HashMap::new();
+        }
         let Ok(catalog) = self.catalog_url(&[]) else {
-            return subjects;
+            return HashMap::new();
         };
-        for batch in ids.chunks(10) {
-            let ids = batch.join(",");
+        let batches: Vec<String> = ids.chunks(10).map(|batch| batch.join(",")).collect();
+        let fetch_batch = |ids: &str| {
             // Titles provide a catalog ID without its resource type.
             let mut url = catalog.clone();
             url.query_pairs_mut()
-                .extend_pairs([("ids[albums]", &ids), ("ids[artists]", &ids)]);
-            if let Ok(page) =
-                self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
-            {
-                subjects.extend(
+                .extend_pairs([("ids[albums]", ids), ("ids[artists]", ids)]);
+            self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
+                .ok()
+                .map(|page| {
                     page.resolve_resources()
                         .data
                         .into_iter()
-                        .map(|resource| (resource.id.clone(), resource)),
-                );
-            }
+                        .map(|resource| (resource.id.clone(), resource))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        if batches.len() == 1 {
+            return fetch_batch(&batches[0]).into_iter().collect();
         }
-        subjects
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = batches
+                .iter()
+                .map(|ids| scope.spawn(|| fetch_batch(ids)))
+                .collect();
+            let mut subjects = HashMap::new();
+            for worker in workers {
+                if let Ok(entries) = worker.join() {
+                    subjects.extend(entries);
+                }
+            }
+            subjects
+        })
     }
 
     fn mix_card_resources(&self, token: &str, ids: &str) -> CoreResult<Page> {

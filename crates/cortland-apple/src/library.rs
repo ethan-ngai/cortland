@@ -2,11 +2,13 @@ use super::*;
 use cortland_core::LibraryItem;
 
 const CATALOG_OPTIONS: &[(&str, &str)] = &[("include", "catalog")];
+const LIBRARY_PAGE_CATALOG_OPTIONS: &[(&str, &str)] = &[("include", "catalog"), ("limit", "100")];
 const SONG_OPTIONS: &[(&str, &str)] = &[
     ("include", LIBRARY_SONG_LINKS),
     ("relate[songs]", "albums"),
     ("include[songs]", "artists"),
     ("fields[songs]", LIBRARY_CATALOG_TRACK_FIELDS),
+    ("limit", "100"),
 ];
 const RECENT_OPTIONS: &[(&str, &str)] = &[
     ("include[library-albums]", "catalog"),
@@ -176,7 +178,7 @@ impl AppleCatalog {
                     ("limit", "100"),
                 ],
             ),
-            LibrarySection::Albums => ("albums", CATALOG_OPTIONS),
+            LibrarySection::Albums => ("albums", LIBRARY_PAGE_CATALOG_OPTIONS),
             LibrarySection::Songs => ("songs", SONG_OPTIONS),
         }
     }

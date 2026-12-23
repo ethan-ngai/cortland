@@ -565,6 +565,11 @@ pub trait CatalogProvider: Send + Sync {
     fn artwork_identity(&self, url: &str) -> String {
         url.to_owned()
     }
+
+    /// Returns true if the artwork rendition is already available locally without network I/O.
+    fn has_cached_artwork(&self, _url: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

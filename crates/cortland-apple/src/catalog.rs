@@ -7,10 +7,10 @@ use cortland_core::traits::{
     ArtworkVideoPreview, DEFAULT_ARTWORK_VIDEO_SIDE, LibraryRating, UHD_ARTWORK_VIDEO_SIZE,
 };
 use cortland_core::{
-    AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistPage,
-    ArtistPresentation, CatalogProvider, CatalogResults, Collection, CollectionKind, CoreError,
-    CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistDetails, PlaylistEntry,
-    PlaylistPage, PlaylistPreview, SearchResultId, TokenProvider, Track,
+    AccountProfile, AlbumDiscovery, AlbumPresentation, Artist, ArtistConcert, ArtistCredit,
+    ArtistPage, ArtistPresentation, CatalogProvider, CatalogResults, Collection, CollectionKind,
+    CoreError, CoreResult, LibraryPage, LibrarySection, LibraryUpdate, PlaylistDetails,
+    PlaylistEntry, PlaylistPage, PlaylistPreview, SearchResultId, TokenProvider, Track,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -45,9 +45,10 @@ const TRACK_FIELDS: &str = "albumName,artistName,artwork,audioVariants,composerN
 pub(crate) const LIBRARY_SONG_LINKS: &str = "catalog,albums,artists";
 const LIBRARY_CATALOG_TRACK_FIELDS: &str = "albumName,artistName,artwork,composerName,contentRating,discNumber,durationInMillis,isrc,name,playParams,trackNumber,url";
 const LIBRARY_PLAYLIST_TAGS: (&str, &str) = ("extend[library-playlists]", "tags");
-const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[LIBRARY_PLAYLIST_TAGS];
+const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[LIBRARY_PLAYLIST_TAGS, ("limit", "100")];
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
+const MAX_ENRICHED_TRACKS: usize = 4096;
 const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 // Match ureq's buffered JSON cutoff for fixed-length bodies.
 const FIXED_JSON_BUFFER_LIMIT: u64 = RESPONSE_LIMIT / 3;
@@ -93,6 +94,16 @@ const ALBUM_TRACK_OPTIONS: &[(&str, &str)] = &[
     ("extend[songs]", "audioVariants"),
 ];
 
+#[derive(Clone)]
+struct EnrichedTrack {
+    isrc: Option<String>,
+    web_url: Option<String>,
+    artist_id: Option<String>,
+    artist_credits: Vec<ArtistCredit>,
+    album_id: Option<String>,
+    artwork_url: Option<String>,
+}
+
 pub struct AppleCatalog {
     upload_reader: Option<Box<dyn cortland_core::UploadSource>>,
     pub(crate) agent: ureq::Agent,
@@ -104,6 +115,8 @@ pub struct AppleCatalog {
     user_storefront: StorefrontLookup,
     artwork: ArtworkCache,
     pub(crate) responses: ResponseCache,
+    enriched_tracks: Mutex<HashMap<String, EnrichedTrack>>,
+    pub(crate) lyrics_cache: Mutex<HashMap<String, Vec<cortland_core::LyricLine>>>,
 }
 
 type StorefrontAttempt = OnceLock<CoreResult<String>>;
@@ -152,6 +165,8 @@ impl AppleCatalog {
             user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
             responses: ResponseCache::default(),
+            enriched_tracks: Mutex::default(),
+            lyrics_cache: Mutex::default(),
         }
     }
 
@@ -260,6 +275,9 @@ impl AppleCatalog {
     }
 
     pub fn with_artwork_cache(mut self, directory: Option<PathBuf>) -> Self {
+        if directory.is_some() {
+            self.artwork.enable_async_writes();
+        }
         self.artwork.directory = directory;
         self
     }
@@ -755,50 +773,92 @@ impl AppleCatalog {
             }
         }
         let mut seen = HashSet::new();
-        let ids: Vec<_> = tracks
-            .iter()
-            .filter(|track| needs_catalog_links(track))
-            .map(|track| track.id.as_str())
-            .filter(|id| seen.insert(*id))
-            .collect();
-        if ids.is_empty() {
+        let mut missing = Vec::new();
+        {
+            let cached = self.enriched_tracks.lock().unwrap();
+            for track in tracks.iter_mut() {
+                if !needs_catalog_links(track) {
+                    continue;
+                }
+                if let Some(song) = cached.get(&track.id) {
+                    apply_enriched_track(track, song);
+                } else if seen.insert(track.id.clone()) {
+                    missing.push(track.id.clone());
+                }
+            }
+        }
+        if missing.is_empty() {
             return;
         }
         let Ok(base) = self.catalog_url(&["songs"]) else {
             return;
         };
-        let mut catalog = HashMap::new();
-        for chunk in ids.chunks(100) {
-            let mut url = base.clone();
-            url.query_pairs_mut()
-                .append_pair("ids", &chunk.join(","))
-                .append_pair("relate", "albums")
-                .append_pair("include", "artists")
-                .append_pair("fields[artists]", "name")
-                .append_pair("fields[songs]", "artistName,isrc,artwork,url");
-            let Ok(page) =
-                self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
-            else {
-                break;
-            };
-            catalog.extend(page.data.into_iter().map(|song| {
-                let track = song.track();
-                (track.id.clone(), track)
-            }));
+        let chunks: Vec<Vec<String>> = missing.chunks(100).map(|chunk| chunk.to_vec()).collect();
+        let fetched: HashMap<String, EnrichedTrack> = if chunks.len() == 1 {
+            self.fetch_enriched_chunk(&base, &chunks[0])
+        } else {
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = chunks
+                    .iter()
+                    .map(|chunk| scope.spawn(|| self.fetch_enriched_chunk(&base, chunk)))
+                    .collect();
+                let mut merged = HashMap::new();
+                for worker in workers {
+                    if let Ok(part) = worker.join() {
+                        merged.extend(part);
+                    }
+                }
+                merged
+            })
+        };
+        if fetched.is_empty() {
+            return;
         }
-        for track in tracks {
-            if let Some(song) = catalog.get(&track.id) {
-                track.isrc = track.isrc.take().or_else(|| song.isrc.clone());
-                track.web_url = track.web_url.take().or_else(|| song.web_url.clone());
-                track.artist_id = track.artist_id.take().or_else(|| song.artist_id.clone());
-                track.merge_artist_credits(&song.artist_credits);
-                track.album_id = track.album_id.take().or_else(|| song.album_id.clone());
-                track.artwork_url = track
-                    .artwork_url
-                    .take()
-                    .or_else(|| song.artwork_url.clone());
+        {
+            let mut cached = self.enriched_tracks.lock().unwrap();
+            if cached.len() + fetched.len() > MAX_ENRICHED_TRACKS {
+                cached.clear();
+            }
+            for (id, song) in &fetched {
+                cached.insert(id.clone(), song.clone());
             }
         }
+        for track in tracks {
+            if let Some(song) = fetched.get(&track.id) {
+                apply_enriched_track(track, song);
+            }
+        }
+    }
+
+    fn fetch_enriched_chunk(&self, base: &Url, chunk: &[String]) -> HashMap<String, EnrichedTrack> {
+        let mut url = base.clone();
+        url.query_pairs_mut()
+            .append_pair("ids", &chunk.join(","))
+            .append_pair("relate", "albums")
+            .append_pair("include", "artists")
+            .append_pair("fields[artists]", "name")
+            .append_pair("fields[songs]", "artistName,isrc,artwork,url");
+        let Ok(page) = self.request_with_timeout::<Page>(&url, None, Some(Duration::from_secs(2)))
+        else {
+            return HashMap::new();
+        };
+        page.data
+            .into_iter()
+            .map(|song| {
+                let track = song.track();
+                (
+                    track.id,
+                    EnrichedTrack {
+                        isrc: track.isrc,
+                        web_url: track.web_url,
+                        artist_id: track.artist_id,
+                        artist_credits: track.artist_credits,
+                        album_id: track.album_id,
+                        artwork_url: track.artwork_url,
+                    },
+                )
+            })
+            .collect()
     }
 
     fn pages(&self, page: Page, token: Option<&str>) -> CoreResult<Vec<Resource>> {
@@ -923,6 +983,18 @@ fn needs_catalog_links(track: &Track) -> bool {
         || track.album_id.is_none()
 }
 
+fn apply_enriched_track(track: &mut Track, song: &EnrichedTrack) {
+    track.isrc = track.isrc.take().or_else(|| song.isrc.clone());
+    track.web_url = track.web_url.take().or_else(|| song.web_url.clone());
+    track.artist_id = track.artist_id.take().or_else(|| song.artist_id.clone());
+    track.merge_artist_credits(&song.artist_credits);
+    track.album_id = track.album_id.take().or_else(|| song.album_id.clone());
+    track.artwork_url = track
+        .artwork_url
+        .take()
+        .or_else(|| song.artwork_url.clone());
+}
+
 fn append_artist_songs(page: &mut ArtistPage, songs: Vec<Resource>) {
     for song in songs.iter().filter(|song| song.kind == "songs") {
         let mut track = song.track();
@@ -991,12 +1063,18 @@ fn named_resources<'a>(
 
 impl AppleCatalog {
     fn album_discovery_from_views(&self, mut album: Resource) -> AlbumDiscovery {
-        let mut view = |name: &str| {
-            let page = album
+        let take_view = |album: &mut Resource, name: &str| {
+            album
                 .views
                 .remove(name)
                 .unwrap_or_default()
-                .resolve_resources();
+                .resolve_resources()
+        };
+        let appears_on = take_view(&mut album, "appears-on");
+        let related_videos = take_view(&mut album, "related-videos");
+        let other_versions = take_view(&mut album, "other-versions");
+        let related_albums = take_view(&mut album, "related-albums");
+        let load_view = |page: Page| {
             let mut resources = page.data;
             // Optional shelves keep their loaded results if a continuation fails.
             let _ = self.visit_continuation(page.next, None, &[], None, |page, _| {
@@ -1005,12 +1083,35 @@ impl AppleCatalog {
             });
             resources
         };
-        let playlists = view("appears-on");
-        let videos = view("related-videos");
+        let (playlists, videos, other_versions, related_albums) = if appears_on.next.is_some()
+            || related_videos.next.is_some()
+            || other_versions.next.is_some()
+            || related_albums.next.is_some()
+        {
+            std::thread::scope(|scope| {
+                let playlists = scope.spawn(|| load_view(appears_on));
+                let videos = scope.spawn(|| load_view(related_videos));
+                let other_versions = scope.spawn(|| load_view(other_versions));
+                let related_albums = load_view(related_albums);
+                (
+                    playlists.join().unwrap_or_default(),
+                    videos.join().unwrap_or_default(),
+                    other_versions.join().unwrap_or_default(),
+                    related_albums,
+                )
+            })
+        } else {
+            (
+                appears_on.data,
+                related_videos.data,
+                other_versions.data,
+                related_albums.data,
+            )
+        };
         let mut seen_videos = HashSet::new();
         AlbumDiscovery {
-            other_versions: Resource::album_listings(&album.id, view("other-versions")),
-            related_albums: Resource::album_listings(&album.id, view("related-albums")),
+            other_versions: Resource::album_listings(&album.id, other_versions),
+            related_albums: Resource::album_listings(&album.id, related_albums),
             playlists: named_resources(&playlists, "playlists")
                 .map(|playlist| playlist.collection(Vec::new()))
                 .collect(),
@@ -1841,9 +1942,12 @@ impl CatalogProvider for AppleCatalog {
                 related_continuations.push((view, next));
             }
         }
-        if songs.next.is_some() || albums.next.is_some() || singles.next.is_some() {
+        let primary_pending =
+            songs.next.is_some() || albums.next.is_some() || singles.next.is_some();
+        if primary_pending || !related_continuations.is_empty() {
             preview(page.clone());
             // Apple's artist views start at ten songs. Larger continuation pages reduce round trips.
+            let album_continuation_query = [("include[albums]", "artists"), ("limit", "100")];
             let load = |next, query: &[(&str, &str)]| {
                 self.pages_with_query(
                     Page {
@@ -1854,77 +1958,79 @@ impl CatalogProvider for AppleCatalog {
                     query,
                 )
             };
-            let (songs, albums, singles) = std::thread::scope(|scope| {
-                let album_query = &album_credits;
+            std::thread::scope(|scope| {
+                let album_query = &album_continuation_query;
                 let load = &load;
-                let albums = albums
-                    .next
-                    .map(|next| scope.spawn(move || load(Some(next), album_query)));
-                let singles = singles
-                    .next
-                    .map(|next| scope.spawn(move || load(Some(next), album_query)));
-                let songs = load(
-                    songs.next,
-                    &[("include[songs]", "artists"), ("limit", "100")],
-                );
-                let albums = albums.map_or_else(
-                    || Ok(Ok(Vec::new())),
-                    |worker| {
-                        worker
-                            .join()
-                            .map_err(|_| CoreError::Network("Album loading worker failed".into()))
-                    },
-                );
-                let singles = singles.map_or_else(
-                    || Ok(Ok(Vec::new())),
-                    |worker| {
-                        worker
-                            .join()
-                            .map_err(|_| CoreError::Network("Singles loading worker failed".into()))
-                    },
-                );
-                Ok::<_, CoreError>((songs?, albums??, singles??))
-            })?;
-            append_artist_songs(&mut page, songs);
-            append_artist_releases(&mut page.artist.albums, &mut page.collections, albums);
-            append_artist_releases(
-                &mut page.artist.singles_and_eps,
-                &mut page.collections,
-                singles,
-            );
-            page.top_songs_complete = true;
-        }
-        if !related_continuations.is_empty() {
-            preview(page.clone());
-        }
-        std::thread::scope(|scope| {
-            let continuations: Vec<_> = related_continuations
-                .into_iter()
-                .map(|(view, next)| {
-                    let pending = scope.spawn(move || {
-                        // Keep earlier pages if a later supplemental request fails.
-                        let mut items = Vec::new();
-                        let _ = self.visit_continuation(
-                            Some(next),
-                            None,
-                            &album_credits,
-                            None,
-                            |resources, _| {
-                                items.extend(resources);
-                                ControlFlow::Continue(())
-                            },
-                        );
-                        items
-                    });
-                    (view, pending)
-                })
-                .collect();
-            for (view, pending) in continuations {
-                if let Ok(resources) = pending.join() {
-                    append_related_artist_view(&mut page, view, resources);
+                let related_workers: Vec<_> = related_continuations
+                    .into_iter()
+                    .map(|(view, next)| {
+                        let pending = scope.spawn(move || {
+                            // Keep earlier pages if a later supplemental request fails.
+                            let mut items = Vec::new();
+                            let _ = self.visit_continuation(
+                                Some(next),
+                                None,
+                                album_query,
+                                None,
+                                |resources, _| {
+                                    items.extend(resources);
+                                    ControlFlow::Continue(())
+                                },
+                            );
+                            items
+                        });
+                        (view, pending)
+                    })
+                    .collect();
+
+                if primary_pending {
+                    let albums = albums
+                        .next
+                        .map(|next| scope.spawn(move || load(Some(next), album_query)));
+                    let singles = singles
+                        .next
+                        .map(|next| scope.spawn(move || load(Some(next), album_query)));
+                    let songs = load(
+                        songs.next,
+                        &[("include[songs]", "artists"), ("limit", "100")],
+                    )?;
+                    let albums = albums.map_or_else(
+                        || Ok(Ok(Vec::new())),
+                        |worker| {
+                            worker.join().map_err(|_| {
+                                CoreError::Network("Album loading worker failed".into())
+                            })
+                        },
+                    )??;
+                    let singles = singles.map_or_else(
+                        || Ok(Ok(Vec::new())),
+                        |worker| {
+                            worker.join().map_err(|_| {
+                                CoreError::Network("Singles loading worker failed".into())
+                            })
+                        },
+                    )??;
+                    append_artist_songs(&mut page, songs);
+                    append_artist_releases(&mut page.artist.albums, &mut page.collections, albums);
+                    append_artist_releases(
+                        &mut page.artist.singles_and_eps,
+                        &mut page.collections,
+                        singles,
+                    );
+                    page.top_songs_complete = true;
+                    if !related_workers.is_empty() {
+                        preview(page.clone());
+                    }
                 }
-            }
-        });
+
+                for (view, pending) in related_workers {
+                    if let Ok(resources) = pending.join() {
+                        append_related_artist_view(&mut page, view, resources);
+                    }
+                }
+                Ok::<_, CoreError>(())
+            })?;
+        }
         Ok(page)
     }
 
@@ -2100,6 +2206,19 @@ impl CatalogProvider for AppleCatalog {
 
     fn artwork_identity(&self, url: &str) -> String {
         library_artwork_identity(url).unwrap_or_else(|| url.to_owned())
+    }
+
+    fn has_cached_artwork(&self, url: &str) -> bool {
+        let Ok(parsed) = Url::parse(url) else {
+            return false;
+        };
+        let public = public_artwork_url(&parsed);
+        let identity = if public {
+            Cow::Borrowed(parsed.as_str())
+        } else {
+            Cow::Owned(self.artwork_identity(parsed.as_str()))
+        };
+        self.artwork.is_cached(&identity, public)
     }
 }
 

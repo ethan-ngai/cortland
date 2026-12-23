@@ -34,6 +34,7 @@ struct LyricsAttributes {
     ttml_localizations: Option<String>,
 }
 
+const MAX_CACHED_LYRICS: usize = 256;
 const LYRICS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
 const LYRICS_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(250), Duration::from_millis(500)];
 
@@ -44,6 +45,9 @@ impl AppleCatalog {
         publish: &mut (dyn FnMut(&[LyricLine]) + Send),
     ) -> CoreResult<Vec<LyricLine>> {
         self.tokens.check_session()?;
+        if let Some(cached) = self.lyrics_cache.lock().unwrap().get(track_id) {
+            return Ok(cached.clone());
+        }
         let user = self.tokens.media_user_token()?.ok_or_else(|| {
             CoreError::AuthRequired("Apple Music subscriber sign-in required for lyrics".into())
         })?;
@@ -90,7 +94,7 @@ impl AppleCatalog {
         };
         // A restored queue can still reference a retired release. Keep the
         // queue identity, but use Apple's current equivalent for both variants.
-        lyrics_for_recording(track_id, &mut fetch, |id| {
+        let result = lyrics_for_recording(track_id, &mut fetch, |id| {
             let mut url = self.catalog_url(&["songs"])?;
             crate::catalog::request_song_equivalent(&mut url, id);
             let page: crate::wire::Page = self.request(&url, None)?;
@@ -98,7 +102,19 @@ impl AppleCatalog {
                 [song] if song.kind == "songs" && !song.id.is_empty() => Some(song.id.clone()),
                 _ => None,
             })
-        })
+        });
+        if let Ok(lines) = &result {
+            self.cache_lyrics(track_id, lines);
+        }
+        result
+    }
+
+    fn cache_lyrics(&self, track_id: &str, lines: &[LyricLine]) {
+        let mut cache = self.lyrics_cache.lock().unwrap();
+        if cache.len() >= MAX_CACHED_LYRICS && !cache.contains_key(track_id) {
+            cache.clear();
+        }
+        cache.insert(track_id.to_owned(), lines.to_vec());
     }
 }
 
@@ -519,7 +535,11 @@ fn parse_parts(node: Node<'_, '_>) -> VocalParts {
             let mut bg_spans = Vec::new();
             append_text(child, &mut bg_text, &mut bg_spans);
             if let Some(sub) = finish_subline(child, bg_text, bg_spans) {
-                background.push(sub);
+                let mut sub = sub;
+                strip_outer_parens(&mut sub);
+                if !sub.text.is_empty() {
+                    background.push(sub);
+                }
             }
         } else if !matches!(attr_local(child, "role"), Some("x-roman" | "x-translation")) {
             append_text(child, &mut text, &mut spans);
@@ -725,6 +745,57 @@ fn append_text(node: Node<'_, '_>, text: &mut String, spans: &mut Vec<LyricSpan>
                 end,
             });
         }
+    }
+}
+
+fn strip_outer_parens(sub: &mut LyricSubLine) {
+    loop {
+        let trimmed = sub.text.trim();
+        let Some((open, close)) = [('(', ')'), ('（', '）')]
+            .into_iter()
+            .find(|&(o, c)| trimmed.starts_with(o) && trimmed.ends_with(c))
+        else {
+            break;
+        };
+        // Only strip when the leading opener matches the trailing closer across the whole string.
+        let mut depth = 0usize;
+        let mut wraps_all = true;
+        let last_idx = trimmed.len() - close.len_utf8();
+        for (byte_idx, ch) in trimmed.char_indices() {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && byte_idx < last_idx {
+                    wraps_all = false;
+                    break;
+                }
+            }
+        }
+        if !wraps_all || depth != 0 {
+            break;
+        }
+        let leading_ws = sub.text.len() - sub.text.trim_start().len();
+        let inner_start = leading_ws + open.len_utf8();
+        let inner_end = sub.text.trim_end().len() - close.len_utf8();
+        if inner_start >= inner_end {
+            sub.text.clear();
+            sub.spans.clear();
+            break;
+        }
+        let inner = &sub.text[inner_start..inner_end];
+        let inner_lead_ws = inner.len() - inner.trim_start().len();
+        let slice_start = inner_start + inner_lead_ws;
+        let slice_end = inner_start + inner.trim_end().len();
+        let new_text = sub.text[slice_start..slice_end].to_owned();
+        let new_len = new_text.len();
+        sub.spans.retain_mut(|span| {
+            let s = span.range.start.saturating_sub(slice_start).min(new_len);
+            let e = span.range.end.saturating_sub(slice_start).min(new_len);
+            span.range = s..e;
+            s < e
+        });
+        sub.text = new_text;
     }
 }
 
@@ -1213,8 +1284,13 @@ mod tests {
         assert_eq!(&lyrics[0].text[lyrics[0].spans[1].range.clone()], "é");
         assert_eq!(lyrics[0].spans[1].end, Duration::from_millis(65_400));
         assert_eq!(lyrics[0].background.len(), 1);
-        assert_eq!(lyrics[0].background[0].vocal.text, "(声)");
+        assert_eq!(lyrics[0].background[0].vocal.text, "声");
         assert_eq!(lyrics[0].background[0].vocal.spans.len(), 1);
+        assert_eq!(
+            &lyrics[0].background[0].vocal.text
+                [lyrics[0].background[0].vocal.spans[0].range.clone()],
+            "声"
+        );
         assert_eq!(
             lyrics[0].background[0].vocal.start,
             Some(Duration::from_millis(65_300))
@@ -1240,5 +1316,48 @@ mod tests {
         assert_eq!(lyrics[2].text, "Together");
         assert_eq!(lyrics[2].vocalist, LyricVocalist::Primary);
         assert!(lyrics[2].spans.is_empty());
+    }
+
+    #[test]
+    fn strips_outer_parentheses_from_background_vocals_without_mangling_pairs() {
+        let mut wrapped = LyricSubLine {
+            text: "(Ooh, yeah)".to_owned(),
+            start: Some(Duration::from_millis(100)),
+            end: Some(Duration::from_millis(900)),
+            spans: vec![
+                LyricSpan {
+                    range: 1..4,
+                    start: Duration::from_millis(100),
+                    end: Duration::from_millis(400),
+                },
+                LyricSpan {
+                    range: 6..10,
+                    start: Duration::from_millis(500),
+                    end: Duration::from_millis(900),
+                },
+            ],
+        };
+        strip_outer_parens(&mut wrapped);
+        assert_eq!(wrapped.text, "Ooh, yeah");
+        assert_eq!(&wrapped.text[wrapped.spans[0].range.clone()], "Ooh");
+        assert_eq!(&wrapped.text[wrapped.spans[1].range.clone()], "yeah");
+
+        let mut fullwidth = LyricSubLine {
+            text: "（はぁ）".to_owned(),
+            start: None,
+            end: None,
+            spans: Vec::new(),
+        };
+        strip_outer_parens(&mut fullwidth);
+        assert_eq!(fullwidth.text, "はぁ");
+
+        let mut separate_pairs = LyricSubLine {
+            text: "(yeah) (uh)".to_owned(),
+            start: None,
+            end: None,
+            spans: Vec::new(),
+        };
+        strip_outer_parens(&mut separate_pairs);
+        assert_eq!(separate_pairs.text, "(yeah) (uh)");
     }
 }
