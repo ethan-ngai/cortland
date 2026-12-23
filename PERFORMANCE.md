@@ -294,3 +294,34 @@ The production stage uses the existing scroll `Div`, exact-height row slots driv
 Stereo EQ processes both channels together and dispatches once per block by active filter count. In 31 alternating release pairs on Apple Silicon, one second of generated PCM in 1,024-frame blocks took 346 to 159 µs with Bass Booster at 48 kHz, 589 to 278 µs with ten bands at 48 kHz, and 2,407 to 1,188 µs with ten bands and mono mixing at 192 kHz. The samples matched bit for bit. These timings isolate DSP and exclude decoding and output.
 
 Library Songs now shares the artwork grid’s focus handling and mounts eligible links near the viewport. For 1,000 synthetic songs in a hidden 1,200 × 780 macOS release window, median warm CPU draw time fell from 7.17 ms to 0.91 ms. The median of the p95 measurements fell from 9.12 ms to 1.23 ms. Each version ran three times in alternating order, with 30 draws at each of four scroll positions including the return to the top. With a fixed pointer outside the window, all four paired captures matched pixel for pixel. The fixture excluded network transfers and display presentation.
+
+## December 23 combined pass
+
+Fifteen areas were worked on separately against commit `536bb50`, then merged. Except where noted, the figures come from each area's own release fixtures before the merge and were not repeated on the merged build. Network rows use simulated servers. None of it covers signed-in playback, battery drain, Windows or Linux.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Offline demo footprint, hidden window | 174 MB | 155 MB |
+| Offline demo CPU in its first 15 s, hidden window | 0.25–0.31 s | 0.18–0.20 s |
+| App start to first frame | 190–208 ms | 123–126 ms |
+| Bytes written to save a volume change, 10,000-song queue | 11.3 MB | 0.8 KB |
+| Load a 5,000-song playlist, 80 ms per request | 4.3 s | 0.87 s |
+| Reopen an eligible album after relaunch, simulated delay | 104 ms | 0.33 ms |
+| Songs page draw, 100,000 songs | 98.9 ms | 2.09 ms |
+| Playing Next draw, 100,000 songs | 63.8 ms | 0.99 ms |
+| Playlist scroll draw, 10,000 songs | 3.18 ms | 1.57 ms |
+| Return to Home, slowest frame | 9.9 ms | 5.0 ms |
+| Lyrics CPU over 4 s at 120 Hz | 449 ms | 231 ms |
+| First artwork lookup on the UI thread | 1,374 µs | 4.8 µs |
+| 2160 px motion frame | 60.1 ms | 16.8 ms |
+| Start a song at 20 Mb/s | 956 ms | 266 ms |
+| Wakeups per second while streaming | 22.8 | 4.8 |
+| Metal GPU time per frame, playing | 2.43 ms | 0.32–0.37 ms |
+| Metal GPU time per frame, scrolling | 2.55 ms | 2.42 ms |
+| Clean release build | 159 s | 135 s |
+
+The first two rows were measured on the merged build at `d9477eb`, in three alternating pairs with the screen locked. Both versions used at most 0.01 s of CPU over the following 30 s, so a hidden, paused window has no measurable idle cost left to remove. Idle energy with a visible window is still unmeasured.
+
+Frames now start from the previous one and repaint only what changed. On the merged offline demo, 870 frames at 2720 × 1720 covering hover, playback, scrolling, lyrics, the queue, page changes and an appearance change matched a full redraw exactly. Of those, 651 reused the previous frame. The retained copy adds about 18.7 MB at that size. CPU encoding rose from 195 to 221 µs on row hover and from 226 to 251 µs while scrolling. Copying the window sets a floor of about 0.29 ms per frame, and scrolling changes most pixels, so it gains little.
+
+What remains is mostly fixed by round trips, key exchange, JPEG and audio decoding, the visible part of each page, and display refresh.
