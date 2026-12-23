@@ -6,6 +6,8 @@
 //! owns GPU resources, text rendering, Keychain access, and thermal notifications
 //! while leaving application lifecycle, windowing, and input to each platform backend.
 
+#[path = "../../damage.rs"]
+mod damage;
 mod dispatcher;
 pub mod display_link;
 mod fast;

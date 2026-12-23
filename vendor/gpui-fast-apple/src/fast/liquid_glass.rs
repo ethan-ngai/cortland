@@ -6,6 +6,7 @@
 //! SDF Snell refraction, chromatic dispersion, and two-sided specular rim over
 //! the live blurred + sharp scene behind it.
 
+use crate::damage::{Glass, History, Rect};
 use crate::metal_renderer::{
     GlobalInputIndex, InstanceBindings, MetalRenderer, QuadInputIndex, build_pipeline_state,
 };
@@ -206,11 +207,108 @@ fn glass_blur_regions(
         .then_some((regions, count))
 }
 
+type Extent = (usize, usize);
+
+fn half(extent: Extent) -> Extent {
+    ((extent.0 / 2).max(1), (extent.1 / 2).max(1))
+}
+
+/// The sizes the wide blur passes through, from the half-size blur down.
+/// Each pass reduces one axis, and the last pair blurs at 1/8 size.
+fn diffuse_extents((w, h): Extent) -> [Extent; 7] {
+    let [half, quarter, eighth] = [2, 4, 8].map(|n| ((w / n).max(1), (h / n).max(1)));
+    [
+        half,
+        (quarter.0, half.1),
+        quarter,
+        (eighth.0, quarter.1),
+        eighth,
+        eighth,
+        eighth,
+    ]
+}
+
+/// The pixels of the frame that painting a glass quad may sample.
+fn sampled_region(quad: &Quad, viewport: Size<DevicePixels>, scale: f32) -> Option<Rect> {
+    let angle = glass_angle(quad)?;
+    let full = (
+        viewport.width.0.max(1) as usize,
+        viewport.height.0.max(1) as usize,
+    );
+    let quads = std::slice::from_ref(quad);
+    let vertical = if angle < -7338.5 {
+        diffuse_blur_scissors(quads, viewport, &diffuse_extents(full), scale)?.0
+    } else {
+        glass_blur_scissors(quads, viewport, half(full).0, half(full).1)?.1
+    };
+    let horizontal = blur_source_scissor(vertical, half(full), half(full), false, 1.0);
+    let blurred = blur_source_scissor(horizontal, half(full), full, true, 1.0);
+    let rect =
+        |r: MTLScissorRect| [r.x, r.y, r.x + r.width, r.y + r.height].map(|edge| edge as i32);
+    let sharp = glass_sample_bounds(quads, viewport, true)
+        .and_then(|bounds| texture_scissor(bounds, viewport, full.0, full.1));
+    Some(sharp.map_or(rect(blurred), |sharp| {
+        crate::damage::union(rect(blurred), rect(sharp))
+    }))
+}
+
+/// Lists the glass quads that paint anything, for damage tracking.
+pub(crate) fn find_glass(scene: &gpui::Scene, viewport: Size<DevicePixels>) -> Vec<Glass> {
+    let mut found = Vec::new();
+    if !scene.quads.iter().any(is_liquid_glass_quad) {
+        return found;
+    }
+    for batch in scene.batches() {
+        let gpui::PrimitiveBatch::Quads(range) = batch else {
+            continue;
+        };
+        let mut start = range.start;
+        for run in
+            scene.quads[range].chunk_by(|a, b| is_liquid_glass_quad(a) == is_liquid_glass_quad(b))
+        {
+            let scale = diffuse_scale(run).unwrap_or(0.0);
+            for (offset, quad) in run.iter().enumerate() {
+                let Some(reads) = sampled_region(quad, viewport, scale) else {
+                    continue;
+                };
+                let unseen = run[..offset]
+                    .iter()
+                    .map(|other| other.bounds.intersect(&other.content_mask.bounds))
+                    .filter(|painted| {
+                        crate::damage::intersects(reads, crate::damage::outer(painted))
+                    })
+                    .fold(0, |key, painted| crate::damage::hash(key, &painted, 0));
+                found.push(Glass {
+                    index: start + offset,
+                    reads,
+                    // Only tinted glass shows the wide blur.
+                    scale: if is_tinted_glass_quad(quad) {
+                        scale
+                    } else {
+                        0.0
+                    },
+                    unseen,
+                });
+            }
+            start += run.len();
+        }
+    }
+    found
+}
+
+/// The scale of a run's wide blur, if any of it needs one.
+fn diffuse_scale(quads: &[Quad]) -> Option<f32> {
+    quads
+        .iter()
+        .find(|quad| is_tinted_glass_quad(quad))
+        .map(second_stop_position)
+}
+
 /// Include bilinear support and retain the original UV mapping through downsampling.
 fn blur_source_scissor(
     output: MTLScissorRect,
-    dst: &ProtocolObject<dyn MTLTexture>,
-    src: &ProtocolObject<dyn MTLTexture>,
+    (dst_w, dst_h): Extent,
+    (w, h): Extent,
     horizontal: bool,
     sample_step: f32,
 ) -> MTLScissorRect {
@@ -220,8 +318,6 @@ fn blur_source_scissor(
     } else {
         (1, kernel_pad)
     };
-    let (w, h) = (src.width(), src.height());
-    let (dst_w, dst_h) = (dst.width(), dst.height());
     let x = (output.x * w / dst_w).saturating_sub(pad_x);
     let y = (output.y * h / dst_h).saturating_sub(pad_y);
     let right = (((output.x + output.width) * w).div_ceil(dst_w) + pad_x).min(w);
@@ -243,7 +339,7 @@ fn diffuse_sample_step(pass: usize, display_scale: f32) -> f32 {
 fn diffuse_blur_scissors(
     quads: &[Quad],
     viewport: Size<DevicePixels>,
-    chain: &[&ProtocolObject<dyn MTLTexture>; 7],
+    chain: &[Extent; 7],
     display_scale: f32,
 ) -> Option<(MTLScissorRect, [MTLScissorRect; 6])> {
     // Tinted glass samples from within 0.35 times the ordinary
@@ -256,13 +352,7 @@ fn diffuse_blur_scissors(
         .filter(|bounds| !bounds.is_empty())
         .reduce(|left, right| left.union(&right))?
         .dilate(reach);
-    let final_texture = chain[6];
-    let mut sampled = texture_scissor(
-        bounds,
-        viewport,
-        final_texture.width(),
-        final_texture.height(),
-    )?;
+    let mut sampled = texture_scissor(bounds, viewport, chain[6].0, chain[6].1)?;
     let mut scissors = [sampled; 6];
     for (index, textures) in chain.windows(2).enumerate().rev() {
         scissors[index] = sampled;
@@ -274,9 +364,8 @@ fn diffuse_blur_scissors(
             diffuse_sample_step(index, display_scale),
         );
     }
-    let blur_b = chain[0];
     if let Some(ordinary) = glass_sample_bounds(quads, viewport, false)
-        .and_then(|bounds| texture_scissor(bounds, viewport, blur_b.width(), blur_b.height()))
+        .and_then(|bounds| texture_scissor(bounds, viewport, chain[0].0, chain[0].1))
     {
         let x = sampled.x.min(ordinary.x);
         let y = sampled.y.min(ordinary.y);
@@ -314,6 +403,7 @@ impl LiquidGlassState {
             "lg_fullscreen_vertex",
             "lg_blur_h_fragment",
             MTLPixelFormat::BGRA8Unorm,
+            false,
         )?;
         let blur_v_pipeline = build_post_pipeline(
             device,
@@ -322,6 +412,7 @@ impl LiquidGlassState {
             "lg_fullscreen_vertex",
             "lg_blur_v_fragment",
             MTLPixelFormat::BGRA8Unorm,
+            false,
         )?;
         let glass_pipeline = build_pipeline_state(
             device,
@@ -344,6 +435,13 @@ impl LiquidGlassState {
         })
     }
 
+    pub(crate) fn release_targets(&mut self) {
+        self.snapshot_tex = None;
+        self.blur_a_tex = None;
+        self.blur_b_tex = None;
+        self.diffuse_tex = None;
+    }
+
     fn ensure_textures(
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
@@ -352,8 +450,7 @@ impl LiquidGlassState {
         needs_diffuse_blur: bool,
     ) -> Result<()> {
         let (w, h, format) = (target.width(), target.height(), target.pixelFormat());
-        let half_w = (w / 2).max(1);
-        let half_h = (h / 2).max(1);
+        let (half_w, half_h) = half((w, h));
 
         if needs_snapshot
             && self
@@ -373,24 +470,15 @@ impl LiquidGlassState {
             self.diffuse_tex = None;
         }
         if needs_diffuse_blur && self.diffuse_tex.is_none() {
-            let quarter_w = (w / 4).max(1);
-            let quarter_h = (h / 4).max(1);
-            let eighth_w = (w / 8).max(1);
-            let eighth_h = (h / 8).max(1);
-            // Reduce one axis per pass and finish with a symmetric 1/8 blur.
-            self.diffuse_tex = Some([
-                create_private_texture(device, quarter_w, half_h, format)?,
-                create_private_texture(device, quarter_w, quarter_h, format)?,
-                create_private_texture(device, eighth_w, quarter_h, format)?,
-                create_private_texture(device, eighth_w, eighth_h, format)?,
-                create_private_texture(device, eighth_w, eighth_h, format)?,
-            ]);
+            let [_, a, b, c, d, e, _] = diffuse_extents((w, h));
+            let create = |(w, h)| create_private_texture(device, w, h, format);
+            self.diffuse_tex = Some([create(a)?, create(b)?, create(c)?, create(d)?, create(e)?]);
         }
         Ok(())
     }
 }
 
-fn create_private_texture(
+pub(crate) fn create_private_texture(
     device: &ProtocolObject<dyn MTLDevice>,
     w: usize,
     h: usize,
@@ -409,13 +497,14 @@ fn create_private_texture(
         .context("allocating Liquid Glass backdrop texture")
 }
 
-fn build_post_pipeline(
+pub(crate) fn build_post_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     library: &ProtocolObject<dyn MTLLibrary>,
     label: &str,
     vertex_fn_name: &str,
     fragment_fn_name: &str,
     pixel_format: MTLPixelFormat,
+    beside_depth: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
     let vertex_fn = library
         .newFunctionWithName(&NSString::from_str(vertex_fn_name))
@@ -432,6 +521,9 @@ fn build_post_pipeline(
     let color_attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
     color_attachment.setPixelFormat(pixel_format);
     color_attachment.setBlendingEnabled(false);
+    if beside_depth {
+        descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+    }
 
     device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
@@ -548,6 +640,8 @@ pub(crate) fn draw_quads_or_glass(
     depth_texture: &ProtocolObject<dyn MTLTexture>,
     viewport_size: Size<DevicePixels>,
     depth_scale: f32,
+    // Set while repainting one rectangle of the retained base.
+    damage: Option<(&History, Rect)>,
     encoder: &mut Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
 ) -> Result<()> {
     let slice = &scene.quads[range.clone()];
@@ -567,7 +661,19 @@ pub(crate) fn draw_quads_or_glass(
         if !is_glass {
             renderer.draw_quads(i..j, instance_bindings, encoder);
         } else {
-            let quads = &scene.quads[i..j];
+            // Glass the damage misses keeps its pixels. The damage holds all
+            // that the rest of the run samples.
+            let mut diffuse_scale = diffuse_scale(&scene.quads[i..j]);
+            let touched: Vec<Quad>;
+            let quads = match damage {
+                None => &scene.quads[i..j],
+                Some((history, rect)) => {
+                    let glass = || history.glass(rect).filter(|g| (i..j).contains(&g.index));
+                    diffuse_scale = glass().map(|glass| glass.scale).find(|scale| *scale != 0.0);
+                    touched = glass().map(|glass| scene.quads[glass.index]).collect();
+                    &touched
+                }
+            };
             if !quads
                 .iter()
                 .any(|quad| !quad.bounds.intersect(&quad.content_mask.bounds).is_empty())
@@ -580,10 +686,6 @@ pub(crate) fn draw_quads_or_glass(
             encoder.endEncoding();
 
             // 2. Ensure private snapshot & half-res blur textures match `texture`.
-            let diffuse_scale = quads
-                .iter()
-                .find(|quad| is_tinted_glass_quad(quad))
-                .map(second_stop_position);
             let needs_diffuse_blur = diffuse_scale.is_some();
             let read_target = texture.usage().contains(MTLTextureUsage::ShaderRead);
             let needs_snapshot = !read_target
@@ -693,19 +795,22 @@ pub(crate) fn draw_quads_or_glass(
                 )
             });
             let diffuse_scissors = diffuse_chain.as_ref().and_then(|(chain, scale)| {
-                diffuse_blur_scissors(quads, viewport_size, chain, *scale)
+                let extents = chain.map(|texture| (texture.width(), texture.height()));
+                diffuse_blur_scissors(quads, viewport_size, &extents, *scale)
             });
-            let scissors = if needs_diffuse_blur {
+            let half_size = (blur_b.width(), blur_b.height());
+            // Tinted glass outside the window leaves the rest an ordinary blur.
+            let scissors = if diffuse_scissors.is_some() {
                 diffuse_scissors.map(|(vertical, _)| {
                     (
-                        blur_source_scissor(vertical, &blur_b, &blur_a, false, 1.0),
+                        blur_source_scissor(vertical, half_size, half_size, false, 1.0),
                         vertical,
                     )
                 })
             } else {
                 glass_blur_scissors(quads, viewport_size, blur_b.width(), blur_b.height())
             };
-            let regions = if needs_diffuse_blur {
+            let regions = if diffuse_scissors.is_some() {
                 None
             } else {
                 scissors.and_then(|union| {
@@ -770,6 +875,9 @@ pub(crate) fn draw_quads_or_glass(
                 depth_scale,
                 &renderer.depth_test_state,
             )?;
+            if let Some((_, rect)) = damage {
+                encoder.setScissorRect(crate::fast::retained::scissor(rect));
+            }
             encoder.setRenderPipelineState(&renderer.liquid_glass.glass_pipeline);
             // SAFETY: Buffer & texture bindings match `quad_vertex` and `lg_glass_fragment`.
             unsafe {

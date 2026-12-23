@@ -5,6 +5,8 @@
 using namespace metal;
 
 constant uint SIMPLE_PRIMITIVE_FLAG = 1u << 31;
+// A gradient that fills its quad to the edges, without corners or a border.
+constant uint PLAIN_GRADIENT_FLAG = 1u << 30;
 
 float4 hsla_to_rgba(Hsla hsla);
 float3 srgb_to_linear(float3 color);
@@ -102,8 +104,16 @@ vertex QuadFragmentInput quad_vertex(
   bool simple = !is_shaped(quad) && quad.background.tag == 0u;
   PreparedBackground background = prepare_background(quad.background);
 
+  // A pixel whose center lies on an edge is antialiased.
+  float4 edges = float4(quad.bounds.origin.x, quad.bounds.origin.y,
+                        quad.bounds.origin.x + quad.bounds.size.width,
+                        quad.bounds.origin.y + quad.bounds.size.height);
+  bool plain_gradient = !is_shaped(quad) && quad.background.tag == 1u &&
+                        all(edges == floor(edges));
+
   return QuadFragmentInput{
-      quad_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
+      quad_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u) |
+          (plain_gradient ? PLAIN_GRADIENT_FLAG : 0u),
       device_position,
       border_color,
       background};
@@ -114,6 +124,11 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                               [[buffer(QuadInputIndex_Quads)]]) {
   if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
     return input.background.color0;
+  }
+  if ((input.quad_id & PLAIN_GRADIENT_FLAG) != 0u) {
+    uint quad_id = input.quad_id & ~PLAIN_GRADIENT_FLAG;
+    return background_color(input.background, quads[quad_id].background,
+                            quads[quad_id].bounds, input.position.xy);
   }
 
   Quad quad = quads[input.quad_id];
@@ -1385,6 +1400,17 @@ vertex LgFullscreenOut lg_fullscreen_vertex(uint vid [[vertex_id]]) {
   return LgFullscreenOut{float4(pos, 0.0, 1.0), uv};
 }
 
+// The retained base: copied under each frame, and cleared where it is repainted.
+fragment float4 base_copy_fragment(LgFullscreenOut in [[stage_in]],
+                                   texture2d<float> base [[texture(0)]]) {
+  return base.read(uint2(in.position.xy));
+}
+
+fragment float4 base_clear_fragment(LgFullscreenOut in [[stage_in]],
+                                    constant float4 &color [[buffer(0)]]) {
+  return color;
+}
+
 // Light ~2.5pt separable Gaussian frost (preserves recognizable shapes behind glass
 // like Apple's real Liquid Glass instead of turning background text into flat mush).
 constant float LG_BLUR_WEIGHTS[5] = {
@@ -1460,7 +1486,7 @@ fragment float4 lg_glass_fragment(
     texture2d<float> backdrop_diffuse [[texture(2)]]) {
   constexpr sampler linear_clamp(coord::normalized, address::clamp_to_edge, filter::linear);
 
-  Quad quad = quads[input.quad_id];
+  Quad quad = quads[input.quad_id & ~PLAIN_GRADIENT_FLAG];
   float2 q_origin = float2(quad.bounds.origin.x, quad.bounds.origin.y);
   float2 q_size = float2(quad.bounds.size.width, quad.bounds.size.height);
   float2 half_size = q_size * 0.5;

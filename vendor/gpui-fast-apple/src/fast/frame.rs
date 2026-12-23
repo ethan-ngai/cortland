@@ -3,11 +3,16 @@
 use super::{
     CFRetained, CVMetalTexture, DevicePixels, GlobalInputIndex, InstanceBindings,
     InstanceBufferWriter, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLRenderCommandEncoder, MTLTexture, MTLViewport, MetalRenderer, PaintedPath, PrimitiveBatch,
-    ProtocolObject, Result, Retained, Scene, Size, mem, new_command_encoder_for_texture, ptr,
-    quad_depth, quad_depth_scale,
+    MTLLoadAction, MTLRenderCommandEncoder, MTLTexture, MTLViewport, MetalRenderer, PaintedPath,
+    PrimitiveBatch, ProtocolObject, Result, Retained, Scene, Size, mem,
+    new_command_encoder_for_texture, ptr, quad_depth, quad_depth_scale,
+};
+use crate::{
+    damage::{MONOCHROME, NATIVE_VIEWS, PATHS, POLYCHROME, QUADS, SHADOWS, UNDERLINES},
+    fast::retained::Portion,
 };
 use anyhow::Context as _;
+use std::ops::Range;
 
 impl MetalRenderer {
     pub(super) fn fast_frame(
@@ -19,21 +24,30 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-        if scene.layers.frames.is_empty() {
-            return self.draw_primitives_to_texture(
-                scene,
-                instance_bindings,
-                texture,
-                viewport_size,
-                surface_textures,
-            );
-        }
         let command_queue = self.command_queue.clone();
         let command_buffer = command_queue
             .commandBuffer()
             .context("creating command buffer")?;
         let alpha = if self.opaque { 1. } else { 0. };
         crate::fast::dynamic_textures::encode_uploads(&command_buffer);
+        let clear = MTLClearColor {
+            red: 0.,
+            green: 0.,
+            blue: 0.,
+            alpha,
+        };
+        if self.encode_retained_frame(
+            scene,
+            instance_bindings,
+            writer,
+            texture,
+            viewport_size,
+            &command_buffer,
+            clear,
+            surface_textures,
+        )? {
+            return Ok(command_buffer);
+        }
         self.encode_fast_scene(
             scene,
             instance_bindings,
@@ -41,12 +55,7 @@ impl MetalRenderer {
             texture,
             viewport_size,
             &command_buffer,
-            MTLClearColor {
-                red: 0.,
-                green: 0.,
-                blue: 0.,
-                alpha,
-            },
+            clear,
             surface_textures,
         )?;
         Ok(command_buffer)
@@ -76,6 +85,7 @@ impl MetalRenderer {
             &depth_texture,
             viewport_size,
             preserve_depth,
+            MTLLoadAction::Clear,
             clear,
         )?;
         crate::fast::rounded_clip::default_mask(&encoder);
@@ -89,6 +99,7 @@ impl MetalRenderer {
             surface_textures,
             None,
             Some((command_buffer, texture, &depth_texture)),
+            Portion::All,
         );
         encoder.endEncoding();
         result
@@ -110,6 +121,7 @@ impl MetalRenderer {
             &ProtocolObject<dyn MTLTexture>,
             &ProtocolObject<dyn MTLTexture>,
         )>,
+        portion: Portion<'_>,
     ) -> Result<()> {
         self.fast_layers.note_composited(scene);
         let depth_scale = if parent_depth.is_some() {
@@ -133,13 +145,71 @@ impl MetalRenderer {
         }
 
         if parent_depth.is_none() {
-            self.draw_opaque_quads(scene.quads.len(), instance_bindings, command_encoder);
+            let all = 0..scene.quads.len();
+            let draw = |quads| self.draw_opaque_quads(quads, instance_bindings, command_encoder);
+            match portion {
+                Portion::All => draw(all),
+                Portion::Base(history, rect) => {
+                    // Glass can see the opaque quads above it.
+                    if history.covers(rect) {
+                        history.over(QUADS, all.clone()).for_each(draw);
+                    }
+                    history.base(QUADS, all, rect).for_each(draw);
+                }
+                Portion::Over(history) => history.over(QUADS, all).for_each(draw),
+            }
         }
         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
 
         let mut quad_cursor: u32 = 0;
         let mut path_tile_cursor = 0;
+        let damage = match portion {
+            Portion::Base(history, rect) => Some((history, rect)),
+            _ => None,
+        };
+        let mut runs: Vec<Range<usize>> = Vec::new();
         for batch in scene.batches() {
+            let (kind, range) = match &batch {
+                PrimitiveBatch::Shadows(range) => (SHADOWS, range),
+                PrimitiveBatch::Quads(range) => (QUADS, range),
+                PrimitiveBatch::Paths(range) => (PATHS, range),
+                PrimitiveBatch::Underlines(range) => (UNDERLINES, range),
+                PrimitiveBatch::MonochromeSprites { range, .. } => (MONOCHROME, range),
+                PrimitiveBatch::PolychromeSprites { range, .. } => (POLYCHROME, range),
+                // Only whole frames hold video surfaces.
+                PrimitiveBatch::Surfaces(range) | PrimitiveBatch::NativeViews(range) => {
+                    (NATIVE_VIEWS, range)
+                }
+                PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
+            };
+            let all = range.clone();
+            runs.clear();
+            match portion {
+                Portion::All => runs.push(all.clone()),
+                Portion::Base(history, rect) => runs.extend(history.base(kind, all.clone(), rect)),
+                Portion::Over(history) => runs.extend(history.over(kind, all.clone())),
+            }
+            if kind == QUADS {
+                quad_cursor += all.len() as u32;
+            }
+            if kind == PATHS {
+                // The buffer holds the tiles of every path, drawn or not.
+                let mut next = all.start;
+                let mut advance = |paths: Range<usize>| {
+                    let tiles = scene.paths[paths].iter().map(PaintedPath::tile_count);
+                    path_tile_cursor += tiles.sum::<usize>();
+                    path_tile_cursor
+                };
+                for run in &mut runs {
+                    let start = advance(next..run.start);
+                    next = run.end;
+                    *run = start..advance(run.clone());
+                }
+                advance(next..all.end);
+            }
+            if runs.is_empty() {
+                continue;
+            }
             // Quad shaders assign each quad its own depth.
             // In every other batch type, the depth is fixed to the position of the quad cursor.
             let (znear, zfar) = if let Some(depth) = parent_depth {
@@ -159,92 +229,90 @@ impl MetalRenderer {
                 zfar,
             });
 
-            match batch {
-                PrimitiveBatch::Shadows(range) => {
-                    self.draw_shadows(range, instance_bindings, command_encoder)
-                }
-                PrimitiveBatch::Quads(range) => {
-                    quad_cursor += range.len() as u32;
-                    if let Some((cmd_buf, target_tex, depth_tex)) = glass_target
-                        && clips.is_empty()
-                    {
-                        crate::fast::liquid_glass::draw_quads_or_glass(
+            for range in runs.drain(..) {
+                match &batch {
+                    PrimitiveBatch::Shadows(_) => {
+                        self.draw_shadows(range, instance_bindings, command_encoder)
+                    }
+                    PrimitiveBatch::Quads(_) => {
+                        if let Some((cmd_buf, target_tex, depth_tex)) = glass_target
+                            && clips.is_empty()
+                        {
+                            crate::fast::liquid_glass::draw_quads_or_glass(
+                                self,
+                                scene,
+                                range,
+                                instance_bindings,
+                                cmd_buf,
+                                target_tex,
+                                depth_tex,
+                                viewport_size,
+                                depth_scale,
+                                damage,
+                                command_encoder,
+                            )?;
+                        } else {
+                            self.draw_quads(range, instance_bindings, command_encoder);
+                        }
+                    }
+                    PrimitiveBatch::Paths(_) => {
+                        self.draw_path_tiles(range, instance_bindings, command_encoder)
+                    }
+                    PrimitiveBatch::Underlines(_) => {
+                        self.draw_underlines(range, instance_bindings, command_encoder)
+                    }
+                    PrimitiveBatch::MonochromeSprites { texture_id, .. } => self
+                        .draw_monochrome_sprites(
+                            *texture_id,
+                            range,
+                            instance_bindings,
+                            command_encoder,
+                        ),
+                    PrimitiveBatch::PolychromeSprites { texture_id, .. } => {
+                        if crate::fast::rounded_clip::draw_group(
                             self,
                             scene,
-                            range,
-                            instance_bindings,
-                            cmd_buf,
-                            target_tex,
-                            depth_tex,
+                            *texture_id,
+                            range.clone(),
+                            writer,
                             viewport_size,
-                            depth_scale,
                             command_encoder,
-                        )?;
-                    } else {
-                        self.draw_quads(range, instance_bindings, command_encoder);
-                    }
-                }
-                PrimitiveBatch::Paths(range) => {
-                    let tiles_start = path_tile_cursor;
-                    path_tile_cursor += scene.paths[range]
-                        .iter()
-                        .map(PaintedPath::tile_count)
-                        .sum::<usize>();
-                    self.draw_path_tiles(
-                        tiles_start..path_tile_cursor,
-                        instance_bindings,
-                        command_encoder,
-                    )
-                }
-                PrimitiveBatch::Underlines(range) => {
-                    self.draw_underlines(range, instance_bindings, command_encoder)
-                }
-                PrimitiveBatch::MonochromeSprites { texture_id, range } => self
-                    .draw_monochrome_sprites(texture_id, range, instance_bindings, command_encoder),
-                PrimitiveBatch::PolychromeSprites { texture_id, range } => {
-                    if crate::fast::rounded_clip::draw_group(
-                        self,
-                        scene,
-                        texture_id,
-                        range.clone(),
-                        writer,
-                        viewport_size,
-                        command_encoder,
-                        clips,
-                        surface_textures,
-                        znear,
-                    )? {
-                        // The nested scene used its own depth constants and tile runs.
-                        unsafe {
-                            command_encoder.setVertexBytes_length_atIndex(
-                                ptr::NonNull::from(&depth_scale).cast(),
-                                mem::size_of_val(&depth_scale),
-                                GlobalInputIndex::DepthScale as usize,
+                            clips,
+                            surface_textures,
+                            znear,
+                        )? {
+                            // The nested scene used its own depth constants and tile runs.
+                            unsafe {
+                                command_encoder.setVertexBytes_length_atIndex(
+                                    ptr::NonNull::from(&depth_scale).cast(),
+                                    mem::size_of_val(&depth_scale),
+                                    GlobalInputIndex::DepthScale as usize,
+                                );
+                            }
+                            self.fast_layers.note_composited(scene);
+                        } else {
+                            self.draw_polychrome_sprites(
+                                *texture_id,
+                                range,
+                                instance_bindings,
+                                command_encoder,
                             );
                         }
-                        self.fast_layers.note_composited(scene);
-                    } else {
-                        self.draw_polychrome_sprites(
-                            texture_id,
-                            range,
+                    }
+                    PrimitiveBatch::Surfaces(_) => {
+                        self.draw_surfaces(
+                            &scene.surfaces[range.clone()],
+                            range.start,
                             instance_bindings,
                             command_encoder,
-                        );
+                            surface_textures,
+                        )?;
                     }
+                    PrimitiveBatch::NativeViews(_) => {
+                        self.draw_native_views(range, instance_bindings, command_encoder)
+                    }
+                    PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
                 }
-                PrimitiveBatch::Surfaces(range) => {
-                    self.draw_surfaces(
-                        &scene.surfaces[range.clone()],
-                        range.start,
-                        instance_bindings,
-                        command_encoder,
-                        surface_textures,
-                    )?;
-                }
-                PrimitiveBatch::NativeViews(range) => {
-                    self.draw_native_views(range, instance_bindings, command_encoder)
-                }
-                PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
             }
         }
 

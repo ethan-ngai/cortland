@@ -17,6 +17,7 @@ pub(crate) mod dynamic_textures;
 pub(crate) mod font_fallbacks;
 pub(crate) mod layers;
 pub(crate) mod liquid_glass;
+pub(crate) mod retained;
 pub(crate) mod rounded_clip;
 #[cfg(feature = "font-kit")]
 pub(crate) mod text_system;

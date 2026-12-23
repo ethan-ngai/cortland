@@ -160,6 +160,7 @@ pub(crate) fn draw_group(
             surface_textures,
             Some(parent_depth),
             None,
+            crate::fast::retained::Portion::All,
         );
         clips.pop();
         drawn?;

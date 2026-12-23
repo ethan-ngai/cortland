@@ -24,6 +24,7 @@ impl MetalAtlas {
             supports_shared_storage,
             monochrome_textures: AtlasTextureList::default(),
             polychrome_textures: AtlasTextureList::default(),
+            versions: 0,
         })))
     }
 
@@ -37,6 +38,13 @@ impl MetalAtlas {
     ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
         Some(self.0.lock().backend.texture(id)?.metal_texture.clone())
     }
+
+    /// Changes whenever a place in the texture may show another image than
+    /// before under the same tile. Zero for a texture that does not exist.
+    pub(crate) fn version(&self, id: AtlasTextureId) -> u64 {
+        let state = self.0.lock();
+        state.backend.texture(id).map_or(0, |texture| texture.version)
+    }
 }
 
 struct MetalAtlasTextures {
@@ -44,6 +52,8 @@ struct MetalAtlasTextures {
     supports_shared_storage: bool,
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
+    /// Counts textures made and tiles freed, never reused across textures.
+    versions: u64,
 }
 
 impl PlatformAtlas for MetalAtlas {
@@ -92,6 +102,8 @@ impl AtlasBackend for MetalAtlasTextures {
         if let Some(mut texture) = texture_slot.take() {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
+            self.versions += 1;
+            texture.version = self.versions;
             if texture.is_unreferenced() {
                 textures.free_list.push(id.index as usize);
             } else {
@@ -195,6 +207,7 @@ impl MetalAtlasTextures {
             index
         });
 
+        self.versions += 1;
         let atlas_texture = MetalAtlasTexture {
             id: AtlasTextureId {
                 index: index as u32,
@@ -203,6 +216,7 @@ impl MetalAtlasTextures {
             allocator: etagere::BucketedAtlasAllocator::new(size_to_etagere(size)),
             metal_texture,
             live_atlas_keys: 0,
+            version: self.versions,
         };
 
         Ok(texture_list.textures[index].insert(atlas_texture))
@@ -223,6 +237,7 @@ struct MetalAtlasTexture {
     allocator: BucketedAtlasAllocator,
     metal_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     live_atlas_keys: u32,
+    version: u64,
 }
 
 impl MetalAtlasTexture {
