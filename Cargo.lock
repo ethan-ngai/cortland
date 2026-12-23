@@ -5758,8 +5758,6 @@ dependencies = [
 [[package]]
 name = "openjoc-render"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4ddaf8770b21a69704d96beb434681ca1a3a7d4312bd0838f952c2426b35a3c"
 dependencies = [
  "rustfft",
 ]

@@ -114,6 +114,9 @@ gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 # Carry native artwork streams until Playwire exposes byte-backed publication.
 playwire = { path = "vendor/playwire" }
 
+# Render headphone Atmos with a faster filter on ARM.
+openjoc-render = { path = "vendor/openjoc-render" }
+
 # GPUI Kit always depends on stock GPUI next to the selected GPUI Fast engine,
 # and OpenJOC always embeds its second HRTF set. Cortland uses neither.
 gpui-pre = { path = "vendor/unused/gpui-pre" }
