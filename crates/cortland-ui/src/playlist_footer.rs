@@ -3,7 +3,6 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::SpringIconButton,
-        item_menu::{MenuAction, MenuTarget},
         loading_indicator::{delayed_loading_opacity, loading_indicator},
         shelf::{Shelf, ShelfLayout, section_heading},
         staggered_reveal::StaggeredReveal,
@@ -11,7 +10,8 @@ use crate::{
     },
     views::search::{ArtworkCaption, SearchHit, artwork_tile, compact_song_result},
 };
-use cortland_core::{CatalogResults, CoreResult, LibraryUpdate, SearchResultId};
+use cortland_core::{CatalogResults, CoreResult, SearchResultId};
+use song_edits::PlaylistInsert;
 use std::cell::RefCell;
 
 const CONTROL_SIZE: f32 = 32.;
@@ -31,6 +31,16 @@ pub(super) struct PlaylistFooter {
     adding: Option<String>,
     confirmed_additions: Vec<Track>,
     add_failed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuggestionOutcome {
+    Added,
+    /// The listener has to decide about duplicates first.
+    Asked,
+    Failed,
+    /// An undo or redo changed the playlist instead.
+    Replayed,
 }
 
 #[derive(Default)]
@@ -187,7 +197,13 @@ impl CortlandApp {
         cx.notify();
     }
 
-    fn add_playlist_suggestion(&mut self, id: String, song: Track, cx: &mut Context<Self>) {
+    fn add_playlist_suggestion(
+        &mut self,
+        id: String,
+        song: Track,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(playlist) = self.active_collection().filter(|playlist| {
             playlist.id == id && self.playlist_can_edit(playlist) && self.collection_tracks_ready()
         }) else {
@@ -200,41 +216,44 @@ impl CortlandApp {
         {
             return;
         }
-        let target = MenuTarget::song(&song.id);
-        if !self.is_live() {
-            self.apply_item_update(MenuAction::AppendTo(id), &target, cx);
+        if !self.can_insert_into_playlist(&id) {
             return;
         }
-        let song_id = song.id.clone();
-        if self.request_library_update(
-            cx,
-            LibraryUpdate::AppendTracks {
-                snapshot: None,
-                playlist: id.clone(),
-                tracks: vec![SearchResultId::Song(song_id.clone())],
-            },
-            {
-                let id = id.clone();
-                move |app, result, cx| {
-                    let footer = app.playlist_footers.get_mut(&id).unwrap();
-                    footer.adding = None;
-                    footer.add_failed = result.is_err();
-                    if result.is_ok() {
-                        footer.confirmed_additions.push(song);
-                        footer.availability.get_mut().revision = None;
-                        app.apply_item_update(MenuAction::AppendTo(id), &target, cx);
-                    } else {
-                        // A failed response can follow an accepted write.
-                        app.refresh_edited_playlist(id, cx);
-                    }
-                }
-            },
-        ) {
+        if self.is_live() {
             let footer = self.playlist_footers.get_mut(&id).unwrap();
-            footer.adding = Some(song_id);
+            footer.adding = Some(song.id.clone());
             footer.add_failed = false;
-            cx.notify();
         }
+        self.insert_into_playlist(
+            PlaylistInsert {
+                playlist: id,
+                items: vec![SearchResultId::Song(song.id)],
+                before: None,
+                window: window.window_handle(),
+            },
+            cx,
+        );
+    }
+
+    /// Settle the suggestion being added once its playlist write ends.
+    pub(super) fn finish_playlist_suggestion(&mut self, id: &str, outcome: SuggestionOutcome) {
+        let Some(footer) = self.playlist_footers.get_mut(id) else {
+            return;
+        };
+        if outcome == SuggestionOutcome::Replayed {
+            footer.confirmed_additions.clear();
+        } else if let Some(song) = footer.adding.take() {
+            footer.add_failed = outcome == SuggestionOutcome::Failed;
+            if outcome == SuggestionOutcome::Added
+                && let Some(Ok(songs)) = &footer.songs
+            {
+                // Hide it until the refreshed playlist lists it.
+                footer
+                    .confirmed_additions
+                    .extend(songs.iter().find(|track| track.id == song).cloned());
+            }
+        }
+        footer.availability.get_mut().revision = None;
     }
 
     pub(crate) fn render_playlist_footer(
@@ -508,8 +527,8 @@ impl CortlandApp {
                 theme.accent_text,
                 theme.accent_soft,
                 theme.row_hover,
-                cx.listener(move |app, _, _, cx| {
-                    app.add_playlist_suggestion(id.clone(), track.clone(), cx)
+                cx.listener(move |app, _, window, cx| {
+                    app.add_playlist_suggestion(id.clone(), track.clone(), window, cx)
                 }),
             )
             .accessibility_label(format!("Add {} to playlist", song.title))

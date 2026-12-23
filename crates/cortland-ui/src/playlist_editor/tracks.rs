@@ -1,5 +1,5 @@
 use super::*;
-use cortland_core::{PlaylistChange, PlaylistDraft, PlaylistEntry};
+use cortland_core::{PlaylistChange, PlaylistDraft, PlaylistEntry, PlaylistRevision};
 
 const ROWS: usize = 6;
 
@@ -101,33 +101,45 @@ impl CortlandApp {
         }
         let draft = editor.draft.take().unwrap();
         if !self.is_live() {
-            if let Some(tracks) = self
+            let current = self
                 .library
-                .matching_collection_tracks_mut(|c| c.id == id && c.can_edit_playlist())
-                && draft
-                    .validate(&tracks.iter().map(PlaylistEntry::from).collect::<Vec<_>>())
-                    .is_ok()
+                .collection(&id)
+                .filter(|playlist| playlist.can_edit_playlist())
+                .map(|playlist| {
+                    playlist
+                        .tracks
+                        .iter()
+                        .map(PlaylistEntry::from)
+                        .collect::<Vec<_>>()
+                });
+            let order: Vec<_> = draft.rows().map(|(index, _)| index).collect();
+            let notice = crate::labels::PLAYLIST_UPDATED.with(self.playlist_name(&id));
+            if current.is_some_and(|entries| draft.validate(&entries).is_ok())
+                && self.arrange_playlist(&id, &order, notice, cx)
             {
-                let revised = draft.rows().map(|(i, _)| tracks[i].clone()).collect();
-                for track in std::mem::replace(tracks, revised) {
-                    self.queued_track_details.insert(track.id.clone(), track);
-                }
                 self.finish_playlist_dialog(cx);
-                self.load_playlist_footer(cx);
             } else {
                 self.playlist_dialog_error(cortland_core::CoreError::PlaylistChanged, cx);
             }
             return;
         }
         self.playlist_editor.dialog.as_mut().unwrap().busy = true;
+        let revision = PlaylistRevision {
+            before: draft.original().to_vec(),
+            after: draft.rows().map(|(_, entry)| entry.clone()).collect(),
+        };
         let update = LibraryUpdate::ReviseTracks {
             playlist: id.clone(),
             draft: Box::new(draft),
         };
         if !self.request_library_update(cx, update, move |app, result, cx| {
-            app.refresh_edited_playlist(id, cx);
+            app.refresh_edited_playlist(id.clone(), cx);
             match result {
-                Ok(()) => app.finish_playlist_dialog(cx),
+                Ok(()) => {
+                    app.finish_playlist_dialog(cx);
+                    let notice = crate::labels::PLAYLIST_UPDATED.with(app.playlist_name(&id));
+                    app.finish_edit_step(&id, None, Some(revision), None, notice, cx);
+                }
                 Err(error) => app.playlist_dialog_error(error, cx),
             }
         }) {

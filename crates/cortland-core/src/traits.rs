@@ -113,6 +113,20 @@ pub struct PlaylistEdits {
     pub is_public: Option<bool>,
 }
 
+impl PlaylistEdits {
+    /// The edits that put these fields back to their `current` values.
+    pub fn inverse(&self, current: &PlaylistDetails) -> Self {
+        Self {
+            name: self.name.as_ref().map(|_| current.name.clone()),
+            description: self
+                .description
+                .as_ref()
+                .map(|_| current.description.clone()),
+            is_public: self.is_public.and(current.is_public),
+        }
+    }
+}
+
 impl From<&Collection> for PlaylistDetails {
     fn from(collection: &Collection) -> Self {
         Self {

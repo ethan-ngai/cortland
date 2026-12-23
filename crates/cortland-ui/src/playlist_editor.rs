@@ -427,13 +427,14 @@ impl CortlandApp {
                         cx.notify();
                         return;
                     };
+                    let undo = edits.inverse(initial);
                     let update = LibraryUpdate::EditPlaylist {
                         playlist: id.clone(),
                         previous: initial.clone(),
                         edits: edits.clone(),
                     };
                     self.submit_existing_playlist(update, cx, move |app, cx| {
-                        app.apply_playlist_details(&id, edits, cx);
+                        app.finish_details_edit(id, edits, undo, None, cx);
                     });
                 } else {
                     self.catalog_request(

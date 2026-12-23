@@ -469,6 +469,7 @@ impl CortlandApp {
                                 ),
                         ),
                 )
+                .children(self.render_song_action_bar(window, cx))
                 .children(self.render_playback_error(window, cx));
             (scene, companion_bounds)
         })

@@ -307,7 +307,7 @@ impl CortlandApp {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
         self.prefetch_upcoming_track();
-        self.record_queue_edit(before);
+        self.record_queue_edit(before, None);
         cx.notify();
     }
 
@@ -352,7 +352,7 @@ impl CortlandApp {
         Arc::make_mut(&mut self.playback_order).splice(start.., moved);
         self.queue_pins.extend(occurrences);
         self.prefetch_upcoming_track();
-        self.record_queue_edit(undo);
+        self.record_queue_edit(undo, None);
         cx.notify();
         true
     }
@@ -382,7 +382,7 @@ impl CortlandApp {
         });
         self.queue_pins.retain(|pin| !removed.contains(pin));
         self.prefetch_upcoming_track();
-        self.record_queue_edit(undo);
+        self.record_queue_edit(undo, None);
         cx.notify();
         true
     }
@@ -436,7 +436,7 @@ impl CortlandApp {
         ) {
             self.queue_pins.insert(from);
             self.prefetch_upcoming_track();
-            self.record_queue_edit(undo);
+            self.record_queue_edit(undo, None);
             cx.notify();
         }
     }
@@ -647,18 +647,28 @@ impl CortlandApp {
             return;
         }
         match section {
-            QueueSection::History => {
-                self.playback_history = Arc::default();
-                self.history_cursor = None;
-            }
+            QueueSection::History => self.clear_playback_history(None, cx),
             QueueSection::Autoplay => {
                 let waiting = self.autoplay_is_waiting();
+                let before = self.autoplay_snapshot();
                 self.clear_autoplay();
                 if waiting {
                     self.clear_finished_track(cx);
+                } else {
+                    self.record_autoplay_edit(before);
                 }
+                self.show_edit_notice(
+                    crate::labels::AUTOPLAY_CLEARED.text().into(),
+                    (!waiting).then_some(song_edits::Direction::Undo),
+                    cx,
+                );
             }
             _ => {
+                let before = self.playback_order.clone();
+                let repeat = self.playback.repeat;
+                // A playlist that is still loading stops here and cannot resume.
+                let reversible =
+                    section != QueueSection::Source || self.playlist_queue_progress.is_none();
                 let start = self.upcoming_queue_start();
                 let mut index = 0;
                 Arc::make_mut(&mut self.playback_order).retain(|entry| {
@@ -679,10 +689,47 @@ impl CortlandApp {
                     }
                 }
                 self.prefetch_upcoming_track();
+                if self.playback_order.len() != before.len() {
+                    if reversible {
+                        let repeat = (self.playback.repeat != repeat).then_some(repeat);
+                        self.record_queue_edit(before, repeat);
+                    }
+                    self.show_edit_notice(
+                        crate::labels::QUEUE_CLEARED.text().into(),
+                        reversible.then_some(song_edits::Direction::Undo),
+                        cx,
+                    );
+                }
             }
         }
         self.prepare_playback_boundary();
         cx.notify();
+    }
+
+    pub(super) fn clear_playback_history(
+        &mut self,
+        replay: Option<song_edits::Direction>,
+        cx: &mut Context<Self>,
+    ) {
+        let cleared = std::mem::take(&mut self.playback_history);
+        self.history_cursor = None;
+        if !cleared.is_empty() {
+            self.finish_edit(
+                Some(song_edits::EditStep::History(cleared)),
+                replay,
+                crate::labels::HISTORY_CLEARED.text().into(),
+                cx,
+            );
+        }
+    }
+
+    /// Put cleared history back before anything played since.
+    pub(super) fn restore_playback_history(&mut self, cleared: &[HistoryEntry]) {
+        let recent = &self.playback_history;
+        let room = cortland_core::model::HISTORY_LIMIT.saturating_sub(recent.len());
+        let kept = &cleared[cleared.len().saturating_sub(room)..];
+        self.history_cursor = self.history_cursor.map(|cursor| cursor + kept.len());
+        self.playback_history = Arc::new(kept.iter().chain(recent.iter()).cloned().collect());
     }
 
     pub(super) fn start_queue_playback(

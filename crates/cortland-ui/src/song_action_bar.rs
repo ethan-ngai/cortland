@@ -19,8 +19,8 @@ const RESIZE_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_dampi
 const BAR_HEIGHT: Rems = rems(2.5);
 const BAR_GAP: Rems = rems(0.5);
 const BAR_RISE: Rems = rems(0.5);
-/// The dock's own offset from the window, plus a gap.
-const BAR_BOTTOM: Pixels = px(28.);
+/// The dock's own offset from the window edge, plus a gap.
+const BAR_OFFSET: Pixels = px(28.);
 const LABEL_INSET: Rems = rems(1.);
 const LABEL_GAP: Rems = rems(0.5);
 const BUTTON: f32 = 28.;
@@ -115,7 +115,10 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = self.theme;
-        let selection = self.selected_songs().map(|(_, rows)| rows.len());
+        let selection = self
+            .selected_songs()
+            .filter(|_| !self.fullscreen_player.is_open())
+            .map(|(_, rows)| rows.len());
         let notice = presence(
             "song-edit-notice",
             self.song_edits.notice.clone(),
@@ -152,12 +155,15 @@ impl CortlandApp {
         if notice.is_none() && selection.is_none() {
             return None;
         }
+        let anchor = div().absolute().left_0().right_0();
+        // The fullscreen player keeps its controls and lyrics where the dock would be.
+        let anchor = if self.fullscreen_player.is_open() {
+            anchor.top(BAR_OFFSET + BAR_HEIGHT.to_pixels(rem))
+        } else {
+            anchor.bottom(DOCK_HEIGHT + BAR_OFFSET + rems(3. * error_lift).to_pixels(rem))
+        };
         Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(DOCK_HEIGHT + BAR_BOTTOM + rems(3. * error_lift).to_pixels(rem))
+            anchor
                 .children(notice)
                 .children(selection)
                 .into_any_element(),

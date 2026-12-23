@@ -9,7 +9,7 @@ use std::{
 const AUTOPLAY_BUFFER: usize = 12;
 const AUTOPLAY_RELATED_ARTISTS: usize = 3;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Autoplay {
     upcoming: VecDeque<Track>,
     request: Option<Arc<()>>,
@@ -20,6 +20,20 @@ pub(super) struct Autoplay {
     exhausted_seeds: HashSet<String>,
     pub(super) waiting: bool,
     pub(super) cleared: bool,
+}
+
+/// A change to the recommendations, valid until they or the playing song change.
+pub(super) struct AutoplayEdit {
+    before: Autoplay,
+    after: AutoplayMark,
+}
+
+#[derive(PartialEq, Eq)]
+struct AutoplayMark {
+    playing: Option<String>,
+    cleared: bool,
+    revision: u64,
+    upcoming: Vec<String>,
 }
 
 impl Autoplay {
@@ -52,6 +66,58 @@ impl CortlandApp {
                     .exhausted_seeds
                     .contains(autoplay_seed_key(track, self.live.is_some()))
             })
+    }
+
+    /// The recommendations without any request still loading more.
+    pub(super) fn autoplay_snapshot(&self) -> Autoplay {
+        Autoplay {
+            request: None,
+            waiting: false,
+            ..self.autoplay.clone()
+        }
+    }
+
+    fn autoplay_mark(&self) -> AutoplayMark {
+        AutoplayMark {
+            playing: self.playback.current_track_id.clone(),
+            cleared: self.autoplay.cleared,
+            revision: self.autoplay.revision,
+            upcoming: self
+                .autoplay
+                .upcoming
+                .iter()
+                .map(|track| track.id.clone())
+                .collect(),
+        }
+    }
+
+    fn autoplay_edit(&self, before: Autoplay) -> song_edits::EditStep {
+        song_edits::EditStep::Autoplay(Box::new(AutoplayEdit {
+            before,
+            after: self.autoplay_mark(),
+        }))
+    }
+
+    pub(super) fn record_autoplay_edit(&mut self, before: Autoplay) {
+        let step = self.autoplay_edit(before);
+        self.song_edits.push(step, None);
+    }
+
+    /// Returns the edit that reverses this one, or nothing once it is out of date.
+    pub(super) fn replay_autoplay(
+        &mut self,
+        edit: AutoplayEdit,
+        cx: &mut Context<Self>,
+    ) -> Option<song_edits::EditStep> {
+        if self.autoplay_mark() != edit.after {
+            return None;
+        }
+        let current = self.autoplay_snapshot();
+        self.autoplay = edit.before;
+        let step = self.autoplay_edit(current);
+        self.prepare_autoplay(cx);
+        self.prepare_playback_boundary();
+        Some(step)
     }
 
     pub(super) fn clear_autoplay(&mut self) {
@@ -160,6 +226,7 @@ impl CortlandApp {
         to: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        let before = self.autoplay_snapshot();
         if revision == self.autoplay.revision
             && self.autoplay_enabled()
             && self.playback.repeat == RepeatMode::Off
@@ -167,6 +234,7 @@ impl CortlandApp {
             && let Some((from, to)) = from.zip(to)
             && queue::move_queue_item(self.autoplay.upcoming.make_contiguous(), from, to)
         {
+            self.record_autoplay_edit(before);
             self.prepare_playback_boundary();
             cx.notify();
         }

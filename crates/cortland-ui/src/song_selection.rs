@@ -5,7 +5,7 @@ use crate::{
     components::item_menu::{MenuAction, MenuRow, MenuSubject, MenuTarget, subject_menu_trigger},
     metadata::{METADATA, Unit},
 };
-use cortland_core::{PlaybackList, Selection, SelectionGesture};
+use cortland_core::{PlaybackList, Selection, SelectionGesture, traits::LibraryRating};
 use gpui_kit::ClipboardItem;
 use song_drag::SongDragSource;
 use song_edits::PlaylistInsert;
@@ -873,12 +873,13 @@ impl CortlandApp {
         favorite: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut seen = HashSet::new();
-        for row in rows {
-            if seen.insert(&row.id) && self.is_track_favorited(&row.id) != favorite {
-                self.set_item_favorite(&MenuTarget::song(&row.id), favorite, cx);
-            }
-        }
+        let rating = favorite.then_some(LibraryRating::Like);
+        let ratings: Vec<_> = rows
+            .iter()
+            .filter(|row| self.is_track_favorited(&row.id) != favorite)
+            .map(|row| (SearchResultId::Song(row.id.clone()), rating))
+            .collect();
+        self.change_feedback(ratings, None, cx);
     }
 
     /// The rows a drag starting on `source` carries.
@@ -899,22 +900,24 @@ impl CortlandApp {
     }
 
     /// Selection shortcuts apply only while the app itself has focus, so text
-    /// fields and focused controls keep their own keys.
+    /// fields and focused controls keep their own keys. Undo works everywhere else too.
     pub(super) fn handle_selection_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.focus_handle.is_focused(window) || self.fullscreen_player.is_open() {
-            return false;
-        }
         let modifiers = event.keystroke.modifiers;
         let secondary = modifiers.secondary(cx);
+        let undo = event.keystroke.key == "z" && secondary && !modifiers.alt;
+        // The button that made a change keeps focus, so undo has to work from there.
+        if !undo && (!self.focus_handle.is_focused(window) || self.fullscreen_player.is_open()) {
+            return false;
+        }
         let selected = self.selected_songs().is_some();
         match event.keystroke.key.as_str() {
             "a" if secondary && !modifiers.shift && !modifiers.alt => self.select_all_songs(cx),
-            "z" if secondary && !modifiers.alt => self.replay_song_edit(
+            "z" if undo => self.replay_song_edit(
                 if modifiers.shift {
                     song_edits::Direction::Redo
                 } else {

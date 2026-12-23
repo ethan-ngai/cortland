@@ -1,14 +1,16 @@
-//! Playlist and queue edits made in place. Playlist edits show at once and are
-//! written to Apple Music one at a time, with a shared undo history.
+//! Playlist and queue edits made in place, and the undo history shared by every
+//! reversible change. Playlist edits show at once and are written to Apple Music
+//! one at a time.
 use super::*;
 use crate::{
     labels::dialogs,
     metadata::{METADATA, Unit},
 };
 use cortland_core::{
-    CoreError, IncomingTrack, ListPatch, PlaylistEntry, PlaylistGap, PlaylistRevision, TrackEdit,
-    TrackEditOutcome,
+    CoreError, IncomingTrack, LibraryUpdate, ListPatch, PlaylistDetails, PlaylistEntry,
+    PlaylistGap, PlaylistRevision, TrackEdit, TrackEditOutcome, traits::PlaylistEdits,
 };
+use playlist_footer::SuggestionOutcome;
 use std::collections::VecDeque;
 
 const UNDO_LIMIT: usize = 32;
@@ -20,6 +22,8 @@ pub(super) struct SongEdits {
     writes: HashMap<String, VecDeque<TrackWrite>>,
     undo: Vec<EditStep>,
     redo: Vec<EditStep>,
+    /// An undo or redo asked for while the edit it reverses was still being saved.
+    waiting: Option<Direction>,
     /// How the last visible edit moved each row, and how many edits there have been.
     shift: Option<(String, Vec<RowMotion>)>,
     shifts: usize,
@@ -66,8 +70,22 @@ pub(super) enum Direction {
     Redo,
 }
 
-enum EditStep {
+pub(super) enum EditStep {
     Queue(QueueEdit),
+    Autoplay(Box<autoplay::AutoplayEdit>),
+    /// The entries a clear removed.
+    History(Arc<Vec<HistoryEntry>>),
+    Feedback(Vec<item_library::FeedbackChange>),
+    /// Whether the playlist was pinned before.
+    Pin {
+        id: String,
+        pinned: bool,
+    },
+    /// The fields to put back.
+    Details {
+        id: String,
+        edits: PlaylistEdits,
+    },
     Playlist {
         id: String,
         /// Reverses the visible change. Absent when only Apple knows the result.
@@ -102,10 +120,12 @@ pub(super) struct PendingInsert {
     accepted: Option<TrackEdit>,
 }
 
-struct QueueEdit {
+pub(super) struct QueueEdit {
     before: Arc<Vec<QueuedTrack>>,
     after: std::sync::Weak<Vec<QueuedTrack>>,
     cursor: Option<usize>,
+    /// The repeat mode to put back, when the edit also changed it.
+    repeat: Option<RepeatMode>,
 }
 
 impl QueueEdit {
@@ -116,7 +136,7 @@ impl QueueEdit {
 }
 
 impl SongEdits {
-    fn push(&mut self, step: EditStep, replay: Option<Direction>) {
+    pub(super) fn push(&mut self, step: EditStep, replay: Option<Direction>) {
         let stack = match replay {
             Some(Direction::Undo) => &mut self.redo,
             Some(Direction::Redo) => &mut self.undo,
@@ -137,6 +157,23 @@ impl SongEdits {
             Direction::Redo => &mut self.redo,
         }
     }
+
+    /// A write still in flight will change what `direction` should reverse.
+    fn unsettled(&self, direction: Direction) -> bool {
+        self.writes
+            .values()
+            .flatten()
+            .any(|write| write.replay != Some(direction))
+    }
+}
+
+fn replay_label(direction: Direction) -> String {
+    match direction {
+        Direction::Undo => crate::labels::EDIT_UNDONE,
+        Direction::Redo => crate::labels::EDIT_REDONE,
+    }
+    .text()
+    .into()
 }
 
 pub(super) fn item_count(items: &[SearchResultId]) -> String {
@@ -173,12 +210,17 @@ impl CortlandApp {
         cx.notify();
     }
 
-    pub(super) fn record_queue_edit(&mut self, before: Arc<Vec<QueuedTrack>>) {
+    pub(super) fn record_queue_edit(
+        &mut self,
+        before: Arc<Vec<QueuedTrack>>,
+        repeat: Option<RepeatMode>,
+    ) {
         self.song_edits.push(
             EditStep::Queue(QueueEdit {
                 before,
                 after: Arc::downgrade(&self.playback_order),
                 cursor: self.queue_cursor,
+                repeat,
             }),
             None,
         );
@@ -198,7 +240,7 @@ impl CortlandApp {
             .unwrap_or(RowMotion::Shifted(0.))
     }
 
-    fn playlist_name(&self, id: &str) -> &str {
+    pub(super) fn playlist_name(&self, id: &str) -> &str {
         self.library
             .collection(id)
             .map_or("", |playlist| playlist.title.as_str())
@@ -339,7 +381,7 @@ impl CortlandApp {
         self.load_playlist_footer(cx);
     }
 
-    fn finish_edit_step(
+    pub(super) fn finish_edit_step(
         &mut self,
         id: &str,
         local: Option<ListPatch<Track>>,
@@ -348,21 +390,61 @@ impl CortlandApp {
         notice: String,
         cx: &mut Context<Self>,
     ) {
-        let reversible = (local.is_some() || revision.is_some()).then_some(match replay {
-            Some(Direction::Undo) => Direction::Redo,
-            _ => Direction::Undo,
+        let step = (local.is_some() || revision.is_some()).then(|| EditStep::Playlist {
+            id: id.to_owned(),
+            local,
+            revision,
         });
-        if reversible.is_some() {
-            self.song_edits.push(
-                EditStep::Playlist {
-                    id: id.to_owned(),
-                    local,
-                    revision,
-                },
-                replay,
-            );
-        }
+        self.finish_edit(step, replay, notice, cx);
+    }
+
+    /// Announce a change, with a way to reverse it when there is one.
+    pub(super) fn finish_edit(
+        &mut self,
+        step: Option<EditStep>,
+        replay: Option<Direction>,
+        notice: String,
+        cx: &mut Context<Self>,
+    ) {
+        let reversible = step.map(|step| {
+            self.song_edits.push(step, replay);
+            match replay {
+                Some(Direction::Undo) => Direction::Redo,
+                _ => Direction::Undo,
+            }
+        });
         self.show_edit_notice(notice, reversible, cx);
+    }
+
+    /// Show saved playlist details. `undo` holds the values they replaced.
+    pub(super) fn finish_details_edit(
+        &mut self,
+        id: String,
+        edits: PlaylistEdits,
+        undo: PlaylistEdits,
+        replay: Option<Direction>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_playlist_details(&id, edits, cx);
+        let notice = match replay {
+            Some(direction) => replay_label(direction),
+            None => crate::labels::PLAYLIST_UPDATED.with(self.playlist_name(&id)),
+        };
+        self.finish_edit(
+            Some(EditStep::Details { id, edits: undo }),
+            replay,
+            notice,
+            cx,
+        );
+    }
+
+    fn playlist_write_error(&self, id: &str, error: CoreError) -> player::PlaybackNotice {
+        match error {
+            CoreError::PlaylistChanged => crate::labels::PLAYLIST_CHANGED
+                .with(self.playlist_name(id))
+                .into(),
+            error => error.into(),
+        }
     }
 
     fn queue_track_write(&mut self, id: &str, write: TrackWrite, cx: &mut Context<Self>) {
@@ -407,12 +489,7 @@ impl CortlandApp {
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
-                let notice = match error {
-                    CoreError::PlaylistChanged => crate::labels::PLAYLIST_CHANGED
-                        .with(self.playlist_name(&id))
-                        .into(),
-                    error => error.into(),
-                };
+                let notice = self.playlist_write_error(&id, error);
                 self.fail_track_writes(id, notice, cx);
                 return;
             }
@@ -429,6 +506,11 @@ impl CortlandApp {
             TrackEditOutcome::Saved(revision) => {
                 // Only the server can describe rows whose local change is unknown.
                 let refresh = write.local.is_none() || self.collection_loading(&id);
+                if write.replay.is_some() {
+                    self.finish_playlist_suggestion(&id, SuggestionOutcome::Replayed);
+                } else if write.insert.is_some() {
+                    self.finish_playlist_suggestion(&id, SuggestionOutcome::Added);
+                }
                 self.finish_edit_step(&id, write.local, revision, write.replay, write.notice, cx);
                 if refresh {
                     self.refresh_edited_playlist(id.clone(), cx);
@@ -437,12 +519,17 @@ impl CortlandApp {
             TrackEditOutcome::Duplicates {
                 count, accepted, ..
             } => {
+                self.song_edits.waiting = None;
+                self.finish_playlist_suggestion(&id, SuggestionOutcome::Asked);
                 if let Some(insert) = write.insert {
                     self.ask_about_duplicates(insert, Some(accepted), count, cx);
                 }
             }
         }
         self.start_track_write(id, cx);
+        if let Some(direction) = self.song_edits.waiting.take() {
+            self.replay_song_edit(direction, cx);
+        }
     }
 
     /// Roll back every unsaved edit, then show what Apple Music has.
@@ -473,6 +560,8 @@ impl CortlandApp {
         if owned {
             self.playlist_writes.remove(&id);
         }
+        self.song_edits.waiting = None;
+        self.finish_playlist_suggestion(&id, SuggestionOutcome::Failed);
         self.playback_error = Some(notice);
         self.refresh_edited_playlist(id, cx);
         cx.notify();
@@ -621,82 +710,172 @@ impl CortlandApp {
     }
 
     pub(super) fn replay_song_edit(&mut self, direction: Direction, cx: &mut Context<Self>) {
-        if self.playback_pending() {
+        if self.song_edits.unsettled(direction) {
+            self.song_edits.waiting = Some(direction);
             return;
         }
-        let label = match direction {
-            Direction::Undo => crate::labels::EDIT_UNDONE.text(),
-            Direction::Redo => crate::labels::EDIT_REDONE.text(),
-        };
-        let step = loop {
-            let Some(step) = self.song_edits.stack(direction).pop() else {
+        // Steps that no longer apply give way to the one before them.
+        while let Some(step) = self.song_edits.stack(direction).pop() {
+            if self.replay_step(step, direction, cx) {
+                cx.notify();
                 return;
-            };
-            match &step {
-                EditStep::Queue(edit) if !edit.valid(&self.playback_order, self.queue_cursor) => {}
-                _ => break step,
             }
-        };
+        }
+    }
+
+    /// Returns false when the step has nothing left to change.
+    fn replay_step(
+        &mut self,
+        step: EditStep,
+        direction: Direction,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match step {
+            EditStep::Queue(_) | EditStep::Autoplay(_) | EditStep::History(_)
+                if self.playback_pending() =>
+            {
+                self.song_edits.stack(direction).push(step);
+            }
             EditStep::Queue(edit) => {
+                if !edit.valid(&self.playback_order, self.queue_cursor) {
+                    return false;
+                }
                 let before = std::mem::replace(&mut self.playback_order, edit.before);
-                self.song_edits.push(
-                    EditStep::Queue(QueueEdit {
-                        before,
-                        after: Arc::downgrade(&self.playback_order),
-                        cursor: self.queue_cursor,
-                    }),
-                    Some(direction),
-                );
+                let repeat = edit.repeat.map(|repeat| {
+                    let current = self.playback.repeat;
+                    self.set_repeat(repeat, cx);
+                    current
+                });
+                let step = EditStep::Queue(QueueEdit {
+                    before,
+                    after: Arc::downgrade(&self.playback_order),
+                    cursor: self.queue_cursor,
+                    repeat,
+                });
                 self.prepare_autoplay(cx);
                 self.prepare_playback_boundary();
-                let reversible = match direction {
-                    Direction::Undo => Direction::Redo,
-                    Direction::Redo => Direction::Undo,
+                self.finish_edit(Some(step), Some(direction), replay_label(direction), cx);
+            }
+            EditStep::Autoplay(edit) => {
+                let Some(step) = self.replay_autoplay(*edit, cx) else {
+                    return false;
                 };
-                self.show_edit_notice(label.into(), Some(reversible), cx);
+                self.finish_edit(Some(step), Some(direction), replay_label(direction), cx);
+            }
+            EditStep::History(cleared) => {
+                if direction == Direction::Undo {
+                    self.restore_playback_history(&cleared);
+                    let step = EditStep::History(cleared);
+                    self.finish_edit(Some(step), Some(direction), replay_label(direction), cx);
+                } else {
+                    self.clear_playback_history(Some(direction), cx);
+                }
+                self.prepare_playback_boundary();
+            }
+            EditStep::Feedback(changes) => return self.replay_feedback(changes, direction, cx),
+            EditStep::Pin { id, pinned } => {
+                return self.pin_playlist(&id, pinned, Some(direction), cx);
+            }
+            EditStep::Details { id, edits } => {
+                return self.replay_details(id, edits, direction, cx);
             }
             EditStep::Playlist {
                 id,
                 local,
                 revision,
-            } => {
-                let ready = if local.is_some() {
-                    self.can_remove_playlist_rows(&id)
-                } else {
-                    self.can_insert_into_playlist(&id)
-                };
-                if !ready {
-                    // Keep the step until the playlist can accept it.
-                    let step = EditStep::Playlist {
-                        id,
-                        local,
-                        revision,
-                    };
-                    self.song_edits.stack(direction).push(step);
-                    self.playback_error = Some(dialogs::BUSY.text().into());
-                    cx.notify();
-                    return;
-                }
-                let undo = local.and_then(|patch| self.patch_playlist(&id, patch));
-                match revision {
-                    Some(revision) if self.is_live() => {
-                        let edit = TrackEdit::Restore(revision);
-                        self.save_track_edit(&id, edit, undo, Some(direction), label.into(), cx);
-                    }
-                    _ if undo.is_some() => {
-                        self.finish_local_edit(&id, undo, Some(direction), label.into(), cx);
-                    }
-                    _ => {}
-                }
-            }
+            } => return self.replay_playlist(id, local, revision, direction, cx),
         }
+        true
+    }
+
+    /// Keep a step until its playlist can accept it.
+    fn postpone_replay(&mut self, step: EditStep, direction: Direction) {
+        self.song_edits.stack(direction).push(step);
+        self.playback_error = Some(dialogs::BUSY.text().into());
+    }
+
+    fn replay_details(
+        &mut self,
+        id: String,
+        edits: PlaylistEdits,
+        direction: Direction,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(playlist) = self
+            .library
+            .collection(&id)
+            .filter(|playlist| self.playlist_can_edit(playlist))
+        else {
+            return false;
+        };
+        let previous = PlaylistDetails::from(playlist);
+        if self.playlist_writes.contains(&id) {
+            self.postpone_replay(EditStep::Details { id, edits }, direction);
+            return true;
+        }
+        let undo = edits.inverse(&previous);
+        let update = LibraryUpdate::EditPlaylist {
+            playlist: id.clone(),
+            previous,
+            edits: edits.clone(),
+        };
+        self.request_library_update(cx, update, move |app, result, cx| match result {
+            Ok(()) => app.finish_details_edit(id, edits, undo, Some(direction), cx),
+            Err(error) => {
+                app.playback_error = Some(app.playlist_write_error(&id, error));
+                app.refresh_edited_playlist(id, cx);
+            }
+        })
+    }
+
+    fn replay_playlist(
+        &mut self,
+        id: String,
+        local: Option<ListPatch<Track>>,
+        revision: Option<PlaylistRevision>,
+        direction: Direction,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self
+            .library
+            .collection(&id)
+            .is_some_and(|playlist| self.playlist_can_edit(playlist))
+        {
+            return false;
+        }
+        let ready = if local.is_some() {
+            self.can_remove_playlist_rows(&id)
+        } else {
+            self.can_insert_into_playlist(&id)
+        };
+        if !ready {
+            let step = EditStep::Playlist {
+                id,
+                local,
+                revision,
+            };
+            self.postpone_replay(step, direction);
+            return true;
+        }
+        let label = replay_label(direction);
+        let undo = local.and_then(|patch| self.patch_playlist(&id, patch));
+        match revision {
+            Some(revision) if self.is_live() => {
+                let edit = TrackEdit::Restore(revision);
+                self.save_track_edit(&id, edit, undo, Some(direction), label, cx);
+            }
+            _ if undo.is_some() => {
+                self.finish_local_edit(&id, undo, Some(direction), label, cx);
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Direction, EditStep, QueueEdit, SongEdits};
+    use super::{Arc, Direction, EditStep, QueueEdit, SongEdits, TrackWrite};
 
     #[test]
     fn queue_undo_rejects_cursor_changes_and_in_place_edits() {
@@ -705,6 +884,7 @@ mod tests {
             before: Arc::default(),
             after: Arc::downgrade(&queue),
             cursor: None,
+            repeat: None,
         };
         assert!(undo.valid(&queue, None));
         assert!(!undo.valid(&queue, Some(0)));
@@ -736,5 +916,25 @@ mod tests {
             edits.push(step(), None);
         }
         assert_eq!(edits.undo.len(), super::UNDO_LIMIT);
+    }
+
+    #[test]
+    fn undo_waits_for_new_edits_but_not_for_earlier_undos() {
+        let write = |replay| TrackWrite {
+            edit: None,
+            local: None,
+            replay,
+            insert: None,
+            notice: String::new(),
+        };
+        let mut edits = SongEdits::default();
+        assert!(!edits.unsettled(Direction::Undo));
+        let writes = edits.writes.entry("p".into()).or_default();
+        writes.push_back(write(Some(Direction::Undo)));
+        assert!(!edits.unsettled(Direction::Undo));
+        assert!(edits.unsettled(Direction::Redo));
+        let writes = edits.writes.get_mut("p").unwrap();
+        writes.push_back(write(None));
+        assert!(edits.unsettled(Direction::Undo));
     }
 }

@@ -280,6 +280,16 @@ translations! {
     QUEUE_ADDED: ["{} added to queue", "{} · Ajout à la file", "{} zur Warteliste hinzugefügt", "{} · Añadido a la cola", "{}をキューに追加しました", "已将{}添加到队列", "已將{}加入佇列"];
     QUEUE_REMOVED: ["{} removed from queue", "{} · Retrait de la file", "{} aus Warteliste entfernt", "{} · Quitado de la cola", "{}をキューから削除しました", "已将{}从队列移除", "已將{}從佇列移除"];
     PLAYLIST_REORDERED: ["“{}” reordered", "« {} » réorganisée", "„{}“ neu sortiert", "«{}» reordenada", "「{}」を並べ替えました", "已重新排序“{}”", "已重新排序「{}」"];
+    PLAYLIST_UPDATED: ["“{}” updated", "« {} » modifiée", "„{}“ aktualisiert", "«{}» actualizada", "「{}」を更新しました", "已更新“{}”", "已更新「{}」"];
+    PINNED: ["“{}” pinned", "« {} » épinglée", "„{}“ angeheftet", "«{}» fijada", "「{}」をピン留めしました", "已置顶“{}”", "已釘選「{}」"];
+    UNPINNED: ["“{}” unpinned", "« {} » désépinglée", "„{}“ gelöst", "«{}» desfijada", "「{}」のピン留めを解除しました", "已取消置顶“{}”", "已取消釘選「{}」"];
+    FAVORITED: ["{} added to Favorites", "{} · Ajout aux favoris", "{} zu Favoriten hinzugefügt", "{} · Añadido a favoritos", "{}をお気に入りに追加しました", "已将{}添加到喜爱", "已將{}加入喜愛"];
+    UNFAVORITED: ["{} removed from Favorites", "{} · Retrait des favoris", "{} aus Favoriten entfernt", "{} · Quitado de favoritos", "{}をお気に入りから削除しました", "已将{}从喜爱中移除", "已將{}從喜愛移除"];
+    SUGGESTED_LESS: ["{} will be suggested less", "{} · Moins de suggestions", "{} wird seltener vorgeschlagen", "{} · Menos sugerencias", "{}のおすすめを減らします", "将减少推荐{}", "將減少推薦{}"];
+    SUGGESTED_AGAIN: ["{} can be suggested again", "{} · Suggestions rétablies", "{} wird wieder vorgeschlagen", "{} · Sugerencias restablecidas", "{}のおすすめを元に戻しました", "已恢复推荐{}", "已恢復推薦{}"];
+    QUEUE_CLEARED: ["Queue section cleared", "Section de la file effacée", "Wartelistenabschnitt geleert", "Sección de la cola vaciada", "キューのセクションを消去しました", "已清除队列部分", "已清除佇列區段"];
+    HISTORY_CLEARED: ["History cleared", "Historique effacé", "Verlauf gelöscht", "Historial borrado", "履歴を消去しました", "已清除历史记录", "已清除播放記錄"];
+    AUTOPLAY_CLEARED: ["Autoplay cleared", "Lecture auto effacée", "Automatische Titel gelöscht", "Reproducción automática vaciada", "自動再生を消去しました", "已清除自动播放", "已清除自動播放"];
     PLAYLIST_CHANGED: ["“{}” changed somewhere else. Your edit was not saved.", "« {} » a changé ailleurs. Votre modification n’a pas été enregistrée.", "„{}“ wurde anderswo geändert. Deine Änderung wurde nicht gesichert.", "«{}» cambió en otro lugar. Tu cambio no se guardó.", "「{}」が別の場所で変更されたため、編集は保存されませんでした。", "“{}”已在其他位置更改，您的编辑未保存。", "「{}」已在其他位置更改，你的編輯未儲存。"];
     ADD_TO: ["Add to “{}”", "Ajouter à « {} »", "Zu „{}“ hinzufügen", "Añadir a «{}»", "「{}」に追加", "添加到“{}”", "加入「{}」"];
     MOVE_HERE: ["Move here", "Déplacer ici", "Hierher bewegen", "Mover aquí", "ここに移動", "移到这里", "移到這裡"];

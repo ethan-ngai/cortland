@@ -411,12 +411,14 @@ impl CortlandApp {
             // Text fields handle these first while they have focus.
             .when(browsing, |root| {
                 root.on_action(cx.listener(|app, _: &SelectAll, _, cx| app.select_all_songs(cx)))
-                    .on_action(cx.listener(|app, _: &Undo, _, cx| {
-                        app.replay_song_edit(song_edits::Direction::Undo, cx);
-                    }))
-                    .on_action(cx.listener(|app, _: &Redo, _, cx| {
-                        app.replay_song_edit(song_edits::Direction::Redo, cx);
-                    }))
+            })
+            .when(!self.settings_open() && !self.playlist_editor.is_open(), |root| {
+                root.on_action(cx.listener(|app, _: &Undo, _, cx| {
+                    app.replay_song_edit(song_edits::Direction::Undo, cx);
+                }))
+                .on_action(cx.listener(|app, _: &Redo, _, cx| {
+                    app.replay_song_edit(song_edits::Direction::Redo, cx);
+                }))
             })
             .when(browsing && self.has_selected_songs(), |root| {
                 root.on_action(cx.listener(|app, _: &Copy, window, cx| {

@@ -689,7 +689,6 @@ impl CortlandApp {
 
     fn append_feedback_rows(&self, rows: &mut Vec<MenuRow>, item: &SearchResultId) {
         use MenuAction::*;
-        let pending = self.item_feedback_pending(item);
         if self.is_broadcast_item(item) {
             return;
         }
@@ -707,28 +706,26 @@ impl CortlandApp {
             return;
         }
         let suggested_less = self.suggested_less.contains(item);
-        rows.extend(MenuRow::when_available(
+        rows.push(MenuRow::new(
             if suggested_less {
                 crate::labels::UNDO_LESS.text()
             } else {
                 crate::labels::LESS.text()
             },
             SuggestLess(!suggested_less),
-            !pending,
         ));
         if !matches!(item, SearchResultId::MusicVideo(_)) {
             let favorite = match item {
                 SearchResultId::Song(id) => self.is_track_favorited(id),
                 _ => self.favorite_collections.contains(item),
             };
-            rows.extend(MenuRow::when_available(
+            rows.push(MenuRow::new(
                 if favorite {
                     crate::labels::REMOVE_FAVORITE.text()
                 } else {
                     crate::labels::FAVORITE.text()
                 },
                 Favorite(!favorite),
-                !pending,
             ));
         }
     }
@@ -908,8 +905,20 @@ impl CortlandApp {
                     Err(error) => app.playback_error = Some(error.into()),
                 });
             }
-            action if self.is_live() => self.request_item_update(action, target, cx),
-            action => self.apply_item_update(action, target, cx),
+            AddToLibrary => {
+                self.added_items.insert(target.item.clone());
+                if let Some(id) = target.collection_id() {
+                    self.saved_collections.insert(id.to_owned());
+                }
+                self.invalidate_library_sections(cx);
+                cx.notify();
+            }
+            PinPlaylist(pinned) => {
+                if let Some(id) = target.collection_id() {
+                    self.pin_playlist(id, pinned, None, cx);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1110,47 +1119,6 @@ impl CortlandApp {
         });
     }
 
-    fn request_item_update(
-        &mut self,
-        action: MenuAction,
-        target: &MenuTarget,
-        cx: &mut Context<Self>,
-    ) {
-        let update = match &action {
-            MenuAction::PinPlaylist(pinned) => {
-                let Some(id) = target
-                    .collection_id()
-                    .filter(|id| self.playlist_can_pin(id))
-                else {
-                    return;
-                };
-                LibraryUpdate::SetPlaylistPin {
-                    id: id.to_owned(),
-                    pinned: *pinned,
-                }
-            }
-            _ => return,
-        };
-        self.write_item_update(action, target, update, cx);
-    }
-
-    fn write_item_update(
-        &mut self,
-        action: MenuAction,
-        target: &MenuTarget,
-        update: LibraryUpdate,
-        cx: &mut Context<Self>,
-    ) {
-        let target = target.clone();
-        if !self.request_library_update(cx, update, move |app, result, cx| match result {
-            Ok(()) => app.apply_item_update(action, &target, cx),
-            Err(error) => app.playback_error = Some(error.into()),
-        }) {
-            self.playback_error = Some("A playlist edit is already in progress.".into());
-        }
-        cx.notify();
-    }
-
     pub(super) fn request_library_update(
         &mut self,
         cx: &mut Context<Self>,
@@ -1181,52 +1149,6 @@ impl CortlandApp {
             },
         );
         true
-    }
-
-    pub(super) fn apply_item_update(
-        &mut self,
-        action: MenuAction,
-        target: &MenuTarget,
-        cx: &mut Context<Self>,
-    ) {
-        let library_changed = matches!(action, MenuAction::AddToLibrary);
-        match action {
-            MenuAction::AddToLibrary => {
-                self.added_items.insert(target.item.clone());
-                if let Some(id) = target.collection_id() {
-                    self.saved_collections.insert(id.to_owned());
-                }
-                if self.is_live() && matches!(target.item, SearchResultId::Playlist(_)) {
-                    self.load_personal_playlists(cx);
-                    self.refresh_playlist_root(cx);
-                }
-            }
-            MenuAction::PinPlaylist(pinned) => {
-                if let Some(id) = target.collection_id() {
-                    self.set_playlist_pin(id, pinned, cx);
-                }
-            }
-            MenuAction::AppendTo(playlist) => {
-                if self.is_live() {
-                    self.refresh_edited_playlist(playlist, cx);
-                } else if self.editable_playlists().any(|item| item.id == playlist) {
-                    let tracks = self.menu_tracks(target, Track::clone);
-                    if let Some(playlist_tracks) =
-                        self.library.matching_collection_tracks_mut(|item| {
-                            item.id == playlist && item.can_edit_playlist()
-                        })
-                    {
-                        playlist_tracks.extend(tracks);
-                    }
-                    self.load_playlist_footer(cx);
-                }
-            }
-            _ => {}
-        }
-        if library_changed {
-            self.invalidate_library_sections(cx);
-        }
-        cx.notify();
     }
 }
 
