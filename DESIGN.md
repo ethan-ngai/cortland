@@ -200,8 +200,9 @@ Use references to tune specific details such as spacing and hierarchy within Cor
 
 ## Selection & Dragging
 
-- One list owns the selection at a time. Tint selected rows with `accent_soft`. Click plays, the platform modifier toggles and Shift extends. A drag, menu or shortcut on a selected row applies to the whole selection.
-- Float the selection bar and the edit notice above the dock as clear glass pills. Give every reversible edit an Undo in its notice.
+- One list owns the selection at a time. Tint selected rows with `accent_soft`. Merge neighboring selected rows into one shape with no seams, dividers or inner corners. Click plays, the platform modifier toggles and Shift extends. A drag, menu or shortcut on a selected row applies to the whole selection.
+- Float the selection bar and the edit notice above the dock as clear glass pills. The bar shows the count, the full right-click menu and a clear button. Do not repeat menu actions in it. Give every reversible edit an Undo in its notice.
+- Fade a pill and its glass together, faster out than in. When its label changes, resize the pill and fade in the new label.
 - Lift a drag as a compact opaque chip with up to three stacked covers, the title, a count and the action a drop would take. Dim the rows it came from.
 - Mark an insertion point with a 2px accent line and any other destination with an accent ring. Mark only places that would accept the drop, and dim playlists that would not. Prefer the innermost destination.
 - Autoscroll near list edges. Open a playlist or the queue after a 700ms hold. Escape cancels without changes.

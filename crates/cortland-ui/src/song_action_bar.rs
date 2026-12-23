@@ -4,52 +4,46 @@ use super::*;
 use crate::{
     assets::CortlandIcon,
     components::{
-        glass::SpringIconButton,
-        item_menu::{MenuAction, MenuSubject},
+        glass::{SpringButtonGlyph, SpringIconButton},
+        item_menu::MenuSubject,
         liquid_glass::{GlassKind, LiquidGlass},
     },
     labels,
-    theme::DOCK_HEIGHT,
+    theme::{DOCK_HEIGHT, RADIUS_FULL},
 };
-use gpui_kit::base::Link;
 use song_edits::{Direction, EditNotice};
 
-const BAR_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.86);
+const ENTER_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.86);
+const EXIT_SPRING: Spring = Spring::new(Duration::from_millis(130)).with_damping(1.);
+const RESIZE_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(1.);
 const BAR_HEIGHT: Rems = rems(2.5);
-const BAR_PADDING: Rems = rems(0.875);
-const BAR_GAP: Rems = rems(0.25);
+const BAR_GAP: Rems = rems(0.5);
+const BAR_RISE: Rems = rems(0.5);
 /// The dock's own offset from the window, plus a gap.
 const BAR_BOTTOM: Pixels = px(28.);
+const LABEL_INSET: Rems = rems(1.);
+const LABEL_GAP: Rems = rems(0.5);
 const BUTTON: f32 = 28.;
+const BUTTON_GAP: Pixels = px(2.);
 const GLYPH: f32 = 15.;
 
-/// What the selection bar shows. Kept while the bar leaves the screen.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SelectionBar {
-    count: usize,
-    queued: bool,
-    can_play: bool,
-    can_add: bool,
-    can_remove: bool,
-}
-
-struct BarMotion {
-    opacity: f32,
-    rise: Rems,
-}
-
-/// Fade a bar in and out, holding its last content until it is gone.
+/// Fade content in and out, holding the last of it until it is gone.
 fn presence<T: Clone + 'static>(
     id: &'static str,
     content: Option<T>,
     theme: CortlandTheme,
     window: &mut Window,
     cx: &mut App,
-) -> Option<(T, BarMotion)> {
+) -> Option<(T, f32)> {
+    let motion = if content.is_some() {
+        ENTER_SPRING
+    } else {
+        EXIT_SPRING
+    };
     let shown = spring(
         (id, "presence"),
         f32::from(content.is_some()),
-        BAR_SPRING.with_travel(!theme.reduce_motion),
+        motion.with_travel(!theme.reduce_motion),
         window,
         cx,
     )
@@ -63,13 +57,35 @@ fn presence<T: Clone + 'static>(
         }
         held.clone()
     })?;
-    Some((
-        content,
-        BarMotion {
-            opacity: shown,
-            rise: rems(0.75 * (1. - shown)),
-        },
-    ))
+    Some((content, shown))
+}
+
+/// Fades a label in each time its text changes. Returns its opacity.
+fn label_reveal(
+    id: &'static str,
+    text: &str,
+    theme: CortlandTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let label = window.use_keyed_state((ElementId::from(id), "label"), cx, |_, _| {
+        (text.to_owned(), 0_u32)
+    });
+    let changes = label.update(cx, |(shown, changes), _| {
+        if shown != text {
+            text.clone_into(shown);
+            *changes += 1;
+        }
+        *changes as f32
+    });
+    let progress = spring(
+        (id, "label-reveal"),
+        changes,
+        RESIZE_SPRING.with_travel(!theme.reduce_motion),
+        window,
+        cx,
+    );
+    1. - (changes - progress).abs().min(1.)
 }
 
 fn text_width(text: &str, window: &Window) -> Pixels {
@@ -99,15 +115,7 @@ impl CortlandApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = self.theme;
-        let selection = self.selected_songs().map(|(scope, rows)| SelectionBar {
-            count: rows.len(),
-            queued: matches!(scope, SongScope::Queue(_)),
-            can_play: self.can_queue_from_menu()
-                && rows.iter().any(|row| self.supports_song_id(&row.id)),
-            can_add: self.can_create_playlist()
-                || self.available_playlist_destinations().next().is_some(),
-            can_remove: self.can_remove_song_rows(&scope),
-        });
+        let selection = self.selected_songs().map(|(_, rows)| rows.len());
         let notice = presence(
             "song-edit-notice",
             self.song_edits.notice.clone(),
@@ -119,218 +127,200 @@ impl CortlandApp {
         let error_lift = spring(
             "song-bar-error-lift",
             f32::from(self.playback_error.is_some()),
-            BAR_SPRING.with_travel(!theme.reduce_motion),
+            ENTER_SPRING.with_travel(!theme.reduce_motion),
             window,
             cx,
         );
+        let rem = window.rem_size();
+        let step = (BAR_HEIGHT + BAR_GAP).to_pixels(rem);
+        // The notice rests on the selection bar and settles once that bar is gone.
+        let stacked = spring(
+            "song-edit-notice-lift",
+            f32::from(selection.is_some()),
+            RESIZE_SPRING.with_travel(!theme.reduce_motion),
+            window,
+            cx,
+        );
+        let notice = notice.map(|(notice, shown)| {
+            let bar = self.edit_notice(notice, window, cx);
+            self.bar_slot(bar, shown, step * stacked, rem)
+        });
+        let selection = selection.map(|(count, shown)| {
+            let bar = self.selection_bar(count, window, cx);
+            self.bar_slot(bar, shown, Pixels::ZERO, rem)
+        });
         if notice.is_none() && selection.is_none() {
             return None;
         }
-        let notice = notice.map(|(notice, motion)| self.edit_notice(notice, &motion, window, cx));
-        let selection =
-            selection.map(|(content, motion)| self.selection_bar(content, &motion, window, cx));
         Some(
             div()
                 .absolute()
-                .left_4()
-                .right_4()
-                .bottom(
-                    DOCK_HEIGHT + BAR_BOTTOM + rems(3. * error_lift).to_pixels(window.rem_size()),
-                )
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
+                .left_0()
+                .right_0()
+                .bottom(DOCK_HEIGHT + BAR_BOTTOM + rems(3. * error_lift).to_pixels(rem))
                 .children(notice)
                 .children(selection)
                 .into_any_element(),
         )
     }
 
+    /// Place a bar above the dock. Opacity goes here because the glass ignores its own.
+    fn bar_slot(&self, bar: LiquidGlass, shown: f32, lift: Pixels, rem: Pixels) -> Div {
+        let sink = if self.theme.reduce_motion {
+            Pixels::ZERO
+        } else {
+            BAR_RISE.to_pixels(rem) * (1. - shown)
+        };
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(lift - sink)
+            .flex()
+            .justify_center()
+            .opacity(shown)
+            .child(bar)
+    }
+
+    /// A label, then buttons inset evenly from the end of the pill.
     fn bar(
         &self,
         id: &'static str,
-        width: Pixels,
-        motion: &BarMotion,
-        window: &Window,
+        label: String,
+        buttons: Vec<(SpringIconButton, f32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> LiquidGlass {
+        let theme = self.theme;
         let rem = window.rem_size();
+        let height = BAR_HEIGHT.to_pixels(rem);
+        let inset = LABEL_INSET.to_pixels(rem);
+        let end = (height - px(BUTTON)) / 2.;
+        let controls = buttons
+            .iter()
+            .fold(-BUTTON_GAP, |sum, (_, width)| sum + px(*width) + BUTTON_GAP);
+        let chrome = inset + LABEL_GAP.to_pixels(rem) + controls + end;
+        let limit = px(self.viewport_metrics(window).stage_w) - inset * 2.;
+        let label_width = text_width(&label, window).min(limit - chrome);
+        let reveal = label_reveal(id, &label, theme, window, cx);
         let (backdrop, backdrop_id) = self.active_backdrop();
-        LiquidGlass::new(id, GlassKind::Pill, self.theme)
+        LiquidGlass::new(id, GlassKind::Pill, theme)
             .with_readable_body()
             .with_individual_icon_hover()
-            .glass_size(width.into(), BAR_HEIGHT.to_pixels(rem).into())
+            .glass_size((chrome + label_width).into(), height.into())
+            .animate_width(RESIZE_SPRING, limit)
             .backdrop(backdrop, backdrop_id)
-            .max_w_full()
-            .relative()
-            .top(motion.rise)
-            .opacity(motion.opacity)
-            .px(BAR_PADDING)
+            .overflow_hidden()
+            .rounded(RADIUS_FULL)
+            .pl(inset)
+            .pr(end)
             .flex()
             .items_center()
-            .gap(BAR_GAP)
+            .justify_between()
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
-            .text_color(self.theme.text_primary)
+            .text_color(theme.text_primary)
+            .child(
+                div()
+                    .id((ElementId::from(id), "status"))
+                    .role(Role::Status)
+                    .aria_label(label.clone())
+                    .flex_none()
+                    .w(label_width)
+                    .truncate()
+                    .opacity(reveal)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(BUTTON_GAP)
+                    .children(buttons.into_iter().map(|(button, _)| button)),
+            )
     }
 
     fn edit_notice(
         &self,
         notice: EditNotice,
-        motion: &BarMotion,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> LiquidGlass {
         let theme = self.theme;
-        let rem = window.rem_size();
-        let action = notice.reversible.map(|direction| {
+        let shown = self.song_edits.notice.is_some();
+        let mut buttons = Vec::new();
+        if let Some(direction) = notice.reversible {
             let label = match direction {
                 Direction::Undo => labels::UNDO.text(),
                 Direction::Redo => labels::REDO.text(),
             };
-            (direction, label)
-        });
-        let gap = BAR_GAP.to_pixels(rem);
-        let mut width = BAR_PADDING.to_pixels(rem) * 2.
-            + text_width(&notice.text, window)
-            + gap * 2.
-            + px(BUTTON);
-        if let Some((_, label)) = action {
-            width += text_width(label, window) + rems(1.).to_pixels(rem) + gap;
-        }
-        let shown = self.song_edits.notice.is_some();
-        div().max_w_full().child(
-            self.bar("song-edit-notice", width, motion, window)
-                .child(
+            let width =
+                f32::from(text_width(label, window) + rems(1.25).to_pixels(window.rem_size()));
+            let button = SpringIconButton::new(
+                "song-edit-reverse",
+                SpringButtonGlyph::Custom(Box::new(move |_, _, _, _| {
                     div()
-                        .id("song-edit-notice-text")
-                        .role(Role::Status)
-                        .aria_label(notice.text.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(notice.text),
-                )
-                .children(action.map(|(direction, label)| {
-                    Link::new("song-edit-reverse")
-                        .accessibility_label(label)
-                        .disabled(!shown)
-                        .flex_none()
-                        .px_2()
+                        .whitespace_nowrap()
                         .text_color(theme.accent_text)
                         .child(label)
-                        .on_activate(cx.listener(move |app, _, _, cx| {
-                            cx.stop_propagation();
-                            app.replay_song_edit(direction, cx);
-                        }))
-                }))
-                .child(
-                    self.bar_button(
-                        "song-edit-dismiss",
-                        CortlandIcon::Close,
-                        labels::DISMISS.text(),
-                        cx.listener(|app, _, _, cx| app.dismiss_edit_notice(cx)),
-                    )
-                    .disabled(!shown),
-                ),
-        )
+                })),
+                BUTTON,
+                GLYPH,
+                false,
+                theme.accent_text,
+                theme.accent_soft,
+                theme.row_hover,
+                cx.listener(move |app, _, _, cx| app.replay_song_edit(direction, cx)),
+            )
+            .width(width)
+            .accessibility_label(label)
+            .disabled(!shown);
+            buttons.push((button, width));
+        }
+        let dismiss = self
+            .bar_button(
+                "song-edit-dismiss",
+                CortlandIcon::Close,
+                labels::DISMISS.text(),
+                cx.listener(|app, _, _, cx| app.dismiss_edit_notice(cx)),
+            )
+            .disabled(!shown);
+        buttons.push((dismiss, BUTTON));
+        self.bar("song-edit-notice", notice.text, buttons, window, cx)
     }
 
+    /// The count, the menu a right-click opens, and a way out.
     fn selection_bar(
         &self,
-        content: SelectionBar,
-        motion: &BarMotion,
+        count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let rem = window.rem_size();
-        let label = labels::dialogs::SELECTED.with(&content.count.to_string());
-        let run = |action: MenuAction| {
-            cx.listener(move |app: &mut Self, _: &ClickEvent, window, cx| {
-                app.run_selection_action(action.clone(), window, cx);
-            })
-        };
-        let mut buttons = Vec::new();
-        if content.can_play {
-            buttons.push(self.bar_button(
-                "song-selection-play",
-                CortlandIcon::Play,
-                labels::PLAY_NOW.text(),
-                run(MenuAction::Play),
-            ));
-            if !content.queued {
-                buttons.push(self.bar_button(
-                    "song-selection-next",
-                    CortlandIcon::QueueList,
-                    labels::PLAY_NEXT.text(),
-                    run(MenuAction::Queue(QueuePlacement::Next)),
-                ));
-            }
-        }
-        if content.can_add {
-            buttons.push(self.bar_button(
-                "song-selection-playlist",
-                CortlandIcon::AddToPlaylist,
-                labels::ADD_PLAYLIST.text(),
+    ) -> LiquidGlass {
+        let label = labels::dialogs::SELECTED.with(&count.to_string());
+        let shown = self.selected_songs().is_some();
+        let buttons = [
+            self.bar_button(
+                "song-selection-actions",
+                CortlandIcon::Ellipsis,
+                labels::MORE_ACTIONS.text(),
                 cx.listener(|app, event: &ClickEvent, window, cx| {
                     app.open_menu(MenuSubject::Selection, event.position(), window, cx);
-                    app.set_playlist_menu_open(true, cx);
                 }),
-            ));
-        }
-        if content.can_remove {
-            buttons.push(self.bar_button(
-                "song-selection-remove",
-                CortlandIcon::Trash,
-                if content.queued {
-                    labels::REMOVE_QUEUE.text()
-                } else {
-                    labels::REMOVE_PLAYLIST.text()
-                },
-                run(if content.queued {
-                    MenuAction::RemoveFromQueue
-                } else {
-                    MenuAction::RemoveFromPlaylist
+            ),
+            self.bar_button(
+                "song-selection-clear",
+                CortlandIcon::Close,
+                labels::CLEAR_SELECTION.text(),
+                cx.listener(|app, _, _, cx| {
+                    app.clear_song_selection();
+                    cx.notify();
                 }),
-            ));
-        }
-        buttons.push(self.bar_button(
-            "song-selection-more",
-            CortlandIcon::Ellipsis,
-            labels::MORE_ACTIONS.text(),
-            cx.listener(|app, event: &ClickEvent, window, cx| {
-                app.open_menu(MenuSubject::Selection, event.position(), window, cx);
-            }),
-        ));
-        buttons.push(self.bar_button(
-            "song-selection-clear",
-            CortlandIcon::Close,
-            labels::CLEAR_SELECTION.text(),
-            cx.listener(|app, _, _, cx| {
-                app.clear_song_selection();
-                cx.notify();
-            }),
-        ));
-        let shown = self.selected_songs().is_some();
-        let spacer = rems(0.5).to_pixels(rem);
-        let width = BAR_PADDING.to_pixels(rem) * 2.
-            + text_width(&label, window)
-            + spacer
-            + (px(BUTTON) + BAR_GAP.to_pixels(rem)) * buttons.len() as f32;
-        div().max_w_full().child(
-            self.bar("song-selection-bar", width, motion, window)
-                .child(
-                    div()
-                        .id("song-selection-count")
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(label),
-                )
-                .children(buttons.into_iter().map(|button| button.disabled(!shown))),
-        )
+            ),
+        ]
+        .map(|button| (button.disabled(!shown), BUTTON))
+        .into();
+        self.bar("song-selection-bar", label, buttons, window, cx)
     }
 
     fn bar_button(

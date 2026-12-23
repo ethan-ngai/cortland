@@ -7,7 +7,7 @@ use crate::{
         glass::{cover_image, icon},
         item_menu::MenuTarget,
     },
-    theme::{RADIUS_FULL, tabular_sans_font},
+    theme::{RADIUS_FULL, tabular_sans_font, ui_font},
 };
 use song_edits::PlaylistInsert;
 use std::{ops::Range, time::Instant};
@@ -937,6 +937,7 @@ impl Render for SongDragPreview {
                     .gap_2p5()
                     .rounded(rems(0.75))
                     .bg(theme.settings_surface)
+                    .font(ui_font())
                     .text_color(theme.text_primary)
                     .shadow(vec![
                         BoxShadow::new(Pixels::ZERO, px(6.), theme.dock_shadow_color.alpha(0.4))

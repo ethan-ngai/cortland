@@ -88,32 +88,36 @@ pub(crate) struct SongRowLink {
     app: WeakEntity<CortlandApp>,
     selected: bool,
     dragged: bool,
+    /// Whether this row and the one above or below it are both selected.
+    joined: [bool; 2],
 }
 
 pub(crate) struct SongRowLook {
-    pub(crate) tint: Hsla,
+    tint: Hsla,
     pub(crate) opacity: f32,
+    /// How far the tint has merged with the selected rows above and below.
+    joined: [f32; 2],
 }
 
 impl SongRowLook {
-    /// Layer the tint over a row's own background. `Hsla::blend` keeps the
-    /// alpha below it, so it would hide the tint on a transparent row.
-    pub(crate) fn over(&self, background: Hsla) -> Hsla {
-        let (top, below) = (Rgba::from(self.tint), Rgba::from(background));
-        let alpha = top.a + below.a * (1. - top.a);
-        if alpha <= 0. {
-            return background;
-        }
-        let mix = |top_channel: f32, below_channel: f32| {
-            (top_channel * top.a + below_channel * below.a * (1. - top.a)) / alpha
-        };
-        Rgba {
-            r: mix(top.r, below.r),
-            g: mix(top.g, below.g),
-            b: mix(top.b, below.b),
-            a: alpha,
-        }
-        .into()
+    /// The selection tint, laid under a row's content. Neighboring selected rows
+    /// share one shape: `spacing` is the space below the row, filled when they join.
+    pub(crate) fn tint(&self, radius: Pixels, spacing: Pixels) -> Div {
+        let [above, below] = self.joined;
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top_0()
+            .bottom(-spacing * below)
+            .rounded_t(radius * (1. - above))
+            .rounded_b(radius * (1. - below))
+            .bg(self.tint)
+    }
+
+    /// The opacity of the line under a row. Joined rows have none between them.
+    pub(crate) fn divider(&self) -> f32 {
+        1. - self.joined[1]
     }
 }
 
@@ -131,6 +135,7 @@ impl SongRowLink {
         Self {
             selected: state(CortlandApp::song_selected),
             dragged: state(CortlandApp::song_row_dragged),
+            joined: [false; 2],
             source: SongDragSource::Item(Rc::new(target)),
             app: entity,
         }
@@ -152,7 +157,20 @@ impl SongRowLink {
             app: entity,
             selected: false,
             dragged: app.autoplay_row_dragged(occurrence),
+            joined: [false; 2],
         }
+    }
+
+    /// Name the rows touching this one above and below, so their selection can merge.
+    pub(crate) fn between(mut self, app: &CortlandApp, neighbors: [Option<SongRow>; 2]) -> Self {
+        if self.selected
+            && let SongDragSource::Item(target) = &self.source
+            && let Some((scope, _)) = target.song_row()
+        {
+            self.joined =
+                neighbors.map(|row| row.is_some_and(|row| app.song_selected(&scope, &row)));
+        }
+        self
     }
 
     /// How selecting or lifting the row changes it.
@@ -172,7 +190,22 @@ impl SongRowLink {
             cx,
         )
         .clamp(0., 1.);
+        let mut join = |side: &'static str, joined: bool| {
+            spring(
+                (id.clone(), side),
+                f32::from(joined),
+                SELECT_SPRING.with_travel(!theme.reduce_motion),
+                window,
+                cx,
+            )
+            .clamp(0., 1.)
+        };
+        let joined = [
+            join("joined-above", self.joined[0]),
+            join("joined-below", self.joined[1]),
+        ];
         SongRowLook {
+            joined,
             tint: theme.accent_soft.alpha(theme.accent_soft.a * selected),
             opacity: song_drag::dragged_row_opacity(id, self.dragged, theme, window, cx),
         }
@@ -231,7 +264,7 @@ impl CortlandApp {
         self.song_selection.picking || !self.song_selection.rows.is_empty()
     }
 
-    pub(super) fn has_selected_songs(&self) -> bool {
+    pub(crate) fn has_selected_songs(&self) -> bool {
         !self.song_selection.rows.is_empty()
     }
 
@@ -913,26 +946,5 @@ impl CortlandApp {
         }
         cx.stop_propagation();
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SongRowLook;
-
-    #[test]
-    fn selection_tint_shows_on_a_transparent_row() {
-        let look = SongRowLook {
-            tint: gpui_kit::red().alpha(0.15),
-            opacity: 1.,
-        };
-        let shown = look.over(gpui_kit::transparent_black());
-        assert!((shown.a - 0.15).abs() < 1e-4);
-        assert!((shown.h - look.tint.h).abs() < 1e-4);
-        let unselected = SongRowLook {
-            tint: gpui_kit::red().alpha(0.),
-            opacity: 1.,
-        };
-        assert_eq!(unselected.over(gpui_kit::white()), gpui_kit::white());
     }
 }

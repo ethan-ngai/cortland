@@ -83,6 +83,7 @@ pub(crate) const SONG_ROW_HEIGHT: f32 = 3.625;
 pub(crate) const ARTIST_LATEST_RELEASE_INSET: Rems = rems(0.5);
 pub(crate) const ARTIST_LATEST_RELEASE_HEIGHT: Rems = rems(3. * SONG_ROW_HEIGHT);
 pub(crate) const ARTIST_LATEST_RELEASE_WIDTH: Rems = rems(19.625);
+pub(crate) const SONG_ROW_RADIUS: Pixels = px(10.);
 pub(crate) const SONG_ROW_ARTWORK_INSET: f32 = 0.875;
 pub(crate) const SONG_ROW_TITLE_SIZE: f32 = 0.84375;
 pub(crate) const SONG_ROW_SUBTITLE_SIZE: f32 = 0.75;

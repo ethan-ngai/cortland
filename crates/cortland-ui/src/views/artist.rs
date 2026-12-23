@@ -1,5 +1,8 @@
 use crate::{
-    app::{CortlandApp, StageView, song_selection::SongRowLink},
+    app::{
+        CortlandApp, StageView,
+        song_selection::{SongRow, SongRowLink},
+    },
     artwork::{CoverImage, PORTRAIT_ASPECT_RATIO},
     assets::CortlandIcon,
     components::{
@@ -28,7 +31,7 @@ use crate::{
     theme::{
         ARTIST_LATEST_RELEASE_HEIGHT, ARTIST_LATEST_RELEASE_INSET, ARTIST_LATEST_RELEASE_WIDTH,
         ARTIST_WORDMARK_HEIGHT_RATIO, ARTIST_WORDMARK_MAX_WIDTH, CortlandTheme,
-        SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
+        SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, SONG_ROW_RADIUS, display_font,
     },
     views::{
         editorial::{Editorial, editorial_prose},
@@ -320,7 +323,7 @@ pub(crate) fn render_artist_stage(
                         render_top_song_row(
                             song,
                             column * 3 + idx,
-                            idx + 1 < songs.len(),
+                            column * 3..column * 3 + songs.len(),
                             app,
                             &theme,
                             cx,
@@ -915,14 +918,7 @@ pub fn render_artist_section(
                 .cloned()
                 .enumerate()
                 .map(|(index, song)| {
-                    render_top_song_row(
-                        song,
-                        index,
-                        index + 1 < artist.top_songs.len(),
-                        app,
-                        &theme,
-                        cx,
-                    )
+                    render_top_song_row(song, index, 0..artist.top_songs.len(), app, &theme, cx)
                 }),
         );
     }
@@ -950,7 +946,7 @@ pub fn render_artist_section(
 fn render_top_song_row(
     song: ArtistTopSong,
     index: usize,
-    show_divider: bool,
+    column: std::ops::Range<usize>,
     app: &CortlandApp,
     theme: &CortlandTheme,
     cx: &mut Context<CortlandApp>,
@@ -961,6 +957,11 @@ fn render_top_song_row(
     let is_active = app.is_current_track(song.playback_id());
     let is_playing = app.playback_state().is_playing;
     let click_song = song.clone();
+    let songs = &app.active_artist().unwrap().top_songs;
+    let neighbors = [index.checked_sub(1), Some(index + 1)].map(|neighbor| {
+        let index = neighbor.filter(|index| column.contains(index))?;
+        Some(SongRow::new(index, songs.get(index)?.playback_id()))
+    });
 
     let artist_id = &app.active_artist().unwrap().id;
     let origin = crate::app::SongOrigin::Artist(artist_id.clone(), index);
@@ -979,13 +980,14 @@ fn render_top_song_row(
             app,
             MenuTarget::artist_song(artist_id, &song).with_origin(Some(origin.clone())),
             cx.weak_entity(),
-        ),
+        )
+        .between(app, neighbors),
         demand: app.demand_song_release_covers(song.playback_id(), &song.album_id, cx),
         song,
         cover,
         is_active,
         is_playing,
-        show_divider,
+        show_divider: index + 1 < column.end,
         theme: *theme,
         on_play: app.supports_song_id(click_song.playback_id()).then(|| {
             Box::new(cx.listener(move |this, _, _, cx| {
@@ -1230,12 +1232,10 @@ impl RenderOnce for SpringTopSongRow {
             window,
             cx,
         );
-        let row_bg = look.over(
-            theme
-                .row_hover
-                .alpha(theme.row_hover.a * hover_t * (1.0 - active_t * 0.6))
-                .blend(theme.row_active.alpha(theme.row_active.a * active_t)),
-        );
+        let row_bg = theme
+            .row_hover
+            .alpha(theme.row_hover.a * hover_t * (1.0 - active_t * 0.6))
+            .blend(theme.row_active.alpha(theme.row_active.a * active_t));
 
         let subtitle = if self.song.release_year > 0 {
             format!("{} · {}", self.song.album_title, self.song.release_year)
@@ -1250,8 +1250,9 @@ impl RenderOnce for SpringTopSongRow {
             .children(self.demand)
             .h(rems(SONG_ROW_HEIGHT))
             .px_2()
-            .rounded(px(10.))
+            .rounded(SONG_ROW_RADIUS)
             .bg(row_bg)
+            .child(look.tint(SONG_ROW_RADIUS, Pixels::ZERO))
             .opacity(look.opacity)
             .flex()
             .items_center()
@@ -1280,7 +1281,8 @@ impl RenderOnce for SpringTopSongRow {
                     .min_w_0()
                     .h_full()
                     .when(self.show_divider, |el| {
-                        el.border_b_1().border_color(theme.row_divider)
+                        el.border_b_1()
+                            .border_color(theme.row_divider.opacity(look.divider()))
                     })
                     .flex()
                     .items_center()

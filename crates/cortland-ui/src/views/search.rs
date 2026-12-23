@@ -1,6 +1,9 @@
 use crate::metadata::search_key;
 use crate::{
-    app::{CortlandApp, StageView, song_selection::SongRowLink},
+    app::{
+        CortlandApp, StageView,
+        song_selection::{SongRow, SongRowLink},
+    },
     assets::CortlandIcon,
     components::{
         artwork_intent::ArtworkIntentTarget,
@@ -28,8 +31,8 @@ use crate::{
     },
     theme::{
         COMPACT_SCROLL_EDGE_LENGTHS, CortlandTheme, LOADING_INDICATOR_COMPACT,
-        SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, STAGE_SCROLL_EDGE_LENGTHS, TOP_RESULT_RADIUS,
-        browse_page_inset, display_font,
+        SEARCH_PREVIEW_RADIUS, SIDEBAR_RAIL_WIDTH, SONG_ROW_RADIUS, STAGE_SCROLL_EDGE_LENGTHS,
+        TOP_RESULT_RADIUS, browse_page_inset, display_font,
     },
 };
 use cortland_core::{
@@ -919,7 +922,7 @@ pub(crate) fn render_search_preview(
             hits.into_iter()
                 .take(PREVIEW_HIT_LIMIT)
                 .map(|hit| {
-                    let (link, hovered, id) =
+                    let (link, hovered, id, _) =
                         hit_link(None, "preview", hit, false, app, window, cx);
                     link.h(PREVIEW_HIT_HEIGHT)
                         .flex_none()
@@ -927,7 +930,7 @@ pub(crate) fn render_search_preview(
                             app,
                             hit,
                             id.clone(),
-                            hit_row(app, hit, px(34.), false, (hovered, id), true, (window, cx))
+                            hit_row(app, hit, px(34.), 0., (hovered, id), true, (window, cx))
                                 .h(PREVIEW_HIT_HEIGHT)
                                 .py_0()
                                 .children(hit.demand_release_covers(app, cx)),
@@ -1121,6 +1124,8 @@ pub fn render_search_results(
                                 group,
                                 column_width,
                                 index + 1 < matching.len(),
+                                // This grid spaces its rows apart.
+                                [None, None],
                                 window,
                                 cx,
                             ))
@@ -1141,6 +1146,7 @@ pub fn render_search_results(
                                 group,
                                 column_width,
                                 index + 1 < hits.len(),
+                                hit_neighbors(app, hits, index),
                                 window,
                                 cx,
                             )
@@ -1232,17 +1238,19 @@ pub fn render_search_results(
     viewport(page)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_result_item(
     app: &CortlandApp,
     hit: SearchHit<'_>,
     group: SearchSection,
     width: Pixels,
     show_divider: bool,
+    neighbors: HitNeighbors,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Link {
-    let (link, hovered, id) = hit_link(
-        (group == SearchSection::Songs).then_some(crate::app::SongOrigin::Search),
+    let (link, hovered, id, divider) = hit_link(
+        (group == SearchSection::Songs).then_some((crate::app::SongOrigin::Search, neighbors)),
         group.title(),
         hit,
         group == SearchSection::TopResults,
@@ -1256,7 +1264,7 @@ fn search_result_item(
             app,
             hit,
             px(45.),
-            false,
+            0.,
             (hovered, id.clone()),
             true,
             (window, cx),
@@ -1266,7 +1274,7 @@ fn search_result_item(
             app,
             hit,
             px(38.),
-            show_divider,
+            f32::from(show_divider) * divider,
             (hovered, id.clone()),
             false,
             (window, cx),
@@ -1492,7 +1500,7 @@ fn artwork_tile_with_layout(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Link {
-    let (link, hovered, key) = hit_link(None, group, hit, false, app, window, cx);
+    let (link, hovered, key, _) = hit_link(None, group, hit, false, app, window, cx);
     let play = collection_play(hit, &key, hovered, app, cx);
     let width = layout.width;
     link.w_full().child(
@@ -1719,12 +1727,21 @@ pub(crate) fn library_song_rows(
         .flex_col()
         .children(hits.iter().copied().enumerate().map(|(index, hit)| {
             let show_divider = index + 1 < hits.len();
+            let neighbors = hit_neighbors(app, hits, index);
             let opacity = reveal.read(cx).opacity(index);
             let build = move |app: &CortlandApp,
                               hit: SearchHit<'_>,
                               window: &mut Window,
                               cx: &mut Context<CortlandApp>| {
-                library_song_row(app, checks, hit, show_divider, opacity, window, cx)
+                library_song_row(
+                    app,
+                    checks,
+                    hit,
+                    (show_divider, neighbors),
+                    opacity,
+                    window,
+                    cx,
+                )
             };
             let Some(viewport) = &viewport else {
                 return build(app, hit, window, cx);
@@ -1749,7 +1766,7 @@ fn library_song_row(
     app: &CortlandApp,
     checks: f32,
     hit: SearchHit<'_>,
-    show_divider: bool,
+    (show_divider, neighbors): (bool, HitNeighbors),
     opacity: f32,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
@@ -1762,8 +1779,8 @@ fn library_song_row(
             &crate::app::SongRow::unique(id),
         )
     });
-    let (link, hovered, id) = hit_link(
-        Some(crate::app::SongOrigin::Library),
+    let (link, hovered, id, divider) = hit_link(
+        Some((crate::app::SongOrigin::Library, neighbors)),
         SearchSection::Songs.title(),
         hit,
         false,
@@ -1783,7 +1800,7 @@ fn library_song_row(
         app,
         hit,
         side,
-        show_divider,
+        f32::from(show_divider) * divider,
         (hovered, id),
         false,
         (window, cx),
@@ -1833,14 +1850,15 @@ fn hit_key(group: &str, kind: &str, id: &str) -> SharedString {
 }
 
 fn hit_link(
-    origin: Option<crate::app::SongOrigin>,
+    list: Option<(crate::app::SongOrigin, HitNeighbors)>,
     group: &'static str,
     hit: SearchHit<'_>,
     card: bool,
     app: &CortlandApp,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
-) -> (Link, bool, SharedString) {
+) -> (Link, bool, SharedString, f32) {
+    let (origin, neighbors) = list.unzip();
     let id = hit.id().to_owned();
     let key = hit_key(group, hit.kind(), &id);
     let prefetch = match hit {
@@ -1892,9 +1910,11 @@ fn hit_link(
                 .disabled(true),
             false,
             key,
+            1.,
         );
     }
-    let link = song_link_look(link, &target, key.clone(), app, window, cx);
+    let neighbors = neighbors.unwrap_or_default();
+    let (link, divider) = song_link_look(link, &target, neighbors, key.clone(), app, window, cx);
     let link = link.accessibility_label(if hit.is_explicit() {
         format!("{}, Explicit", hit.title())
     } else {
@@ -1905,27 +1925,44 @@ fn hit_link(
         target.bind(link.disabled(disabled), cx.weak_entity()),
         hovered && !disabled,
         key,
+        divider,
     )
 }
 
-/// Tint a selected song's link, and fade it while its song is dragged.
+/// The songs touching one row above and below. Only a selection needs them.
+type HitNeighbors = [Option<SongRow>; 2];
+
+fn hit_neighbors(app: &CortlandApp, hits: &[SearchHit<'_>], index: usize) -> HitNeighbors {
+    if !app.has_selected_songs() {
+        return [None, None];
+    }
+    [index.checked_sub(1), Some(index + 1)]
+        .map(|index| Some(SongRow::unique(hits.get(index?)?.playback_id()?)))
+}
+
+/// Tint a selected song's link, and fade it while its song is dragged. Also
+/// returns the opacity of the line under it.
 fn song_link_look(
     link: Link,
     target: &MenuTarget,
+    neighbors: [Option<SongRow>; 2],
     key: SharedString,
     app: &CortlandApp,
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
-) -> Link {
+) -> (Link, f32) {
     let Some((scope, row)) = target.song_row() else {
-        return link;
+        return (link, 1.);
     };
     let theme = app.theme();
-    let look =
-        SongRowLink::new(app, target.clone(), cx.weak_entity()).look(key, &theme, window, cx);
-    link.aria_selected(app.song_selected(&scope, &row))
+    let look = SongRowLink::new(app, target.clone(), cx.weak_entity())
+        .between(app, neighbors)
+        .look(key, &theme, window, cx);
+    let link = link
+        .aria_selected(app.song_selected(&scope, &row))
         .opacity(look.opacity)
-        .child(div().absolute().inset_0().rounded_md().bg(look.tint))
+        .child(look.tint(SONG_ROW_RADIUS, Pixels::ZERO));
+    (link, look.divider())
 }
 
 /// Songs in the current search, in the order its Songs page lists them.
@@ -2047,7 +2084,7 @@ fn hit_row(
     app: &CortlandApp,
     hit: SearchHit<'_>,
     size: Pixels,
-    show_divider: bool,
+    divider: f32,
     (hovered, id): (bool, SharedString),
     show_kind: bool,
     (window, cx): (&mut Window, &mut App),
@@ -2089,7 +2126,7 @@ fn hit_row(
         .gap_2p5()
         .child(artwork)
         .child(hit_text(hit, &theme, show_kind, favorite))
-        .when(show_divider, |row| {
+        .when(divider > 0., |row| {
             row.child(
                 div()
                     .absolute()
@@ -2100,7 +2137,7 @@ fn hit_row(
                     .h(px(1.))
                     .flex()
                     .child(div().w(size).flex_none())
-                    .child(div().flex_1().bg(theme.row_divider)),
+                    .child(div().flex_1().bg(theme.row_divider.opacity(divider))),
             )
         })
 }
@@ -2114,10 +2151,10 @@ pub(crate) fn compact_song_result(
     cx: &mut Context<CortlandApp>,
 ) -> Link {
     let hit = SearchHit::Song(track, &track.id);
-    let (link, hovered, id) = hit_link(None, group, hit, false, app, window, cx);
+    let (link, hovered, id, _) = hit_link(None, group, hit, false, app, window, cx);
     let size = px(38.);
     link.w_full().child(
-        hit_row(app, hit, size, false, (hovered, id), false, (window, cx))
+        hit_row(app, hit, size, 0., (hovered, id), false, (window, cx))
             .children(app.demand_track_cover(track, size, cx.weak_entity()))
             .child(
                 div()

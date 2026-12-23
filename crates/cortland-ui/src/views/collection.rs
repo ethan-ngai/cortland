@@ -2,7 +2,7 @@ use crate::{
     app::{
         CortlandApp, TrackJump,
         song_drag::{SongDropTarget, song_gap_zones},
-        song_selection::SongRowLink,
+        song_selection::{SongRow, SongRowLink},
     },
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
@@ -29,8 +29,8 @@ use crate::{
         staggered_reveal::StaggeredReveal,
     },
     theme::{
-        CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, display_font,
-        tabular_sans_font,
+        CortlandTheme, RADIUS_FULL, SONG_ROW_ARTWORK_INSET, SONG_ROW_HEIGHT, SONG_ROW_RADIUS,
+        display_font, tabular_sans_font,
     },
     views::{
         editorial::{Editorial, editorial_prose},
@@ -987,7 +987,15 @@ impl TracklistRows {
                     }
                 }),
             pin,
-            link: SongRowLink::new(app, menu_target, cx.weak_entity()),
+            link: SongRowLink::new(app, menu_target, cx.weak_entity()).between(
+                app,
+                [idx.checked_sub(1), Some(idx + 1)].map(|neighbor| {
+                    let index = neighbor?;
+                    let next = tracks.get(index)?;
+                    // A disc heading separates album rows.
+                    (playlist || next.disc() == track.disc()).then(|| SongRow::new(index, &next.id))
+                }),
+            ),
             row_key: format!("{}-{}-{idx}", collection.id, track.id).into(),
             title: track.title.clone().into(),
             artist,
@@ -1397,8 +1405,7 @@ impl RenderOnce for SpringTrackRow {
             .row_hover
             .alpha(theme.row_hover.a * 0.32 * row_hover_t * (1.0 - active_t * 0.7));
         let look = self.link.look(track_key.clone(), &theme, window, cx);
-        let row_bg =
-            look.over(subtle_hover.blend(theme.row_active.alpha(theme.row_active.a * active_t)));
+        let row_bg = subtle_hover.blend(theme.row_active.alpha(theme.row_active.a * active_t));
 
         let glyph = PlaybackGlyph::for_song(
             self.is_current,
@@ -1516,8 +1523,10 @@ impl RenderOnce for SpringTrackRow {
             .flex_none()
             .when(playlist, |row| row.px_2().gap_3())
             .when(!playlist, |row| row.px_2p5().gap_2p5())
-            .rounded(px(10.))
+            .relative()
+            .rounded(SONG_ROW_RADIUS)
             .bg(row_bg)
+            .child(look.tint(SONG_ROW_RADIUS, Pixels::ZERO))
             .flex()
             .items_center()
             .opacity(availability * look.opacity)
@@ -1553,7 +1562,8 @@ impl RenderOnce for SpringTrackRow {
                     .h_full()
                     .min_w_0()
                     .when(self.show_divider, |el| {
-                        el.border_b_1().border_color(theme.row_divider)
+                        el.border_b_1()
+                            .border_color(theme.row_divider.opacity(look.divider()))
                     })
                     .flex()
                     .items_center()

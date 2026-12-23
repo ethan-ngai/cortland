@@ -8,7 +8,7 @@ use crate::{
     app::{
         CortlandApp, QueueAvailability, QueueSection,
         song_drag::{SongDropTarget, drop_highlight, song_drop_zone, song_gap_zones},
-        song_selection::SongRowLink,
+        song_selection::{SongRow, SongRowLink},
     },
     artwork::{CoverArt, CoverImage},
     assets::CortlandIcon,
@@ -25,7 +25,7 @@ use crate::{
     },
     theme::{
         CortlandTheme, LYRICS_EMPTY_ICON_SIZE, LYRICS_SCROLL_EDGE_LENGTHS,
-        QUEUE_SCROLL_EDGE_LENGTHS, display_font, tabular_sans_font,
+        QUEUE_SCROLL_EDGE_LENGTHS, SONG_ROW_RADIUS, display_font, tabular_sans_font,
     },
 };
 use cortland_core::{
@@ -1828,6 +1828,14 @@ fn render_queue_body(
             below = Some(row.entry.occurrence());
         }
     }
+    for index in 1..autoplay_start {
+        if rows[index].heading.is_none() {
+            let [above, below] = [index - 1, index]
+                .map(|index| SongRow::new(rows[index].entry.occurrence(), &rows[index].track_id));
+            rows[index - 1].neighbors[1] = Some(below);
+            rows[index].neighbors[0] = Some(above);
+        }
+    }
     let queue_end = SongDropTarget::QueueGap(None);
     // With no rows to draw a line between, the whole panel lights up.
     let panel_highlight = (autoplay_start == 0)
@@ -2370,6 +2378,7 @@ impl QueueRowLayout {
             track_id: track.id.clone(),
             entry,
             below: None,
+            neighbors: [None, None],
             slot_y,
             reveal_alpha: 1.,
         }
@@ -2396,6 +2405,8 @@ struct QueueRowSlot {
     entry: QueueRowEntry,
     /// The occurrence under this one in the same list.
     below: Option<usize>,
+    /// The upcoming songs touching this row, with no heading between them.
+    neighbors: [Option<SongRow>; 2],
     slot_y: f32,
     reveal_alpha: f32,
 }
@@ -2431,6 +2442,7 @@ impl QueueRowContext<'_> {
         cx: &mut Context<CortlandApp>,
     ) -> Option<SpringQueueRow> {
         let entry = slot.entry;
+        let top = slot.top();
         let generation = self.generation;
         let (track, link, can_reorder, above, below) = match entry {
             QueueRowEntry::Upcoming(occurrence) => {
@@ -2441,7 +2453,8 @@ impl QueueRowContext<'_> {
                         self.app,
                         MenuTarget::queue_song(&track.id, generation, occurrence),
                         self.entity.clone(),
-                    ),
+                    )
+                    .between(self.app, slot.neighbors),
                     self.can_reorder_upcoming,
                     SongDropTarget::QueueGap(Some(occurrence)),
                     SongDropTarget::QueueGap(slot.below),
@@ -2498,7 +2511,6 @@ impl QueueRowContext<'_> {
             })
         });
         let app = self.entity.clone();
-        let top = slot.top();
         let mut row = self.track_row(
             track,
             slot.id,
@@ -2817,7 +2829,7 @@ impl QueueRowVisual {
             .relative()
             .h(px(QUEUE_ROW_H))
             .px_2()
-            .rounded(px(10.))
+            .rounded(SONG_ROW_RADIUS)
             .bg(bg)
             .flex()
             .items_center()
@@ -2931,7 +2943,6 @@ impl RenderOnce for SpringQueueRow {
             .row_hover
             .alpha(theme.row_hover.a * (hover_t * 0.85 + press_t * 0.35));
         let look = self.link.look(self.id.clone(), &theme, window, cx);
-        let bg = look.over(hover);
         let nudge_x = hover_t * 2.0 - press_t * 1.0;
 
         let hover_st = interact.clone();
@@ -2954,7 +2965,7 @@ impl RenderOnce for SpringQueueRow {
             text_scale: self.text_scale,
         };
         let row = visual
-            .frame(bg)
+            .frame(hover)
             .id(self.id.clone())
             .cursor_pointer()
             .on_hover(move |entered, _, cx| {
@@ -3008,6 +3019,7 @@ impl RenderOnce for SpringQueueRow {
             .top(px(self.top))
             .children(self.demand)
             .opacity(self.reveal_alpha * look.opacity)
+            .child(look.tint(SONG_ROW_RADIUS, px(QUEUE_ROW_STRIDE - QUEUE_ROW_H)))
             .child(row)
             .children(self.gaps)
     }
