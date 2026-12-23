@@ -230,7 +230,7 @@ pub trait CatalogProvider: Send + Sync {
         Err(CoreError::Unavailable("Music discovery"))
     }
 
-    /// May publish one stable prefix of the final discovery sections while loading.
+    /// May publish successively longer prefixes of the final discovery sections while loading.
     fn discovery_progressively(
         &self,
         page: crate::DiscoveryPage,

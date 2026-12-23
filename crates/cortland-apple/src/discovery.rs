@@ -9,6 +9,7 @@ use cortland_core::{
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    sync::mpsc,
     time::Duration,
 };
 use url::Url;
@@ -17,27 +18,106 @@ use url::Url;
 mod web;
 
 type Sections = CoreResult<Vec<DiscoverySection>>;
-const RECENTLY_PLAYED_SECTION: &str = "recent";
-
-fn order_home(sections: &mut Vec<DiscoverySection>) {
-    if let Some(index) = sections
-        .iter()
-        .position(|section| section.id == RECENTLY_PLAYED_SECTION)
-        && index > 1
-    {
-        let recent = sections.remove(index);
-        sections.insert(1, recent);
-    }
-}
 
 type Preview<'a> = Option<&'a mut dyn FnMut(Vec<DiscoverySection>)>;
 
-fn publish_prefix(preview: &mut Preview<'_>, sections: &[DiscoverySection]) {
-    if !sections.is_empty()
-        && let Some(publish) = preview.take()
-    {
-        publish(sections.to_vec());
+/// Reports the first shelf of a request before the rest of its answer is ready.
+type Lead<'a> = &'a dyn Fn(Vec<DiscoverySection>);
+type Load<'a> = Box<dyn FnOnce(Lead<'_>) -> Sections + Send + 'a>;
+
+enum Arrival {
+    Lead(Vec<DiscoverySection>),
+    Answer(usize, Sections),
+}
+
+/// Runs a page's requests together. Shelves publish as soon as everything before
+/// them has settled, so a slow request holds back only the shelves that follow it.
+fn load_sections(
+    page: DiscoveryPage,
+    loads: Vec<Load<'_>>,
+    mut preview: Preview<'_>,
+) -> Vec<Sections> {
+    std::thread::scope(|scope| {
+        let (sender, arrivals) = mpsc::channel();
+        let mut answers: Vec<_> = loads.iter().map(|_| None).collect();
+        for (index, load) in loads.into_iter().enumerate() {
+            let sender = sender.clone();
+            scope.spawn(move || {
+                let answer = load(&|lead| {
+                    let _ = sender.send(Arrival::Lead(lead));
+                });
+                let _ = sender.send(Arrival::Answer(index, answer));
+            });
+        }
+        drop(sender);
+        let mut lead = Vec::new();
+        let mut published = 0;
+        for arrival in arrivals {
+            match arrival {
+                Arrival::Lead(sections) => lead = sections,
+                Arrival::Answer(index, answer) => answers[index] = Some(answer),
+            }
+            if answers.iter().all(Option::is_some) {
+                break;
+            }
+            if let Some(publish) = &mut preview {
+                let settled = settled_sections(page, &lead, &answers);
+                if settled.len() > published {
+                    published = settled.len();
+                    publish(settled.into_iter().cloned().collect());
+                }
+            }
+        }
+        answers
+            .into_iter()
+            .map(|answer| answer.expect("discovery request panicked"))
+            .collect()
+    })
+}
+
+/// The longest prefix of the finished page that pending answers cannot change.
+/// `lead` stands in for the first shelf of the first request.
+fn settled_sections<'a>(
+    page: DiscoveryPage,
+    lead: &'a [DiscoverySection],
+    answers: &'a [Option<Sections>],
+) -> Vec<&'a DiscoverySection> {
+    // A failed request contributes no shelves.
+    let settled = |answer: &'a Option<Sections>| {
+        answer
+            .as_ref()
+            .map(|sections| sections.as_deref().unwrap_or_default())
+    };
+    let Some((first, rest)) = answers.split_first() else {
+        return Vec::new();
+    };
+    let first_answer = settled(first);
+    let mut sections: Vec<_> = first_answer.unwrap_or(lead).iter().collect();
+    let mut rest = rest.iter();
+    if page == DiscoveryPage::Home && !sections.is_empty() {
+        // Recently Played follows the first recommendation.
+        let remaining = sections.split_off(1);
+        let Some(recent) = rest.next().map_or(Some(&[][..]), settled) else {
+            return sections;
+        };
+        sections.extend(recent);
+        sections.extend(remaining);
     }
+    if first_answer.is_none() {
+        return sections;
+    }
+    let editorial = page == DiscoveryPage::New && !sections.is_empty();
+    for answer in rest {
+        let Some(answer) = settled(answer) else {
+            break;
+        };
+        sections.extend(
+            answer
+                .iter()
+                .filter(|section| !editorial || section.layout != DiscoveryLayout::Feature),
+        );
+    }
+    sections
 }
 
 impl AppleCatalog {
@@ -65,7 +145,7 @@ impl AppleCatalog {
     pub(crate) fn discovery_feed(
         &self,
         page: DiscoveryPage,
-        mut preview: Preview<'_>,
+        preview: Preview<'_>,
     ) -> CoreResult<DiscoveryFeed> {
         let mut account_required = false;
         let token = if page == DiscoveryPage::New {
@@ -73,100 +153,73 @@ impl AppleCatalog {
         } else {
             self.tokens.media_user_token()?
         };
-        let requests = std::thread::scope(|scope| match page {
+        let token = token.as_deref();
+        let mut loads: Vec<Load<'_>> = Vec::new();
+        match page {
             DiscoveryPage::Home => {
-                let popular = scope.spawn(|| self.discovery_charts(false));
-                let Some(token) = token.as_deref() else {
+                if let Some(token) = token {
+                    loads.push(Box::new(move |lead| {
+                        self.recommendations(token, false, lead)
+                    }));
+                    loads.push(Box::new(move |_| {
+                        self.history_shelf(
+                            token,
+                            &["recent", "played"],
+                            &[
+                                // Apple rejects the documented curators type on this endpoint.
+                                (
+                                    "types",
+                                    "albums,library-albums,playlists,library-playlists,artists,stations",
+                                ),
+                                ("include[library-albums]", "catalog"),
+                            ],
+                            ("recent", "Recently Played", DiscoveryLayout::Covers),
+                        )
+                    }));
+                    loads.push(Box::new(move |_| {
+                        self.history_shelf(
+                            token,
+                            &["recent", "played", "tracks"],
+                            &[
+                                (
+                                    "types",
+                                    "songs,library-songs,music-videos,library-music-videos",
+                                ),
+                                ("include[library-songs]", crate::catalog::LIBRARY_SONG_LINKS),
+                                ("include[library-music-videos]", "catalog"),
+                            ],
+                            (
+                                "recent-songs",
+                                "Recently Played Songs",
+                                DiscoveryLayout::Covers,
+                            ),
+                        )
+                    }));
+                    loads.push(Box::new(move |_| {
+                        self.history_shelf(
+                            token,
+                            &["history", "heavy-rotation"],
+                            &[],
+                            ("rotation", "Heavy Rotation", DiscoveryLayout::Covers),
+                        )
+                    }));
+                } else {
                     account_required = true;
-                    return vec![popular.join().unwrap()];
-                };
-                let songs = scope.spawn(|| {
-                    self.history_shelf(
-                        token,
-                        &["recent", "played", "tracks"],
-                        &[
-                            (
-                                "types",
-                                "songs,library-songs,music-videos,library-music-videos",
-                            ),
-                            ("include[library-songs]", crate::catalog::LIBRARY_SONG_LINKS),
-                            ("include[library-music-videos]", "catalog"),
-                        ],
-                        (
-                            "recent-songs",
-                            "Recently Played Songs",
-                            DiscoveryLayout::Covers,
-                        ),
-                    )
-                });
-                let heavy = scope.spawn(|| {
-                    self.history_shelf(
-                        token,
-                        &["history", "heavy-rotation"],
-                        &[],
-                        ("rotation", "Heavy Rotation", DiscoveryLayout::Covers),
-                    )
-                });
-                let recent = scope.spawn(|| {
-                    self.history_shelf(
-                        token,
-                        &["recent", "played"],
-                        &[
-                            // Apple rejects the documented curators type on this endpoint.
-                            (
-                                "types",
-                                "albums,library-albums,playlists,library-playlists,artists,stations",
-                            ),
-                            ("include[library-albums]", "catalog"),
-                        ],
-                        (
-                            RECENTLY_PLAYED_SECTION,
-                            "Recently Played",
-                            DiscoveryLayout::Covers,
-                        ),
-                    )
-                });
-                let recommendations = self.recommendations(token, false, &mut preview);
-                let recent = recent.join().unwrap();
-                if let Ok(sections) = &recent {
-                    publish_prefix(&mut preview, sections);
                 }
-                vec![
-                    recommendations,
-                    recent,
-                    songs.join().unwrap(),
-                    heavy.join().unwrap(),
-                    popular.join().unwrap(),
-                ]
+                loads.push(Box::new(|_| self.discovery_charts(false)));
             }
             DiscoveryPage::New => {
-                let charts = scope.spawn(|| self.discovery_charts(true));
-                let editorial = self.discovery_web("new");
-                if !charts.is_finished()
-                    && let Ok(sections) = &editorial
-                {
-                    publish_prefix(&mut preview, sections);
-                }
-                let charts = charts.join().unwrap();
-                if editorial
-                    .as_ref()
-                    .is_ok_and(|sections| !sections.is_empty())
-                {
-                    vec![
-                        editorial,
-                        charts.map(|mut sections| {
-                            sections.retain(|section| section.layout != DiscoveryLayout::Feature);
-                            sections
-                        }),
-                    ]
-                } else {
-                    vec![charts]
-                }
+                loads.push(Box::new(|_| self.discovery_web("new")));
+                loads.push(Box::new(|_| self.discovery_charts(true)));
             }
             DiscoveryPage::Radio => {
-                let genres = scope.spawn(|| self.station_genres());
-                let personal = token.as_deref().map(|token| {
-                    let recent = scope.spawn(|| {
+                loads.push(Box::new(|_| {
+                    self.discovery_web("radio")
+                        .or_else(|_| self.live_stations())
+                }));
+                if let Some(token) = token {
+                    loads.push(Box::new(move |_| self.personal_station(token)));
+                    loads.push(Box::new(move |_| {
                         self.history_shelf(
                             token,
                             &["recent", "radio-stations"],
@@ -177,76 +230,45 @@ impl AppleCatalog {
                                 DiscoveryLayout::Rows,
                             ),
                         )
-                    });
-                    (scope.spawn(|| self.personal_station(token)), recent)
-                });
-                let live = self
-                    .discovery_web("radio")
-                    .or_else(|_| self.live_stations());
-                if (!genres.is_finished()
-                    || personal.as_ref().is_some_and(|(station, recent)| {
-                        !station.is_finished() || !recent.is_finished()
-                    }))
-                    && let Ok(sections) = &live
-                {
-                    publish_prefix(&mut preview, sections);
+                    }));
                 }
-                let mut requests = vec![live];
-                if let Some((station, recent)) = personal {
-                    requests.push(station.join().unwrap());
-                    requests.push(recent.join().unwrap());
-                }
-                requests.push(genres.join().unwrap());
-                requests
+                loads.push(Box::new(|_| self.station_genres()));
             }
             DiscoveryPage::MadeForYou => {
-                let Some(token) = token.as_deref() else {
+                if let Some(token) = token {
+                    loads.push(Box::new(move |lead| {
+                        self.recommendations(token, true, lead)
+                    }));
+                    loads.push(Box::new(move |_| self.personal_station(token)));
+                    loads.push(Box::new(move |_| self.replay(token)));
+                } else {
                     account_required = true;
-                    return Vec::new();
-                };
-                let personal = scope.spawn(|| self.personal_station(token));
-                let replay = scope.spawn(|| {
-                    let result = self.discovery_account(
-                        &["music-summaries"],
-                        &[
-                            ("filter[year]", "latest"),
-                            ("views", "top-songs,top-albums,top-artists"),
-                        ],
-                        token,
-                    );
-                    match result {
-                        Ok(mut page) => {
-                            resolve_replay_songs(&mut page, |ids| {
-                                self.discovery_catalog(&["songs"], &[("ids", ids)], None)
-                            })?;
-                            Ok(replay_sections(&page))
-                        }
-                        // Replay eligibility and access are independent of recommendations.
-                        Err(error) if !error.can_retry_read() => Ok(Vec::new()),
-                        Err(error) => Err(error),
-                    }
-                });
-                vec![
-                    self.recommendations(token, true, &mut preview),
-                    personal.join().unwrap(),
-                    replay.join().unwrap(),
-                ]
+                }
             }
-        });
+        }
+        let mut answers: Vec<_> = load_sections(page, loads, preview)
+            .into_iter()
+            .map(Some)
+            .collect();
+        if page == DiscoveryPage::New
+            && !matches!(&answers[0], Some(Ok(sections)) if !sections.is_empty())
+        {
+            // Charts stand in for the editorial page, including its failure.
+            answers.remove(0);
+        }
         let mut feed = DiscoveryFeed {
             account_required,
+            sections: settled_sections(page, &[], &answers)
+                .into_iter()
+                .cloned()
+                .collect(),
             ..DiscoveryFeed::default()
         };
         let mut failure = None;
-        for request in requests {
-            match request {
-                Ok(sections) => feed.sections.extend(sections),
-                Err(error) => {
-                    feed.account_required |=
-                        page != DiscoveryPage::New && matches!(&error, CoreError::AuthRequired(_));
-                    failure.get_or_insert(error);
-                }
-            };
+        for error in answers.into_iter().flatten().filter_map(Result::err) {
+            feed.account_required |=
+                page != DiscoveryPage::New && matches!(&error, CoreError::AuthRequired(_));
+            failure.get_or_insert(error);
         }
         if feed.sections.is_empty()
             && let Some(error) = failure
@@ -254,10 +276,29 @@ impl AppleCatalog {
             return Err(error);
         }
         feed.incomplete = failure.is_some();
-        if page == DiscoveryPage::Home {
-            order_home(&mut feed.sections);
-        }
         Ok(feed)
+    }
+
+    fn replay(&self, token: &str) -> Sections {
+        let result = self.discovery_account(
+            &["music-summaries"],
+            &[
+                ("filter[year]", "latest"),
+                ("views", "top-songs,top-albums,top-artists"),
+            ],
+            token,
+        );
+        match result {
+            Ok(mut page) => {
+                resolve_replay_songs(&mut page, |ids| {
+                    self.discovery_catalog(&["songs"], &[("ids", ids)], None)
+                })?;
+                Ok(replay_sections(&page))
+            }
+            // Replay eligibility and access are independent of recommendations.
+            Err(error) if !error.can_retry_read() => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     fn discovery_catalog(
@@ -286,23 +327,16 @@ impl AppleCatalog {
         self.request(&url, Some(token))
     }
 
-    fn recommendations(
-        &self,
-        token: &str,
-        mixes_only: bool,
-        preview: &mut Preview<'_>,
-    ) -> Sections {
+    fn recommendations(&self, token: &str, mixes_only: bool, lead: Lead<'_>) -> Sections {
         let page = self.recommendation_page(token)?;
         // Only the first shelf is guaranteed to precede Recently Played. Its
         // items are actionable before the optional title links and mix art arrive.
-        if preview.is_some() {
-            let first = recommendation_sections(&page, mixes_only, &HashMap::new(), 1);
-            if !first.is_empty()
-                && let Some(publish) = preview.take()
-            {
-                publish(first);
-            }
-        }
+        lead(recommendation_sections(
+            &page,
+            mixes_only,
+            &HashMap::new(),
+            1,
+        ));
         let mix_ids: HashSet<String> = page
             .data
             .iter()
@@ -671,7 +705,7 @@ fn recommendation_sections(
 // even when the storefront omits a song or returns a different order.
 fn resolve_replay_songs(
     page: &mut Page,
-    mut fetch: impl FnMut(&str) -> CoreResult<Page>,
+    fetch: impl Fn(&str) -> CoreResult<Page> + Sync,
 ) -> CoreResult<()> {
     let Some(view) = page
         .data
@@ -680,36 +714,50 @@ fn resolve_replay_songs(
     else {
         return Ok(());
     };
-    for batch in view.data.chunks_mut(25) {
-        let missing: Vec<_> = batch
-            .iter_mut()
-            .filter_map(|rank| rank.relationships.get_mut("song")?.data.first_mut())
-            .filter(|song| {
-                song.kind == "songs"
-                    && song.attributes.name.is_empty()
-                    && !song.id.is_empty()
-                    && song.id.bytes().all(|b| b.is_ascii_digit())
-            })
-            .collect();
-        if missing.is_empty() {
-            continue;
-        }
-        let ids = missing
-            .iter()
-            .map(|s| s.id.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut songs: HashMap<_, _> = fetch(&ids)?
-            .resolve_resources()
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = view
             .data
-            .into_iter()
-            .filter(|s| s.kind == "songs")
-            .map(|s| (s.id.clone(), s))
+            .chunks_mut(25)
+            .map(|batch| scope.spawn(|| resolve_replay_batch(batch, &fetch)))
             .collect();
-        for song in missing {
-            if let Some(full) = songs.remove(&song.id) {
-                *song = full;
-            }
+        workers
+            .into_iter()
+            .try_for_each(|worker| worker.join().unwrap())
+    })
+}
+
+fn resolve_replay_batch(
+    batch: &mut [Resource],
+    fetch: impl Fn(&str) -> CoreResult<Page>,
+) -> CoreResult<()> {
+    let missing: Vec<_> = batch
+        .iter_mut()
+        .filter_map(|rank| rank.relationships.get_mut("song")?.data.first_mut())
+        .filter(|song| {
+            song.kind == "songs"
+                && song.attributes.name.is_empty()
+                && !song.id.is_empty()
+                && song.id.bytes().all(|b| b.is_ascii_digit())
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let ids = missing
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut songs: HashMap<_, _> = fetch(&ids)?
+        .resolve_resources()
+        .data
+        .into_iter()
+        .filter(|s| s.kind == "songs")
+        .map(|s| (s.id.clone(), s))
+        .collect();
+    for song in missing {
+        if let Some(full) = songs.remove(&song.id) {
+            *song = full;
         }
     }
     Ok(())
@@ -885,40 +933,140 @@ mod tests {
         );
     }
 
-    #[test]
-    fn home_preview_keeps_the_first_playable_shelf_ahead_of_recent_history() {
-        let page = |ids: &[&str]| -> Page {
-            serde_json::from_value(serde_json::json!({
-                "data": ids.iter().map(|id| serde_json::json!({
-                    "id": id, "type": "personal-recommendation",
-                    "relationships": { "contents": { "data": [{
-                        "id": id, "type": "albums", "attributes": { "name": id }
-                    }] } }
-                })).collect::<Vec<_>>()
-            }))
-            .unwrap()
+    fn shelf(id: &str, layout: DiscoveryLayout) -> DiscoverySection {
+        DiscoverySection {
+            id: id.into(),
+            title: id.into(),
+            detail: None,
+            recommendation: None,
+            layout,
+            url: None,
+            items: Vec::new(),
+        }
+    }
+
+    fn shelves(ids: &[&str]) -> Vec<DiscoverySection> {
+        ids.iter()
+            .map(|id| shelf(id, DiscoveryLayout::Covers))
+            .collect()
+    }
+
+    fn ids(sections: &[&DiscoverySection]) -> Vec<String> {
+        sections.iter().map(|section| section.id.clone()).collect()
+    }
+
+    /// Settles requests in every order and checks that each preview extends the last.
+    fn assert_stable(page: DiscoveryPage, lead: &[DiscoverySection], answers: &[Sections]) {
+        let copy = |answer: &Sections| match answer {
+            Ok(sections) => Ok(sections.clone()),
+            Err(_) => Err(CoreError::Unavailable("fixture")),
         };
-        let recommendations = page(&["", "first", "second"]);
-        let early = recommendation_sections(&recommendations, false, &HashMap::new(), 1);
-        let mut final_sections =
-            recommendation_sections(&recommendations, false, &HashMap::new(), usize::MAX);
-        let mut recent = final_sections[0].clone();
-        recent.id = RECENTLY_PLAYED_SECTION.into();
-        final_sections.push(recent);
-        order_home(&mut final_sections);
-        assert_eq!(early.len(), 1);
-        assert_eq!(early[0].id, "recommendation-first");
-        assert_eq!(final_sections[0].id, early[0].id);
-        assert_eq!(final_sections[1].id, RECENTLY_PLAYED_SECTION);
-        assert_eq!(final_sections[2].id, "recommendation-second");
-        let mut deliveries = Vec::new();
-        let mut record = |sections| deliveries.push(sections);
-        let mut preview: Preview<'_> = Some(&mut record);
-        publish_prefix(&mut preview, &[]);
-        publish_prefix(&mut preview, &early);
-        publish_prefix(&mut preview, &final_sections);
-        assert_eq!(deliveries.len(), 1);
-        assert_eq!(deliveries[0].len(), 1);
+        let complete: Vec<_> = answers.iter().map(|answer| Some(copy(answer))).collect();
+        let complete = ids(&settled_sections(page, lead, &complete));
+        for settled in 0..1_u32 << answers.len() {
+            let arrived: Vec<_> = answers
+                .iter()
+                .enumerate()
+                .map(|(index, answer)| (settled >> index & 1 == 1).then(|| copy(answer)))
+                .collect();
+            let prefix = ids(&settled_sections(page, lead, &arrived));
+            assert!(complete.starts_with(&prefix), "{prefix:?} in {complete:?}");
+        }
+    }
+
+    #[test]
+    fn previews_are_prefixes_for_every_arrival_order() {
+        let failed = || Err(CoreError::Unavailable("fixture"));
+        let feature = shelf("spotlight", DiscoveryLayout::Feature);
+        let lead = shelves(&["r1"]);
+        for recommendations in [shelves(&["r1"]), shelves(&["r1", "r2", "r3"])] {
+            for recent in [Ok(shelves(&["recent"])), Ok(Vec::new()), failed()] {
+                let answers = [
+                    Ok(recommendations.clone()),
+                    recent,
+                    Ok(shelves(&["songs"])),
+                    failed(),
+                    Ok(shelves(&["popular"])),
+                ];
+                assert_stable(DiscoveryPage::Home, &lead, &answers);
+            }
+        }
+        assert_stable(
+            DiscoveryPage::Home,
+            &[],
+            &[failed(), Ok(shelves(&["recent"])), Ok(shelves(&["songs"]))],
+        );
+        for editorial in [Ok(shelves(&["editorial"])), Ok(Vec::new()), failed()] {
+            assert_stable(
+                DiscoveryPage::New,
+                &[],
+                &[editorial, Ok(vec![feature.clone()])],
+            );
+        }
+        assert_stable(
+            DiscoveryPage::Radio,
+            &[],
+            &[Ok(shelves(&["live"])), failed(), Ok(shelves(&["genres"]))],
+        );
+    }
+
+    #[test]
+    fn recently_played_follows_the_first_recommendation() {
+        let answers = [
+            Some(Ok(shelves(&["r1", "r2"]))),
+            Some(Ok(shelves(&["recent"]))),
+            None,
+            Some(Ok(shelves(&["rotation"]))),
+        ];
+        assert_eq!(
+            ids(&settled_sections(DiscoveryPage::Home, &[], &answers)),
+            ["r1", "recent", "r2"]
+        );
+        // Without recommendations, history leads the page.
+        let answers = [Some(Ok(Vec::new())), Some(Ok(shelves(&["recent"])))];
+        assert_eq!(
+            ids(&settled_sections(DiscoveryPage::Home, &[], &answers)),
+            ["recent"]
+        );
+    }
+
+    #[test]
+    fn a_slow_request_holds_back_only_the_shelves_after_it() {
+        let (release, blocked) = mpsc::channel::<()>();
+        let mut previews = Vec::new();
+        let mut publish = |sections: Vec<DiscoverySection>| {
+            previews.push(
+                sections
+                    .iter()
+                    .map(|section| section.id.clone())
+                    .collect::<Vec<_>>(),
+            );
+            if previews.last().unwrap().len() == 3 {
+                release.send(()).unwrap();
+            }
+        };
+        let answers = load_sections(
+            DiscoveryPage::Home,
+            vec![
+                Box::new(|lead| {
+                    lead(shelves(&["r1"]));
+                    Ok(shelves(&["r1", "r2"]))
+                }),
+                Box::new(|_| Ok(shelves(&["recent"]))),
+                Box::new(move |_| {
+                    blocked.recv().unwrap();
+                    Ok(shelves(&["songs"]))
+                }),
+            ],
+            Some(&mut publish),
+        );
+        assert_eq!(answers.len(), 3);
+        assert_eq!(previews.last().unwrap(), &["r1", "recent", "r2"]);
+        assert!(
+            previews
+                .iter()
+                .all(|preview| !preview.contains(&"songs".to_owned()))
+        );
     }
 
     #[test]
