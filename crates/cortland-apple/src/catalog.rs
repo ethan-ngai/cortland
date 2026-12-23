@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    io::{self, Read},
+    io::Read,
     ops::ControlFlow,
     path::PathBuf,
     sync::{
@@ -26,6 +26,7 @@ use std::{
     time::Duration,
 };
 use url::Url;
+use zeroize::Zeroizing;
 
 #[path = "artist_presentation.rs"]
 mod artist_presentation;
@@ -49,9 +50,7 @@ const LIBRARY_PLAYLIST_OPTIONS: &[(&str, &str)] = &[LIBRARY_PLAYLIST_TAGS, ("lim
 const LIBRARY_PIN_OPTIONS: &[(&str, &str)] = &[("meta", "libraryPin")];
 const LIBRARY_PINS_PATH: &str = "/v1/me/library/pins";
 const MAX_ENRICHED_TRACKS: usize = 4096;
-const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
-// Match ureq's buffered JSON cutoff for fixed-length bodies.
-const FIXED_JSON_BUFFER_LIMIT: u64 = RESPONSE_LIMIT / 3;
+pub(crate) const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 const ARTIST_VIEWS: &str = concat!(
     "top-songs,full-albums,singles,latest-release,",
     "featured-albums,live-albums,compilation-albums,appears-on-albums,",
@@ -147,15 +146,8 @@ impl StorefrontLookup {
 
 impl AppleCatalog {
     pub fn new(tokens: Arc<dyn TokenProvider>, storefront: Option<String>) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(15)))
-            .max_redirects(0)
-            .max_idle_connections(64)
-            .max_idle_connections_per_host(32)
-            .build()
-            .into();
         Self {
-            agent,
+            agent: crate::http::agent(),
             tokens,
             upload_reader: None,
             storefront_override: storefront,
@@ -355,7 +347,21 @@ impl AppleCatalog {
             let bytes = self
                 .responses
                 .get_or_fetch(url.as_str(), music_user_token, ttl, || {
-                    let body = self.response_body(url, music_user_token, timeout, &|| true)?;
+                    let body = self.response_body(
+                        music_user_token,
+                        timeout,
+                        &|| true,
+                        |developer| {
+                            send_get(
+                                &self.agent,
+                                url.as_str(),
+                                developer,
+                                music_user_token,
+                                timeout,
+                            )
+                        },
+                        |body| body,
+                    )?;
                     let bytes = read_response_bytes(body)?;
                     self.tokens.check_session()?;
                     Ok(bytes)
@@ -391,21 +397,29 @@ impl AppleCatalog {
         if let Some(bytes) = cached {
             return self.parse_response(url, music_user_token, &bytes).map(Some);
         }
+        // Headers and body reads block. Leave them on a worker so that a
+        // superseded caller returns without waiting for the server.
         let result = self
-            .response_body(url, music_user_token, timeout, active)
-            .and_then(|body| {
-                let length = body.content_length();
-                let mut reader = ActiveResponseReader {
-                    body: body.into_with_config().limit(RESPONSE_LIMIT).reader(),
-                    active,
-                };
-                let mut bytes =
-                    Vec::with_capacity(length.unwrap_or(0).min(FIXED_JSON_BUFFER_LIMIT) as usize);
-                reader
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| invalid_response())?;
-                Ok(bytes)
-            });
+            .response_body(
+                music_user_token,
+                timeout,
+                active,
+                |developer| {
+                    let agent = self.agent.clone();
+                    let url = url.to_string();
+                    let developer = Zeroizing::new(developer.to_owned());
+                    let user = music_user_token.map(|token| Zeroizing::new(token.to_owned()));
+                    crate::http::run_while(active, move |wanted| {
+                        let user = user.as_ref().map(|token| token.as_str());
+                        let response = send_get(&agent, &url, &developer, user, timeout)?;
+                        Ok(response.map(|body| crate::http::read_body(body, wanted)))
+                    })?
+                    .unwrap_or_else(|| Err(CoreError::Network("Request superseded".into())))
+                },
+                // An unreadable error body still reports its HTTP status.
+                |bytes| ureq::Body::builder().data(bytes.unwrap_or_default()),
+            )
+            .and_then(|bytes| bytes.map_err(|_| invalid_response()));
         if !active() {
             return Ok(None);
         }
@@ -427,24 +441,23 @@ impl AppleCatalog {
         Ok(Some(parsed))
     }
 
-    fn response_body(
+    fn response_body<B>(
         &self,
-        url: &Url,
         music_user_token: Option<&str>,
         timeout: Option<Duration>,
         active: &dyn Fn() -> bool,
-    ) -> CoreResult<ureq::Body> {
+        send: impl FnMut(&str) -> CoreResult<ureq::http::Response<B>>,
+        error_body: impl FnOnce(B) -> ureq::Body,
+    ) -> CoreResult<B> {
         let retryable = || timeout.is_none() && active();
         let (response, developer) =
-            crate::session::read_with_token(self.tokens.as_ref(), &retryable, |token| {
-                self.send_get(url.as_str(), token, music_user_token, timeout)
-            })?;
+            crate::session::read_with_token(self.tokens.as_ref(), &retryable, send)?;
         if response.status() == 200 {
             return Ok(response.into_body());
         }
         let personalized = music_user_token.is_some();
         let defer = response.headers().contains_key("retry-after");
-        let error = read_error(response, personalized);
+        let error = read_error(response.map(error_body), personalized);
         if !personalized || defer || !retryable() {
             return Err(error);
         }
@@ -459,7 +472,8 @@ impl AppleCatalog {
     // Never use cached catalog successes here. The failed request may have
     // used a different developer token from the one currently configured.
     pub(crate) fn check_developer(&self, developer: &str) -> CoreResult<()> {
-        let response = self.send_get(
+        let response = send_get(
+            &self.agent,
             cortland_core::MusicAccessCheck::DEVELOPER_URL,
             developer,
             None,
@@ -472,31 +486,6 @@ impl AppleCatalog {
         serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
             .map(|_| ())
             .map_err(|_| invalid_response())
-    }
-
-    fn send_get(
-        &self,
-        url: &str,
-        developer: &str,
-        user: Option<&str>,
-        timeout: Option<Duration>,
-    ) -> CoreResult<ureq::http::Response<ureq::Body>> {
-        let mut request = self
-            .agent
-            .get(url)
-            .header("Authorization", format!("Bearer {developer}"));
-        if let Some(token) = user {
-            request = request.header("Music-User-Token", token);
-        }
-        if let Some(timeout) = timeout {
-            request = request.config().timeout_global(Some(timeout)).build();
-        }
-        request
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .call()
-            .map_err(map_http_error)
     }
 
     fn write_library(
@@ -913,33 +902,32 @@ impl AppleCatalog {
     }
 }
 
-struct ActiveResponseReader<'a, R> {
-    body: R,
-    active: &'a dyn Fn() -> bool,
-}
-
-impl<R: Read> Read for ActiveResponseReader<'_, R> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        // A blocking read may finish after supersession. Stop before draining the tail.
-        if !(self.active)() {
-            return Err(io::ErrorKind::ConnectionAborted.into());
-        }
-        self.body.read(bytes)
+fn send_get(
+    agent: &ureq::Agent,
+    url: &str,
+    developer: &str,
+    user: Option<&str>,
+    timeout: Option<Duration>,
+) -> CoreResult<ureq::http::Response<ureq::Body>> {
+    let mut request = agent
+        .get(url)
+        .header("Authorization", format!("Bearer {developer}"));
+    if let Some(token) = user {
+        request = request.header("Music-User-Token", token);
     }
+    if let Some(timeout) = timeout {
+        request = request.config().timeout_global(Some(timeout)).build();
+    }
+    request
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .map_err(map_http_error)
 }
 
 fn read_response_bytes(body: ureq::Body) -> CoreResult<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(
-        body.content_length()
-            .unwrap_or(0)
-            .min(FIXED_JSON_BUFFER_LIMIT) as usize,
-    );
-    body.into_with_config()
-        .limit(RESPONSE_LIMIT)
-        .reader()
-        .read_to_end(&mut bytes)
-        .map_err(|_| invalid_response())?;
-    Ok(bytes)
+    crate::http::read_body(body, &|| true).map_err(|_| invalid_response())
 }
 
 fn invalid_response() -> CoreError {
@@ -3481,24 +3469,5 @@ mod tests {
         ] {
             assert!(artwork_limit(&Url::parse(url).unwrap()).is_none());
         }
-    }
-
-    #[test]
-    fn inactive_request_stops_reading_the_response() {
-        let active = std::cell::Cell::new(true);
-        let mut body = ActiveResponseReader {
-            body: b"response".as_slice(),
-            active: &|| active.get(),
-        };
-        let mut bytes = [0; 4];
-        body.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"resp");
-
-        active.set(false);
-        assert_eq!(
-            body.read(&mut bytes).unwrap_err().kind(),
-            io::ErrorKind::ConnectionAborted,
-        );
-        assert_eq!(body.body, b"onse");
     }
 }

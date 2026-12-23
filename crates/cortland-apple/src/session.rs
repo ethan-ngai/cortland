@@ -163,11 +163,11 @@ pub fn read_with_renewal(
 
 /// Keep the final credential local to the client for a developer-only
 /// access check. Renewal may have replaced the one used on the first try.
-pub(super) fn read_with_token(
+pub(super) fn read_with_token<B>(
     tokens: &dyn TokenProvider,
     can_retry: &dyn Fn() -> bool,
-    mut send: impl FnMut(&str) -> CoreResult<Response>,
-) -> CoreResult<(Response, zeroize::Zeroizing<String>)> {
+    mut send: impl FnMut(&str) -> CoreResult<ureq::http::Response<B>>,
+) -> CoreResult<(ureq::http::Response<B>, zeroize::Zeroizing<String>)> {
     let token = zeroize::Zeroizing::new(tokens.developer_or_web_token()?);
     let response = tokens.session_read(|| send(&token))?;
     if let Some(next) = replacement_for_read(tokens, &token, &response, can_retry)? {
@@ -180,10 +180,10 @@ pub(super) fn read_with_token(
 
 // The caller owns the retry budget. Check cancellation on both sides of
 // renewal because refreshing a public developer token may require network IO.
-pub(super) fn replacement_for_read(
+pub(super) fn replacement_for_read<B>(
     tokens: &dyn TokenProvider,
     token: &str,
-    response: &Response,
+    response: &ureq::http::Response<B>,
     can_retry: &dyn Fn() -> bool,
 ) -> CoreResult<Option<zeroize::Zeroizing<String>>> {
     if response.status() == 401
