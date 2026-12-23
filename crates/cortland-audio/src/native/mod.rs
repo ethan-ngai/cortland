@@ -539,7 +539,11 @@ impl Worker {
             {
                 notify();
             }
-            let next = if let Some(interval) = self.refill_interval() {
+            let interval = match (self.refill_interval(), self.park_idle_output()) {
+                (Some(refill), Some(park)) => Some(refill.min(park)),
+                (refill, park) => refill.or(park),
+            };
+            let next = if let Some(interval) = interval {
                 work.recv_timeout(interval)
             } else {
                 work.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -641,6 +645,16 @@ impl Worker {
             pcm_rate: state.pcm_rate,
             failed: self.fault.is_some(),
         }
+    }
+
+    /// Stops devices left running by a pause, a finished queue or a slow open.
+    fn park_idle_output(&mut self) -> Option<Duration> {
+        let reusable = self.reusable_pcm.as_mut().and_then(|pcm| pcm.park());
+        let session = match &mut self.session {
+            Some(session) if !self.state.is_playing => session.output.park(),
+            _ => None,
+        };
+        reusable.into_iter().chain(session).min()
     }
 
     fn refill_interval(&self) -> Option<Duration> {
@@ -1435,6 +1449,7 @@ impl Worker {
             self.state.is_buffering = true;
             return Ok(());
         }
+        session.output.unpark()?;
         let joining = if self.switching.is_none()
             && session
                 .output

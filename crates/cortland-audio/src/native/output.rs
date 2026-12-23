@@ -13,10 +13,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const PCM_REFILL_RESERVE: Duration = Duration::from_millis(500);
+// A quick resume reuses the running device. Longer pauses stop it, so the
+// callback, the audio server and the system's idle-sleep block all end.
+const PARK_DELAY: Duration = Duration::from_secs(5);
 const MAX_ADAPTIVE_CALLBACK: Duration = Duration::from_millis(20);
 // Resume short polling before two callback bursts can empty the tail.
 const PCM_DRAIN_RESERVE: Duration = MAX_ADAPTIVE_CALLBACK
@@ -240,6 +243,26 @@ impl Output {
         }
     }
 
+    /// Stops a device that has been paused for a while. Returns the time left
+    /// until it can stop, or `None` when there is nothing to stop.
+    pub(super) fn park(&mut self) -> Option<Duration> {
+        match self {
+            Self::Pcm(output) => output.park(),
+            #[cfg(target_os = "macos")]
+            Self::System(_) => None,
+        }
+    }
+
+    /// Restarts a parked device. Playback state changes first, because the
+    /// device can take a while to start.
+    pub(super) fn unpark(&mut self) -> CoreResult<()> {
+        match self {
+            Self::Pcm(output) => output.unpark(),
+            #[cfg(target_os = "macos")]
+            Self::System(_) => Ok(()),
+        }
+    }
+
     pub(super) fn set_gain(&self, gain: f32) {
         match self {
             Self::Pcm(output) => output.set_gain(gain),
@@ -313,6 +336,29 @@ pub(super) struct PcmOutput {
     rate: u32,
     source_rate: u32,
     dsp: super::dsp::StereoDsp,
+    idle: Idle,
+}
+
+/// Whether a paused device still runs its callback.
+enum Idle {
+    Playing,
+    PausedAt(Instant),
+    Parked,
+}
+
+impl Idle {
+    fn pause(&mut self, now: Instant) {
+        if matches!(self, Self::Playing) {
+            *self = Self::PausedAt(now);
+        }
+    }
+
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        match self {
+            Self::PausedAt(since) => Some(PARK_DELAY.saturating_sub(now.duration_since(*since))),
+            Self::Playing | Self::Parked => None,
+        }
+    }
 }
 
 enum PcmStream {
@@ -389,6 +435,7 @@ impl PcmOutput {
                 rate: format.sample_rate,
                 source_rate: format.sample_rate,
                 dsp: Default::default(),
+                idle: Idle::PausedAt(Instant::now()),
             });
         }
         let device = match route {
@@ -468,6 +515,7 @@ impl PcmOutput {
             rate,
             source_rate: format.sample_rate,
             dsp: Default::default(),
+            idle: Idle::PausedAt(Instant::now()),
         })
     }
 
@@ -486,6 +534,7 @@ impl PcmOutput {
             rate: format.sample_rate,
             source_rate: format.sample_rate,
             dsp: Default::default(),
+            idle: Idle::PausedAt(Instant::now()),
         })
     }
 
@@ -520,6 +569,7 @@ impl PcmOutput {
     pub(super) fn reset(&mut self, volume: u8) {
         self.dsp.reset();
         self.queue.reset(volume);
+        self.idle.pause(Instant::now());
     }
 
     pub(super) fn queued_frames(&self) -> usize {
@@ -538,6 +588,7 @@ impl PcmOutput {
 
     pub(super) fn pause(&mut self) -> CoreResult<()> {
         self.queue.paused.store(true, Ordering::Release);
+        self.idle.pause(Instant::now());
         if let PcmStream::Exclusive { device, .. } = &mut self._stream {
             *device = None;
         }
@@ -555,7 +606,48 @@ impl PcmOutput {
                 &self.queue,
             )?));
         }
+        // A parked device keeps its state until the worker restarts it.
+        if !matches!(self.idle, Idle::Parked) {
+            self.idle = Idle::Playing;
+        }
         self.queue.paused.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn park(&mut self) -> Option<Duration> {
+        // Other backends either cannot stop reliably or release on pause.
+        let PcmStream::Cpal {
+            _handle: stream, ..
+        } = &self._stream
+        else {
+            return None;
+        };
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let remaining = self.idle.remaining(Instant::now())?;
+        if !remaining.is_zero() {
+            return Some(remaining);
+        }
+        // The callback is already silent, so a device that refuses to stop
+        // can keep running without being asked again.
+        self.idle = Idle::Parked;
+        let _ = stream.pause();
+        None
+    }
+
+    pub(super) fn unpark(&mut self) -> CoreResult<()> {
+        if matches!(self.idle, Idle::Parked) {
+            if let PcmStream::Cpal {
+                _handle: stream, ..
+            } = &self._stream
+            {
+                stream.play().map_err(|error| {
+                    CoreError::Playback(format!("Couldn't restart audio output: {error}"))
+                })?;
+            }
+            self.idle = Idle::Playing;
+        }
         Ok(())
     }
 
@@ -888,6 +980,7 @@ pub(super) fn output_with_played_frames(format: StreamFormat, played_frames: u64
         rate: format.sample_rate,
         source_rate: format.sample_rate,
         dsp: Default::default(),
+        idle: Idle::PausedAt(Instant::now()),
     })
 }
 
@@ -936,6 +1029,24 @@ mod tests {
         let rank = |config| output_rank(source, default, &config);
         assert!(rank(config(2, 44_100)) < rank(config(2, 48_000)));
         assert!(rank(config(2, 48_000)) < rank(config(1, 44_100)));
+    }
+
+    #[test]
+    fn a_paused_device_parks_once_after_the_delay() {
+        let start = Instant::now();
+        let mut idle = Idle::Playing;
+        assert_eq!(idle.remaining(start), None);
+        idle.pause(start);
+        // Pausing again must not postpone the stop.
+        idle.pause(start + Duration::from_secs(4));
+        assert_eq!(
+            idle.remaining(start + Duration::from_secs(4)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(idle.remaining(start + PARK_DELAY), Some(Duration::ZERO));
+        idle = Idle::Parked;
+        idle.pause(start + PARK_DELAY);
+        assert_eq!(idle.remaining(start + PARK_DELAY * 2), None);
     }
 
     #[test]
