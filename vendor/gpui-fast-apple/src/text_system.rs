@@ -59,6 +59,10 @@ use crate::open_type::apply_features_and_fallbacks;
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
 
+/// Unstyled text asks for `.SystemUIFont`. Once Cortland registers this family,
+/// that text uses it, so no element can fall back to the platform's own font.
+const APP_FONT_FAMILY: &str = "Cortland Sans UI";
+
 /// Apple text system using CoreText for font shaping.
 pub struct AppleTextSystem(RwLock<AppleTextSystemState>);
 
@@ -303,7 +307,16 @@ impl AppleTextSystemState {
         features: &FontFeatures,
         fallbacks: Option<&FontFallbacks>,
     ) -> Result<SmallVec<[FontId; 4]>> {
-        let name = gpui::font_name_with_fallbacks(name, ".AppleSystemUIFont");
+        let name = if name == ".SystemUIFont"
+            && self
+                .memory_source
+                .select_family_by_name(APP_FONT_FAMILY)
+                .is_ok()
+        {
+            APP_FONT_FAMILY
+        } else {
+            gpui::font_name_with_fallbacks(name, ".AppleSystemUIFont")
+        };
 
         let mut font_ids = SmallVec::new();
         let mut postscript_names_seen = HashSet::default();

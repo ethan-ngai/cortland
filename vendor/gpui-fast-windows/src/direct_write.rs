@@ -25,6 +25,10 @@ use windows_numerics::Vector2;
 use crate::*;
 use gpui::*;
 
+/// Unstyled text asks for `.SystemUIFont`. Once Cortland registers this family,
+/// that text uses it, so no element can fall back to the platform's own font.
+const APP_FONT_FAMILY: &str = "Cortland Sans UI";
+
 #[derive(Debug)]
 pub(crate) struct FontInfo {
     pub(crate) font_family_h: HSTRING,
@@ -206,9 +210,16 @@ impl DirectWriteState {
         font: &Font,
     ) -> Option<FontId> {
         let select_font = |this: &mut DirectWriteState, font: &Font| -> Option<FontId> {
-            let info = [&this.custom_font_collection, &this.system_font_collection]
-                .into_iter()
-                .find_map(|font_collection| unsafe {
+            let app_font = (font.family.as_str() == ".SystemUIFont").then(|| Font {
+                family: APP_FONT_FAMILY.into(),
+                ..font.clone()
+            });
+            let collections = [&this.custom_font_collection, &this.system_font_collection];
+            let info = app_font
+                .iter()
+                .chain([font])
+                .flat_map(|font| collections.map(|font_collection| (font, font_collection)))
+                .find_map(|(font, font_collection)| unsafe {
                     DirectWriteState::make_font_from_font_collection(
                         font,
                         font_collection,

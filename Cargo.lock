@@ -1533,6 +1533,7 @@ dependencies = [
  "chrono",
  "cortland-core",
  "cortland-platform",
+ "gpui-fast-apple",
  "gpui-fast-wgpu",
  "gpui-kit",
  "html5ever",

@@ -22,6 +22,10 @@ use swash::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Unstyled text asks for `.SystemUIFont`. Once Cortland registers this family,
+/// that text uses it, so no element can fall back to the platform's own font.
+const APP_FONT_FAMILY: &str = "Cortland Sans UI";
+
 pub struct CosmicTextSystem(pub(crate) RwLock<CosmicTextSystemState>); // crate::fast::synthetic_italic's tests read the state
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -393,7 +397,17 @@ impl CosmicTextSystemState {
             _ => Arc::from(Vec::new()),
         };
 
-        let name = gpui::font_name_with_fallbacks(name, &self.system_font_fallback);
+        let app_font = name == ".SystemUIFont"
+            && self
+                .font_system
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == APP_FONT_FAMILY));
+        let name = if app_font {
+            APP_FONT_FAMILY
+        } else {
+            gpui::font_name_with_fallbacks(name, &self.system_font_fallback)
+        };
 
         let families = self
             .font_system

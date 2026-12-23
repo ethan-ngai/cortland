@@ -22,19 +22,23 @@ const CORTLAND_INLINE_BADGE: &[u8] =
     include_bytes!("../assets/fonts/CortlandInlineBadge-Regular.ttf");
 
 /// Registers the bundled Cortland typefaces and inline badge glyph.
+fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
+        Cow::Borrowed(CORTLAND_DISPLAY_REGULAR),
+        Cow::Borrowed(CORTLAND_DISPLAY_MEDIUM),
+        Cow::Borrowed(CORTLAND_DISPLAY_SEMIBOLD),
+        Cow::Borrowed(CORTLAND_DISPLAY_BOLD),
+        Cow::Borrowed(CORTLAND_UI_REGULAR),
+        Cow::Borrowed(CORTLAND_UI_MEDIUM),
+        Cow::Borrowed(CORTLAND_UI_SEMIBOLD),
+        Cow::Borrowed(CORTLAND_UI_BOLD),
+        Cow::Borrowed(CORTLAND_INLINE_BADGE),
+    ]
+}
+
 pub fn register_fonts(cx: &App) {
     cx.text_system()
-        .add_fonts(vec![
-            Cow::Borrowed(CORTLAND_DISPLAY_REGULAR),
-            Cow::Borrowed(CORTLAND_DISPLAY_MEDIUM),
-            Cow::Borrowed(CORTLAND_DISPLAY_SEMIBOLD),
-            Cow::Borrowed(CORTLAND_DISPLAY_BOLD),
-            Cow::Borrowed(CORTLAND_UI_REGULAR),
-            Cow::Borrowed(CORTLAND_UI_MEDIUM),
-            Cow::Borrowed(CORTLAND_UI_SEMIBOLD),
-            Cow::Borrowed(CORTLAND_UI_BOLD),
-            Cow::Borrowed(CORTLAND_INLINE_BADGE),
-        ])
+        .add_fonts(bundled_fonts())
         .expect("failed to register bundled Cortland Sans fonts");
 }
 
@@ -477,5 +481,36 @@ mod tests {
                 "invalid svg at {path}"
             );
         }
+    }
+    #[cfg(any(target_os = "macos", feature = "renderer-tests"))]
+    fn check_unstyled_text(platform: &dyn gpui_kit::PlatformTextSystem) {
+        use gpui_kit::{Font, FontRun, TextStyle, font, px};
+
+        platform.add_fonts(bundled_fonts()).unwrap();
+        let width = |font: &Font| {
+            let text = "Songs, albums and 0123456789";
+            let font_id = platform.font_id(font).unwrap();
+            let runs = [FontRun {
+                font_id,
+                len: text.len(),
+            }];
+            platform.layout_line(text, px(100.), &runs).width
+        };
+        // A drag preview, tooltip or window root starts from this style.
+        let unstyled = width(&TextStyle::default().font());
+        assert_eq!(unstyled, width(&font("Cortland Sans UI")));
+        assert_ne!(unstyled, width(&font("Cortland Sans Display")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn text_without_a_font_uses_the_app_font() {
+        check_unstyled_text(&gpui_apple::AppleTextSystem::new());
+    }
+
+    #[cfg(feature = "renderer-tests")]
+    #[test]
+    fn text_without_a_font_uses_the_app_font_with_wgpu() {
+        check_unstyled_text(&gpui_wgpu::CosmicTextSystem::new("Helvetica"));
     }
 }

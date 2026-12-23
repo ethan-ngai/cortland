@@ -40,3 +40,6 @@ mp4-demux = { package = "shiguredo_mp4", version = "2026.3" }
 openh264 = "0.9"
 rust_h265 = "0.4.1"
 yuv = "0.8.21"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-fast-apple = "0.1.19"
