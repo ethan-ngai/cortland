@@ -40,13 +40,17 @@ use gpui_kit::{
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(210)).with_damping(0.92);
+const LYRIC_SPRING: Spring = Spring::new(Duration::from_millis(240)).with_damping(0.92);
 const LYRIC_FOCUS_SPRING: Spring = Spring::new(Duration::from_millis(230)).with_epsilon(0.002);
+const LYRIC_SPOTLIGHT_SPRING: Spring = Spring::new(Duration::from_millis(320))
+    .with_damping(0.94)
+    .with_epsilon(0.004);
 const LYRIC_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(460)).with_epsilon(0.15);
 const LYRIC_BREAK_SPRING: Spring = Spring::new(Duration::from_millis(380)).with_epsilon(0.001);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
@@ -62,9 +66,9 @@ const QUEUE_SOURCE_ARTWORK_SIZE: Pixels = px(17.);
 const LYRICS_STAGGER_STEP_SECS: f32 = 0.032;
 const LYRICS_LINE_ENTER_SECS: f32 = 0.30;
 const LYRICS_TOTAL_ENTER_SECS: f32 = 0.62;
-const INTRO_BREAK_MIN: Duration = Duration::from_millis(3_500);
-const INTERLUDE_BREAK_MIN: Duration = Duration::from_millis(4_000);
-const INSTRUMENTAL_SLOT_H: f32 = 34.0;
+const INTRO_BREAK_MIN: Duration = Duration::from_millis(2_000);
+const INTERLUDE_BREAK_MIN: Duration = Duration::from_millis(3_000);
+const INSTRUMENTAL_SLOT_H: f32 = 38.0;
 const SCROLL_SETTLE_SECS: f32 = 0.40;
 const REJOIN_HOLD_SECS: f32 = 1.20;
 
@@ -72,6 +76,17 @@ const REJOIN_HOLD_SECS: f32 = 1.20;
 enum LyricsFollowTarget {
     Line(usize),
     Break(usize),
+}
+
+use voice::WrappedLyricRow;
+
+#[derive(Clone)]
+struct CachedLyricsWrap {
+    width_q: u32,
+    size_q: u32,
+    show_translations: bool,
+    line_count: usize,
+    rows: Rc<[WrappedLyricRow]>,
 }
 
 #[derive(Default, Clone)]
@@ -85,6 +100,7 @@ struct LyricsTrackTransition {
     user_detached: bool,
     last_user_scroll_at: Option<Instant>,
     in_viewport_since: Option<Instant>,
+    wrapped_cache: Option<CachedLyricsWrap>,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -198,22 +214,11 @@ pub(crate) fn render_companion_content(
         && app.playback_state().is_playing
         && !app.playback_pending()
         && !theme.reduce_motion
-        && ((app.app_settings().lyrics.highlight_mode == LyricHighlightMode::WordByWord
-            && lyrics.iter().any(|line| {
-                !line.spans.is_empty()
-                    || line.background.iter().any(|bg| {
-                        !bg.vocal.spans.is_empty()
-                            || bg
-                                .romanization
-                                .as_ref()
-                                .is_some_and(|r| !r.spans.is_empty())
-                    })
-                    || line
-                        .romanization
-                        .as_ref()
-                        .is_some_and(|rom| !rom.spans.is_empty())
-            }))
-            || active_instrumental_break(lyrics, playhead).is_some())
+        && lyrics_needs_animation_frame(
+            lyrics,
+            playhead,
+            app.app_settings().lyrics.highlight_mode == LyricHighlightMode::WordByWord,
+        )
     {
         window.request_animation_frame();
     }
@@ -460,10 +465,6 @@ fn render_lyrics_body(
     };
     let font_size = scale * if compact { 23.0 } else { 26.0 };
     let line_h = scale * if compact { 29.0 } else { 32.5 };
-    let inactive_size = scale * if compact { 21.0 } else { 24.5 };
-    let active_size = scale * if compact { 23.5 } else { 27.0 };
-    let inactive_line_h = scale * if compact { 27.0 } else { 31.0 };
-    let active_line_h = scale * if compact { 29.5 } else { 33.5 };
     let mut pad_l = if compact { 18.0_f32 } else { 24.0_f32 };
     let mut pad_r = if compact { 22.0_f32 } else { 32.0_f32 };
     if centered || has_duet {
@@ -554,6 +555,49 @@ fn render_lyrics_body(
         weight: FontWeight::MEDIUM,
         ..display_font()
     };
+    let width_q = (f32::from(lyric_text_w) * 2.0).round() as u32;
+    let size_q = (font_size * 2.0).round() as u32;
+    let wrapped_rows: Rc<[WrappedLyricRow]> = {
+        let cached = transition_state
+            .read(cx)
+            .wrapped_cache
+            .as_ref()
+            .filter(|c| {
+                c.width_q == width_q
+                    && c.size_q == size_q
+                    && c.show_translations == settings.show_translations
+                    && c.line_count == lyrics.len()
+            })
+            .map(|c| c.rows.clone());
+        if let Some(rows) = cached {
+            rows
+        } else {
+            let rows: Rc<[WrappedLyricRow]> = lyrics
+                .iter()
+                .map(|line| {
+                    voice::wrap(
+                        line,
+                        settings.show_translations,
+                        lyric_text_w,
+                        font_size,
+                        &lyric_font,
+                        &subline_font,
+                        window,
+                    )
+                })
+                .collect();
+            transition_state.update(cx, |st, _| {
+                st.wrapped_cache = Some(CachedLyricsWrap {
+                    width_q,
+                    size_q,
+                    show_translations: settings.show_translations,
+                    line_count: lyrics.len(),
+                    rows: rows.clone(),
+                });
+            });
+            rows
+        }
+    };
     let word_by_word = settings.highlight_mode == LyricHighlightMode::WordByWord;
     let next = lyrics.partition_point(|line| line.start <= playhead);
     let follow_index = next.checked_sub(1);
@@ -561,6 +605,22 @@ fn render_lyrics_body(
     let follow_target = active_break
         .map(|(idx, _, _)| LyricsFollowTarget::Break(idx))
         .or_else(|| follow_index.map(LyricsFollowTarget::Line));
+    let spotlight_anchor = active_break
+        .map(|(idx, _, _)| idx)
+        .or(follow_index)
+        .unwrap_or(0);
+    let browse_t = spring(
+        "lyrics-browse-open",
+        if transition_state.read(cx).user_detached {
+            1.0_f32
+        } else {
+            0.0
+        },
+        LYRIC_SPOTLIGHT_SPRING.with_travel(!reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
     let gap = if compact { 16.0 } else { 20.0 };
     let viewport = f32::from(lyrics_scroll.bounds().size.height);
     let compact_anchor = fullscreen.and_then(|style| style.follow_anchor);
@@ -573,14 +633,15 @@ fn render_lyrics_body(
         .map_or(56., |style| f32::from(style.padding))
         .max(compact_anchor.map_or(0., |fraction| reading_height * fraction))
         + viewport_extension;
-    let bottom_padding =
-        (reading_height - reading_anchor - active_line_h).max(120.0) + viewport_extension;
+    let bottom_padding = (reading_height - reading_anchor - line_h).max(120.0) + viewport_extension;
     let mut line_top = top_padding;
     let mut follow_top = top_padding;
-    let mut follow_h = active_line_h;
+    let mut follow_h = line_h;
     let mut rendered_items = Vec::with_capacity(lyrics.len());
     let eager_rows = window.is_a11y_active();
     let app = cx.entity();
+    let scale_factor = window.scale_factor();
+    let device_height = |logical: f32| (logical * scale_factor).round();
     for (idx, line) in lyrics.iter().enumerate() {
         let line_align = if centered {
             TextAlign::Center
@@ -639,7 +700,7 @@ fn render_lyrics_body(
         let seek_to = clock.audio_time(line.start);
 
         let focus_t = spring(
-            SharedString::from(format!("lyric-focus-{idx}")),
+            (idx, "lyric-focus"),
             if is_active { 1.0_f32 } else { 0.0 },
             LYRIC_FOCUS_SPRING.with_travel(!reduce_motion),
             window,
@@ -647,14 +708,21 @@ fn render_lyrics_body(
         )
         .clamp(0.0, 1.0);
 
-        let lyric_hover_state = window.use_keyed_state(
-            ElementId::from(SharedString::from(format!("lyric-hover-st-{idx}"))),
+        let distance = idx.abs_diff(spotlight_anchor);
+        let target_inactive_alpha = inactive_line_alpha(is_past, distance, &theme, browse_t);
+        let base_alpha = spring(
+            (idx, "lyric-depth"),
+            target_inactive_alpha,
+            LYRIC_SPOTLIGHT_SPRING.with_travel(!reduce_motion),
+            window,
             cx,
-            |_, _| false,
-        );
+        )
+        .clamp(0.12, 0.65);
+
+        let lyric_hover_state = window.use_keyed_state(("lyric-hover-st", idx), cx, |_, _| false);
         let lyric_hovered = *lyric_hover_state.read(cx);
         let lyric_hover_t = spring(
-            SharedString::from(format!("lyric-hover-{idx}")),
+            (idx, "lyric-hover"),
             if lyric_hovered && !is_active {
                 1.0_f32
             } else {
@@ -666,20 +734,7 @@ fn render_lyrics_body(
         )
         .clamp(0.0, 1.0);
 
-        // Pre-wrap at the active font size to reserve the same slot throughout focus changes.
-        let wrapped = voice::wrap(
-            line,
-            settings.show_translations,
-            lyric_text_w,
-            active_size,
-            &lyric_font,
-            &subline_font,
-            window,
-        );
-        let line_h = inactive_line_h + (active_line_h - inactive_line_h) * focus_t;
-        // Taffy adds individually snapped text rows and gaps in device pixels.
-        let scale_factor = window.scale_factor();
-        let device_height = |logical| f32::from(window.pixel_snap(px(logical))) * scale_factor;
+        let wrapped = &wrapped_rows[idx];
         let lift_t = if started && word_by_word && !reduce_motion {
             if is_active {
                 1.0
@@ -689,17 +744,11 @@ fn render_lyrics_body(
         } else {
             0.0
         };
-        let use_sweep = word_by_word && (is_active || focus_t > 0.02 || lift_t > 0.0);
-        let (mut slot_h, min_height) = voice::heights(
-            line,
-            &wrapped,
-            active_line_h,
-            line_h,
-            device_height,
-            use_sweep,
-        );
+        let use_sweep = word_by_word && (is_active || focus_t > 0.015 || lift_t > 0.0);
+        let (mut slot_h, min_height) =
+            voice::heights(line, wrapped, line_h, line_h, device_height, use_sweep);
         let min_height = min_height / scale_factor;
-        slot_h = slot_h.max(active_line_h);
+        slot_h = slot_h.max(line_h);
         if follow_target == Some(LyricsFollowTarget::Line(idx)) {
             follow_top = line_top;
             follow_h = slot_h;
@@ -723,27 +772,21 @@ fn render_lyrics_body(
         let app = app.clone();
         let lyric_font = lyric_font.clone();
         let subline_font = subline_font.clone();
-        let build_row = move |line: &LyricLine, stagger_y| {
-            let base_alpha = if is_past {
-                theme.lyrics_past.a
-            } else {
-                theme.lyrics_upcoming.a
-            };
+        let wrapped = wrapped.clone();
+        let build_row = move |line: &LyricLine, window: &Window, stagger_y| {
             let rest_alpha =
-                (base_alpha + (theme.lyrics_active.a - base_alpha) * focus_t).clamp(0.18, 0.98);
+                (base_alpha + (theme.lyrics_active.a - base_alpha) * focus_t).clamp(0.12, 0.98);
             let animated_alpha = (rest_alpha
                 + (theme.lyrics_hover.a - rest_alpha).max(0.0) * lyric_hover_t)
-                .clamp(0.18, 0.98);
+                .clamp(0.12, 0.98);
             let color = theme.lyrics_active.alpha(animated_alpha);
 
-            let font_size = inactive_size + (active_size - inactive_size) * focus_t;
-
             let sweep_dim = (base_alpha + (theme.lyrics_active_unsung.a - base_alpha) * focus_t)
-                .clamp(0.18, 0.98);
+                .clamp(0.12, 0.98);
             let sweep_bright = (base_alpha
                 + ((theme.lyrics_active.a + 0.02).min(0.99) - base_alpha) * focus_t)
                 .max(animated_alpha)
-                .clamp(0.18, 0.99);
+                .clamp(0.12, 0.99);
 
             let rows = voice::render(
                 line,
@@ -761,9 +804,18 @@ fn render_lyrics_body(
                 lift_t,
                 playhead,
                 reduce_motion,
+                window,
+                eager_rows,
             );
+            let line_has_word_sweep = use_sweep && !line.spans.is_empty();
+            let line_focus_lift = if reduce_motion || line_has_word_sweep {
+                0.0
+            } else {
+                -1.5 * focus_t
+            };
+
             div()
-                .id(SharedString::from(format!("lyric-line-{idx}")))
+                .id(("lyric-line", idx))
                 .relative()
                 .top(px(stagger_y))
                 .when(eager_rows, |row| row.h(px(slot_h)))
@@ -792,16 +844,16 @@ fn render_lyrics_body(
                 .child(
                     div()
                         .relative()
-                        .top(px(enter_y))
+                        .top(px(enter_y + line_focus_lift))
                         .flex()
                         .flex_col()
                         .children(rows),
                 )
                 .into_any_element()
         };
-        rendered_items.push(move |stagger_y| {
+        rendered_items.push(move |stagger_y, window: &Window| {
             let row = if eager_rows {
-                build_row(line, stagger_y)
+                build_row(line, window, stagger_y)
             } else {
                 viewport_element_with_style(
                     move || Style {
@@ -818,7 +870,7 @@ fn render_lyrics_body(
                         [app.read(cx)
                             .current_lyrics()
                             .get(idx)
-                            .map(|line| build_row(line, stagger_y))]
+                            .map(|line| build_row(line, window, stagger_y))]
                     },
                 )
                 .into_any_element()
@@ -954,7 +1006,7 @@ fn render_lyrics_body(
             } else {
                 stagger.row_offset(idx, stagger_anchor)
             };
-            build(offset)
+            build(offset, window)
         })
         .collect();
 
@@ -1099,6 +1151,70 @@ fn is_active_in_viewport(top: f32, height: f32, scroll_y: f32, viewport_h: f32) 
     top >= view_top && (top + height) <= view_bottom
 }
 
+fn lyrics_needs_animation_frame(
+    lyrics: &[LyricLine],
+    playhead: Duration,
+    word_by_word: bool,
+) -> bool {
+    if active_instrumental_break(lyrics, playhead).is_some() {
+        return true;
+    }
+    if !word_by_word {
+        return false;
+    }
+    let has_spans = lyrics.iter().any(|line| {
+        !line.spans.is_empty()
+            || line.background.iter().any(|bg| {
+                !bg.vocal.spans.is_empty()
+                    || bg
+                        .romanization
+                        .as_ref()
+                        .is_some_and(|r| !r.spans.is_empty())
+            })
+            || line
+                .romanization
+                .as_ref()
+                .is_some_and(|rom| !rom.spans.is_empty())
+    });
+    if !has_spans {
+        return false;
+    }
+    let settle_tail = Duration::from_millis(700);
+    lyrics.last().is_some_and(|last| {
+        last.vocal_end()
+            .is_none_or(|end| playhead <= end.saturating_add(settle_tail))
+    })
+}
+
+fn inactive_line_alpha(
+    is_past: bool,
+    distance: usize,
+    theme: &CortlandTheme,
+    browse_t: f32,
+) -> f32 {
+    let base = if is_past {
+        theme.lyrics_past.a
+    } else {
+        theme.lyrics_upcoming.a
+    };
+    let focused_mult = match (is_past, distance) {
+        (false, 0 | 1) => 1.22,
+        (false, 2) => 0.92,
+        (false, 3) => 0.74,
+        (false, _) => 0.62,
+        (true, 0 | 1) => 1.08,
+        (true, 2) => 0.84,
+        (true, _) => 0.68,
+    };
+    let focused_alpha = (base * focused_mult).clamp(0.13, 0.50);
+    let browse_alpha = if is_past {
+        (base * 1.65).clamp(0.34, 0.52)
+    } else {
+        (base * 1.48).clamp(0.42, 0.58)
+    };
+    focused_alpha + (browse_alpha - focused_alpha) * browse_t.clamp(0.0, 1.0)
+}
+
 fn instrumental_break_before(lyrics: &[LyricLine], idx: usize) -> Option<(Duration, Duration)> {
     let line = lyrics.get(idx)?;
     if idx == 0 {
@@ -1190,32 +1306,86 @@ fn render_instrumental_break(
         theme.lyrics_active.a,
     );
     let elapsed = playhead.saturating_sub(start).as_secs_f32();
-    let justify = match align {
-        TextAlign::Left => div().justify_start(),
-        TextAlign::Center => div().justify_center(),
-        TextAlign::Right => div().justify_end(),
-    };
-    let dots = alphas.into_iter().enumerate().map(|(dot_idx, alpha)| {
-        let pulse = if reduce_motion {
-            1.0
+    let total = end.saturating_sub(start).as_secs_f32().max(0.001);
+    let progress = (elapsed / total).clamp(0.0, 1.0);
+    let handoff = ((total - elapsed).max(0.0) / 0.35).clamp(0.0, 1.0);
+    let base_color = theme.lyrics_active;
+    let dot_size = 10.5 * (0.65 + 0.35 * open_t);
+    let dot_gap = 9.0_f32;
+    let total_w = dot_size * 3.0 + dot_gap * 2.0;
+    let dot_lifts: [f32; 3] = std::array::from_fn(|dot_idx| {
+        if reduce_motion {
+            0.0
         } else {
-            let phase = elapsed * 4.2 - dot_idx as f32 * 0.65;
-            0.94 + 0.08 * (0.5 + 0.5 * phase.sin())
-        };
-        let size = 9.0 * pulse * (0.65 + 0.35 * open_t);
-        div()
-            .w(px(size))
-            .h(px(size))
-            .rounded_full()
-            .bg(theme.lyrics_active.alpha((alpha * open_t).clamp(0.0, 1.0)))
+            let seg_start = dot_idx as f32 * 0.32;
+            let fill_t = smootherstep((progress - seg_start) / 0.32);
+            2.5 * fill_t * handoff * open_t
+        }
     });
 
-    justify
-        .id(SharedString::from(format!("lyric-break-{idx}")))
+    // Paint dots as vector paths so GPU rasterization uses true floating-point
+    // subpixel coordinates (bypassing both Taffy and `paint_quad` integer snapping).
+    let dots_canvas = canvas(
+        move |bounds, _, _| {
+            let start_x = match align {
+                TextAlign::Left => f32::from(bounds.origin.x),
+                TextAlign::Center => {
+                    f32::from(bounds.origin.x)
+                        + ((f32::from(bounds.size.width) - total_w) * 0.5).max(0.0)
+                }
+                TextAlign::Right => {
+                    f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - total_w).max(0.0)
+                }
+            };
+            let center_y = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let r = dot_size * 0.5;
+            let k = r * 0.552_284_8;
+            let paths: [Option<Path>; 3] = std::array::from_fn(|dot_idx| {
+                let cx = start_x + r + dot_idx as f32 * (dot_size + dot_gap);
+                let cy = center_y - dot_lifts[dot_idx];
+                let mut path = PathBuilder::fill();
+                path.move_to(point(px(cx), px(cy - r)));
+                path.cubic_bezier_to(
+                    point(px(cx + r), px(cy)),
+                    point(px(cx + k), px(cy - r)),
+                    point(px(cx + r), px(cy - k)),
+                );
+                path.cubic_bezier_to(
+                    point(px(cx), px(cy + r)),
+                    point(px(cx + r), px(cy + k)),
+                    point(px(cx + k), px(cy + r)),
+                );
+                path.cubic_bezier_to(
+                    point(px(cx - r), px(cy)),
+                    point(px(cx - k), px(cy + r)),
+                    point(px(cx - r), px(cy + k)),
+                );
+                path.cubic_bezier_to(
+                    point(px(cx), px(cy - r)),
+                    point(px(cx - r), px(cy - k)),
+                    point(px(cx - k), px(cy - r)),
+                );
+                path.close();
+                path.build().ok()
+            });
+            paths
+        },
+        move |_, paths, window, _| {
+            for (path, alpha) in paths.into_iter().zip(alphas) {
+                if let Some(path) = path {
+                    window.paint_path(path, base_color.alpha((alpha * open_t).clamp(0.0, 1.0)));
+                }
+            }
+        },
+    )
+    .w_full()
+    .h_full();
+
+    div()
+        .id(("lyric-break", idx))
+        .w_full()
         .h(px(slot_h))
-        .flex()
-        .items_center()
-        .gap(px(8.))
+        .flex_none()
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             transition_state.update(cx, |st, _| {
@@ -1225,7 +1395,7 @@ fn render_instrumental_break(
             });
             this.seek_to(clock.audio_time(start), cx);
         }))
-        .children(dots)
+        .child(dots_canvas)
         .into_any_element()
 }
 
@@ -1442,6 +1612,226 @@ fn stabilize_lyrics_playhead(previous: Option<Duration>, raw: Duration) -> Durat
     }
 }
 
+fn smootherstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+struct LineLayoutKey {
+    size_q: u32,
+    font: Font,
+}
+
+#[derive(Default)]
+struct LyricLineLayoutCache {
+    entries: usize,
+    by_text: HashMap<String, Vec<(LineLayoutKey, Rc<ShapedLine>)>>,
+}
+
+thread_local! {
+    static LYRIC_LINE_LAYOUT_CACHE: RefCell<LyricLineLayoutCache> = RefCell::default();
+}
+
+fn cached_line_layout(
+    segment_text: &str,
+    font_size: f32,
+    font: &Font,
+    window: &Window,
+) -> Rc<ShapedLine> {
+    let size_q = (font_size * 2.0).round() as u32;
+    let hit = LYRIC_LINE_LAYOUT_CACHE.with_borrow(|cache| {
+        cache
+            .by_text
+            .get(segment_text)?
+            .iter()
+            .find(|(key, _)| key.size_q == size_q && key.font == *font)
+            .map(|(_, shaped)| Rc::clone(shaped))
+    });
+    if let Some(shaped) = hit {
+        return shaped;
+    }
+
+    let run = TextRun {
+        len: segment_text.len(),
+        font: font.clone(),
+        ..Default::default()
+    };
+    let shaped = Rc::new(window.text_system().shape_line(
+        segment_text.to_owned().into(),
+        px(font_size),
+        &[run],
+        None,
+    ));
+    LYRIC_LINE_LAYOUT_CACHE.with_borrow_mut(|cache| {
+        if cache.entries >= 512 {
+            cache.by_text.clear();
+            cache.entries = 0;
+        }
+        cache.entries += 1;
+        cache
+            .by_text
+            .entry(segment_text.to_owned())
+            .or_default()
+            .push((
+                LineLayoutKey {
+                    size_q,
+                    font: font.clone(),
+                },
+                Rc::clone(&shaped),
+            ));
+    });
+    shaped
+}
+
+fn render_cached_segment(
+    segment_text: &str,
+    font_size: f32,
+    line_h: f32,
+    font: &Font,
+    align: TextAlign,
+    color: Hsla,
+    window: &Window,
+) -> AnyElement {
+    if segment_text.is_empty() {
+        return div().w_full().h(px(line_h)).into_any_element();
+    }
+    let shaped = cached_line_layout(segment_text, font_size, font, window);
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _cx| {
+            let line_w = f32::from(shaped.width);
+            let box_x = f32::from(bounds.origin.x);
+            let box_w = f32::from(bounds.size.width);
+            let text_left = match align {
+                TextAlign::Left => box_x,
+                TextAlign::Center => box_x + ((box_w - line_w) * 0.5).max(0.0),
+                TextAlign::Right => box_x + (box_w - line_w).max(0.0),
+            };
+            let padding_top = (px(line_h) - shaped.ascent - shaped.descent) * 0.5;
+            let scale = window.scale_factor().max(1.0);
+            let baseline_y = px(
+                (f32::from(bounds.origin.y + padding_top + shaped.ascent) * scale).round() / scale,
+            );
+            let font_px = px(font_size);
+            for run in &shaped.runs {
+                for glyph in &run.glyphs {
+                    let origin = point(
+                        px(text_left) + glyph.position.x,
+                        baseline_y + glyph.position.y,
+                    );
+                    if glyph.is_emoji {
+                        let _ = window.paint_emoji(origin, run.font_id, glyph.id, font_px);
+                    } else {
+                        let _ = window.paint_glyph(origin, run.font_id, glyph.id, font_px, color);
+                    }
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(px(line_h))
+    .into_any_element()
+}
+
+#[derive(Clone)]
+struct CachedSweptSegment {
+    shaped: Rc<ShapedLine>,
+    words: Rc<[WordGroup]>,
+    word_bounds: Rc<[(f32, f32)]>,
+}
+
+struct SweptSegmentKey {
+    size_q: u32,
+    font: Font,
+    span_sig: u64,
+}
+
+#[derive(Default)]
+struct LyricSegmentCache {
+    entries: usize,
+    by_text: HashMap<String, Vec<(SweptSegmentKey, CachedSweptSegment)>>,
+}
+
+thread_local! {
+    static LYRIC_SEGMENT_CACHE: RefCell<LyricSegmentCache> = RefCell::default();
+}
+
+fn segment_span_signature(segment: &Range<usize>, spans: &[LyricSpan]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    segment.start.hash(&mut hasher);
+    segment.end.hash(&mut hasher);
+    for span in spans {
+        if span.range.end > segment.start && span.range.start < segment.end {
+            span.range.start.hash(&mut hasher);
+            span.range.end.hash(&mut hasher);
+            span.start.as_millis().hash(&mut hasher);
+            span.end.as_millis().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn cached_swept_segment(
+    segment_text: &str,
+    segment_range: &Range<usize>,
+    spans: &[LyricSpan],
+    font_size: f32,
+    font: &Font,
+    window: &Window,
+) -> CachedSweptSegment {
+    let size_q = (font_size * 2.0).round() as u32;
+    let span_sig = segment_span_signature(segment_range, spans);
+    let hit = LYRIC_SEGMENT_CACHE.with_borrow(|cache| {
+        cache
+            .by_text
+            .get(segment_text)?
+            .iter()
+            .find(|(key, _)| key.size_q == size_q && key.span_sig == span_sig && key.font == *font)
+            .map(|(_, entry)| entry.clone())
+    });
+    if let Some(entry) = hit {
+        return entry;
+    }
+
+    let shaped = cached_line_layout(segment_text, font_size, font, window);
+    let words: Rc<[WordGroup]> =
+        group_segment_words(segment_text, segment_range.start, spans).into();
+    let word_bounds: Rc<[(f32, f32)]> = words
+        .iter()
+        .map(|w| {
+            (
+                f32::from(shaped.x_for_index(w.visual_range.start)),
+                f32::from(shaped.x_for_index(w.visual_range.end)),
+            )
+        })
+        .collect();
+    let entry = CachedSweptSegment {
+        shaped,
+        words,
+        word_bounds,
+    };
+    LYRIC_SEGMENT_CACHE.with_borrow_mut(|cache| {
+        if cache.entries >= 256 {
+            cache.by_text.clear();
+            cache.entries = 0;
+        }
+        cache.entries += 1;
+        cache
+            .by_text
+            .entry(segment_text.to_owned())
+            .or_default()
+            .push((
+                SweptSegmentKey {
+                    size_q,
+                    font: font.clone(),
+                    span_sig,
+                },
+                entry.clone(),
+            ));
+    });
+    entry
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_swept_segment(
     full_text: &str,
@@ -1458,29 +1848,20 @@ fn render_swept_segment(
     lift_t: f32,
     lift_scale: f32,
     reduce_motion: bool,
+    window: &Window,
 ) -> AnyElement {
-    let segment_text = full_text[segment.clone()].to_owned();
-    let words = group_segment_words(&segment_text, segment.start, spans);
-    let font = font.clone();
+    let segment_text = &full_text[segment.clone()];
+    if segment_text.is_empty() {
+        return div().w_full().h(px(line_h)).into_any_element();
+    }
+    let cached = cached_swept_segment(segment_text, &segment, spans, font_size, font, window);
 
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _cx| {
-            if segment_text.is_empty() {
-                return;
-            }
-            let run = TextRun {
-                len: segment_text.len(),
-                font: font.clone(),
-                color: base_color.alpha(dim_alpha),
-                ..Default::default()
-            };
-            let shaped = window.text_system().shape_line(
-                segment_text.clone().into(),
-                px(font_size),
-                &[run],
-                None,
-            );
+            let shaped = &cached.shaped;
+            let words = &cached.words;
+            let word_bounds = &cached.word_bounds;
             let line_w = f32::from(shaped.width);
             let box_x = f32::from(bounds.origin.x);
             let box_w = f32::from(bounds.size.width);
@@ -1494,6 +1875,32 @@ fn render_swept_segment(
             let snap = |v: f32| (v * scale).round() / scale;
             let baseline_y = bounds.origin.y + padding_top + shaped.ascent;
             let resting_baseline = vocal_lift::WordBaseline::new(baseline_y, scale);
+            let font_px = px(font_size);
+
+            if words.iter().all(|w| playhead < w.start) {
+                let dim_color = base_color.alpha(dim_alpha);
+                for run in &shaped.runs {
+                    for glyph in &run.glyphs {
+                        let origin = point(
+                            px(text_left) + glyph.position.x,
+                            baseline_y + glyph.position.y,
+                        );
+                        if glyph.is_emoji {
+                            let _ = window.paint_emoji(origin, run.font_id, glyph.id, font_px);
+                        } else {
+                            let _ = window.paint_glyph(
+                                origin,
+                                run.font_id,
+                                glyph.id,
+                                font_px,
+                                dim_color,
+                            );
+                        }
+                    }
+                }
+                return;
+            }
+
             let clip_pad = px(font_size * 0.40);
             let clip_top = bounds.origin.y - clip_pad;
             let clip_h = bounds.size.height + clip_pad * 2.0;
@@ -1510,19 +1917,22 @@ fn render_swept_segment(
 
             let word_states: Vec<WordSweepState> = words
                 .iter()
-                .map(|word| {
-                    let wx0 = f32::from(shaped.x_for_index(word.visual_range.start));
-                    let wx1 = f32::from(shaped.x_for_index(word.visual_range.end));
+                .zip(word_bounds.iter())
+                .map(|(word, &(wx0, wx1))| {
                     let word_w = (wx1 - wx0).max(1.0);
-                    let (motion, belt) = if playhead < word.start || reduce_motion || lift_t <= 0.0 {
+                    let (motion, belt) = if playhead < word.start || reduce_motion || lift_t <= 0.0
+                    {
                         (vocal_lift::WordMotion::default(), wx0..wx1)
                     } else {
-                        let (hold, belt) = word_hold(word, &shaped, wx0..wx1, font_size);
-                        (vocal_lift::WordMotion::sample(playhead, word.start, hold), belt)
+                        let (hold, belt) = word_hold(word, shaped, wx0..wx1, font_size);
+                        (
+                            vocal_lift::WordMotion::sample(playhead, word.start, hold),
+                            belt,
+                        )
                     };
-                    let narrow_feather = (font_size * 0.80)
-                        .clamp(12.0, 26.0)
-                        .min(word_w * 0.95)
+                    let narrow_feather = (font_size * 0.68)
+                        .clamp(10.0, 20.0)
+                        .min(word_w * 0.85)
                         .max(4.0);
                     let width = if word.syllabic {
                         (font_size * 0.22).min(word_w)
@@ -1534,11 +1944,13 @@ fn render_swept_segment(
                     let u = if unsung || fully_sung {
                         0.0
                     } else {
-                        let raw_x = word_raw_sweep_x(word, &shaped, playhead, wx0, wx1);
+                        let raw_x = word_raw_sweep_x(word, shaped, playhead, wx0, wx1);
                         ((raw_x - wx0) / word_w).clamp(0.0, 1.0)
                     };
                     // Grow the leading tail after onset so the first frame stays dim.
-                    let spill = if word.syllabic { 0.0 } else {
+                    let spill = if word.syllabic {
+                        0.0
+                    } else {
                         (font_size * 0.65).min(word_w) * (u * 5.0).clamp(0.0, 1.0)
                     };
                     let feather = vocal_lift::SweepFeather {
@@ -1588,101 +2000,107 @@ fn render_swept_segment(
                 })
                 .collect();
 
-            // Flatten shaped glyphs so we know each glyph's horizontal advance.
-            let mut glyphs = Vec::new();
-            for run in &shaped.runs {
-                for glyph in &run.glyphs {
-                    glyphs.push((run.font_id, glyph));
-                }
-            }
-
             let mut cluster = None;
             let mut cluster_center = 0.0;
-            for (g_idx, &(font_id, glyph)) in glyphs.iter().enumerate() {
-                let gx0 = f32::from(glyph.position.x);
-                let gx1 = glyphs
-                    .get(g_idx + 1)
-                    .map_or(line_w, |&(_, next)| f32::from(next.position.x))
-                    .max(gx0 + 1.0);
-                if cluster != Some(glyph.index) {
-                    cluster = Some(glyph.index);
-                    let cluster_end = glyphs[g_idx + 1..].iter()
-                        .find(|(_, next)| next.index != glyph.index)
-                        .map_or(line_w, |(_, next)| f32::from(next.position.x));
-                    cluster_center = (gx0 + cluster_end.max(gx0 + 1.0)) * 0.5;
-                }
-                let gx_screen_l = text_left + gx0;
-                let gx_screen_r = text_left + gx1;
+            for (run_idx, run) in shaped.runs.iter().enumerate() {
+                let font_id = run.font_id;
+                let next_run_x = shaped
+                    .runs
+                    .get(run_idx + 1)
+                    .and_then(|r| r.glyphs.first())
+                    .map_or(line_w, |g| f32::from(g.position.x));
 
-                let word_index = words.partition_point(|word| word.visual_range.end <= glyph.index);
-                let word_idx = words
-                    .get(word_index)
-                    .filter(|word| word.visual_range.contains(&glyph.index))
-                    .map(|_| word_index);
-
-                let word_state = word_idx.map(|wi| &word_states[wi]);
-                let glyph_style = vocal_lift::WordGlyphStyle::new(font_size, 1.0);
-                let (origin_x, glyph_style, baseline) = word_state.map_or(
-                    (px(gx_screen_l), glyph_style, resting_baseline),
-                    |st| {
-                        let start = st.belt.start;
-                        let width = st.belt.end - start;
-                        if st.motion.held <= 0.0
-                            || width == 0.0
-                            || !(start.min(st.belt.end)..start.max(st.belt.end)).contains(&cluster_center)
-                        {
-                            return (px(gx_screen_l), glyph_style, st.baseline);
-                        }
-                        let letter = st.motion.letter((cluster_center - start) / width);
-                        let growth = letter.growth * lift_t * lift_scale;
-                        let center = text_left + cluster_center;
-                        // Keep each letter anchored to its shaped cluster as it grows.
-                        let x = gx_screen_l + growth * (gx_screen_l - center + (center - st.center_x) * 0.45);
-                        let y = baseline_y - px(font_size * (letter.lift_em * lift_t * lift_scale - 0.34 * growth));
-                        (
-                            px(x),
-                            vocal_lift::WordGlyphStyle::new(font_size, 1.0 + growth),
-                            vocal_lift::WordBaseline::new(y, scale),
-                        )
-                    },
-                );
-                let pad = 3.0 + word_state.map_or(0.0, |st| st.motion.held * font_size * 0.10);
-                let clip_l = snap(gx_screen_l - pad);
-                let clip_r = snap(gx_screen_r + pad);
-
-                let paint_one = |alpha: f32, window: &mut Window| {
-                    baseline.paint_glyph(
-                        window,
-                        origin_x,
-                        glyph,
-                        font_id,
-                        glyph_style,
-                        base_color.alpha(alpha),
-                    );
-                };
-
-                if let Some(st) = word_state {
-                    if st.unsung {
-                        paint_one(dim_alpha, window);
-                    } else if st.fully_sung || clip_r <= st.feather.left {
-                        paint_one(bright_alpha, window);
-                    } else if clip_l >= st.feather.right() || glyph.is_emoji {
-                        paint_one(dim_alpha, window);
-                    } else {
-                        st.feather.paint(
-                            window,
-                            Bounds::new(
-                                point(px(clip_l), clip_top),
-                                size(px(clip_r - clip_l), clip_h),
-                            ),
-                            paint_one,
-                        );
+                for (g_idx, glyph) in run.glyphs.iter().enumerate() {
+                    let gx0 = f32::from(glyph.position.x);
+                    let gx1 = run
+                        .glyphs
+                        .get(g_idx + 1)
+                        .map_or(next_run_x, |next| f32::from(next.position.x))
+                        .max(gx0 + 1.0);
+                    if cluster != Some(glyph.index) {
+                        cluster = Some(glyph.index);
+                        let cluster_end = run.glyphs[g_idx + 1..]
+                            .iter()
+                            .find(|next| next.index != glyph.index)
+                            .map_or(next_run_x, |next| f32::from(next.position.x));
+                        cluster_center = (gx0 + cluster_end.max(gx0 + 1.0)) * 0.5;
                     }
-                } else {
-                    let lead_bright = words.first().is_some_and(|first| {
-                        glyph.index < first.visual_range.start && playhead >= first.start
-                    });
-                    paint_one(if lead_bright { bright_alpha } else { dim_alpha }, window);
+                    let gx_screen_l = text_left + gx0;
+                    let gx_screen_r = text_left + gx1;
+
+                    let word_index =
+                        words.partition_point(|word| word.visual_range.end <= glyph.index);
+                    let word_idx = words
+                        .get(word_index)
+                        .filter(|word| word.visual_range.contains(&glyph.index))
+                        .map(|_| word_index);
+
+                    let word_state = word_idx.map(|wi| &word_states[wi]);
+                    let glyph_style = vocal_lift::WordGlyphStyle::new(font_size, 1.0);
+                    let (origin_x, glyph_style, baseline) =
+                        word_state.map_or((px(gx_screen_l), glyph_style, resting_baseline), |st| {
+                            let start = st.belt.start;
+                            let width = st.belt.end - start;
+                            if st.motion.held <= 0.0
+                                || width == 0.0
+                                || !(start.min(st.belt.end)..start.max(st.belt.end))
+                                    .contains(&cluster_center)
+                            {
+                                return (px(gx_screen_l), glyph_style, st.baseline);
+                            }
+                            let letter = st.motion.letter((cluster_center - start) / width);
+                            let growth = letter.growth * lift_t * lift_scale;
+                            let center = text_left + cluster_center;
+                            // Keep each letter anchored to its shaped cluster as it grows.
+                            let x = gx_screen_l
+                                + growth * (gx_screen_l - center + (center - st.center_x) * 0.45);
+                            let y = baseline_y
+                                - px(font_size
+                                    * (letter.lift_em * lift_t * lift_scale - 0.34 * growth));
+                            (
+                                px(x),
+                                vocal_lift::WordGlyphStyle::new(font_size, 1.0 + growth),
+                                vocal_lift::WordBaseline::new(y, scale),
+                            )
+                        });
+                    let pad = 3.0 + word_state.map_or(0.0, |st| st.motion.held * font_size * 0.10);
+                    let clip_l = snap(gx_screen_l - pad);
+                    let clip_r = snap(gx_screen_r + pad);
+
+                    let paint_one = |alpha: f32, window: &mut Window| {
+                        baseline.paint_glyph(
+                            window,
+                            origin_x,
+                            glyph,
+                            font_id,
+                            glyph_style,
+                            base_color.alpha(alpha),
+                        );
+                    };
+
+                    if let Some(st) = word_state {
+                        if st.unsung {
+                            paint_one(dim_alpha, window);
+                        } else if st.fully_sung || clip_r <= st.feather.left {
+                            paint_one(bright_alpha, window);
+                        } else if clip_l >= st.feather.right() || glyph.is_emoji {
+                            paint_one(dim_alpha, window);
+                        } else {
+                            st.feather.paint(
+                                window,
+                                Bounds::new(
+                                    point(px(clip_l), clip_top),
+                                    size(px(clip_r - clip_l), clip_h),
+                                ),
+                                paint_one,
+                            );
+                        }
+                    } else {
+                        let lead_bright = words.first().is_some_and(|first| {
+                            glyph.index < first.visual_range.start && playhead >= first.start
+                        });
+                        paint_one(if lead_bright { bright_alpha } else { dim_alpha }, window);
+                    }
                 }
             }
         },
@@ -3028,10 +3446,12 @@ impl RenderOnce for SpringQueueRow {
 #[cfg(test)]
 mod tests {
     use super::{
-        LyricLine, active_instrumental_break, group_segment_words, instrumental_break_before,
-        instrumental_dot_alphas, is_active_in_viewport, stabilize_lyrics_playhead,
+        LyricLine, active_instrumental_break, group_segment_words, inactive_line_alpha,
+        instrumental_break_before, instrumental_dot_alphas, is_active_in_viewport,
+        lyrics_needs_animation_frame, stabilize_lyrics_playhead,
     };
-    use cortland_core::{LyricSpan, LyricVocalist};
+    use crate::theme::{AppearanceMode, CortlandTheme};
+    use cortland_core::{ArtworkPalette, LyricSpan, LyricVocalist};
     use std::time::Duration;
 
     pub(super) fn sample_line(start_ms: u64, end_ms: u64, text: &str) -> LyricLine {
@@ -3125,6 +3545,47 @@ mod tests {
     }
 
     #[test]
+    fn inactive_line_alpha_creates_spotlight_depth_and_opens_when_browsing() {
+        let theme = CortlandTheme::from_palette(AppearanceMode::Dark, ArtworkPalette::default());
+        let next = inactive_line_alpha(false, 1, &theme, 0.0);
+        let far_upcoming = inactive_line_alpha(false, 5, &theme, 0.0);
+        let prev = inactive_line_alpha(true, 1, &theme, 0.0);
+        let far_past = inactive_line_alpha(true, 5, &theme, 0.0);
+        assert!(next > far_upcoming);
+        assert!(prev > far_past);
+        assert!(next > prev);
+
+        let browsing_far = inactive_line_alpha(false, 5, &theme, 1.0);
+        assert!(browsing_far > far_upcoming + 0.15);
+    }
+
+    #[test]
+    fn animation_frame_stops_after_final_line_settles() {
+        let mut line = sample_line(1_000, 3_000, "Final line");
+        line.spans.push(LyricSpan {
+            range: 0..10,
+            start: Duration::from_millis(1_000),
+            end: Duration::from_millis(3_000),
+        });
+        let lyrics = [line];
+        assert!(lyrics_needs_animation_frame(
+            &lyrics,
+            Duration::from_millis(2_000),
+            true
+        ));
+        assert!(lyrics_needs_animation_frame(
+            &lyrics,
+            Duration::from_millis(3_400),
+            true
+        ));
+        assert!(!lyrics_needs_animation_frame(
+            &lyrics,
+            Duration::from_millis(4_500),
+            true
+        ));
+    }
+
+    #[test]
     fn short_backing_vocals_do_not_cut_off_a_line_timed_lead() {
         let mut line = sample_line(0, 6000, "Lead");
         line.background.push(cortland_core::LyricBackground {
@@ -3158,17 +3619,27 @@ mod tests {
 
     #[test]
     fn detects_intro_and_interlude_instrumental_breaks() {
+        let mut first = sample_line(3_000, 10_000, "First line");
+        // Even when <p end> stretches to the next line, actual vocal end comes from spans.
+        first.spans.push(LyricSpan {
+            range: 0..10,
+            start: Duration::from_millis(3_000),
+            end: Duration::from_millis(6_000),
+        });
         let lyrics = vec![
-            sample_line(5_000, 8_000, "First line"),
+            first,
             sample_line(10_000, 12_000, "Short pause"),
             sample_line(18_500, 21_000, "After solo"),
         ];
 
         assert_eq!(
             instrumental_break_before(&lyrics, 0),
-            Some((Duration::ZERO, Duration::from_millis(5_000)))
+            Some((Duration::ZERO, Duration::from_millis(3_000)))
         );
-        assert_eq!(instrumental_break_before(&lyrics, 1), None);
+        assert_eq!(
+            instrumental_break_before(&lyrics, 1),
+            Some((Duration::from_millis(6_000), Duration::from_millis(10_000)))
+        );
         assert_eq!(
             instrumental_break_before(&lyrics, 2),
             Some((Duration::from_millis(12_000), Duration::from_millis(18_500)))
@@ -3180,6 +3651,11 @@ mod tests {
                 Duration::from_millis(12_000),
                 Duration::from_millis(18_500)
             ))
+        );
+        // No instrumental dots after the final line of a song.
+        assert_eq!(
+            active_instrumental_break(&lyrics, Duration::from_millis(25_000)),
+            None
         );
 
         let dots = instrumental_dot_alphas(

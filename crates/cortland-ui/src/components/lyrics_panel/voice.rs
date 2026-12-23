@@ -148,21 +148,7 @@ pub(super) fn wrap(
                     |lead, reading| {
                         let measure = |text: &str, part: Part, font: &Font| {
                             let size = size * voice.size(part);
-                            f32::from(
-                                window
-                                    .text_system()
-                                    .shape_line(
-                                        text.to_owned().into(),
-                                        px(size),
-                                        &[TextRun {
-                                            len: text.len(),
-                                            font: font.clone(),
-                                            ..Default::default()
-                                        }],
-                                        None,
-                                    )
-                                    .width,
-                            )
+                            f32::from(cached_line_layout(text, size, font, window).width)
                         };
                         measure(lead, Part::Vocal, main).max(measure(
                             reading,
@@ -268,6 +254,8 @@ pub(super) fn render(
     lift: f32,
     playhead: Duration,
     reduce_motion: bool,
+    window: &Window,
+    eager: bool,
 ) -> Vec<AnyElement> {
     let mut rows = Vec::new();
     for (voice, layout) in voices(line).zip(layouts) {
@@ -310,11 +298,14 @@ pub(super) fn render(
                     lift,
                     rise,
                     reduce_motion,
+                    window,
                 );
             }
             let text = &text[range];
             let color = ink.alpha((alpha * opacity).max(0.12));
-
+            if !eager {
+                return render_cached_segment(text, size, height, face, align, color, window);
+            }
             div()
                 .w_full()
                 .font(face.clone())
