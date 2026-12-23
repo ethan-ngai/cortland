@@ -5,6 +5,54 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
+use std::time::Instant;
+
+const SKIP_MOMENTUM_WINDOW: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SkipDirection {
+    Forward,
+    Backward,
+}
+
+#[derive(Default)]
+pub(super) struct SkipMomentum {
+    last_direction: Option<SkipDirection>,
+    last_skip_at: Option<Instant>,
+    streak: u8,
+}
+
+impl SkipMomentum {
+    pub(super) fn record(&mut self, direction: SkipDirection, now: Instant) {
+        if self
+            .last_skip_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= SKIP_MOMENTUM_WINDOW)
+            && self.last_direction == Some(direction)
+        {
+            self.streak = self.streak.saturating_add(1).min(4);
+        } else {
+            self.last_direction = Some(direction);
+            self.streak = 1;
+        }
+        self.last_skip_at = Some(now);
+    }
+
+    pub(super) fn prefetch_offsets(&self, now: Instant) -> &'static [isize] {
+        let active = self
+            .last_skip_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= SKIP_MOMENTUM_WINDOW);
+        if !active {
+            return &[1, -1];
+        }
+        match (self.last_direction, self.streak) {
+            (Some(SkipDirection::Forward), 2..) => &[1, 2, 3, -1],
+            (Some(SkipDirection::Forward), _) => &[1, 2, -1],
+            (Some(SkipDirection::Backward), 2..) => &[-1, -2, -3, 1],
+            (Some(SkipDirection::Backward), _) => &[-1, -2, 1],
+            (None, _) => &[1, -1],
+        }
+    }
+}
 
 // Play acknowledges the new ID before audio is ready. Wait for the
 // buffering transition (or a paused restore's duration) before doing extra I/O.
@@ -22,6 +70,8 @@ pub(super) enum PlayerCommand {
         collection: Option<PlaybackCollection>,
         location: QueuePlayback,
     },
+    Superseded(Box<PlayerCommand>),
+    Prefetch(String),
     PrepareNext {
         id: Option<String>,
         seconds: u8,
@@ -90,7 +140,7 @@ pub(super) struct LivePlayer {
     refresh_pending: bool,
     transport_pending: usize,
     play_pending: usize,
-    seek_pending: bool,
+    seek_pending: usize,
     volume_pending: bool,
     pub(super) track_playback: cortland_core::TrackPlayback,
     supports_volume: bool,
@@ -123,17 +173,98 @@ impl LivePlayer {
         let supports_settings = save.is_some();
         let device_query = engine.output_device_query();
         std::thread::spawn(move || {
-            while let Ok(command) = work.recv() {
+            let mut backlog = std::collections::VecDeque::new();
+            loop {
+                let command = match backlog.pop_front() {
+                    Some(command) => command,
+                    None => match work.recv() {
+                        Ok(command) => command,
+                        Err(_) => break,
+                    },
+                };
+                while let Ok(next) = work.try_recv() {
+                    backlog.push_back(next);
+                }
+                // Coalesce superseded Play, Seek, or Refresh commands even across intervening
+                // Refresh/StateChanged/Prefetch messages so rapid skipping and scrubbing jump
+                // directly to the latest target.
+                let superseded = match &command {
+                    PlayerCommand::Seek(_) => {
+                        let mut found = false;
+                        for pending in &backlog {
+                            match pending {
+                                PlayerCommand::Seek(_) => {
+                                    found = true;
+                                    break;
+                                }
+                                PlayerCommand::Refresh
+                                | PlayerCommand::StateChanged
+                                | PlayerCommand::Prefetch(_)
+                                | PlayerCommand::PrepareNext { .. }
+                                | PlayerCommand::Volume(_) => continue,
+                                _ => break,
+                            }
+                        }
+                        found
+                    }
+                    PlayerCommand::Play { .. } => {
+                        let mut found = false;
+                        for pending in &backlog {
+                            match pending {
+                                PlayerCommand::Play { .. } => {
+                                    found = true;
+                                    break;
+                                }
+                                PlayerCommand::Refresh
+                                | PlayerCommand::StateChanged
+                                | PlayerCommand::Prefetch(_)
+                                | PlayerCommand::PrepareNext { .. }
+                                | PlayerCommand::Volume(_)
+                                | PlayerCommand::Seek(_) => continue,
+                                _ => break,
+                            }
+                        }
+                        found
+                    }
+                    PlayerCommand::Refresh => backlog.iter().any(|pending| {
+                        matches!(
+                            pending,
+                            PlayerCommand::Refresh | PlayerCommand::StateChanged
+                        )
+                    }),
+                    _ => false,
+                };
+                if superseded {
+                    if updates
+                        .send_blocking((
+                            PlayerCommand::Superseded(Box::new(command)),
+                            Ok(engine.state()),
+                            std::time::Instant::now(),
+                        ))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                if let PlayerCommand::Prefetch(id) = &command {
+                    engine.prefetch_track(id);
+                    continue;
+                }
                 if let PlayerCommand::PrepareNext { id, seconds } = &command {
                     engine.prepare_transition(id.as_deref(), *seconds);
                     continue;
                 }
                 let result = match &command {
-                    PlayerCommand::PrepareNext { .. } => unreachable!("handled above"),
                     PlayerCommand::Play { id, broadcast, .. } => match broadcast {
                         Some(url) => engine.play_broadcast(id, url),
                         None => engine.play_track(id),
                     },
+                    PlayerCommand::Prefetch(_)
+                    | PlayerCommand::PrepareNext { .. }
+                    | PlayerCommand::Superseded(_) => {
+                        unreachable!("handled above")
+                    }
                     PlayerCommand::Restore {
                         id,
                         position,
@@ -240,7 +371,7 @@ impl LivePlayer {
             refresh_pending: false,
             transport_pending: 0,
             play_pending: 0,
-            seek_pending: false,
+            seek_pending: 0,
             volume_pending: false,
             track_playback,
             supports_volume,
@@ -292,7 +423,7 @@ impl CortlandApp {
         if self
             .live_player
             .as_ref()
-            .is_some_and(|player| player.play_pending > 0 || player.seek_pending)
+            .is_some_and(|player| player.play_pending > 0 || player.seek_pending > 0)
         {
             return None;
         }
@@ -576,12 +707,10 @@ impl CortlandApp {
                 }
                 self.seek_to(Duration::ZERO, cx);
             }
-            MediaCommand::Next if !self.playback_pending() => self.next_track(cx),
-            MediaCommand::Previous if !self.playback_pending() => self.prev_track(cx),
-            MediaCommand::SeekTo(position) if !self.playback_pending() => {
-                self.seek_to(position, cx)
-            }
-            MediaCommand::SeekBy(delta) if delta.is_finite() && !self.playback_pending() => {
+            MediaCommand::Next => self.next_track(cx),
+            MediaCommand::Previous => self.prev_track(cx),
+            MediaCommand::SeekTo(position) => self.seek_to(position, cx),
+            MediaCommand::SeekBy(delta) if delta.is_finite() => {
                 let seconds = (self.playback.position.as_secs_f64() + delta)
                     .clamp(0., self.playback.duration.as_secs_f64());
                 self.seek_to(Duration::from_secs_f64(seconds), cx);
@@ -646,7 +775,7 @@ impl CortlandApp {
             player.play_pending += 1;
             self.playback_error = None;
         } else if seeking {
-            player.seek_pending = true;
+            player.seek_pending += 1;
         } else if transport {
             player.transport_pending += 1;
         }
@@ -668,6 +797,10 @@ impl CortlandApp {
                 }
             }
         }
+        let (command, superseded) = match command {
+            PlayerCommand::Superseded(command) => (*command, true),
+            command => (command, false),
+        };
         let refresh = matches!(
             command,
             PlayerCommand::Refresh | PlayerCommand::StateChanged
@@ -687,8 +820,11 @@ impl CortlandApp {
             cx.notify();
         }
         if matches!(command, PlayerCommand::Seek(_)) {
-            player.seek_pending = false;
+            player.seek_pending = player.seek_pending.saturating_sub(1);
             cx.notify();
+        }
+        if superseded {
+            return;
         }
         if let PlayerCommand::Volume(sent) = command {
             player.volume_pending = false;
@@ -707,7 +843,7 @@ impl CortlandApp {
                     && queue_preparation_ready(&state, player.play_pending);
                 let changed_track = state.current_track_id != self.playback.current_track_id;
                 let finished_buffering = self.playback.is_buffering && !state.is_buffering;
-                if !player.seek_pending
+                if player.seek_pending == 0
                     && (changed_track
                         || state.position != self.playback.position
                         || state.is_playing != self.playback.is_playing
@@ -716,7 +852,8 @@ impl CortlandApp {
                 {
                     self.playback_sampled_at = sampled_at;
                 }
-                let finished = state.finished && !self.playback.finished && !player.seek_pending;
+                let finished =
+                    state.finished && !self.playback.finished && player.seek_pending == 0;
                 if changed_track
                     || matches!(
                         command,
@@ -730,7 +867,7 @@ impl CortlandApp {
                 }
                 state.repeat = self.playback.repeat;
                 state.shuffle = self.playback.shuffle;
-                if player.seek_pending {
+                if player.seek_pending > 0 {
                     state.position = self.playback.position;
                 }
                 if player.volume_pending {
@@ -784,9 +921,9 @@ impl CortlandApp {
                     if changed_track || finished_buffering || command.changes_track() {
                         self.load_playing_lyrics(false, cx);
                     }
-                    if changed_track
-                        || became_ready
-                        || command.changes_track()
+                    if changed_track || became_ready {
+                        self.prefetch_upcoming_track();
+                    } else if command.changes_track()
                         || matches!(command, PlayerCommand::Settings { .. })
                     {
                         self.prepare_playback_boundary();
@@ -900,7 +1037,7 @@ impl CortlandApp {
             || self
                 .live_player
                 .as_ref()
-                .is_some_and(|player| player.seek_pending)
+                .is_some_and(|player| player.seek_pending > 0)
     }
 
     pub(crate) fn live_play_is_pending(&self) -> bool {
@@ -917,7 +1054,7 @@ impl CortlandApp {
                 || self
                     .live_player
                     .as_ref()
-                    .is_some_and(|player| player.play_pending == 0 && !player.seek_pending))
+                    .is_some_and(|player| player.play_pending == 0))
     }
 
     pub(super) fn prepare_playback_boundary(&self) {
@@ -934,6 +1071,48 @@ impl CortlandApp {
             let _ = player
                 .commands
                 .send(PlayerCommand::PrepareNext { id, seconds });
+        }
+    }
+
+    pub(super) fn prefetch_upcoming_track(&self) {
+        self.prepare_playback_boundary();
+        let Some(player) = &self.live_player else {
+            return;
+        };
+        if !queue_preparation_ready(&self.playback, player.play_pending)
+            || self.stations.broadcast_track().is_some()
+        {
+            return;
+        }
+        let len = self.playback_order.len();
+        if len <= 1 {
+            return;
+        }
+        let Some(index) = self.queue_index() else {
+            return;
+        };
+        let wrap = self.playback.repeat == RepeatMode::All;
+        let current_id = self.playback.current_track_id.as_deref();
+        let mut scheduled = Vec::with_capacity(4);
+        for &offset in self.skip_momentum.prefetch_offsets(Instant::now()) {
+            let target = index as isize + offset;
+            let resolved = if target >= 0 && (target as usize) < len {
+                Some(target as usize)
+            } else if wrap {
+                Some(target.rem_euclid(len as isize) as usize)
+            } else {
+                None
+            };
+            let Some(next) = resolved.and_then(|idx| self.playback_order.get(idx)) else {
+                continue;
+            };
+            if current_id == Some(next.id.as_str()) || scheduled.contains(&next.id.as_str()) {
+                continue;
+            }
+            scheduled.push(next.id.as_str());
+            let _ = player
+                .commands
+                .send(PlayerCommand::Prefetch(next.id.clone()));
         }
     }
 
@@ -1095,6 +1274,48 @@ impl CortlandApp {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod skip_momentum_tests {
+    use super::{SkipDirection, SkipMomentum};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn ramps_speculative_depth_in_the_active_skip_direction_and_decays() {
+        let mut momentum = SkipMomentum::default();
+        let start = Instant::now();
+        assert_eq!(momentum.prefetch_offsets(start), &[1, -1]);
+
+        momentum.record(SkipDirection::Forward, start);
+        assert_eq!(
+            momentum.prefetch_offsets(start + Duration::from_secs(1)),
+            &[1, 2, -1]
+        );
+
+        momentum.record(SkipDirection::Forward, start + Duration::from_secs(2));
+        assert_eq!(
+            momentum.prefetch_offsets(start + Duration::from_secs(3)),
+            &[1, 2, 3, -1]
+        );
+
+        momentum.record(SkipDirection::Backward, start + Duration::from_secs(4));
+        assert_eq!(
+            momentum.prefetch_offsets(start + Duration::from_secs(5)),
+            &[-1, -2, 1]
+        );
+
+        momentum.record(SkipDirection::Backward, start + Duration::from_secs(6));
+        assert_eq!(
+            momentum.prefetch_offsets(start + Duration::from_secs(7)),
+            &[-1, -2, -3, 1]
+        );
+
+        assert_eq!(
+            momentum.prefetch_offsets(start + Duration::from_secs(20)),
+            &[1, -1]
+        );
     }
 }
 

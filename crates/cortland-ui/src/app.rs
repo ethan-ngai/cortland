@@ -335,6 +335,7 @@ pub struct CortlandApp {
     playing_collection: Option<(PlaybackCollection, usize)>,
     queue_cursor: Option<usize>,
     queue_generation: u64,
+    skip_momentum: player::SkipMomentum,
     autoplay: Autoplay,
     queue_pins: HashSet<usize>,
     playlist_queue_loaded: usize,
@@ -775,6 +776,7 @@ impl CortlandApp {
             playing_collection,
             queue_cursor: initial_index,
             queue_generation: 0,
+            skip_momentum: player::SkipMomentum::default(),
             autoplay: Autoplay::default(),
             queue_pins: HashSet::new(),
             playlist_queue_loaded: 0,
@@ -852,7 +854,7 @@ impl CortlandApp {
             if player.notifies_state_changes && !self.playback.is_playing {
                 return None;
             }
-            let millis = if self.playback_pending() {
+            let millis = if self.playback_pending() && !player.notifies_state_changes {
                 33
             } else {
                 LIVE_PLAYBACK_TICK_MS
@@ -2307,8 +2309,11 @@ impl CortlandApp {
         if self.playback_pending() || self.stations.broadcast_track().is_some() {
             return;
         }
+        self.skip_momentum
+            .record(player::SkipDirection::Forward, std::time::Instant::now());
         if self.step_queue(self.playback.repeat == RepeatMode::All, cx) {
             self.record_transport_slide(Ordering::Greater);
+            self.prefetch_upcoming_track();
         } else {
             self.stop_at_queue_end(cx);
             self.continue_after_queue(cx);
@@ -2353,6 +2358,8 @@ impl CortlandApp {
                     .find(|&i| !self.skips_explicit() || !self.playback_history[i].track.explicit)
             })
         {
+            self.skip_momentum
+                .record(player::SkipDirection::Backward, std::time::Instant::now());
             self.play_history_entry(index, cx);
             self.record_transport_slide(Ordering::Less);
         } else {
@@ -2373,7 +2380,7 @@ impl CortlandApp {
         let track = self.playback.current_track_id.clone();
         self.seek_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(100))
+                .timer(Duration::from_millis(35))
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.seek_task = None;
@@ -2432,7 +2439,7 @@ impl CortlandApp {
             &self.queue_pins,
             self.playback.shuffle,
         );
-        self.prepare_playback_boundary();
+        self.prefetch_upcoming_track();
         cx.notify();
     }
 

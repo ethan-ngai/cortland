@@ -306,7 +306,7 @@ impl CortlandApp {
         if self.playlist_queue_progress == Some(PlaylistQueueProgress::Waiting) {
             self.playlist_queue_progress = Some(PlaylistQueueProgress::Loading);
         }
-        self.prepare_playback_boundary();
+        self.prefetch_upcoming_track();
         self.record_queue_edit(before);
         cx.notify();
     }
@@ -351,7 +351,7 @@ impl CortlandApp {
         };
         Arc::make_mut(&mut self.playback_order).splice(start.., moved);
         self.queue_pins.extend(occurrences);
-        self.prepare_playback_boundary();
+        self.prefetch_upcoming_track();
         self.record_queue_edit(undo);
         cx.notify();
         true
@@ -381,7 +381,7 @@ impl CortlandApp {
             index <= start || !removed.contains(&entry.source_index)
         });
         self.queue_pins.retain(|pin| !removed.contains(pin));
-        self.prepare_playback_boundary();
+        self.prefetch_upcoming_track();
         self.record_queue_edit(undo);
         cx.notify();
         true
@@ -435,7 +435,7 @@ impl CortlandApp {
             to,
         ) {
             self.queue_pins.insert(from);
-            self.prepare_playback_boundary();
+            self.prefetch_upcoming_track();
             self.record_queue_edit(undo);
             cx.notify();
         }
@@ -678,6 +678,7 @@ impl CortlandApp {
                         self.set_repeat(RepeatMode::Off, cx);
                     }
                 }
+                self.prefetch_upcoming_track();
             }
         }
         self.prepare_playback_boundary();
