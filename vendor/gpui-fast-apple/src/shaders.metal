@@ -49,6 +49,8 @@ float radians(float degrees);
 struct PreparedBackground {
   float4 color0 [[flat]];
   float4 color1 [[flat]];
+  // The cosine and sine of a gradient's angle, which every pixel shares.
+  float2 direction [[flat]];
   uint tag [[flat]];
 };
 
@@ -1251,8 +1253,13 @@ PreparedBackground prepare_background(Background background) {
   PreparedBackground prepared;
   prepared.tag = background.tag;
   prepared.color1 = float4(0.0);
+  prepared.direction = float2(0.0);
 
   if (background.tag == 1u) {
+    // -90 degrees to match the CSS gradient angle.
+    float radians = (fmod(background.gradient_angle_or_pattern_height, 360.0) - 90.0) *
+                    (M_PI_F / 180.0);
+    prepared.direction = float2(cos(radians), sin(radians));
     prepared.color0 = hsla_to_rgba(background.colors[0].color);
     prepared.color1 = hsla_to_rgba(background.colors[1].color);
     // Interpolating in Oklab means converting the endpoints once rather
@@ -1289,10 +1296,7 @@ float4 background_color(PreparedBackground prepared, Background background,
 
   switch (prepared.tag) {
     case 1: {
-      // -90 degrees to match the CSS gradient angle.
-      float radians = (fmod(background.gradient_angle_or_pattern_height, 360.0) - 90.0) *
-                      (M_PI_F / 180.0);
-      float2 direction = float2(cos(radians), sin(radians));
+      float2 direction = prepared.direction;
 
       // Expand the short side to be the same as the long side
       if (size.x > size.y) {
