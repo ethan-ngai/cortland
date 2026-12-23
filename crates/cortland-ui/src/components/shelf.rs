@@ -359,14 +359,36 @@ impl Shelf {
         window: &mut Window,
         cx: &mut Context<CortlandApp>,
     ) -> Div {
-        let Self {
-            id,
-            heading,
-            layout,
-            columns,
-        } = self;
+        let mut columns = self.columns.into_iter().map(Some).collect::<Vec<_>>();
+        Self::render_lazy_optional(
+            self.id,
+            self.heading,
+            self.layout,
+            columns.len(),
+            |index, _, _| columns[index].take().expect("shelf column built once"),
+            theme,
+            surface,
+            open_section,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_lazy_optional(
+        id: SharedString,
+        heading: ShelfHeading,
+        layout: ShelfLayout,
+        column_count: usize,
+        mut build_column: impl FnMut(usize, &mut Window, &mut Context<CortlandApp>) -> AnyElement,
+        theme: CortlandTheme,
+        surface: CanvasGradient,
+        open_section: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+        window: &mut Window,
+        cx: &mut Context<CortlandApp>,
+    ) -> Div {
         let viewport = layout.width - layout.left_inset - layout.right_inset;
-        let content = (0..columns.len())
+        let content = (0..column_count)
             .map(|index| layout.width_for_column(index) + layout.gap)
             .sum::<f32>()
             - layout.gap;
@@ -525,6 +547,60 @@ impl Shelf {
 
         let edge_scroll = scroll.clone();
         let app = cx.weak_entity();
+        let (first_visible, last_visible, leading_spacer, trailing_spacer) =
+            if window.is_a11y_active() || column_count == 0 {
+                (0, column_count, 0.0_f32, 0.0_f32)
+            } else {
+                let scroll_left = (-offset).max(0.0);
+                let overscan = layout.column_width + layout.gap;
+                let min_x = (scroll_left - overscan).max(0.0);
+                let max_x_vis = scroll_left + viewport + layout.left_inset + overscan;
+                let mut cursor = layout.left_inset;
+                let mut first = column_count;
+                let mut last = 0;
+                for index in 0..column_count {
+                    let col_w = layout.width_for_column(index);
+                    let col_end = cursor + col_w;
+                    if col_end >= min_x && cursor <= max_x_vis {
+                        first = first.min(index);
+                        last = index + 1;
+                    }
+                    cursor = col_end + layout.gap;
+                }
+                if first >= last {
+                    first = 0;
+                    last = column_count.min(1);
+                }
+                let leading = if first > 0 {
+                    ((0..first)
+                        .map(|i| layout.width_for_column(i) + layout.gap)
+                        .sum::<f32>()
+                        - layout.gap)
+                        .max(0.0)
+                } else {
+                    0.0
+                };
+                let trailing = if last < column_count {
+                    ((last..column_count)
+                        .map(|i| layout.width_for_column(i) + layout.gap)
+                        .sum::<f32>()
+                        - layout.gap)
+                        .max(0.0)
+                } else {
+                    0.0
+                };
+                (first, last, leading, trailing)
+            };
+        let visible_columns: Vec<Div> = (first_visible..last_visible)
+            .map(|index| {
+                let column = build_column(index, window, cx);
+                div()
+                    .w(px(layout.width_for_column(index)))
+                    .min_w_0()
+                    .flex_none()
+                    .child(column)
+            })
+            .collect();
         div()
             .w_full()
             .min_w_0()
@@ -598,13 +674,13 @@ impl Shelf {
                             .flex()
                             .items_start()
                             .gap(px(layout.gap))
-                            .children(columns.into_iter().enumerate().map(|(index, column)| {
-                                div()
-                                    .w(px(layout.width_for_column(index)))
-                                    .min_w_0()
-                                    .flex_none()
-                                    .child(column)
-                            })),
+                            .when(leading_spacer > 0.0, |row| {
+                                row.child(div().w(px(leading_spacer)).flex_none())
+                            })
+                            .children(visible_columns)
+                            .when(trailing_spacer > 0.0, |row| {
+                                row.child(div().w(px(trailing_spacer)).flex_none())
+                            }),
                     )
                     .child(scroll_edge_blur(
                         &edge_scroll,

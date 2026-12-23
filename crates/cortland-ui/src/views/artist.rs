@@ -307,36 +307,27 @@ pub(crate) fn render_artist_stage(
     let mut songs_layout = rows(stage_w - stage_px - band.songs_left);
     songs_layout.left_inset = 0.;
 
-    let top_songs_section = Shelf {
-        id: format!("artist-{}-top-songs", artist.id).into(),
-        heading: "Top Songs".into(),
-        layout: songs_layout,
-        columns: artist
-            .top_songs
-            .chunks(3)
-            .enumerate()
-            .map(|(column, songs)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(songs.iter().cloned().enumerate().map(|(idx, song)| {
-                        render_top_song_row(
-                            song,
-                            column * 3 + idx,
-                            column * 3..column * 3 + songs.len(),
-                            app,
-                            &theme,
-                            cx,
-                        )
-                    }))
-                    .into_any_element()
-            })
-            .collect(),
-    }
-    .render(
+    let top_song_columns = artist.top_songs.len().div_ceil(3);
+    let top_songs_section = Shelf::render_lazy_optional(
+        format!("artist-{}-top-songs", artist.id).into(),
+        "Top Songs".into(),
+        songs_layout,
+        top_song_columns,
+        |col, _, cx| {
+            let start = col * 3;
+            let end = (start + 3).min(artist.top_songs.len());
+            let songs = &artist.top_songs[start..end];
+            div()
+                .flex()
+                .flex_col()
+                .children(songs.iter().cloned().enumerate().map(|(idx, song)| {
+                    render_top_song_row(song, start + idx, start..end, app, &theme, cx)
+                }))
+                .into_any_element()
+        },
         theme,
         app.displayed_ambient_stops(),
-        cx.listener(|this, _, _, cx| this.open_section(StageView::TopSongs, cx)),
+        Some(cx.listener(|this, _, _, cx| this.open_section(StageView::TopSongs, cx))),
         window,
         cx,
     )
@@ -354,22 +345,18 @@ pub(crate) fn render_artist_stage(
                 let mut layout = cards();
                 layout.vertical_padding = 18.;
                 let card_width = layout.column_width;
-                Shelf {
-                    id: id.into(),
-                    heading: title.into(),
+                Shelf::render_lazy_optional(
+                    id.into(),
+                    title.into(),
                     layout,
-                    columns: releases
-                        .iter()
-                        .map(|release| {
-                            SpringAlbumCard::new(release, card_width, stage, app, cx)
-                                .into_any_element()
-                        })
-                        .collect(),
-                }
-                .render(
+                    releases.len(),
+                    |idx, _, cx| {
+                        SpringAlbumCard::new(&releases[idx], card_width, stage, app, cx)
+                            .into_any_element()
+                    },
                     theme,
                     app.displayed_ambient_stops(),
-                    cx.listener(move |this, _, _, cx| this.open_section(stage, cx)),
+                    Some(cx.listener(move |this, _, _, cx| this.open_section(stage, cx))),
                     window,
                     cx,
                 )

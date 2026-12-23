@@ -14,6 +14,7 @@ use crate::{
         loading_indicator::loading_indicator,
         scroll_edge_blur::{scroll_handle, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
+        viewport_visual::viewport_elements,
     },
     theme::{CortlandTheme, RADIUS_FULL, STAGE_SCROLL_EDGE_LENGTHS},
     views::search::render_search_box,
@@ -247,7 +248,36 @@ pub fn render_sidebar(
                         .children(app.personal_playlists().into_iter().filter(|playlist| {
                             !visibility.favorite_songs || app.favorite_playlist_id() != Some(playlist.id.as_str())
                         }).map(|playlist| {
-                            sidebar_playlist(app, playlist, "playlist", active_collection_id == playlist.id, window, cx)
+                            let active = active_collection_id == playlist.id;
+                            if window.is_a11y_active() || active {
+                                sidebar_playlist(app, playlist, "playlist", active, window, cx).into_any_element()
+                            } else {
+                                let entity = cx.weak_entity();
+                                let playlist_id = playlist.id.clone();
+                                viewport_elements(
+                                    size(relative(1.).into(), px(32.).into()),
+                                    move |bounds, window, cx| {
+                                        let nearby = window.content_mask().bounds.dilate(px(96.));
+                                        if !nearby.intersects(&bounds) {
+                                            return [None];
+                                        }
+                                        let row = entity
+                                            .update(cx, |app, cx| {
+                                                let playlist = app.library().collection(&playlist_id)?;
+                                                Some(
+                                                    sidebar_playlist(
+                                                        app, playlist, "playlist", false, window, cx,
+                                                    )
+                                                    .into_any_element(),
+                                                )
+                                            })
+                                            .ok()
+                                            .flatten();
+                                        [row]
+                                    },
+                                )
+                                .into_any_element()
+                            }
                         }))
                         .when(expansion > 0.5 && app.personal_playlists_error().is_some(), |list| {
                             list.child(gpui_kit::base::Link::new("retry-sidebar-playlists")

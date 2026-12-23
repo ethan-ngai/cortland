@@ -142,23 +142,31 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
         decoded,
         (0, 0, iw, crop_h),
         (out_w, out_h),
-        FilterType::Lanczos3,
+        FilterType::CatmullRom,
     );
 
     let columns: [(f32, f32); PORTRAIT_WIDTH as usize] = std::array::from_fn(|x| {
         let nx = x as f32 / (out_w - 1) as f32;
         (nx, 1.0 - smootherstep(0.84, 1.0, nx))
     });
-    let mut rgba = image::RgbaImage::new(out_w, out_h);
+    let mut bgra_raw = vec![0u8; (out_w * out_h * 4) as usize];
+    let rgb_raw = rgb.as_raw();
+    let row_rgb_stride = (out_w * 3) as usize;
+    let row_bgra_stride = (out_w * 4) as usize;
     for y in 0..out_h {
         let ny = y as f32 / (out_h - 1) as f32;
         // Smooth C2 dissolve only along the bottom ~28% so her face, hair, and
         // jacket stay 100% crisp and visible while melting cleanly above the shelves.
         let bot_fade = 1.0 - smootherstep(0.70, 1.0, ny);
+        if bot_fade <= 0.002 {
+            continue;
+        }
 
         let left_edge = 0.28 + ny * 0.06;
+        let rgb_row = &rgb_raw[y as usize * row_rgb_stride..(y as usize + 1) * row_rgb_stride];
+        let bgra_row =
+            &mut bgra_raw[y as usize * row_bgra_stride..(y as usize + 1) * row_bgra_stride];
         for (x, &(nx, right_fade)) in columns.iter().enumerate() {
-            let x = x as u32;
             // Smooth C2 dissolve only along the leftmost ~28% and rightmost ~16%,
             // reaching strict 0.0 alpha at both edges with zero hard vertical seams
             // while preserving the full un-dimmed studio portrait across the interior.
@@ -169,14 +177,20 @@ fn bake_feathered_portrait(decoded: &image::DynamicImage) -> CoverImage {
                 continue;
             }
 
-            let src = rgb.get_pixel(x, y);
-            let dither = ign_dither(x as usize, y as usize);
+            let src_i = x * 3;
+            let dst_i = x * 4;
+            let dither = ign_dither(x, y as usize);
             let opacity = (alpha * 255.0 + dither).round().clamp(0.0, 255.0) as u8;
-            rgba.put_pixel(x, y, image::Rgba([src[0], src[1], src[2], opacity]));
+            bgra_row[dst_i] = rgb_row[src_i + 2];
+            bgra_row[dst_i + 1] = rgb_row[src_i + 1];
+            bgra_row[dst_i + 2] = rgb_row[src_i];
+            bgra_row[dst_i + 3] = opacity;
         }
     }
 
-    CoverImage::from_rgba(rgba)
+    let bgra = image::RgbaImage::from_raw(out_w, out_h, bgra_raw)
+        .expect("portrait buffer matches dimensions");
+    CoverImage::from_bgra(bgra)
 }
 
 // Zero slope and curvature at each end keep soft artwork edges free of seams.
@@ -871,8 +885,15 @@ pub(crate) fn bake_remote_card(bytes: &[u8], size: CardArtworkSize) -> Option<Co
     let waveform_gradient = extract_waveform_gradient(&decoded, true);
     let mut bgra = decoded.into_rgba8();
     let mask = squircle_mask((width, height));
-    for (pixel, &alpha) in bgra.pixels_mut().zip(&mask.alpha) {
-        pixel.0.swap(0, 2);
+    for (pixel, &alpha) in bgra
+        .as_flat_samples_mut()
+        .samples
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&mask.alpha)
+    {
+        pixel.swap(0, 2);
         pixel[3] = ((u16::from(pixel[3]) * u16::from(alpha) + 127) / 255) as u8;
     }
     Some(CoverArt {
@@ -1096,19 +1117,6 @@ struct SquircleMask {
     shade: Arc<RenderImage>,
 }
 
-fn squircle_coverage(width: u32, height: u32) -> impl Iterator<Item = f32> {
-    let half_width = width as f32 * 0.5;
-    let half_height = height as f32 * 0.5;
-    let radius = width.min(height) as f32 * ARTWORK_CORNER_FRACTION;
-    let shape = ContinuousRect::new(half_width, half_height, radius);
-    (0..width * height).map(move |index| {
-        let x = (index % width) as f32 + 0.5 - half_width;
-        let y = (index / width) as f32 + 0.5 - half_height;
-        let (distance, _, _) = shape.distance_and_normal(x, y);
-        (0.5 - distance / 1.2).clamp(0.0, 1.0)
-    })
-}
-
 fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
     use std::{collections::HashMap, sync::Mutex};
 
@@ -1124,21 +1132,51 @@ fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
     };
     // Share a single build per size while allowing other sizes to build concurrently.
     slot.get_or_init(|| {
-        let area = width as usize * height as usize;
-        let mut alpha = Vec::with_capacity(area);
-        let mut shade = vec![0; area * 4];
+        let w = width as usize;
+        let h = height as usize;
+        let area = w * h;
+        let mut alpha = vec![255u8; area];
+        let mut shade = vec![0u8; area * 4];
 
-        for (pixel, coverage) in shade
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(squircle_coverage(width, height))
-        {
-            pixel[3] = (coverage * 255.0).round() as u8;
-            alpha.push(pixel[3]);
+        let half_width = width as f32 * 0.5;
+        let half_height = height as f32 * 0.5;
+        let radius = width.min(height) as f32 * ARTWORK_CORNER_FRACTION;
+        let shape = ContinuousRect::new(half_width, half_height, radius);
+        let inner_x = (half_width - radius - 2.0).max(0.0);
+        let inner_y = (half_height - radius - 2.0).max(0.0);
+        let safe_x = (half_width - 2.0).max(0.0);
+        let safe_y = (half_height - 2.0).max(0.0);
+        let half_w = w.div_ceil(2);
+        let half_h = h.div_ceil(2);
+
+        for y in 0..half_h {
+            let py = y as f32 + 0.5 - half_height;
+            let abs_py = py.abs();
+            let my = h - 1 - y;
+            let row = y * w;
+            let mrow = my * w;
+            for x in 0..half_w {
+                let px = x as f32 + 0.5 - half_width;
+                let abs_px = px.abs();
+                if (abs_px <= inner_x && abs_py <= safe_y)
+                    || (abs_py <= inner_y && abs_px <= safe_x)
+                {
+                    continue;
+                }
+                let (distance, _, _) = shape.distance_and_normal(px, py);
+                let coverage = ((0.5 - distance / 1.2).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let mx = w - 1 - x;
+                alpha[row + x] = coverage;
+                alpha[row + mx] = coverage;
+                alpha[mrow + x] = coverage;
+                alpha[mrow + mx] = coverage;
+            }
         }
 
         // Black is identical in RGBA and GPUI's BGRA layout.
+        for (pixel, &a) in shade.as_chunks_mut::<4>().0.iter_mut().zip(&alpha) {
+            pixel[3] = a;
+        }
         let shade = image::RgbaImage::from_raw(width, height, shade)
             .expect("shade buffer matches mask dimensions");
         Arc::new(SquircleMask {
@@ -1157,24 +1195,36 @@ fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
         _ if size <= 144 => Cow::Owned(decoded.thumbnail_exact(size, size).into_rgb8()),
         _ => Cow::Owned(
             decoded
-                .resize_exact(size, size, FilterType::Lanczos3)
+                .resize_exact(size, size, FilterType::Triangle)
                 .into_rgb8(),
         ),
     };
     let mask = squircle_mask((size, size));
-    let mut bgra = image::RgbaImage::new(size, size);
-    for ((source, pixel), &alpha) in rgb.pixels().zip(bgra.pixels_mut()).zip(&mask.alpha) {
+    let mut bgra_raw = vec![0u8; (size as usize) * (size as usize) * 4];
+    for ((src, dst), &alpha) in rgb
+        .as_raw()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(bgra_raw.as_chunks_mut::<4>().0.iter_mut())
+        .zip(&mask.alpha)
+    {
         if alpha == 0 {
             continue;
         }
-        let [r, g, b] = source.0;
-        pixel.0 = [b, g, r, alpha];
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = alpha;
     }
+    let bgra =
+        image::RgbaImage::from_raw(size, size, bgra_raw).expect("cover buffer matches dimensions");
+    let waveform_gradient = extract_waveform_gradient_rgb(&rgb, true);
 
     CoverArt {
         image: CoverImage::from_bgra(bgra),
         shade: mask.shade.clone(),
-        waveform_gradient: extract_waveform_gradient(decoded, true),
+        waveform_gradient,
     }
 }
 
@@ -1305,6 +1355,31 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
     waveform_gradient(&waveform_field(decoded), dark)
 }
 
+fn extract_waveform_gradient_rgb(rgb: &image::RgbImage, dark: bool) -> [(Hsla, Hsla); 6] {
+    let (gw, gh) = (WAVEFORM_WIDTH, WAVEFORM_HEIGHT);
+    let (iw, ih) = rgb.dimensions();
+    let crop_h = ((iw as f32 * gh as f32) / gw as f32)
+        .round()
+        .clamp(1.0, ih as f32) as u32;
+    let crop_y = (ih.saturating_sub(crop_h)) / 2;
+    let small = image::imageops::resize(
+        &*image::imageops::crop_imm(rgb, 0, crop_y, iw, crop_h),
+        gw as u32,
+        gh as u32,
+        FilterType::Triangle,
+    );
+    let mut grid = vec![[0.0_f32; 3]; gw * gh];
+    for (slot, px) in grid.iter_mut().zip(small.as_raw().as_chunks::<3>().0) {
+        *slot = [
+            f32::from(px[0]) / 255.0,
+            f32::from(px[1]) / 255.0,
+            f32::from(px[2]) / 255.0,
+        ];
+    }
+    blur_field(&mut grid, (gw, gh), (5, 5), 3);
+    waveform_gradient(&grid, dark)
+}
+
 fn waveform_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
     // Aspect-fill center crop (24x15, matching the waveform's ~1.6:1 horizontal frame)
     // just like Alcove's masked artwork layer: naturally crops out top title text
@@ -1427,8 +1502,8 @@ fn grade_backdrop_pixel(
 }
 
 fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAsset {
-    let width: usize = 320;
-    let height: usize = 200;
+    let width: usize = BACKDROP_WIDTH;
+    let height: usize = BACKDROP_HEIGHT;
     let mut graded_rgb = vec![[0.0_f32; 3]; width * height];
     let base = if dark {
         [13.0_f32, 13.0, 15.0]

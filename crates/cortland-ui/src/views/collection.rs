@@ -1023,7 +1023,8 @@ impl TracklistRows {
             show_divider: tracks
                 .get(idx + 1)
                 .is_some_and(|next| playlist || next.disc() == track.disc()),
-            show_popularity_dot: appearance.show_popularity_dots && track.is_popular,
+            show_popularity_dot: appearance.show_popularity_dots
+                && (track.is_popular || app.is_album_track_popular(&collection.id, &track.id)),
             row_height,
             theme,
             on_play: (playable && can_play).then(|| {

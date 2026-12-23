@@ -29,22 +29,22 @@ use std::{
     },
 };
 
-const BACKGROUND_ARTWORK_CONCURRENCY: usize = 3;
-const ARTWORK_CONCURRENCY: usize = 5;
+const BACKGROUND_ARTWORK_CONCURRENCY: usize = 18;
+const ARTWORK_CONCURRENCY: usize = 24;
 const PAGE_INTENT_DWELL: Duration = Duration::from_millis(150);
 const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(30);
 const COLLECTION_LOADING_DELAY: Duration = Duration::from_millis(180);
 const MAX_SEARCH_QUERIES: usize = 32;
-const COVER_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
-const COVER_COMPACTION_LIMIT: usize = 3;
-const COLD_COVER_BUDGET: usize = 48 * 1024 * 1024;
-const CARD_ARTWORK_BUDGET: usize = 32 * 1024 * 1024;
-const BACKDROP_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
-const PORTRAIT_ARTWORK_BUDGET: usize = 8 * 1024 * 1024;
+const COVER_ARTWORK_BUDGET: usize = 96 * 1024 * 1024;
+const COVER_COMPACTION_LIMIT: usize = 6;
+const COLD_COVER_BUDGET: usize = 96 * 1024 * 1024;
+const CARD_ARTWORK_BUDGET: usize = 64 * 1024 * 1024;
+const BACKDROP_ARTWORK_BUDGET: usize = 16 * 1024 * 1024;
+const PORTRAIT_ARTWORK_BUDGET: usize = 16 * 1024 * 1024;
 const WORDMARK_ARTWORK_BUDGET: usize = 4 * 1024 * 1024;
 const COLD_WORDMARK_BUDGET: usize = 4 * 1024 * 1024;
-const ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
-const COLD_ARTIST_HERO_BUDGET: usize = 16 * 1024 * 1024;
+const ARTIST_HERO_BUDGET: usize = 32 * 1024 * 1024;
+const COLD_ARTIST_HERO_BUDGET: usize = 32 * 1024 * 1024;
 
 #[path = "lyrics_cache.rs"]
 mod lyrics_cache;
@@ -1495,6 +1495,14 @@ impl CortlandApp {
         );
     }
 
+    pub(crate) fn is_album_track_popular(&self, album_id: &str, track_id: &str) -> bool {
+        self.live
+            .as_ref()
+            .and_then(|live| live.album_presentations.get(album_id))
+            .and_then(Option::as_ref)
+            .is_some_and(|album| album.popular_tracks.contains(track_id))
+    }
+
     pub(crate) fn album_motion(
         &self,
         collection: &Collection,
@@ -1853,15 +1861,34 @@ impl CortlandApp {
         self.catalog_request(
             cx,
             move |provider| {
-                Ok(queries
-                    .into_iter()
-                    .map(|name| {
-                        let credit = provider
-                            .search_artists(&name)
-                            .map(|artists| resolve_artist_credit(&name, &artists));
-                        (name, credit)
-                    })
-                    .collect::<Vec<_>>())
+                if queries.len() <= 1 {
+                    return Ok(queries
+                        .into_iter()
+                        .map(|name| {
+                            let credit = provider
+                                .search_artists(&name)
+                                .map(|artists| resolve_artist_credit(&name, &artists));
+                            (name, credit)
+                        })
+                        .collect::<Vec<_>>());
+                }
+                Ok(std::thread::scope(|scope| {
+                    let workers: Vec<_> = queries
+                        .into_iter()
+                        .map(|name| {
+                            scope.spawn(move || {
+                                let credit = provider
+                                    .search_artists(&name)
+                                    .map(|artists| resolve_artist_credit(&name, &artists));
+                                (name, credit)
+                            })
+                        })
+                        .collect();
+                    workers
+                        .into_iter()
+                        .filter_map(|worker| worker.join().ok())
+                        .collect::<Vec<_>>()
+                }))
             },
             |app, result, _| {
                 for (name, matched) in result.unwrap_or_default() {
@@ -2934,7 +2961,7 @@ impl CortlandApp {
                     let live = app.live.as_ref().unwrap();
                     if app.navigation_epoch != epoch
                         || live.artwork_draw != draw
-                        || live.artwork.len() >= ARTWORK_CONCURRENCY * 2
+                        || live.artwork.len() >= ARTWORK_CONCURRENCY * 4
                     {
                         return;
                     }
@@ -3026,7 +3053,7 @@ impl CortlandApp {
                     let live = app.live.as_mut().unwrap();
                     if app.navigation_epoch != epoch
                         || live.artwork_draw != draw
-                        || live.artwork.len() >= ARTWORK_CONCURRENCY * 2
+                        || live.artwork.len() >= ARTWORK_CONCURRENCY * 4
                     {
                         return;
                     }
@@ -3803,6 +3830,43 @@ impl CortlandApp {
                     live.artwork
                         .iter()
                         .position(|item| song_sources.contains(&item.source))
+                })
+                .or_else(|| {
+                    live.artwork.iter().position(|item| {
+                        let is_cold = match item.kind {
+                            ArtworkKind::Cover(side) => {
+                                live.compacting_covers
+                                    .get(&item.source)
+                                    .is_some_and(|(stored, _)| *stored == side)
+                                    || live
+                                        .cold_covers
+                                        .get(&item.source)
+                                        .is_some_and(|cover| cover.side() == side)
+                            }
+                            ArtworkKind::Wordmark => {
+                                live.compacting_wordmarks.contains_key(&item.source)
+                                    || live.cold_wordmarks.get(&item.source).is_some()
+                            }
+                            _ => false,
+                        };
+                        if is_cold {
+                            return true;
+                        }
+                        let Some(loc) = live.artwork_locations.get(&item.source) else {
+                            return false;
+                        };
+                        let resolved = match item.kind {
+                            ArtworkKind::Cover(side) | ArtworkKind::Backdrop(side) => {
+                                live.provider.artwork_rendition(&loc.url, side)
+                            }
+                            ArtworkKind::Card(size) => live
+                                .provider
+                                .artwork_rendition(&loc.url, size.longest_side()),
+                            ArtworkKind::Portrait => live.provider.artwork_rendition(&loc.url, 640),
+                            ArtworkKind::Wordmark => loc.url.to_string(),
+                        };
+                        live.provider.has_cached_artwork(&resolved)
+                    })
                 });
             // Keep room for a selected cover or search hit while the shelves fill in.
             let item = match priority_index {
@@ -3845,6 +3909,33 @@ impl CortlandApp {
                     .map(|(_, cover)| cover.clone()),
                 _ => None,
             };
+            if let Some(image) = compacting_wordmark {
+                live.artwork_pending.remove(&item);
+                let bytes = image.image.pixel_bytes();
+                let access = live.artwork_wordmarks.stamp();
+                live.artwork_wordmarks
+                    .store(item.source, image, bytes, access);
+                cx.notify();
+                continue;
+            }
+            if let (ArtworkKind::Cover(side), Some(cover)) = (item.kind, compacting) {
+                live.artwork_pending.remove(&item);
+                let location = live.artwork_locations.get_mut(&item.source).unwrap();
+                if side >= location.cover_side {
+                    location.cover_side = side;
+                    let access = if viewport_demand {
+                        cover.image.mark_visible();
+                        cover.image.last_visible()
+                    } else {
+                        cover_usage_stamp()
+                    };
+                    cover.image.mark_resident();
+                    let bytes = cover.image.pixel_bytes();
+                    live.artwork_covers.store(item.source, cover, bytes, access);
+                }
+                cx.notify();
+                continue;
+            }
             let requested_location = location.clone();
             live.artwork_in_flight += 1;
             if speculative {
@@ -3861,25 +3952,21 @@ impl CortlandApp {
             self.catalog_request(
                 cx,
                 move |provider| {
-                    if let Some(image) = compacting_wordmark
-                        .or_else(|| cold_wordmark.and_then(|image| image.restore()))
-                    {
+                    if let Some(image) = cold_wordmark.and_then(|image| image.restore()) {
                         return Ok(BakedArtwork::Wordmark(image));
                     }
-                    if let Some(cover) =
-                        compacting.or_else(|| cold.and_then(|cover| cover.restore()))
-                    {
+                    if let Some(cover) = cold.and_then(|cover| cover.restore()) {
                         return Ok(BakedArtwork::Cover(Box::new(cover)));
                     }
                     let location = match request.kind {
                         ArtworkKind::Cover(side) | ArtworkKind::Backdrop(side) => {
                             provider.artwork_rendition(&location, side)
                         }
-                        ArtworkKind::Portrait => provider.artwork_rendition(&location, 640),
-                        ArtworkKind::Card(CardArtworkSize::Natural(side)) => {
-                            provider.artwork_rendition(&location, side)
+                        ArtworkKind::Card(size) => {
+                            provider.artwork_rendition(&location, size.longest_side())
                         }
-                        ArtworkKind::Card(_) | ArtworkKind::Wordmark => location.to_string(),
+                        ArtworkKind::Portrait => provider.artwork_rendition(&location, 640),
+                        ArtworkKind::Wordmark => location.to_string(),
                     };
                     let bytes = provider.artwork_shared(&location)?;
                     match request.kind {

@@ -34,7 +34,6 @@ const GEL_SPRING: Spring = Spring::new(Duration::from_millis(270)).with_damping(
 const TOUCH_IN_SPRING: Spring = Spring::new(Duration::from_millis(90)).with_damping(1.0);
 const TOUCH_OUT_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(1.0);
 const BUTTON_REVEAL_SPRING: Spring = Spring::new(Duration::from_millis(160)).with_damping(1.0);
-
 const ICON_HOVER_SCOPE: &str = "liquid-glass-icon-hover";
 
 fn individual_icon_hover_allowed(path: &[ElementId]) -> bool {
@@ -298,216 +297,10 @@ impl RenderOnce for LiquidGlass {
             .clamp(0., 1.)
         });
 
-        // Channel 1: Press scale (1.00 -> 1.04 on pills, 1.014 on large squircle dock)
-        let max_scale_delta = match self.kind {
-            GlassKind::Dock => 0.014,
-            GlassKind::Menu => 0.0,
-            GlassKind::PrimaryPill => 0.04,
-            GlassKind::Pill => 0.045,
-        };
-        let target_scale = if reduce_motion {
-            1.0
-        } else if active_press {
-            1.0 + max_scale_delta
-        } else if snap.hovered && self.kind != GlassKind::Dock {
-            1.0 + max_scale_delta * 0.28
-        } else {
-            1.0
-        };
-        let scale_policy = if active_press {
-            SCALE_DOWN_SPRING
-        } else {
-            SCALE_UP_SPRING
-        };
-        let scale = spring(
-            ("lg-scale", self.id.clone()),
-            target_scale,
-            scale_policy,
-            window,
-            cx,
-        );
-
-        // Channel 2: Smooth monotonic displacement elasticity (tanh — zero frame-dt spikes!)
-        let (target_norm_x, target_norm_y) = if reduce_motion || !active_press {
-            (0.0_f32, 0.0_f32)
-        } else {
-            (
-                (snap.drag_delta.0 / 68.0).tanh(),
-                (snap.drag_delta.1 / 52.0).tanh(),
-            )
-        };
-        // Keep short pulls under the pointer, then spring back from the actual displacement.
-        let pull_motion = GEL_SPRING.with_travel(self.embedded_button.is_none() || !active_press);
-        let norm_x = spring(
-            ("lg-nx", self.id.clone()),
-            target_norm_x,
-            pull_motion,
-            window,
-            cx,
-        );
-        let norm_y = spring(
-            ("lg-ny", self.id.clone()),
-            target_norm_y,
-            pull_motion,
-            window,
-            cx,
-        );
-
-        // Subtle volume-conserving gel stretch + gentle magnetic follow shift inside slot
-        let (max_stretch, max_shift) = match self.kind {
-            GlassKind::Dock => (0.022_f32, 3.5_f32),
-            GlassKind::Menu => (0., 0.),
-            GlassKind::PrimaryPill => (0.045_f32, 2.5_f32),
-            GlassKind::Pill => (0.05_f32, 2.5_f32),
-        };
-        let gel_x = 1.0 + max_stretch * norm_x.abs() - max_stretch * 0.45 * norm_y.abs();
-        let gel_y = 1.0 + max_stretch * norm_y.abs() - max_stretch * 0.45 * norm_x.abs();
-        let shift_x = norm_x * max_shift;
-        let shift_y = norm_y * max_shift * 0.65;
-
-        // Channel 3: Internal Gaussian touch illumination (+0.06 peak luminance)
-        let target_touch = if active_press {
-            if reduce_motion { 0.5 } else { 1.0 }
-        } else if !menu && snap.hovered {
-            0.38
-        } else {
-            0.0
-        };
-        let touch_policy = if active_press {
-            TOUCH_IN_SPRING
-        } else {
-            TOUCH_OUT_SPRING
-        };
-        let touch_amt = spring(
-            ("lg-touch", self.id.clone()),
-            target_touch,
-            touch_policy,
-            window,
-            cx,
-        )
-        .clamp(0.0, 1.0);
-
-        let tracker = state.clone();
-        let tracker_canvas = pointer_region(
-            {
-                let st = tracker.clone();
-                move |bounds, window, cx| {
-                    let viewport = window.viewport_size();
-                    let cur = *st.read(cx);
-                    if cur.bounds != bounds || cur.window_size != viewport {
-                        st.update(cx, |s, _| {
-                            s.bounds = bounds;
-                            s.window_size = viewport;
-                        });
-                        if menu
-                            && (cur.bounds.size.width == px(0.)
-                                || cur.bounds.origin != bounds.origin
-                                || cur.window_size != viewport)
-                        {
-                            window.request_animation_frame();
-                        }
-                    }
-                }
-            },
-            move |hitbox, window, _| {
-                if menu {
-                    return;
-                }
-                let move_st = tracker.clone();
-                let hover_hitbox = hitbox.id;
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if !phase.bubble() {
-                        return;
-                    }
-                    let cur = *move_st.read(cx);
-                    let b = cur.bounds;
-                    if b.size.width <= px(0.) || b.size.height <= px(0.) {
-                        return;
-                    }
-                    // If a child slider claimed a drag, immediately release dock pull cleanly
-                    if cur.pressed && cx.has_active_drag() {
-                        move_st.update(cx, |s, cx| {
-                            s.pressed = false;
-                            s.press_origin = None;
-                            s.drag_delta = (0.0, 0.0);
-                            cx.notify();
-                        });
-                        return;
-                    }
-
-                    let inside = hover_hitbox.is_hovered(window);
-                    if inside || cur.pressed {
-                        let u = ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
-                        let v = ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
-                        let drag_delta = if cur.pressed {
-                            cur.press_origin.map_or((0.0, 0.0), |origin| {
-                                (
-                                    f32::from(event.position.x - origin.x),
-                                    f32::from(event.position.y - origin.y),
-                                )
-                            })
-                        } else {
-                            (0.0, 0.0)
-                        };
-
-                        move_st.update(cx, |s, cx| {
-                            let changed = (s.pressed
-                                && ((s.drag_delta.0 - drag_delta.0).abs() > 0.5
-                                    || (s.drag_delta.1 - drag_delta.1).abs() > 0.5
-                                    || (s.touch_uv.0 - u).abs() > 0.015
-                                    || (s.touch_uv.1 - v).abs() > 0.015))
-                                || (!s.pressed && inside && (s.touch_uv.0 - u).abs() > 0.02);
-                            s.touch_uv = (u, v);
-                            s.drag_delta = drag_delta;
-                            if changed {
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-
-                let down_st = tracker.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if !phase.bubble()
-                        || event.button != MouseButton::Left
-                        || cx.has_active_drag()
-                        || !hitbox.is_hovered(window)
-                    {
-                        return;
-                    }
-                    let b = hitbox.bounds;
-                    let u = ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
-                    let v = ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
-                    down_st.update(cx, |s, cx| {
-                        s.pressed = true;
-                        s.touch_uv = (u, v);
-                        s.press_origin = Some(event.position);
-                        s.drag_delta = (0.0, 0.0);
-                        cx.notify();
-                    });
-                });
-
-                let up_st = tracker;
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                    if phase.bubble() || event.button != MouseButton::Left {
-                        return;
-                    }
-                    if up_st.read(cx).pressed {
-                        up_st.update(cx, |s, cx| {
-                            s.pressed = false;
-                            s.press_origin = None;
-                            s.drag_delta = (0.0, 0.0);
-                            cx.notify();
-                        });
-                    }
-                });
-            },
-        );
-
         let standalone = self.embedded_button.is_none();
         let content_id = self.content_id();
         let button = div()
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
             .flex_none()
             .w(px(self.width))
@@ -544,14 +337,229 @@ impl RenderOnce for LiquidGlass {
             })
             .when_some(self.on_click, |el, handler| {
                 el.cursor_pointer().on_click(handler)
-            })
-            .when(!menu || cfg!(feature = "baked-glass"), |el| {
-                el.child(tracker_canvas)
             });
 
         if opacity <= 0. {
             return button;
         }
+
+        // Channel 1: Press scale (1.00 -> 1.04 on pills, 1.014 on large squircle dock)
+        let (scale, gel_x, gel_y, shift_x, shift_y, touch_amt) = if menu {
+            (1.0_f32, 1.0_f32, 1.0_f32, 0.0_f32, 0.0_f32, 0.0_f32)
+        } else {
+            let max_scale_delta = match self.kind {
+                GlassKind::Dock => 0.014,
+                GlassKind::Menu => 0.0,
+                GlassKind::PrimaryPill => 0.04,
+                GlassKind::Pill => 0.045,
+            };
+            let target_scale = if reduce_motion {
+                1.0
+            } else if active_press {
+                1.0 + max_scale_delta
+            } else if snap.hovered && self.kind != GlassKind::Dock {
+                1.0 + max_scale_delta * 0.28
+            } else {
+                1.0
+            };
+            let scale_policy = if active_press {
+                SCALE_DOWN_SPRING
+            } else {
+                SCALE_UP_SPRING
+            };
+            let scale = spring(
+                ("lg-scale", self.id.clone()),
+                target_scale,
+                scale_policy,
+                window,
+                cx,
+            );
+
+            // Channel 2: Smooth monotonic displacement elasticity (tanh — zero frame-dt spikes!)
+            let (target_norm_x, target_norm_y) = if reduce_motion || !active_press {
+                (0.0_f32, 0.0_f32)
+            } else {
+                (
+                    (snap.drag_delta.0 / 68.0).tanh(),
+                    (snap.drag_delta.1 / 52.0).tanh(),
+                )
+            };
+            // Keep short pulls under the pointer, then spring back from the actual displacement.
+            let pull_motion = GEL_SPRING.with_travel(standalone || !active_press);
+            let norm_x = spring(
+                ("lg-nx", self.id.clone()),
+                target_norm_x,
+                pull_motion,
+                window,
+                cx,
+            );
+            let norm_y = spring(
+                ("lg-ny", self.id.clone()),
+                target_norm_y,
+                pull_motion,
+                window,
+                cx,
+            );
+
+            // Subtle volume-conserving gel stretch + gentle magnetic follow shift inside slot
+            let (max_stretch, max_shift) = match self.kind {
+                GlassKind::Dock => (0.022_f32, 3.5_f32),
+                GlassKind::Menu => (0., 0.),
+                GlassKind::PrimaryPill => (0.045_f32, 2.5_f32),
+                GlassKind::Pill => (0.05_f32, 2.5_f32),
+            };
+            let gel_x = 1.0 + max_stretch * norm_x.abs() - max_stretch * 0.45 * norm_y.abs();
+            let gel_y = 1.0 + max_stretch * norm_y.abs() - max_stretch * 0.45 * norm_x.abs();
+            let shift_x = norm_x * max_shift;
+            let shift_y = norm_y * max_shift * 0.65;
+
+            // Channel 3: Internal Gaussian touch illumination (+0.06 peak luminance)
+            let target_touch = if active_press {
+                if reduce_motion { 0.5 } else { 1.0 }
+            } else if snap.hovered {
+                0.38
+            } else {
+                0.0
+            };
+            let touch_policy = if active_press {
+                TOUCH_IN_SPRING
+            } else {
+                TOUCH_OUT_SPRING
+            };
+            let touch_amt = spring(
+                ("lg-touch", self.id.clone()),
+                target_touch,
+                touch_policy,
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.0);
+            (scale, gel_x, gel_y, shift_x, shift_y, touch_amt)
+        };
+
+        let button = if menu && cfg!(not(feature = "baked-glass")) {
+            button
+        } else {
+            let tracker = state.clone();
+            let tracker_canvas = pointer_region(
+                {
+                    let st = tracker.clone();
+                    move |bounds, window, cx| {
+                        let viewport = window.viewport_size();
+                        let cur = *st.read(cx);
+                        if cur.bounds != bounds || cur.window_size != viewport {
+                            st.update(cx, |s, _| {
+                                s.bounds = bounds;
+                                s.window_size = viewport;
+                            });
+                            if menu
+                                && (cur.bounds.size.width == px(0.)
+                                    || cur.bounds.origin != bounds.origin
+                                    || cur.window_size != viewport)
+                            {
+                                window.request_animation_frame();
+                            }
+                        }
+                    }
+                },
+                move |hitbox, window, _| {
+                    if menu {
+                        return;
+                    }
+                    let move_st = tracker.clone();
+                    let hover_hitbox = hitbox.id;
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if !phase.bubble() {
+                            return;
+                        }
+                        let cur = *move_st.read(cx);
+                        let b = cur.bounds;
+                        if b.size.width <= px(0.) || b.size.height <= px(0.) {
+                            return;
+                        }
+                        // If a child slider claimed a drag, immediately release dock pull cleanly
+                        if cur.pressed && cx.has_active_drag() {
+                            move_st.update(cx, |s, cx| {
+                                s.pressed = false;
+                                s.press_origin = None;
+                                s.drag_delta = (0.0, 0.0);
+                                cx.notify();
+                            });
+                            return;
+                        }
+
+                        let inside = hover_hitbox.is_hovered(window);
+                        if inside || cur.pressed {
+                            let u =
+                                ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
+                            let v =
+                                ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
+                            let drag_delta = if cur.pressed {
+                                cur.press_origin.map_or((0.0, 0.0), |origin| {
+                                    (
+                                        f32::from(event.position.x - origin.x),
+                                        f32::from(event.position.y - origin.y),
+                                    )
+                                })
+                            } else {
+                                (0.0, 0.0)
+                            };
+
+                            move_st.update(cx, |s, cx| {
+                                let changed = (s.pressed
+                                    && ((s.drag_delta.0 - drag_delta.0).abs() > 0.5
+                                        || (s.drag_delta.1 - drag_delta.1).abs() > 0.5
+                                        || (s.touch_uv.0 - u).abs() > 0.015
+                                        || (s.touch_uv.1 - v).abs() > 0.015))
+                                    || (!s.pressed && inside && (s.touch_uv.0 - u).abs() > 0.02);
+                                s.touch_uv = (u, v);
+                                s.drag_delta = drag_delta;
+                                if changed {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    });
+
+                    let down_st = tracker.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if !phase.bubble()
+                            || event.button != MouseButton::Left
+                            || cx.has_active_drag()
+                            || !hitbox.is_hovered(window)
+                        {
+                            return;
+                        }
+                        let b = hitbox.bounds;
+                        let u = ((event.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
+                        let v = ((event.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
+                        down_st.update(cx, |s, cx| {
+                            s.pressed = true;
+                            s.touch_uv = (u, v);
+                            s.press_origin = Some(event.position);
+                            s.drag_delta = (0.0, 0.0);
+                            cx.notify();
+                        });
+                    });
+
+                    let up_st = tracker;
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase.bubble() || event.button != MouseButton::Left {
+                            return;
+                        }
+                        if up_st.read(cx).pressed {
+                            up_st.update(cx, |s, cx| {
+                                s.pressed = false;
+                                s.press_origin = None;
+                                s.drag_delta = (0.0, 0.0);
+                                cx.notify();
+                            });
+                        }
+                    });
+                },
+            );
+            button.child(tracker_canvas)
+        };
 
         let win_w = f32::from(snap.window_size.width).max(1.0);
         let win_h = f32::from(snap.window_size.height).max(1.0);

@@ -31,7 +31,7 @@ use cortland_core::{
     DiscoverySection,
 };
 use gpui_kit::base::{Spring, spring};
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 const MUSIC_VIDEO_ASPECT: f32 =
     MUSIC_VIDEO_ARTWORK_SIZE.0 as f32 / MUSIC_VIDEO_ARTWORK_SIZE.1 as f32;
@@ -254,6 +254,35 @@ impl CortlandApp {
                 .into_any_element(),
             Some(DiscoveryLoad::Preview(feed) | DiscoveryLoad::Ready { feed, .. }) => {
                 let retrying = matches!(load, Some(DiscoveryLoad::Ready { retrying: true, .. }));
+                let heights_state = window
+                    .use_keyed_state(
+                        (ElementId::from("discovery-section-heights"), title),
+                        cx,
+                        |_, _| Rc::new(RefCell::new((0.0_f32, Vec::<Pixels>::new()))),
+                    )
+                    .read(cx)
+                    .clone();
+                {
+                    let mut state = heights_state.borrow_mut();
+                    if (state.0 - stage).abs() > 1.0 || state.1.len() != feed.sections.len() {
+                        state.0 = stage;
+                        state.1.clear();
+                        state.1.resize(feed.sections.len(), Pixels::ZERO);
+                    }
+                }
+                let scroll = self.stage_scroll();
+                let scroll_top = (-scroll.offset().y).max(Pixels::ZERO);
+                let viewport_h = scroll
+                    .bounds()
+                    .size
+                    .height
+                    .max(window.viewport_size().height);
+                let overscan = px(480.);
+                let visible_min = (scroll_top - overscan).max(Pixels::ZERO);
+                let visible_max = scroll_top + viewport_h + overscan;
+                let section_gap = rems(1.75).to_pixels(window.rem_size());
+                let a11y = window.is_a11y_active();
+
                 let mut content = div()
                     .w_full()
                     .min_w_0()
@@ -263,18 +292,42 @@ impl CortlandApp {
                     .gap_7()
                     .opacity(reveal);
                 let mut any_visible = false;
+                let mut cursor_y = rems(7.5).to_pixels(window.rem_size());
                 for (index, section) in feed.sections.iter().enumerate() {
                     if self.skips_explicit() && section.items.iter().all(explicit_item) {
                         continue;
                     }
                     any_visible = true;
-                    let id = format!("discovery-section:{title}:{index}:{}", section.id);
-                    let shelf = self.render_discovery_section(id, section, stage, window, cx);
-                    content = content.child(
-                        shelf.when(preview_sections > 0 && index >= preview_sections, |shelf| {
-                            shelf.opacity(append_reveal)
-                        }),
-                    );
+                    let measured = heights_state.borrow().1[index];
+                    let in_view = a11y
+                        || measured <= Pixels::ZERO
+                        || (cursor_y + measured >= visible_min && cursor_y <= visible_max);
+                    if in_view {
+                        let id = format!("discovery-section:{title}:{index}:{}", section.id);
+                        let shelf = self.render_discovery_section(id, section, stage, window, cx);
+                        let heights = heights_state.clone();
+                        let measure = canvas(
+                            move |bounds, _, _| {
+                                if bounds.size.height > Pixels::ZERO {
+                                    let mut state = heights.borrow_mut();
+                                    if let Some(slot) = state.1.get_mut(index) {
+                                        *slot = bounds.size.height;
+                                    }
+                                }
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0();
+                        content =
+                            content.child(shelf.relative().child(measure).when(
+                                preview_sections > 0 && index >= preview_sections,
+                                |shelf| shelf.opacity(append_reveal),
+                            ));
+                    } else {
+                        content = content.child(div().w_full().h(measured).flex_none());
+                    }
+                    cursor_y += measured + section_gap;
                 }
                 if feed.account_required {
                     content = content.child(
@@ -431,53 +484,59 @@ impl CortlandApp {
                 queue,
             })
         });
-        let mut columns = Vec::new();
-        for (column_index, chunk) in items.chunks(rows).enumerate() {
-            let column = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .children(chunk.iter().enumerate().map(|(row_index, item)| {
-                    // One provider resource can appear repeatedly within a shelf.
-                    let card_key =
-                        format!("{section_key}:card:{}", column_index * rows + row_index);
-                    self.render_browse_card(
-                        card_key,
-                        Some(section),
-                        (
-                            item,
-                            songs.as_ref().map(|list| {
-                                SongOrigin::Shelf(list.clone(), column_index * rows + row_index)
-                            }),
-                        ),
-                        size(
-                            px(layout.width_for_column(column_index)),
-                            px(layout.column_width),
-                        ),
-                        window,
-                        cx,
-                    )
-                }));
-            columns.push(column.into_any_element());
-        }
+        let column_count = items.len().div_ceil(rows);
         let url = section.url.clone().map(|url| {
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 cx.open_url(&url);
             }
         });
-        let shelf = Shelf {
-            id: section_key.into(),
-            heading: section.recommendation.as_ref().map_or_else(
-                || section.title.as_str().into(),
-                |subject| {
-                    ShelfHeading::recommendation(subject, Some(&section.title), self, window, cx)
-                        .link_subject(subject, cx)
-                },
-            ),
+        let heading = section.recommendation.as_ref().map_or_else(
+            || section.title.as_str().into(),
+            |subject| {
+                ShelfHeading::recommendation(subject, Some(&section.title), self, window, cx)
+                    .link_subject(subject, cx)
+            },
+        );
+        let columns: Vec<_> = (0..column_count)
+            .map(|i| size(px(layout.width_for_column(i)), px(layout.column_width)))
+            .collect();
+        let shelf = Shelf::render_lazy_optional(
+            section_key.clone().into(),
+            heading,
             layout,
-            columns,
-        }
-        .render_optional(self.theme, self.displayed_ambient_stops(), url, window, cx);
+            column_count,
+            |column_index, window, cx| {
+                let start = column_index * rows;
+                let end = (start + rows).min(items.len());
+                let chunk = &items[start..end];
+                let column = columns[column_index];
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(chunk.iter().enumerate().map(|(row_index, item)| {
+                        // One provider resource can appear repeatedly within a shelf.
+                        let card_key = format!("{section_key}:card:{}", start + row_index);
+                        let origin = songs
+                            .as_ref()
+                            .map(|list| SongOrigin::Shelf(list.clone(), start + row_index));
+                        self.render_browse_card(
+                            card_key,
+                            Some(section),
+                            (item, origin),
+                            column,
+                            window,
+                            cx,
+                        )
+                    }))
+                    .into_any_element()
+            },
+            self.theme,
+            self.displayed_ambient_stops(),
+            url,
+            window,
+            cx,
+        );
         div()
             .w_full()
             .min_w_0()
