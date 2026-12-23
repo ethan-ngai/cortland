@@ -1,6 +1,6 @@
 use std::sync::Arc;
-#[cfg(target_os = "macos")]
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::time::{Duration, Instant, SystemTime};
 
 use cortland_core::{
     RepeatMode,
@@ -52,16 +52,26 @@ impl MediaArtwork {
     }
 }
 
-// Now Playing extrapolates elapsed time at the published playback rate.
+// Now Playing and SMTC extrapolate elapsed time at the published playback rate.
 // Compare with the last *published* sample so small errors cannot accumulate.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct PublishedPosition {
     at: Instant,
+    wall: SystemTime,
     position: Duration,
     epoch: u64,
 }
 
+/// Upper bound on the age of a published sample. Drift publishes sooner.
 #[cfg(target_os = "macos")]
+const MAX_SAMPLE_AGE: Duration = Duration::from_secs(60);
+/// SMTC clients can read the last sample without extrapolating it.
+#[cfg(target_os = "windows")]
+const MAX_SAMPLE_AGE: Duration = Duration::from_secs(1);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MAX_DRIFT: Duration = Duration::from_millis(20);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl PublishedPosition {
     fn needs_update(
         &self,
@@ -69,6 +79,7 @@ impl PublishedPosition {
         next: &PlaybackState,
         epoch: u64,
         now: Instant,
+        wall: SystemTime,
     ) -> bool {
         if self.epoch != epoch {
             return true;
@@ -83,13 +94,18 @@ impl PublishedPosition {
         {
             return true;
         }
-        let elapsed = now.duration_since(self.at);
-        elapsed >= Duration::from_secs(2)
-            || self
-                .position
+        let drifted = |elapsed: Duration| {
+            self.position
                 .saturating_add(elapsed)
                 .abs_diff(next.position)
-                >= Duration::from_millis(20)
+                >= MAX_DRIFT
+        };
+        let elapsed = now.duration_since(self.at);
+        // The system dates samples by the wall clock. Instant can stop during
+        // sleep, so check both before trusting an old sample.
+        elapsed >= MAX_SAMPLE_AGE
+            || drifted(elapsed)
+            || wall.duration_since(self.wall).map_or(true, drifted)
     }
 }
 
@@ -97,7 +113,7 @@ pub struct MediaSession {
     controls: MediaControls,
     state: PlaybackState,
     needs_publish: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     published: Option<PublishedPosition>,
     artwork: Option<MediaArtwork>,
 }
@@ -131,7 +147,7 @@ impl MediaSession {
             controls,
             state: PlaybackState::default(),
             needs_publish: true,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             published: None,
             artwork: None,
         })
@@ -171,7 +187,13 @@ impl MediaSession {
             playing: state.playing,
             position: self.state.position,
             duration: (!state.duration.is_zero()).then_some(state.duration),
-            volume: f64::from(state.volume) / 100.,
+            // Only MPRIS exposes app volume. Elsewhere a volume drag would
+            // republish identical metadata for every step.
+            volume: if cfg!(target_os = "linux") {
+                f64::from(state.volume) / 100.
+            } else {
+                self.state.volume
+            },
             repeat: match state.repeat {
                 RepeatMode::Off => Repeat::Off,
                 RepeatMode::All => Repeat::All,
@@ -186,7 +208,7 @@ impl MediaSession {
         };
         self.needs_publish |= !same_track || self.state != next || artwork_changed;
         next.position = state.position;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !self.needs_publish {
             self.needs_publish = self.published.as_ref().is_none_or(|published| {
                 published.needs_update(
@@ -194,10 +216,11 @@ impl MediaSession {
                     &next,
                     state.position_epoch,
                     Instant::now(),
+                    SystemTime::now(),
                 )
             });
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         {
             self.needs_publish |= self.state.position != next.position;
         }
@@ -227,10 +250,11 @@ impl MediaSession {
 
             // MPRIS clients can open the previous file until replacement succeeds.
             self.artwork = artwork.cloned();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 self.published = Some(PublishedPosition {
                     at: Instant::now(),
+                    wall: SystemTime::now(),
                     position: self.state.position,
                     epoch: state.position_epoch,
                 });
@@ -273,8 +297,10 @@ mod tests {
     #[test]
     fn now_playing_corrects_drift_and_preserves_seeks() {
         let start = Instant::now();
+        let wall = SystemTime::now();
         let mut published = PublishedPosition {
             at: start,
+            wall,
             position: Duration::ZERO,
             epoch: 7,
         };
@@ -288,31 +314,39 @@ mod tests {
             let last = state.position;
             state.position = Duration::from_millis(tick * 100);
             let now = start + state.position;
-            if published.needs_update(last, &state, 7, now) {
+            let wall = wall + state.position;
+            if published.needs_update(last, &state, 7, now, wall) {
                 updates += 1;
                 published = PublishedPosition {
                     at: now,
+                    wall,
                     position: state.position,
                     epoch: 7,
                 };
             }
         }
-        assert_eq!(updates, 30);
+        assert_eq!(updates, 1);
         let previous = state.position;
         let now = published.at + Duration::from_millis(100);
+        let wall = published.wall + Duration::from_millis(100);
         state.position += Duration::from_millis(99);
-        assert!(!published.needs_update(previous, &state, 7, now));
-        assert!(published.needs_update(previous, &state, 8, now));
-        assert!(published.needs_update(state.position, &state, 8, now));
+        assert!(!published.needs_update(previous, &state, 7, now, wall));
+        // Sleep advances the wall clock while playback and Instant stand still.
+        let woke = wall + Duration::from_secs(300);
+        assert!(published.needs_update(previous, &state, 7, now, woke));
+        let set_back = wall - Duration::from_secs(300);
+        assert!(published.needs_update(previous, &state, 7, now, set_back));
+        assert!(published.needs_update(previous, &state, 8, now, wall));
+        assert!(published.needs_update(state.position, &state, 8, now, wall));
         state.playing = false;
-        assert!(published.needs_update(previous, &state, 7, now));
+        assert!(published.needs_update(previous, &state, 7, now, wall));
         state.playing = true;
         state.position = previous + Duration::from_millis(80);
-        assert!(published.needs_update(previous, &state, 7, now));
+        assert!(published.needs_update(previous, &state, 7, now, wall));
         state.position = previous - Duration::from_millis(1);
-        assert!(published.needs_update(previous, &state, 7, published.at));
+        assert!(published.needs_update(previous, &state, 7, published.at, published.wall));
         state.position = previous + Duration::from_millis(100);
         state.duration = Some(state.position);
-        assert!(published.needs_update(previous, &state, 7, now));
+        assert!(published.needs_update(previous, &state, 7, now, wall));
     }
 }
