@@ -825,7 +825,7 @@ impl CortlandApp {
             self.queue_cursor = self
                 .playback_order
                 .iter()
-                .position(|entry| entry.id == id && entry.source_index == source_index);
+                .position(|entry| entry.source_index == source_index && entry.id == id);
         }
         self.playback_occurrence = self.playback_occurrence.wrapping_add(1);
         self.playing_collection = collection.map(|source| (source, source_index));
