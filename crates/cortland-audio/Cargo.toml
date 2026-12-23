@@ -54,3 +54,8 @@ legacy-account = ["profile-tokens", "cortland-native/legacy-account"]
 isolated-session = []
 # Kept for callers using the former opt-in flag.
 rust-spatial = []
+
+# OpenJOC checks its 13 MB headphone filter asset twice per renderer. Enable the
+# ARM SHA-256 instructions it can use, which x86 selects without a feature.
+[target.'cfg(all(target_arch = "aarch64", unix))'.dependencies]
+sha2 = { version = "0.10.9", features = ["asm"] }
