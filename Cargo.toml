@@ -96,6 +96,15 @@ opt-level = 3
 [profile.dev.package.qoi]
 opt-level = 3
 
+# For copies that leave this machine: `cargo build --profile dist`. Relinking takes
+# minutes, so `release` stays the profile for local installs. Keep unwinding on:
+# request workers and playback recover when a thread panics.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
 [patch.crates-io]
 # Keep the continuous corner profile consistent across GPUI Fast renderers.
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
