@@ -130,11 +130,12 @@ impl CortlandApp {
 
     pub(super) fn invalidate_enqueued_recommendations(&mut self, from: usize) {
         self.autoplay.waiting = false;
-        self.autoplay.upcoming.retain(|track| {
-            !self.playback_order[from..]
-                .iter()
-                .any(|entry| entry.id == track.id)
-        });
+        let mut queued =
+            queue::already_queued(&self.playback_order[from..], self.autoplay.upcoming.iter())
+                .into_iter();
+        self.autoplay
+            .upcoming
+            .retain(|_| !queued.next().unwrap_or_default());
     }
 
     pub(super) fn request_autoplay_advance(&mut self, cx: &mut Context<Self>) {
@@ -334,7 +335,8 @@ impl CortlandApp {
     }
 
     fn append_autoplay_tracks(&mut self, tracks: Vec<Track>, limit: usize) {
-        for track in tracks {
+        let queued = queue::already_queued(&self.playback_order, tracks.iter());
+        for (track, queued) in tracks.into_iter().zip(queued) {
             if self.autoplay.upcoming.len() >= limit {
                 break;
             }
@@ -345,7 +347,7 @@ impl CortlandApp {
                 || self
                     .current_track()
                     .is_some_and(|playing| playing.same_recording(&track))
-                || self.playback_order.iter().any(|entry| entry.id == track.id)
+                || queued
                 || self
                     .playback_history
                     .iter()

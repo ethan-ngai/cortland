@@ -1,5 +1,37 @@
 use super::*;
 
+/// Whether each track's ID occurs in `queue`, found in one pass over it.
+pub(super) fn already_queued<'a>(
+    queue: &[QueuedTrack],
+    tracks: impl Iterator<Item = &'a Track> + Clone,
+) -> Vec<bool> {
+    // Most queued songs differ from every candidate in their last characters.
+    fn slot(id: &str) -> (usize, u64) {
+        let tail = id
+            .as_bytes()
+            .last_chunk()
+            .map_or(0, |b| u32::from_le_bytes(*b));
+        let hash = tail.wrapping_mul(0x9e37_79b9) >> 20;
+        ((hash >> 6) as usize, 1 << (hash & 63))
+    }
+    let mut endings = [0_u64; 64];
+    let mut ids = HashMap::new();
+    for track in tracks.clone() {
+        let (word, bit) = slot(&track.id);
+        endings[word] |= bit;
+        ids.insert(track.id.as_str(), false);
+    }
+    for entry in queue.iter().filter(|entry| {
+        let (word, bit) = slot(&entry.id);
+        endings[word] & bit != 0
+    }) {
+        if let Some(queued) = ids.get_mut(entry.id.as_str()) {
+            *queued = true;
+        }
+    }
+    tracks.map(|track| ids[track.id.as_str()]).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QueueStep {
     RepeatCurrent,
@@ -1015,6 +1047,30 @@ pub(super) fn move_queue_item<T>(queue: &mut [T], from: usize, to: usize) -> boo
 #[cfg(test)]
 mod tests {
     use super::{QueuedTrack, move_upcoming_occurrence};
+
+    #[test]
+    fn queued_candidates_match_a_scan_of_the_whole_queue() {
+        let template = cortland_core::sample_library().collections()[0].tracks[0].clone();
+        let queue = (0..2_000)
+            .map(|index| QueuedTrack {
+                id: (index * 3).to_string(),
+                source_index: index,
+                placement: None,
+            })
+            .collect::<Vec<_>>();
+        let tracks = (0..300)
+            .map(|index| cortland_core::Track {
+                id: (index % 250 * 7).to_string(),
+                ..template.clone()
+            })
+            .collect::<Vec<_>>();
+        let expected = tracks
+            .iter()
+            .map(|track| queue.iter().any(|entry| entry.id == track.id))
+            .collect::<Vec<_>>();
+        assert_eq!(super::already_queued(&queue, tracks.iter()), expected);
+        assert!(super::already_queued(&queue, [].iter()).is_empty());
+    }
 
     #[test]
     fn filtered_steps_preserve_indices_tail_waits_and_source_repeat() {
