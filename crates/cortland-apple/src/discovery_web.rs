@@ -3,7 +3,7 @@ use crate::wire::Resource;
 use cortland_core::{
     CoreError, DiscoveryFeature, DiscoveryItem, DiscoveryLayout, DiscoveryLink, DiscoverySection,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use std::{collections::HashSet, time::Duration};
 use url::Url;
@@ -61,10 +61,12 @@ struct TextLink {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WebItem {
+struct WebItem<'a> {
     content_descriptor: Option<Descriptor>,
     id: String,
-    segue: Option<serde_json::Value>,
+    // Large analytics payload, read only for items without a destination of their own.
+    #[serde(borrow)]
+    segue: Option<&'a RawValue>,
     title: Option<String>,
     title_links: Option<Vec<TextLink>>,
     subtitle: Option<String>,
@@ -96,27 +98,33 @@ struct Identifiers {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WebArtwork {
-    dictionary: serde_json::Value,
+    dictionary: ArtworkDictionary,
     crop_style: Option<String>,
+}
+
+/// The parts of Apple's artwork dictionary that catalog resources read.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArtworkDictionary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    bg_color: Option<String>,
+    text_color1: Option<String>,
+    text_color2: Option<String>,
 }
 
 impl WebArtwork {
     fn url(self, size: (u32, u32)) -> Option<String> {
-        Some(self.materialize(size).get("url")?.as_str()?.to_owned())
+        self.materialize(size).url
     }
 
-    fn materialize(mut self, (w, h): (u32, u32)) -> serde_json::Value {
-        if let Some(template) = self
-            .dictionary
-            .get("url")
-            .and_then(serde_json::Value::as_str)
-        {
-            let url = template
+    fn materialize(mut self, (w, h): (u32, u32)) -> ArtworkDictionary {
+        if let Some(url) = &mut self.dictionary.url {
+            *url = url
                 .replace("{w}", &w.to_string())
                 .replace("{h}", &h.to_string())
                 .replace("{c}", self.crop_style.as_deref().unwrap_or("bb"))
                 .replace("{f}", "jpg");
-            self.dictionary["url"] = json!(url);
         }
         self.dictionary
     }
@@ -205,7 +213,7 @@ fn web_section(shelf: WebShelf<'_>) -> Option<DiscoverySection> {
     let items: Vec<_> = shelf
         .items
         .into_iter()
-        .filter_map(|item| serde_json::from_str::<WebItem>(item.get()).ok())
+        .filter_map(|item| serde_json::from_str::<WebItem<'_>>(item.get()).ok())
         .filter(|item| {
             seen.insert(
                 item.content_descriptor
@@ -232,7 +240,7 @@ fn web_section(shelf: WebShelf<'_>) -> Option<DiscoverySection> {
     })
 }
 
-fn web_item(mut item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
+fn web_item(mut item: WebItem<'_>, layout: DiscoveryLayout) -> Option<DiscoveryItem> {
     let title = item
         .title
         .take()
@@ -287,7 +295,7 @@ fn web_item(mut item: WebItem, layout: DiscoveryLayout) -> Option<DiscoveryItem>
 }
 
 fn external_web_item(
-    item: WebItem,
+    item: WebItem<'_>,
     title: String,
     descriptor: Option<Descriptor>,
     layout: DiscoveryLayout,
@@ -336,7 +344,8 @@ fn external_web_item(
     })
 }
 
-fn segue_url(segue: &serde_json::Value) -> Option<String> {
+fn segue_url(segue: &RawValue) -> Option<String> {
+    let segue: serde_json::Value = serde_json::from_str(segue.get()).ok()?;
     [
         "/destination/contentDescriptor/url",
         "/destination/intent/contentDescriptor/url",
