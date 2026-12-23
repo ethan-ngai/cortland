@@ -212,7 +212,7 @@ For track edits, use a single-use ticket.
 | `libraryContains`, `libraryRating` | `item` holds one typed ID, for example `{"song":"123"}`. Other keys are `artist`, `album`, `playlist` and `musicVideo`. Membership requires a catalog ID. Rating returns `like`, `dislike` or null. |
 | `editablePlaylist` | Catalog playlist `id`. Returns the matching editable library playlist or null. |
 | `playlistEntries` | Editable library playlist `id`. Returns entries in playlist order, including duplicates. |
-| `albumDiscovery` | Album `id`. Returns related releases, playlists and videos. |
+| `albumDiscovery`, `albumPopularTracks` | Album `id`. Returns related releases, playlists and videos, or a sorted list of popular track IDs, respectively. |
 | `albumPresentation` | Catalog or library album `id`. Returns sorted `popular_tracks` IDs and `has_motion`. |
 | `artistPresentation` | Catalog artist `id`. Returns `bio`, `logo_url`, `wide_image`, `motion_poster`, `has_motion` and a `concerts` preview. Signed artwork is omitted and motion playback URLs stay private. |
 | `artistConcerts` | Catalog artist `id`. Returns the separate concerts page. Each event has `id`, `city`, `details` and an optional `schedule` with venue-local `local_date`, `local_time` and `venue`. |
