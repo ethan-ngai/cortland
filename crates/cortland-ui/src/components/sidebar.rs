@@ -14,7 +14,7 @@ use crate::{
         loading_indicator::loading_indicator,
         scroll_edge_blur::{scroll_handle, vertical_scroll_viewport},
         tooltip::{TooltipHint, hover_with_tooltip},
-        viewport_visual::viewport_elements,
+        viewport_run::viewport_run,
     },
     theme::{CortlandTheme, RADIUS_FULL, STAGE_SCROLL_EDGE_LENGTHS},
     views::search::render_search_box,
@@ -30,6 +30,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 #[cfg(target_os = "macos")]
 use crate::theme::{TRAFFIC_LIGHT_CLEAR_BOTTOM, TRAFFIC_LIGHT_CLEAR_GAP};
 
+const COVER_ROW_HEIGHT: Pixels = px(32.);
+const ROW_GAP: Pixels = px(2.);
 const PINS_SPRING: Spring = Spring::new(Duration::from_millis(260)).with_damping(0.84);
 const ITEM_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const ITEM_ACTIVE_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.84);
@@ -62,7 +64,6 @@ pub fn render_sidebar(
 ) -> impl IntoElement {
     let theme = app.theme();
     let expansion = app.sidebar_expansion();
-    let visibility = &app.app_settings().appearance.sidebar_entries;
     let active_collection_id = app
         .active_collection()
         .filter(|_| app.stage_view() == crate::app::StageView::Collection)
@@ -153,14 +154,14 @@ pub fn render_sidebar(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(ROW_GAP)
                         .children(navigation_rows(0,app,window,cx)),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(ROW_GAP)
                         .child(section_label(crate::labels::LIBRARY.text(), &theme, expansion))
                         .child(
                             SpringNavRow::new(
@@ -209,7 +210,7 @@ pub fn render_sidebar(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(ROW_GAP)
                         .child(
                             song_drop_zone(div(), new_playlist, cx.weak_entity())
                                 .relative()
@@ -245,40 +246,7 @@ pub fn render_sidebar(
                                 }),
                         )
                         .children(navigation_rows(2,app,window,cx))
-                        .children(app.personal_playlists().into_iter().filter(|playlist| {
-                            !visibility.favorite_songs || app.favorite_playlist_id() != Some(playlist.id.as_str())
-                        }).map(|playlist| {
-                            let active = active_collection_id == playlist.id;
-                            if window.is_a11y_active() || active {
-                                sidebar_playlist(app, playlist, "playlist", active, window, cx).into_any_element()
-                            } else {
-                                let entity = cx.weak_entity();
-                                let playlist_id = playlist.id.clone();
-                                viewport_elements(
-                                    size(relative(1.).into(), px(32.).into()),
-                                    move |bounds, window, cx| {
-                                        let nearby = window.content_mask().bounds.dilate(px(96.));
-                                        if !nearby.intersects(&bounds) {
-                                            return [None];
-                                        }
-                                        let row = entity
-                                            .update(cx, |app, cx| {
-                                                let playlist = app.library().collection(&playlist_id)?;
-                                                Some(
-                                                    sidebar_playlist(
-                                                        app, playlist, "playlist", false, window, cx,
-                                                    )
-                                                    .into_any_element(),
-                                                )
-                                            })
-                                            .ok()
-                                            .flatten();
-                                        [row]
-                                    },
-                                )
-                                .into_any_element()
-                            }
-                        }))
+                        .children(playlist_rows(app, &active_collection_id, window, cx))
                         .when(expansion > 0.5 && app.personal_playlists_error().is_some(), |list| {
                             list.child(gpui_kit::base::Link::new("retry-sidebar-playlists")
                                 .px_2().py_1().text_xs().text_color(theme.text_secondary)
@@ -565,6 +533,66 @@ fn render_account_footer(
                         }),
                 ),
         )
+}
+
+/// Playlists listed below their heading. Favorites has a row of its own when visible.
+fn listed_playlists(app: &CortlandApp) -> impl Iterator<Item = &Collection> {
+    let favorite = app
+        .favorite_playlist_id()
+        .filter(|_| app.app_settings().appearance.sidebar_entries.favorite_songs);
+    app.personal_playlists()
+        .into_iter()
+        .filter(move |playlist| favorite != Some(playlist.id.as_str()))
+}
+
+fn playlist_rows(
+    app: &CortlandApp,
+    active: &str,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Vec<AnyElement> {
+    if window.is_a11y_active() {
+        return listed_playlists(app)
+            .map(|playlist| {
+                sidebar_playlist(app, playlist, "playlist", playlist.id == active, window, cx)
+                    .into_any_element()
+            })
+            .collect();
+    }
+    let mut len = 0;
+    let mut selected = None;
+    for (row, playlist) in listed_playlists(app).enumerate() {
+        if playlist.id == active {
+            selected = Some(row);
+        }
+        len = row + 1;
+    }
+    if len == 0 {
+        return Vec::new();
+    }
+    let gap = window.pixel_snap(ROW_GAP);
+    let pitch = window.pixel_snap(COVER_ROW_HEIGHT) + gap;
+    let entity = cx.weak_entity();
+    let run = viewport_run(len, pitch, gap, px(96.), move |nearby, window, cx| {
+        entity
+            .update(cx, |app, cx| {
+                // Keep the active row mounted so its selection motion survives scrolling.
+                let last = selected.map_or(nearby.end, |row| nearby.end.max(row + 1));
+                listed_playlists(app)
+                    .enumerate()
+                    .take(last)
+                    .filter(|(row, _)| nearby.contains(row) || selected == Some(*row))
+                    .map(|(row, playlist)| {
+                        let active = selected == Some(row);
+                        let element =
+                            sidebar_playlist(app, playlist, "playlist", active, window, cx);
+                        (row, element.into_any_element())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    vec![run.into_any_element()]
 }
 
 fn sidebar_playlist(
@@ -1007,7 +1035,7 @@ impl RenderOnce for SidebarCoverRow {
             .id(self.id)
             .role(Role::Button)
             .aria_label(self.label.clone())
-            .h(px(32.))
+            .h(COVER_ROW_HEIGHT)
             .flex_none()
             .flex()
             .items_center()
