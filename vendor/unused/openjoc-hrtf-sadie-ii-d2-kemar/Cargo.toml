@@ -1,0 +1,7 @@
+# Replaces the published crate through [patch.crates-io] in the workspace manifest.
+[package]
+name = "openjoc-hrtf-sadie-ii-d2-kemar"
+version = "0.21.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false

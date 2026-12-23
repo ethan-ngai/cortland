@@ -91,3 +91,10 @@ gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 
 # Carry native artwork streams until Playwire exposes byte-backed publication.
 playwire = { path = "vendor/playwire" }
+
+# GPUI Kit always depends on stock GPUI next to the selected GPUI Fast engine,
+# and OpenJOC always embeds its second HRTF set. Cortland uses neither.
+gpui-pre = { path = "vendor/unused/gpui-pre" }
+gpui-pre-platform = { path = "vendor/unused/gpui-pre-platform" }
+gpui-pre-web = { path = "vendor/unused/gpui-pre-web" }
+openjoc-hrtf-sadie-ii-d2-kemar = { path = "vendor/unused/openjoc-hrtf-sadie-ii-d2-kemar" }

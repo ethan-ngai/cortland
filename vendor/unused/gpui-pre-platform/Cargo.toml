@@ -1,0 +1,23 @@
+# Replaces the published crate through [patch.crates-io] in the workspace manifest.
+[package]
+name = "gpui-pre-platform"
+version = "0.3.14"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "gpui_platform"
+path = "src/lib.rs"
+
+[features]
+default = []
+bench-support = []
+font-kit = []
+inspector = []
+multithreaded = []
+runtime_shaders = []
+screen-capture = []
+test-support = []
+wayland = []
+x11 = []
