@@ -11,7 +11,9 @@ use crate::{
         centered_loading_indicator, delayed_loading_opacity, sized_loading_indicator,
     },
     components::viewport_intent::viewport_intent,
-    views::search::{SearchHit, artwork_grid, library_song_rows},
+    views::search::{
+        SearchHit, artwork_grid, is_single_line, library_song_list, library_song_rows,
+    },
 };
 use cortland_core::{
     CatalogResults, CoreError, CoreResult, LibraryItem, LibraryPage, LibrarySection,
@@ -20,6 +22,8 @@ use cortland_core::{
 use gpui_kit::base::{Input, Link};
 
 mod artist_links;
+mod library_rows;
+use library_rows::{RowFilter, RowOrder};
 
 #[derive(Default)]
 pub(super) struct LibraryPages {
@@ -37,7 +41,11 @@ struct LibraryLoad {
     play_all: Option<PlayAll>,
     pending: bool,
     items: Vec<SearchResultId>,
-    sorted: std::collections::BTreeSet<((String, String), usize)>,
+    sorted: RowOrder,
+    matched: RowFilter,
+    // Songs whose text can wrap past the fixed row height, in item order.
+    tall: Vec<u32>,
+    measured: usize,
     seen: HashSet<SearchResultId>,
     visited: HashSet<String>,
     next: Option<String>,
@@ -78,6 +86,35 @@ impl LibraryLoad {
     fn insert(&mut self, id: SearchResultId) {
         if self.seen.insert(id.clone()) {
             self.items.push(id);
+        }
+    }
+
+    fn row_count(&self) -> usize {
+        if self.matched.active() {
+            self.matched.rows().len()
+        } else {
+            self.items.len()
+        }
+    }
+
+    fn row_item(&self, row: usize) -> Option<&SearchResultId> {
+        let item = if self.matched.active() {
+            *self.matched.rows().get(row)? as usize
+        } else {
+            self.sorted.item(row, self.items.len())?
+        };
+        self.items.get(item)
+    }
+
+    /// The display position of an item, or `None` when the filter hides it.
+    fn row_of(&self, item: u32) -> Option<usize> {
+        let order = |other: &u32| self.sorted.compare(*other, item);
+        if self.matched.active() {
+            self.matched.rows().binary_search_by(order).ok()
+        } else if item as usize >= self.sorted.len() {
+            Some(item as usize)
+        } else {
+            self.sorted.rows().binary_search_by(order).ok()
         }
     }
 }
@@ -252,9 +289,10 @@ impl CortlandApp {
         let mut hits = if self.is_live() {
             load.into_iter()
                 .flat_map(|load| {
-                    let alphabetical = load.sorted.iter().map(|(_, index)| &load.items[*index]);
-                    let original = load.items.iter().skip(load.sorted.len());
-                    alphabetical.chain(original)
+                    let len = load.items.len();
+                    (0..len)
+                        .filter_map(move |row| load.sorted.item(row, len))
+                        .map(|item| &load.items[item])
                 })
                 .filter_map(|id| self.library_hit(id))
                 .collect()
@@ -300,6 +338,73 @@ impl CortlandApp {
             .filter_map(SearchHit::playback_id)
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Applies the current filter to song pages that arrived since the last frame.
+    /// Cached songs never change their title, artist or album, so matches stay valid.
+    fn sync_library_songs(&mut self) {
+        let Some(mut load) = self.library_pages.loads.remove(&LibrarySection::Songs) else {
+            return;
+        };
+        for item in load.measured..load.items.len() {
+            if let Some(hit) = self.library_hit(&load.items[item])
+                && [Some(hit.title()), hit.creator()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| !text.is_empty() && !is_single_line(text))
+            {
+                load.tall.push(item as u32);
+            }
+        }
+        load.measured = load.items.len();
+        let mut scratch = String::new();
+        let items = &load.items;
+        load.matched.sync(
+            &self.library_pages.query,
+            &load.sorted,
+            items.len(),
+            |item, terms| {
+                self.library_hit(&items[item])
+                    .is_some_and(|hit| hit.matches(terms, &mut scratch))
+            },
+        );
+        self.library_pages.loads.insert(LibrarySection::Songs, load);
+    }
+
+    pub(crate) fn library_song_count(&self) -> usize {
+        self.library_pages
+            .loads
+            .get(&LibrarySection::Songs)
+            .map_or(0, LibraryLoad::row_count)
+    }
+
+    pub(crate) fn library_song(&self, row: usize) -> Option<SearchHit<'_>> {
+        let load = self.library_pages.loads.get(&LibrarySection::Songs)?;
+        self.library_hit(load.row_item(row)?)
+    }
+
+    /// Finds a song's row, starting from the row it last occupied.
+    pub(crate) fn library_song_row(&self, id: &SearchResultId, last: usize) -> Option<usize> {
+        let load = self.library_pages.loads.get(&LibrarySection::Songs)?;
+        if load.row_item(last) == Some(id) {
+            return Some(last);
+        }
+        let item = load.items.iter().position(|item| item == id)?;
+        load.row_of(item as u32)
+    }
+
+    /// Rows that need their own layout because their text contains line breaks.
+    pub(crate) fn tall_library_songs(&self) -> Vec<usize> {
+        let Some(load) = self.library_pages.loads.get(&LibrarySection::Songs) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<_> = load
+            .tall
+            .iter()
+            .filter_map(|item| load.row_of(*item))
+            .collect();
+        rows.sort_unstable();
+        rows
     }
 
     pub(super) fn cancel_library_play(&mut self) {
@@ -391,6 +496,7 @@ impl CortlandApp {
         ] {
             if let Some(load) = self.library_pages.loads.get_mut(&section) {
                 load.sorted.clear();
+                load.matched.clear();
             }
             self.order_library_page(section, cx);
         }
@@ -408,11 +514,9 @@ impl CortlandApp {
         if sorted {
             let added = (load.sorted.len()..load.items.len())
                 .map(|index| {
-                    let key = self
-                        .library_hit(&load.items[index])
+                    self.library_hit(&load.items[index])
                         .map(|hit| sort_key(hit, &self.app_settings().library))
-                        .unwrap_or_default();
-                    (key, index)
+                        .unwrap_or_default()
                 })
                 .collect::<Vec<_>>();
             self.library_pages
@@ -637,11 +741,23 @@ pub(super) fn render(
     cx: &mut Context<CortlandApp>,
 ) -> AnyElement {
     let filter = app.library_filter(section, window, cx);
+    // Live songs draw from their stored order instead of projecting every row.
+    let songs = section == LibrarySection::Songs && app.is_live();
+    let hits = if songs {
+        app.sync_library_songs();
+        Vec::new()
+    } else {
+        app.library_hits(section)
+    };
+    let song_count = app.library_song_count();
     let load = app.library_pages.loads.get(&section);
-    let hits = app.library_hits(section);
     let loading = app.is_live() && load.is_none_or(|load| load.pending);
     let error = load.and_then(|load| load.error.as_ref());
-    let empty = hits.is_empty();
+    let empty = if songs {
+        song_count == 0
+    } else {
+        hits.is_empty()
+    };
     let mut actions = div()
         .flex()
         .flex_wrap()
@@ -668,8 +784,9 @@ pub(super) fn render(
             let can_play = app.track_playback() == TrackPlayback::Standard
                 || loading
                 || load.is_some_and(|l| l.next.is_some())
-                || hits
-                    .iter()
+                || (0..song_count)
+                    .filter_map(|row| app.library_song(row))
+                    .chain(hits.iter().copied())
                     .any(|hit| matches!(hit, SearchHit::Song(song, _) if app.can_play_song(song)));
             for (label, shuffle) in [
                 (crate::labels::PLAY_ALL.text(), false),
@@ -722,7 +839,9 @@ pub(super) fn render(
         );
     }
     if !empty {
-        content = content.child(if section == LibrarySection::Songs {
+        content = content.child(if songs {
+            library_song_list(app, app.picking_songs(), window, cx)
+        } else if section == LibrarySection::Songs {
             library_song_rows(app, app.picking_songs(), &hits, window, cx)
         } else {
             artwork_grid(
@@ -877,7 +996,7 @@ mod tests {
             ..Default::default()
         };
         load.insert(SearchResultId::Song("stale".into()));
-        load.sorted.insert((("artist".into(), "title".into()), 0));
+        load.sorted.extend([("artist".into(), "title".into())]);
         assert!(load.finish_page(Some("a".into())));
         assert!(load.finish_page(Some("b".into())));
         assert!(load.restart_after_change());

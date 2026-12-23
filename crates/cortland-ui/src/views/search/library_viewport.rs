@@ -11,6 +11,10 @@ use cortland_core::SearchResultId;
 use gpui_kit::{base::Link, *};
 use std::{any::type_name, cell::RefCell, collections::HashSet, rc::Rc};
 
+#[path = "library_songs.rs"]
+mod library_songs;
+pub(super) use library_songs::SongViewport;
+
 #[derive(Default)]
 struct LibraryFocus {
     mounted: Vec<MountedItem>,
@@ -20,6 +24,7 @@ struct LibraryFocus {
 
 #[derive(Clone)]
 struct MountedItem {
+    index: usize,
     id: SearchResultId,
     tile: FocusHandle,
     play: Option<FocusHandle>,
@@ -38,6 +43,8 @@ pub(super) struct LibraryViewport {
     focus: Rc<RefCell<LibraryFocus>>,
     focused: Option<SearchResultId>,
     hovered: Vec<SearchResultId>,
+    /// Where the focused and hovered items last appeared.
+    retained: Vec<(SearchResultId, usize)>,
     eager_focus: Option<(FocusHandle, HashSet<SearchResultId>)>,
     gap: RefCell<OffscreenGap>,
 }
@@ -83,11 +90,17 @@ impl LibraryViewport {
                 .then(|| item.id.clone())
             })
         });
-        let hovered = state
+        let hovered: Vec<_> = state
             .mounted
             .iter()
             .filter(|item| item.hover.as_ref().is_some_and(|hover| *hover.read(cx)))
             .map(|item| item.id.clone())
+            .collect();
+        let retained = state
+            .mounted
+            .iter()
+            .filter(|item| focused.as_ref() == Some(&item.id) || hovered.contains(&item.id))
+            .map(|item| (item.id.clone(), item.index))
             .collect();
         // A continuation can turn a small eager list into a sparse list while an item is focused.
         let eager_items = std::mem::take(&mut state.eager_items);
@@ -106,6 +119,7 @@ impl LibraryViewport {
                 .collect(),
             focused,
             hovered,
+            retained,
             eager_focus,
             focus,
             gap: RefCell::default(),
@@ -126,6 +140,25 @@ impl LibraryViewport {
         let item = self.items[index]
             .as_ref()
             .expect("clipped result has a catalog id");
+        self.item_handles(
+            index,
+            item,
+            self.artist_subtitles[index],
+            mounted,
+            window,
+            cx,
+        )
+    }
+
+    fn item_handles(
+        &self,
+        index: usize,
+        item: &SearchResultId,
+        artist_subtitle: bool,
+        mounted: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> MountedItem {
         let (kind, id, has_play) = match item {
             SearchResultId::Artist(id) => (crate::labels::ARTIST.text(), id, false),
             SearchResultId::Album(id) => (crate::labels::ALBUM.text(), id, true),
@@ -150,7 +183,7 @@ impl LibraryViewport {
                         CollectionPlay::focus_handle(key, window, cx)
                     })
                 });
-                let subtitle = self.artist_subtitles[index].then(|| {
+                let subtitle = artist_subtitle.then(|| {
                     window.with_element_namespace(type_name::<Link>(), |window| {
                         window
                             .use_keyed_state(subtitle_id, cx, |_, cx| cx.focus_handle())
@@ -163,6 +196,7 @@ impl LibraryViewport {
             (tile, play, subtitle)
         });
         let mounted = MountedItem {
+            index,
             id: item.clone(),
             tile,
             play,
@@ -185,15 +219,7 @@ impl LibraryViewport {
             last.subtitle.or(last.play).or(Some(last.tile))
         };
         // Both entrances are registered in place, before the next materialized tile.
-        [Some(first.tile), last].map(|handle| {
-            handle.map(|handle| {
-                div()
-                    .id(ElementId::from(&handle))
-                    .size_0()
-                    .track_focus(&handle.tab_stop(true))
-                    .into_any_element()
-            })
-        })
+        [Some(first.tile), last].map(|handle| handle.map(focus_proxy))
     }
 
     pub(super) fn retain(self: Rc<Self>, index: usize, tile: AnyElement) -> AnyElement {
@@ -276,6 +302,15 @@ impl LibraryViewport {
         })
         .into_any_element()
     }
+}
+
+/// Lets keyboard traversal enter a clipped run without mounting its controls.
+fn focus_proxy(handle: FocusHandle) -> AnyElement {
+    div()
+        .id(ElementId::from(&handle))
+        .size_0()
+        .track_focus(&handle.tab_stop(true))
+        .into_any_element()
 }
 
 fn item_id(hit: SearchHit<'_>) -> Option<SearchResultId> {

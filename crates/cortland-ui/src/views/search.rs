@@ -47,7 +47,7 @@ use gpui_kit::{
 use std::{collections::HashMap, rc::Rc, sync::OnceLock, time::Duration};
 
 mod library_viewport;
-use library_viewport::LibraryViewport;
+use library_viewport::{LibraryViewport, SongViewport};
 
 const SONG_RESULT_ROW_PADDING: Rems = rems(0.375);
 const SONG_RESULT_COVER: Pixels = px(38.);
@@ -1813,6 +1813,90 @@ fn render_artwork_tile_grid(
 
 const LIBRARY_SONG_COVER: Pixels = SONG_RESULT_COVER;
 
+/// How far the checkmarks have opened, from 0 to 1.
+fn library_song_checks(
+    app: &CortlandApp,
+    selecting: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    spring(
+        "library-song-checks",
+        f32::from(selecting),
+        SEARCH_SPRING.with_travel(!app.theme().reduce_motion),
+        window,
+        cx,
+    )
+    .clamp(0., 1.)
+}
+
+/// Builds the live library's visible songs. Clipped runs keep their height and
+/// tab stops without a layout node per song.
+pub(crate) fn library_song_list(
+    app: &CortlandApp,
+    selecting: bool,
+    window: &mut Window,
+    cx: &mut Context<CortlandApp>,
+) -> Div {
+    let count = app.library_song_count();
+    let group = SearchSection::Songs.title();
+    let rem = window.rem_size();
+    let row_height = LIBRARY_SONG_COVER + SONG_RESULT_ROW_PADDING.to_pixels(rem) * 2.;
+    let nearby = rems(4.).to_pixels(rem);
+    let defer = !window.is_a11y_active()
+        // The unwrapped text fits within the artwork, so the padding fixes the row height.
+        && SongRowText::two_line_height(window) <= LIBRARY_SONG_COVER
+        && row_height * count as f32 > window.viewport_size().height + 2. * nearby;
+    let viewport = defer
+        .then(|| SongViewport::prepare(app, group, (row_height, nearby), window, cx))
+        .flatten();
+    let Some(viewport) = viewport.map(Rc::new) else {
+        let hits: Vec<_> = (0..count).filter_map(|row| app.library_song(row)).collect();
+        return library_song_rows(app, selecting, &hits, window, cx);
+    };
+    let reveal = StaggeredReveal::sample(
+        "library-song-rows".into(),
+        count,
+        app.theme().reduce_motion,
+        window,
+        cx,
+    );
+    let checks = library_song_checks(app, selecting, window, cx);
+    let row = Rc::new(
+        move |app: &CortlandApp,
+              row: usize,
+              hit: SearchHit<'_>,
+              window: &mut Window,
+              cx: &mut Context<CortlandApp>| {
+            let opacity = reveal.read(cx).opacity(row);
+            let neighbors = song_neighbors(app, row, |row| app.library_song(row));
+            let place = (row + 1 < count, neighbors);
+            library_song_row(app, checks, hit, place, opacity, window, cx)
+        },
+    );
+    let mut list = div().flex().flex_col();
+    let mut start = 0;
+    for tall in app.tall_library_songs() {
+        let Some(hit) = app.library_song(tall) else {
+            continue;
+        };
+        if start < tall {
+            list = list.child(viewport.clone().run(start..tall, row.clone()));
+        }
+        list = list.child(
+            viewport
+                .clone()
+                .retain(tall, row(app, tall, hit, window, cx)),
+        );
+        start = tall + 1;
+    }
+    if start < count {
+        list = list.child(viewport.run(start..count, row));
+    }
+    list
+}
+
+/// Builds every song. The live library uses this for short lists and assistive technology.
 pub(crate) fn library_song_rows(
     app: &CortlandApp,
     selecting: bool,
@@ -1820,36 +1904,18 @@ pub(crate) fn library_song_rows(
     window: &mut Window,
     cx: &mut Context<CortlandApp>,
 ) -> Div {
-    let theme = app.theme();
     let reveal = StaggeredReveal::sample(
         "library-song-rows".into(),
         hits.len(),
-        theme.reduce_motion,
+        app.theme().reduce_motion,
         window,
         cx,
     );
-    let checks = spring(
-        "library-song-checks",
-        f32::from(selecting),
-        SEARCH_SPRING.with_travel(!theme.reduce_motion),
-        window,
-        cx,
-    )
-    .clamp(0., 1.);
-    let side = LIBRARY_SONG_COVER;
-    let rem = window.rem_size();
-    let row_height = side + SONG_RESULT_ROW_PADDING.to_pixels(rem) * 2.;
-    let nearby = rems(4.).to_pixels(rem);
-    let defer = app.is_live()
-        && !window.is_a11y_active()
-        // The unwrapped text fits within the artwork, so the padding fixes the row height.
-        && SongRowText::two_line_height(window) <= side
-        && row_height * hits.len() as f32 > window.viewport_size().height + 2. * nearby;
-    let viewport = if app.is_live() {
-        LibraryViewport::prepare(SearchSection::Songs.title(), hits, defer, window, cx).map(Rc::new)
-    } else {
-        None
-    };
+    let checks = library_song_checks(app, selecting, window, cx);
+    if app.is_live() {
+        // Remember these songs so focus survives when the list outgrows the window.
+        LibraryViewport::prepare(SearchSection::Songs.title(), hits, false, window, cx);
+    }
     div()
         .flex()
         .flex_col()
@@ -1857,37 +1923,8 @@ pub(crate) fn library_song_rows(
             let show_divider = index + 1 < hits.len();
             let neighbors = hit_neighbors(app, hits, index);
             let opacity = reveal.read(cx).opacity(index);
-            let build = move |app: &CortlandApp,
-                              hit: SearchHit<'_>,
-                              window: &mut Window,
-                              cx: &mut Context<CortlandApp>| {
-                library_song_row(
-                    app,
-                    checks,
-                    hit,
-                    (show_divider, neighbors),
-                    opacity,
-                    window,
-                    cx,
-                )
-            };
-            let Some(viewport) = &viewport else {
-                return build(app, hit, window, cx);
-            };
-            if viewport.has_item(index)
-                && is_single_line(hit.title())
-                && hit.creator().is_none_or(is_single_line)
-            {
-                viewport.clone().reserve(
-                    index,
-                    size(relative(1.).into(), row_height.into()),
-                    nearby,
-                    CortlandApp::library_hit,
-                    build,
-                )
-            } else {
-                viewport.clone().retain(index, build(app, hit, window, cx))
-            }
+            let place = (show_divider, neighbors);
+            library_song_row(app, checks, hit, place, opacity, window, cx)
         }))
 }
 
@@ -2062,11 +2099,19 @@ fn hit_link(
 type HitNeighbors = [Option<SongRow>; 2];
 
 fn hit_neighbors(app: &CortlandApp, hits: &[SearchHit<'_>], index: usize) -> HitNeighbors {
+    song_neighbors(app, index, |index| hits.get(index).copied())
+}
+
+fn song_neighbors<'a>(
+    app: &CortlandApp,
+    index: usize,
+    hit: impl Fn(usize) -> Option<SearchHit<'a>>,
+) -> HitNeighbors {
     if !app.has_selected_songs() {
         return [None, None];
     }
     [index.checked_sub(1), Some(index + 1)]
-        .map(|index| Some(SongRow::unique(hits.get(index?)?.playback_id()?)))
+        .map(|index| Some(SongRow::unique(hit(index?)?.playback_id()?)))
 }
 
 /// Tint a selected song's link, and fade it while its song is dragged. Also
@@ -2296,7 +2341,7 @@ pub(crate) fn compact_song_result(
     )
 }
 
-fn is_single_line(text: &str) -> bool {
+pub(crate) fn is_single_line(text: &str) -> bool {
     !text.is_empty() && !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
 }
 
