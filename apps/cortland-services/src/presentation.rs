@@ -22,7 +22,7 @@ pub(super) fn artist(page: ArtistPresentation) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Query, serve};
+    use crate::{Query, server::serve};
     use cortland_core::{ArtistConcert, ConcertSchedule};
 
     #[test]

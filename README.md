@@ -175,7 +175,7 @@ For a public radio check, send each line after receiving the preceding reply.
 
 ### Headless Apple Music services
 
-With an existing authenticated profile, run `cargo run -p cortland-services -- <profile-dir> [music-dir]`. The service defaults to read-only access, opens no audio device and starts no native helper. Send one JSON object per line on stdin, up to 64 KiB per request. Each response on stdout includes the request ID, `ok`, and either `result` or `error.code`. Treat the results as private library data.
+With an existing authenticated profile, run `cargo run -p cortland-services -- <profile-dir> [music-dir]`. The service defaults to read-only access, opens no audio device and starts no native helper. Send one JSON object per line on stdin, up to 64 KiB per request. Each response on stdout includes the request ID, `ok`, and either `result` or `error.code`. You can send requests without waiting for earlier replies. Up to four independent catalog reads can overlap, and replies keep request order. Every other request, including writes and personal upload or Store reads, runs alone. Treat the results as private library data.
 
 ```jsonl
 {"id":1,"method":"hello"}

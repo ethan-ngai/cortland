@@ -2,36 +2,22 @@
 mod library;
 mod playlist;
 mod presentation;
+mod server;
 mod upload;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cortland_apple::{AppleCatalog, MusicSession};
 use cortland_audio::streaming::StreamConfig;
 use cortland_core::{
-    CatalogProvider, CollectionKind, CoreError, CoreResult, DiscoveryPage, LibraryItem,
-    LibrarySection, MusicLink, SearchResultId, StationStart,
+    CatalogProvider, Collection, CollectionKind, CoreError, CoreResult, DiscoveryPage, LibraryItem,
+    LibraryPage, LibrarySection, MusicLink, SearchResultId, StationStart, Track,
     model::{SearchCursor, SearchSource},
     traits::LibraryRating,
 };
-use cortland_native::{cloud::CloudLibrary, daap::CloudCursor, protocol::read_request};
-use serde::Deserialize;
+use cortland_native::{cloud::CloudLibrary, daap::CloudCursor};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    io::{self, BufRead, Write},
-    sync::Arc,
-};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    id: u64,
-    method: String,
-    #[serde(default = "empty")]
-    params: Value,
-}
-
-fn empty() -> Value {
-    json!({})
-}
+use server::serve;
+use std::{io, sync::Arc};
 
 #[derive(Deserialize)]
 #[serde(
@@ -180,6 +166,37 @@ enum Query {
 }
 
 impl Query {
+    // Personal upload, Store and write requests keep strict request order.
+    // They share per-connection state or depend on an earlier write.
+    fn is_catalog_read(&self) -> bool {
+        matches!(
+            self,
+            Self::Discovery { .. }
+                | Self::LibraryContains { .. }
+                | Self::LibraryRating { .. }
+                | Self::Library { .. }
+                | Self::Search { .. }
+                | Self::SearchLibrary { .. }
+                | Self::SearchArtists { .. }
+                | Self::SimilarArtists { .. }
+                | Self::ArtistSongCandidates { .. }
+                | Self::PlaylistFeaturedArtists { .. }
+                | Self::PlaylistSongCandidates { .. }
+                | Self::Artist { .. }
+                | Self::ArtistPresentation { .. }
+                | Self::ArtistConcerts { .. }
+                | Self::Album { .. }
+                | Self::AlbumPresentation { .. }
+                | Self::AlbumDiscovery { .. }
+                | Self::AlbumPopularTracks { .. }
+                | Self::Playlist { .. }
+                | Self::PersonalPlaylist { .. }
+                | Self::PlaylistFolder { .. }
+                | Self::RecordingAlbum { .. }
+                | Self::Lyrics { .. }
+        )
+    }
+
     fn valid(&self) -> bool {
         match self {
             Self::ArtistPresentation { id } | Self::ArtistConcerts { id } => library::numeric(id),
@@ -225,6 +242,44 @@ fn station_result(start: StationStart) -> Value {
         StationStart::Tracks(tracks) => json!({"mode":"tracks","tracks":tracks}),
         StationStart::Broadcast(_) => json!({"mode":"broadcast"}),
         StationStart::ProtectedStream => json!({"mode":"protectedStream"}),
+    }
+}
+
+// Convert each library row once instead of copying a finished JSON tree.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum LibraryRow {
+    Song {
+        song: Track,
+    },
+    Artist {
+        artist: cortland_core::Artist,
+        favorite: bool,
+    },
+    Collection {
+        collection: Collection,
+    },
+}
+
+#[derive(Serialize)]
+struct LibraryRows {
+    items: Vec<LibraryRow>,
+    next: Option<String>,
+}
+
+fn library_rows(page: LibraryPage) -> LibraryRows {
+    let items = page
+        .items
+        .into_iter()
+        .map(|item| match item {
+            LibraryItem::Song(song) => LibraryRow::Song { song },
+            LibraryItem::Artist { artist, favorite } => LibraryRow::Artist { artist, favorite },
+            LibraryItem::Collection(collection) => LibraryRow::Collection { collection },
+        })
+        .collect();
+    LibraryRows {
+        items,
+        next: page.next,
     }
 }
 
@@ -288,7 +343,7 @@ struct Services {
     _session: Option<MusicSession>,
     edit_library: bool,
     editor: Option<playlist::Editor>,
-    catalog: AppleCatalog,
+    catalog: Arc<AppleCatalog>,
     uploads: StreamConfig,
     cloud: Arc<CloudLibrary>,
     music: Option<std::path::PathBuf>,
@@ -328,7 +383,7 @@ impl Services {
             _session: None,
             edit_library: false,
             editor: None,
-            catalog,
+            catalog: Arc::new(catalog),
             uploads,
             cloud,
             music,
@@ -359,21 +414,8 @@ impl Services {
         },"methods":methods})
     }
 
-    // One owner for the catalog, its private caches and the Store reader.
-    // Once released, no request on this pipe can reopen the profile.
-    fn handler(self) -> impl FnMut(Query) -> CoreResult<Value> {
-        let mut session = Some(self);
-        move |query| match query {
-            Query::Disconnect {} => {
-                session = None;
-                Ok(Value::Bool(true))
-            }
-            Query::Hello {} => Ok(Self::hello(session.as_ref())),
-            query => session
-                .as_mut()
-                .ok_or_else(|| CoreError::AuthRequired("Apple Music disconnected".into()))?
-                .execute(query),
-        }
+    fn handler(self) -> Connection {
+        Connection(Some(self))
     }
 
     fn execute(&mut self, query: Query) -> CoreResult<Value> {
@@ -384,21 +426,6 @@ impl Services {
             .ok_or(CoreError::Unavailable("Playlist editing"));
         Ok(match query {
             Query::Hello {} | Query::Disconnect {} => unreachable!("handled by the connection"),
-            Query::Discovery { page } => json!(catalog.discovery(page)?),
-            Query::LibraryContains { item } => {
-                // The desktop already knows a library ID belongs to its current snapshot.
-                // External callers lack that evidence. Only query catalog membership.
-                if item.is_library_resource() {
-                    return Err(CoreError::Unavailable("A catalog ID is required"));
-                }
-                json!(catalog.library_contains(&item)?)
-            }
-            Query::LibraryRating { item } => {
-                json!(catalog.library_rating(&item)?.map(|rating| match rating {
-                    LibraryRating::Like => "like",
-                    LibraryRating::Dislike => "dislike",
-                }))
-            }
             Query::UpdateLibrary { change } => {
                 if !self.edit_library {
                     return Err(CoreError::Unavailable("Library editing"));
@@ -406,102 +433,12 @@ impl Services {
                 catalog.update_library(change.update())?;
                 Value::Bool(true)
             }
-            Query::EditablePlaylist { id } => {
-                json!(catalog.editable_library_playlist_for_catalog(&id)?)
-            }
-            Query::CreatePlaylist(create) => editor?.create(catalog, create)?,
-            Query::EditPlaylistDetails(edit) => editor?.edit(catalog, edit)?,
-            Query::BeginPlaylistEdit { id } => editor?.begin(catalog, id)?,
+            Query::CreatePlaylist(create) => editor?.create(&**catalog, create)?,
+            Query::EditPlaylistDetails(edit) => editor?.edit(&**catalog, edit)?,
+            Query::BeginPlaylistEdit { id } => editor?.begin(&**catalog, id)?,
             Query::CommitPlaylistEdit { ticket, change } => {
-                editor?.commit(catalog, &ticket, change)?
+                editor?.commit(&**catalog, &ticket, change)?
             }
-            Query::PlaylistEntries { id } => json!(catalog.editable_entries(&id)?),
-            Query::PlaylistFeaturedArtists { id, artist_ids } => {
-                json!(catalog.playlist_featured_artists(id.as_deref(), &artist_ids)?)
-            }
-            Query::PlaylistSongCandidates { artist_ids } => {
-                json!(catalog.playlist_song_candidates(&artist_ids)?)
-            }
-            Query::ArtistPresentation { id } => {
-                presentation::artist(catalog.artist_presentation(&id)?)
-            }
-            Query::ArtistConcerts { id } => json!(catalog.artist_concerts(&id)?),
-            Query::AlbumPresentation { id } => {
-                presentation::album(catalog.fetch_album_presentation(&id)?)
-            }
-            Query::AlbumDiscovery { id } => json!(catalog.fetch_album_discovery(&id)?),
-            Query::AlbumPopularTracks { id } => {
-                let mut tracks: Vec<_> = catalog
-                    .fetch_album_popular_tracks(&id)?
-                    .into_iter()
-                    .collect();
-                tracks.sort_unstable();
-                json!(tracks)
-            }
-            Query::SimilarArtists { id } => json!(catalog.similar_artists(&id)?),
-            Query::SearchArtists { query } => json!(catalog.search_artists(&query)?),
-            Query::ArtistSongCandidates { id, name } => {
-                json!(catalog.artist_song_candidates(id.as_deref(), &name)?)
-            }
-            Query::Library { section, cursor } => {
-                let page = catalog.fetch_library_page(section, cursor.as_deref())?;
-                let items = page
-                    .items
-                    .into_iter()
-                    .map(|item| match item {
-                        LibraryItem::Song(track) => json!({"song":track}),
-                        LibraryItem::Artist { artist, favorite } => {
-                            json!({"artist":artist,"favorite":favorite})
-                        }
-                        LibraryItem::Collection(c) => json!({"collection":c}),
-                    })
-                    .collect::<Vec<_>>();
-                json!({"items":items,"next":page.next})
-            }
-            Query::Search {
-                query,
-                cursor: None,
-            } => search_results(catalog.search(&query)?),
-            Query::SearchLibrary {
-                query,
-                cursor: None,
-            } => search_results(catalog.search_library(&query)?),
-            Query::Search {
-                query,
-                cursor: Some(cursor),
-            }
-            | Query::SearchLibrary {
-                query,
-                cursor: Some(cursor),
-            } => {
-                let page = catalog
-                    .search_page_while(&query, cursor, &|| true)?
-                    .ok_or(CoreError::Unavailable("Search page"))?;
-                search_results(page)
-            }
-            Query::Album { id } => json!(catalog.fetch_collection(&id)?),
-            Query::Artist { id } => {
-                let page = catalog.fetch_artist(&id)?;
-                json!({"artist":page.artist,"collections":page.collections,"tracks":page.tracks,"topSongsComplete":page.top_songs_complete})
-            }
-            Query::Playlist { id } => {
-                json!(catalog.fetch_collection_of_kind(&id, CollectionKind::Playlist)?)
-            }
-            Query::PersonalPlaylist { id } => json!(catalog.fetch_personal_playlist(&id)?),
-            Query::PlaylistFolder { id } => {
-                let page = catalog.playlist_folder(id.as_deref())?;
-                let folders = page
-                    .folders
-                    .iter()
-                    .map(|f| json!({"id":f.id,"title":f.title}))
-                    .collect::<Vec<_>>();
-                json!({"folders":folders, "title":page.folder_title, "playlists":page.playlists, "favoriteSongsId":page.favorite_songs_id})
-            }
-            Query::PinnedPlaylists {} => json!(catalog.pinned_playlists()?),
-            Query::LinkedMedia { link } => json!(catalog.linked_media(&link)?),
-            Query::StartStation { id } => station_result(catalog.start_station(&id)?),
-            Query::StationTracks { id } => json!(catalog.station_tracks(&id)?),
-            Query::RecordingAlbum { isrc } => json!(catalog.recording_album(&isrc)?),
             Query::CloudPlaylists { cursor } => json!(self.cloud.playlists(cursor)?),
             Query::CloudSongs { playlist, cursor } => json!(self.cloud.songs(playlist, cursor)?),
             Query::CloudAttachment { cloud_id } => {
@@ -510,45 +447,162 @@ impl Services {
             Query::CloudLyrics { id } => json!(self.cloud.require_cloud_lyrics(&id)?),
             Query::CloudArtwork { id } => self
                 .cloud
-                .artwork(&id, catalog)?
+                .artwork(&id, &**catalog)?
                 .map_or(Value::Null, |bytes| {
                     Value::String(STANDARD.encode(bytes.as_slice()))
                 }),
-            Query::LibraryUploads { cursor, limit } => {
-                json!(catalog.library_uploads(cursor.as_deref(), limit)?)
-            }
             Query::LibraryUpload { id } => json!(self.uploads.library_upload(&id)?),
             Query::UploadDetails(request) => self.upload_details(request)?,
             Query::CloudMetadata { id } => json!(self.cloud.recording(&id)?),
-            Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
+            query => read(catalog, query)?,
         })
     }
 }
 
-// Headless callers can persist responses. Apply the same artwork policy as
-// desktop session checkpoints, including nested albums and playlist tracks.
-fn filter_urls(value: &mut Value) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(filter_urls),
-        Value::Object(fields) => {
-            for key in ["artwork_url", "logo_url", "wide_image", "motion_poster"] {
-                if let Some(art) = fields.get_mut(key)
-                    && let Some(location) = art.as_str()
-                    && !AppleCatalog::can_persist_artwork(location)
-                {
-                    *art = Value::Null;
-                }
+// Catalog requests that depend on nothing but the shared, internally
+// synchronized catalog.
+fn read(catalog: &AppleCatalog, query: Query) -> CoreResult<Value> {
+    Ok(match query {
+        Query::Discovery { page } => json!(catalog.discovery(page)?),
+        Query::LibraryContains { item } => {
+            // The desktop already knows a library ID belongs to its current snapshot.
+            // External callers lack that evidence. Only query catalog membership.
+            if item.is_library_resource() {
+                return Err(CoreError::Unavailable("A catalog ID is required"));
             }
-            for key in ["web_url", "url"] {
-                if let Some(link) = fields.get_mut(key)
-                    && let Some(raw) = link.as_str()
-                {
-                    *link = json!(MusicLink::parse(raw).map(|link| link.canonical_url()));
-                }
-            }
-            fields.values_mut().for_each(filter_urls);
+            json!(catalog.library_contains(&item)?)
         }
-        _ => {}
+        Query::LibraryRating { item } => {
+            json!(catalog.library_rating(&item)?.map(|rating| match rating {
+                LibraryRating::Like => "like",
+                LibraryRating::Dislike => "dislike",
+            }))
+        }
+        Query::EditablePlaylist { id } => {
+            json!(catalog.editable_library_playlist_for_catalog(&id)?)
+        }
+        Query::PlaylistEntries { id } => json!(catalog.editable_entries(&id)?),
+        Query::PlaylistFeaturedArtists { id, artist_ids } => {
+            json!(catalog.playlist_featured_artists(id.as_deref(), &artist_ids)?)
+        }
+        Query::PlaylistSongCandidates { artist_ids } => {
+            json!(catalog.playlist_song_candidates(&artist_ids)?)
+        }
+        Query::ArtistPresentation { id } => presentation::artist(catalog.artist_presentation(&id)?),
+        Query::ArtistConcerts { id } => json!(catalog.artist_concerts(&id)?),
+        Query::AlbumPresentation { id } => {
+            presentation::album(catalog.fetch_album_presentation(&id)?)
+        }
+        Query::AlbumDiscovery { id } => json!(catalog.fetch_album_discovery(&id)?),
+        Query::AlbumPopularTracks { id } => {
+            let mut tracks: Vec<_> = catalog
+                .fetch_album_popular_tracks(&id)?
+                .into_iter()
+                .collect();
+            tracks.sort_unstable();
+            json!(tracks)
+        }
+        Query::SimilarArtists { id } => json!(catalog.similar_artists(&id)?),
+        Query::SearchArtists { query } => json!(catalog.search_artists(&query)?),
+        Query::ArtistSongCandidates { id, name } => {
+            json!(catalog.artist_song_candidates(id.as_deref(), &name)?)
+        }
+        Query::Library { section, cursor } => {
+            json!(library_rows(
+                catalog.fetch_library_page(section, cursor.as_deref())?
+            ))
+        }
+        Query::Search {
+            query,
+            cursor: None,
+        } => search_results(catalog.search(&query)?),
+        Query::SearchLibrary {
+            query,
+            cursor: None,
+        } => search_results(catalog.search_library(&query)?),
+        Query::Search {
+            query,
+            cursor: Some(cursor),
+        }
+        | Query::SearchLibrary {
+            query,
+            cursor: Some(cursor),
+        } => {
+            let page = catalog
+                .search_page_while(&query, cursor, &|| true)?
+                .ok_or(CoreError::Unavailable("Search page"))?;
+            search_results(page)
+        }
+        Query::Album { id } => json!(catalog.fetch_collection(&id)?),
+        Query::Artist { id } => {
+            let page = catalog.fetch_artist(&id)?;
+            json!({"artist":page.artist,"collections":page.collections,"tracks":page.tracks,"topSongsComplete":page.top_songs_complete})
+        }
+        Query::Playlist { id } => {
+            json!(catalog.fetch_collection_of_kind(&id, CollectionKind::Playlist)?)
+        }
+        Query::PersonalPlaylist { id } => json!(catalog.fetch_personal_playlist(&id)?),
+        Query::PlaylistFolder { id } => {
+            let page = catalog.playlist_folder(id.as_deref())?;
+            let folders = page
+                .folders
+                .iter()
+                .map(|f| json!({"id":f.id,"title":f.title}))
+                .collect::<Vec<_>>();
+            json!({"folders":folders, "title":page.folder_title, "playlists":page.playlists, "favoriteSongsId":page.favorite_songs_id})
+        }
+        Query::PinnedPlaylists {} => json!(catalog.pinned_playlists()?),
+        Query::LinkedMedia { link } => json!(catalog.linked_media(&link)?),
+        Query::StartStation { id } => station_result(catalog.start_station(&id)?),
+        Query::StationTracks { id } => json!(catalog.station_tracks(&id)?),
+        Query::RecordingAlbum { isrc } => json!(catalog.recording_album(&isrc)?),
+        Query::LibraryUploads { cursor, limit } => {
+            json!(catalog.library_uploads(cursor.as_deref(), limit)?)
+        }
+        Query::Lyrics { id } => json!(catalog.fetch_lyrics(&id)?),
+        Query::Hello {}
+        | Query::Disconnect {}
+        | Query::UpdateLibrary { .. }
+        | Query::CreatePlaylist(_)
+        | Query::EditPlaylistDetails(_)
+        | Query::BeginPlaylistEdit { .. }
+        | Query::CommitPlaylistEdit { .. }
+        | Query::CloudPlaylists { .. }
+        | Query::CloudSongs { .. }
+        | Query::CloudAttachment { .. }
+        | Query::CloudLyrics { .. }
+        | Query::CloudArtwork { .. }
+        | Query::LibraryUpload { .. }
+        | Query::UploadDetails(_)
+        | Query::CloudMetadata { .. } => unreachable!("handled by the connection"),
+    })
+}
+
+// One owner for the catalog, its private caches and the Store reader.
+// Once released, no request on this pipe can reopen the profile.
+struct Connection(Option<Services>);
+
+impl server::Handler for Connection {
+    fn execute(&mut self, query: Query) -> CoreResult<Value> {
+        match query {
+            Query::Disconnect {} => {
+                self.0 = None;
+                Ok(Value::Bool(true))
+            }
+            Query::Hello {} => Ok(Services::hello(self.0.as_ref())),
+            query => self
+                .0
+                .as_mut()
+                .ok_or_else(|| CoreError::AuthRequired("Apple Music disconnected".into()))?
+                .execute(query),
+        }
+    }
+
+    fn reader(&self, query: &Query) -> Option<server::Reader> {
+        let catalog = self.0.as_ref()?.catalog.clone();
+        query
+            .is_catalog_read()
+            .then(|| Box::new(move |query| read(&catalog, query)) as _)
     }
 }
 
@@ -565,38 +619,6 @@ fn error_code(error: CoreError) -> &'static str {
         CoreError::ExplicitRestricted => "explicitRestricted",
         _ => "unavailable",
     }
-}
-
-fn serve(
-    mut input: impl BufRead,
-    mut output: impl Write,
-    mut execute: impl FnMut(Query) -> CoreResult<Value>,
-) -> io::Result<()> {
-    let mut line = Vec::new();
-    while let Some(oversized) = read_request(&mut input, &mut line)? {
-        let request = (!oversized && line.trim_ascii_start().starts_with(b"{"))
-            .then(|| serde_json::from_slice::<Request>(&line).ok())
-            .flatten();
-        let id = request.as_ref().map(|r| r.id);
-        let query = request.filter(|r| r.params.is_object()).and_then(|r| {
-            serde_json::from_value(json!({"method":r.method,"params":r.params})).ok()
-        });
-        let response = match query
-            .filter(Query::valid)
-            .ok_or("invalid")
-            .and_then(|q| execute(q).map_err(error_code))
-        {
-            Ok(mut result) => {
-                filter_urls(&mut result);
-                json!({"id":id,"ok":true,"result":result})
-            }
-            Err(code) => json!({"id":id,"ok":false,"error":{"code":code}}),
-        };
-        serde_json::to_writer(&mut output, &response)?;
-        output.write_all(b"\n")?;
-        output.flush()?;
-    }
-    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -648,12 +670,27 @@ fn main() -> io::Result<()> {
     services.catalog.set_lrclib_enabled(lrclib_enabled);
     services.edit_library = edit_library;
     services.editor = edit_playlists.then(playlist::Editor::default);
-    serve(io::stdin().lock(), io::stdout().lock(), services.handler())
+    serve(io::stdin().lock(), io::stdout(), services.handler())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        server::{Handler, filter_urls},
+        *,
+    };
+    use std::io::BufRead;
+
+    // Lets a test inspect the connection after the pipe closes.
+    impl Handler for &mut Connection {
+        fn execute(&mut self, query: Query) -> CoreResult<Value> {
+            (**self).execute(query)
+        }
+
+        fn reader(&self, query: &Query) -> Option<server::Reader> {
+            (**self).reader(query)
+        }
+    }
 
     #[test]
     fn library_writes_require_independent_permission_and_an_active_session() {
@@ -878,7 +915,7 @@ mod tests {
             uploads,
             Some("music".into()),
         );
-        let reply = service.handler()(Query::Hello {}).unwrap();
+        let reply = service.handler().execute(Query::Hello {}).unwrap();
         assert_eq!(
             reply["capabilities"],
             json!({"sessionActive":true,"localMetadata":true,"storeReader":"profile"})
