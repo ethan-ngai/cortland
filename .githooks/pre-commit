@@ -17,7 +17,7 @@ EOF
 fi
 
 # Block accidental staging of secrets or Apple Developer keys
-staged_files="$(git diff --cached --name-only --diff-filter=ACM)"
+staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
 if [[ -n "$staged_files" ]]; then
   while IFS= read -r file; do
     case "$file" in
@@ -30,11 +30,17 @@ if [[ -n "$staged_files" ]]; then
     esac
   done <<< "$staged_files"
 
-  # Check formatting when Rust files are staged
-  if echo "$staged_files" | grep -q '\.rs$' && [[ -f Cargo.toml ]]; then
-    if ! cargo fmt --all -- --check; then
-      echo "error: Rust files are not formatted. Run 'cargo fmt --all' and restage." >&2
-      exit 1
-    fi
+  # Check the staged Rust files. rustfmt also follows their `mod` declarations.
+  # Vendored sources keep their upstream formatting.
+  rust_files=()
+  while IFS= read -r file; do
+    case "$file" in
+      vendor/*) ;;
+      *.rs) rust_files+=("$file") ;;
+    esac
+  done <<< "$staged_files"
+  if (( ${#rust_files[@]} )) && ! rustfmt --check "${rust_files[@]}"; then
+    echo "error: Rust files are not formatted. Run 'cargo fmt --all' and restage." >&2
+    exit 1
   fi
 fi
