@@ -88,6 +88,12 @@ install -Dm644 apps/cortland-desktop/linux/cortland.desktop "$data_dir/applicati
 install -Dm644 crates/cortland-ui/assets/brand/cortland-mark.svg "$data_dir/icons/hicolor/scalable/apps/cortland.svg"
 ```
 
+### Build output
+
+Cargo keeps superseded build output. `scripts/prune-target.py` lists units and incremental caches that no build has written for a week, plus leftover object files. Add `--apply` to delete them, or `--days` to change the age. It skips a profile while Cargo is using it. Final binaries and app bundles stay in place, and a build restores anything it still needs.
+
+Development builds carry line tables only. To inspect variables in a debugger, set `CARGO_PROFILE_DEV_DEBUG=full` and `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=packed`.
+
 ## Playback architecture
 
 - **Catalog.** `CatalogProvider` supplies storefront data, artwork, and personal playlists. GPUI loads them in the background. API response shapes stay in `cortland-apple`. `TokenProvider` supplies credentials for Apple Music REST requests.

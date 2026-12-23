@@ -25,6 +25,19 @@ thiserror = "2.0.12"
 cortland-core = { path = "crates/cortland-core" }
 cortland-ui = { path = "crates/cortland-ui" }
 
+# Unpacked debug info, the macOS default, makes every incremental build leave a
+# full set of object files behind that Cargo never deletes. Line tables keep
+# backtraces and breakpoints. For variable inspection, or for source lines in the
+# binary crate itself, build with CARGO_PROFILE_DEV_DEBUG=full and
+# CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=packed.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "off"
+
+# Dependency frames keep their function names.
+[profile.dev.package."*"]
+debug = false
+
 # Atmos decoding and binaural rendering must keep up with the device callback
 # during development builds, including when prerolling a seek.
 [profile.dev.package.openjoc-qmf]
