@@ -135,6 +135,11 @@ impl ResponseCache {
         }
     }
 
+    pub(crate) fn remove(&self, url: &str, token: Option<&str>) {
+        let key = CacheKey::new(url, token);
+        self.store.lock().unwrap().remove(&key);
+    }
+
     pub(crate) fn discard(&self, url: &str, token: Option<&str>, body: &Arc<Vec<u8>>) {
         let key = CacheKey::new(url, token);
         let mut store = self.store.lock().unwrap();

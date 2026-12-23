@@ -1,4 +1,5 @@
 use crate::{
+    album_store::AlbumStore,
     artwork_cache::ArtworkCache,
     response_cache::{CATALOG_TTL, ResponseCache, USER_TTL},
     wire::{Page, Resource, Response},
@@ -113,7 +114,8 @@ pub struct AppleCatalog {
     developer_checks: crate::session::DeveloperChecks,
     user_storefront: StorefrontLookup,
     artwork: ArtworkCache,
-    pub(crate) responses: ResponseCache,
+    pub(crate) responses: Arc<ResponseCache>,
+    albums: Option<Arc<AlbumStore>>,
     enriched_tracks: Mutex<HashMap<String, EnrichedTrack>>,
     pub(crate) lyrics_cache: Mutex<HashMap<String, Vec<cortland_core::LyricLine>>>,
 }
@@ -156,7 +158,8 @@ impl AppleCatalog {
             developer_checks: Default::default(),
             user_storefront: StorefrontLookup::default(),
             artwork: ArtworkCache::default(),
-            responses: ResponseCache::default(),
+            responses: Arc::default(),
+            albums: None,
             enriched_tracks: Mutex::default(),
             lyrics_cache: Mutex::default(),
         }
@@ -270,6 +273,10 @@ impl AppleCatalog {
         if directory.is_some() {
             self.artwork.enable_async_writes();
         }
+        // The directory belongs to one account, so stored pages stay separated too.
+        self.albums = directory
+            .as_ref()
+            .map(|directory| Arc::new(AlbumStore::new(directory.join("albums"))));
         self.artwork.directory = directory;
         self
     }
@@ -343,10 +350,19 @@ impl AppleCatalog {
         } else {
             CATALOG_TTL
         };
+        let albums = self
+            .albums
+            .as_ref()
+            .filter(|_| music_user_token.is_none() && AlbumStore::accepts(url));
         self.tokens.session_read(|| {
+            let (mut stale, mut fetched) = (false, false);
             let bytes = self
                 .responses
                 .get_or_fetch(url.as_str(), music_user_token, ttl, || {
+                    if let Some(stored) = albums.and_then(|albums| albums.load(url)) {
+                        stale = stored.age >= ttl;
+                        return Ok(stored.body);
+                    }
                     let body = self.response_body(
                         music_user_token,
                         timeout,
@@ -364,10 +380,71 @@ impl AppleCatalog {
                     )?;
                     let bytes = read_response_bytes(body)?;
                     self.tokens.check_session()?;
+                    fetched = true;
                     Ok(bytes)
                 })?;
-            self.parse_response(url, music_user_token, &bytes)
+            let parsed = self.parse_response(url, music_user_token, &bytes);
+            if let Some(albums) = albums {
+                if parsed.is_err() {
+                    albums.remove(url);
+                } else if stale {
+                    self.refresh_album(albums, url);
+                } else if fetched {
+                    let (albums, url) = (albums.clone(), url.clone());
+                    // Losing this write only costs a later request.
+                    let _ = std::thread::Builder::new()
+                        .name("cortland-album-save".into())
+                        .spawn(move || albums.save(&url, &bytes));
+                }
+            }
+            parsed
         })
+    }
+
+    /// Replace a stored page behind the reader that just used it.
+    fn refresh_album(&self, albums: &Arc<AlbumStore>, url: &Url) {
+        if !albums.begin_refresh(url) {
+            return;
+        }
+        let (agent, tokens, responses) = (
+            self.agent.clone(),
+            self.tokens.clone(),
+            self.responses.clone(),
+        );
+        let (store, page) = (albums.clone(), url.clone());
+        let refresh = move || {
+            let response =
+                crate::session::read_with_renewal(tokens.as_ref(), &|| true, |developer| {
+                    send_get(&agent, page.as_str(), developer, None, None)
+                });
+            // An offline or rejected refresh leaves the stored page in place.
+            if let Ok(response) = response {
+                match response.status().as_u16() {
+                    200 => {
+                        if let Ok(bytes) = read_response_bytes(response.into_body())
+                            && serde_json::from_slice::<Page>(&bytes).is_ok()
+                            && tokens.check_session().is_ok()
+                        {
+                            store.save(&page, &bytes);
+                            responses.put(page.as_str(), None, 0, CATALOG_TTL, Arc::new(bytes));
+                        }
+                    }
+                    404 | 410 => {
+                        store.remove(&page);
+                        responses.remove(page.as_str(), None);
+                    }
+                    _ => {}
+                }
+            }
+            store.finish_refresh(&page);
+        };
+        if std::thread::Builder::new()
+            .name("cortland-album-refresh".into())
+            .spawn(refresh)
+            .is_err()
+        {
+            albums.finish_refresh(url);
+        }
     }
 
     fn parse_response<T: DeserializeOwned>(
@@ -3469,5 +3546,108 @@ mod tests {
         ] {
             assert!(artwork_limit(&Url::parse(url).unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn stored_albums_replay_after_relaunch_and_refresh_behind_the_reader() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Instant;
+
+        let page = |name: &str| {
+            serde_json::json!({"data":[{"type":"albums","id":"1","attributes":{
+                "name":name,"isComplete":true,"releaseDate":"1999-01-01"}}]})
+            .to_string()
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let launch = |status: u16, body: String| {
+            let mut catalog = AppleCatalog::new(
+                Arc::new(crate::StaticTokenProvider::new(
+                    "developer-secret".into(),
+                    Some("listener-secret".into()),
+                )),
+                Some("us".into()),
+            )
+            .with_artwork_cache(Some(directory.path().to_owned()));
+            let requests = requests.clone();
+            catalog.agent = ureq::config::Config::builder()
+                .middleware(
+                    move |_: ureq::http::Request<ureq::SendBody>,
+                          _: ureq::middleware::MiddlewareNext| {
+                        requests.fetch_add(1, Ordering::Relaxed);
+                        Ok(ureq::http::Response::builder()
+                            .status(status)
+                            .body(ureq::Body::builder().data(body.clone()))
+                            .unwrap())
+                    },
+                )
+                .build()
+                .into();
+            catalog
+        };
+        let name = |catalog: &AppleCatalog, token: Option<&str>| {
+            let url = catalog.catalog_url(&["albums", "1"]).unwrap();
+            catalog
+                .request::<serde_json::Value>(&url, token)
+                .map(|page| page["data"][0]["attributes"]["name"].clone())
+        };
+        let files = || -> Vec<PathBuf> {
+            let albums = directory.path().join("albums");
+            std::fs::read_dir(albums).map_or(Vec::new(), |entries| {
+                entries
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| {
+                        path.extension().is_none()
+                            && !path
+                                .file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .starts_with(".tmp")
+                    })
+                    .collect()
+            })
+        };
+        let wait = |done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        // Personalized responses never reach the disk.
+        let first = launch(200, page("Old"));
+        assert_eq!(name(&first, Some("listener-secret")).unwrap(), "Old");
+        assert!(files().is_empty());
+        assert_eq!(name(&first, None).unwrap(), "Old");
+        wait(&|| !files().is_empty());
+        let stored = files().pop().unwrap();
+        let text = std::fs::read_to_string(&stored).unwrap();
+        assert!(!text.contains("secret"));
+
+        // A page inside its lifetime needs no request after a relaunch.
+        let sent = requests.load(Ordering::Relaxed);
+        assert_eq!(name(&launch(200, page("New")), None).unwrap(), "Old");
+        assert_eq!(requests.load(Ordering::Relaxed), sent);
+
+        let (saved, rest) = text.split_once(' ').unwrap();
+        let aged = format!("{} {rest}", saved.parse::<u64>().unwrap() - 3600);
+        std::fs::write(&stored, &aged).unwrap();
+        let catalog = launch(200, page("New"));
+        assert_eq!(name(&catalog, None).unwrap(), "Old");
+        wait(&|| name(&catalog, None).unwrap() == "New");
+        assert_eq!(requests.load(Ordering::Relaxed), sent + 1);
+        assert!(std::fs::read_to_string(&stored).unwrap().contains("New"));
+
+        // A withdrawn album disappears. A failed refresh keeps the page.
+        std::fs::write(&stored, &aged).unwrap();
+        let catalog = launch(503, String::new());
+        assert_eq!(name(&catalog, None).unwrap(), "Old");
+        wait(&|| requests.load(Ordering::Relaxed) == sent + 2);
+        assert!(stored.exists());
+        let catalog = launch(404, String::new());
+        assert_eq!(name(&catalog, None).unwrap(), "Old");
+        wait(&|| !stored.exists());
+        wait(&|| matches!(name(&catalog, None), Err(CoreError::NotFound(_))));
     }
 }

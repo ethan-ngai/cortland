@@ -1,3 +1,4 @@
+mod album_store;
 mod artwork_cache;
 mod artwork_motion;
 mod catalog;
