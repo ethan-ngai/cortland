@@ -1011,41 +1011,32 @@ pub fn render_artist_section(
         let row = |index: usize, cx: &mut Context<CortlandApp>| {
             render_top_song_row(songs[index].clone(), index, 0..songs.len(), app, &theme, cx)
         };
-        // Rows without a queue swipe can shrink to fit the page, so their height is not known.
-        let fixed_height = !app.playback_pending()
-            && songs
-                .iter()
-                .all(|song| app.supports_song_id(song.playback_id()));
-        if fixed_height {
-            let row_height = rems(SONG_ROW_HEIGHT).to_pixels(rem);
-            let gap = rems(0.75).to_pixels(rem);
-            let mut top = SECTION_CONTENT_TOP.to_pixels(rem);
-            for start in (0..songs.len()).step_by(SONG_BAND) {
-                let end = (start + SONG_BAND).min(songs.len());
-                let height = (row_height + gap) * (end - start) as f32 - gap;
-                page = page.child(viewport.section(
-                    &format!("songs:{start}").into(),
-                    SectionKey {
-                        rem,
-                        variant: end - start,
-                        ..Default::default()
-                    },
-                    Some((top, height)),
-                    window,
-                    cx,
-                    |_, cx| {
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap(gap)
-                            .children((start..end).map(|index| row(index, cx)))
-                    },
-                ));
-                top += height + gap;
-            }
-        } else {
-            page = page.children((0..songs.len()).map(|index| row(index, cx)));
+        let row_height = rems(SONG_ROW_HEIGHT).to_pixels(rem);
+        let gap = rems(0.75).to_pixels(rem);
+        let mut top = SECTION_CONTENT_TOP.to_pixels(rem);
+        for start in (0..songs.len()).step_by(SONG_BAND) {
+            let end = (start + SONG_BAND).min(songs.len());
+            let height = (row_height + gap) * (end - start) as f32 - gap;
+            page = page.child(viewport.section(
+                &format!("songs:{start}").into(),
+                SectionKey {
+                    rem,
+                    variant: end - start,
+                    ..Default::default()
+                },
+                Some((top, height)),
+                window,
+                cx,
+                |_, cx| {
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(gap)
+                        .children((start..end).map(|index| row(index, cx)))
+                },
+            ));
+            top += height + gap;
         }
     }
     let show_status = app.artist_needs_status()
@@ -1374,6 +1365,7 @@ impl RenderOnce for SpringTopSongRow {
             .id(SharedString::from(format!("top-song-{}", self.song.id)))
             .relative()
             .children(self.demand)
+            .flex_none()
             .h(rems(SONG_ROW_HEIGHT))
             .px_2()
             .rounded(SONG_ROW_RADIUS)
