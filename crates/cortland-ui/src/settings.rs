@@ -8,10 +8,12 @@ use crate::{
     assets::CortlandIcon,
     components::{
         glass::{SpringIconButton, icon, sheet_progress},
+        liquid_glass::{GlassKind, LiquidGlass},
         scroll_edge_blur::{ScrollEdgeSurface, scroll_handle, vertical_scroll_viewport},
         settings_controls::{
             SettingsActionButton, SettingsKeycap, SettingsNavItem, flat_opaque_fill,
         },
+        sidebar::SIDEBAR_CONTENT_TOP,
     },
     theme::{COMPACT_SCROLL_EDGE_LENGTHS, display_font},
 };
@@ -450,15 +452,6 @@ impl CortlandApp {
         let is_searching = !trimmed_query.is_empty();
         let active_section = self.preferences.active_section;
 
-        let rem = window.rem_size();
-        let viewport = window.viewport_size();
-        let sheet_w = (viewport.width - rems(3.).to_pixels(rem))
-            .min(rems(58.).to_pixels(rem))
-            .max(rems(36.).to_pixels(rem));
-        let sheet_h = (viewport.height - rems(3.).to_pixels(rem))
-            .min(rems(44.).to_pixels(rem))
-            .max(rems(24.).to_pixels(rem));
-
         let error_text = self.preferences.error.clone();
         let notice_text = self.preferences.status_notice.clone();
         let error_progress =
@@ -503,6 +496,7 @@ impl CortlandApp {
             active_section,
             is_searching,
             &nav_scroll,
+            window,
             cx,
         );
 
@@ -522,65 +516,32 @@ impl CortlandApp {
 
         Some(
             div()
-                .id("playback-settings-scrim")
+                .id("playback-settings-sheet")
                 .absolute()
                 .inset_0()
+                .size_full()
+                .bg(flat_opaque_fill(theme.settings_surface))
+                .track_focus(&focus_handle)
+                .tab_group()
+                .when(progress < 0.999, |sheet| sheet.opacity(progress))
+                .when(open, |sheet| sheet.occlude())
                 .flex()
-                .items_center()
-                .justify_center()
-                .p(rems(1.5))
-                .bg(theme.sheet_scrim.alpha(theme.sheet_scrim.a * progress))
-                .when(open, |scrim| {
-                    scrim.occlude().on_click(
-                        cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
-                    )
-                })
-                .child(
-                    div()
-                        .id("playback-settings-sheet")
-                        .max_w_full()
-                        .rounded(rems(1.25))
-                        .bg(flat_opaque_fill(theme.settings_surface))
-                        .border_1()
-                        .border_color(theme.glass_dock_border)
-                        .shadow(vec![
-                            BoxShadow::new(Pixels::ZERO, px(24.), theme.dock_shadow_color)
-                                .blur_radius(px(58.)),
-                        ])
-                        .track_focus(&focus_handle)
-                        .tab_group()
-                        .w(sheet_w)
-                        .h(sheet_h)
-                        .overflow_hidden()
-                        .relative()
-                        .top(if theme.reduce_motion {
-                            Pixels::ZERO
-                        } else {
-                            rems((1.0 - progress) * 0.5).to_pixels(rem)
-                        })
-                        .when(progress < 0.999, |sheet| sheet.opacity(progress))
-                        .flex()
-                        .flex_row()
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key.as_str() == "/"
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                let already_focused =
-                                    this.preferences.search_input.as_ref().is_some_and(|input| {
-                                        input.read(cx).focus_handle(cx).is_focused(window)
-                                    });
-                                if !already_focused {
-                                    cx.stop_propagation();
-                                    this.focus_settings_search(window, cx);
-                                }
-                            }
-                        }))
-                        .when(open, |sheet| {
-                            sheet.on_click(|_, _, cx| cx.stop_propagation())
-                        })
-                        .child(left_rail)
-                        .child(right_pane),
-                ),
+                .flex_row()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key.as_str() == "/" && !event.keystroke.modifiers.modified()
+                    {
+                        let already_focused =
+                            this.preferences.search_input.as_ref().is_some_and(|input| {
+                                input.read(cx).focus_handle(cx).is_focused(window)
+                            });
+                        if !already_focused {
+                            cx.stop_propagation();
+                            this.focus_settings_search(window, cx);
+                        }
+                    }
+                }))
+                .child(left_rail)
+                .child(right_pane),
         )
     }
 
@@ -593,65 +554,61 @@ impl CortlandApp {
         active_section: SettingsSection,
         is_searching: bool,
         scroll: &ScrollHandle,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = self.theme;
-        let search_border = lerp_color(
-            theme.settings_card_border,
-            theme.glass_dock_border,
-            search_focus_t,
-        );
+        let rem = window.rem_size();
+        let search_w = f32::from(rems(12.25).to_pixels(rem));
+        let search_h = f32::from(rems(2.0).to_pixels(rem));
+        let mut search_glass_theme = theme;
+        search_glass_theme.glass_dock = theme.settings_card_bg;
 
-        let search_box = div()
-            .id("settings-search-box")
-            .w_full()
-            .h(rems(2.0))
-            .px(rems(0.5625))
-            .rounded(rems(0.5625))
-            .bg(theme.settings_control_bg)
-            .border_1()
-            .border_color(search_border)
-            .flex()
-            .items_center()
-            .gap(rems(0.4375))
-            .cursor_text()
-            .on_click(cx.listener(|this, _, window, cx| {
-                cx.stop_propagation();
-                this.focus_settings_search(window, cx);
-            }))
-            .child(icon(
-                CortlandIcon::Search,
-                px(13.5),
-                lerp_color(theme.text_muted, theme.text_primary, search_focus_t),
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_size(rems(0.8125))
-                    .child(Input::new(search_input)),
-            )
-            .child(if has_query {
-                SpringIconButton::new(
-                    "settings-clear-search",
-                    CortlandIcon::Close,
-                    18.,
-                    10.,
-                    false,
-                    theme.text_muted,
-                    theme.row_active,
-                    theme.row_hover,
-                    cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.clear_settings_search(window, cx);
-                    }),
+        let search_box =
+            LiquidGlass::new("settings-search-box", GlassKind::Pill, search_glass_theme)
+                .glass_size(search_w, search_h)
+                .px(rems(0.625))
+                .flex()
+                .items_center()
+                .gap(rems(0.4375))
+                .cursor_text()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_settings_search(window, cx);
+                }))
+                .child(icon(
+                    CortlandIcon::Search,
+                    px(13.5),
+                    lerp_color(theme.text_muted, theme.text_primary, search_focus_t),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_size(rems(0.8125))
+                        .child(Input::new(search_input)),
                 )
-                .accessibility_label(crate::labels::CLEAR_SETTINGS.text())
-                .into_any_element()
-            } else {
-                SettingsKeycap::new("/", theme).into_any_element()
-            });
+                .child(if has_query {
+                    SpringIconButton::new(
+                        "settings-clear-search",
+                        CortlandIcon::Close,
+                        18.,
+                        10.,
+                        false,
+                        theme.text_muted,
+                        theme.row_active,
+                        theme.row_hover,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.clear_settings_search(window, cx);
+                        }),
+                    )
+                    .accessibility_label(crate::labels::CLEAR_SETTINGS.text())
+                    .into_any_element()
+                } else {
+                    SettingsKeycap::new("/", theme).into_any_element()
+                });
 
         let mut nav_list = div()
             .id("settings-nav-scroll")
@@ -738,7 +695,14 @@ impl CortlandApp {
             .border_color(theme.settings_card_border)
             .flex()
             .flex_col()
-            .child(div().flex_none().p(rems(0.75)).child(search_box))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(SIDEBAR_CONTENT_TOP)
+                    .px(rems(0.75))
+                    .pb(rems(0.625))
+                    .child(search_box),
+            )
             .child(
                 vertical_scroll_viewport(
                     nav_list,
@@ -772,87 +736,75 @@ impl CortlandApp {
             section_title(active_section)
         };
 
-        let header = div()
-            .h(rems(3.25))
+        let mut toolbar_glass_theme = theme;
+        toolbar_glass_theme.glass_dock = theme.settings_card_bg;
+        let can_reset = !is_searching && active_section != SettingsSection::Storage;
+        let toolbar_w = if can_reset { 68. } else { 38. };
+        let floating_toolbar = div().absolute().top_4().right_4().child(
+            LiquidGlass::new(
+                "settings-toolbar-actions",
+                GlassKind::Pill,
+                toolbar_glass_theme,
+            )
+            .glass_size(toolbar_w, 34.)
             .flex_none()
-            .px(rems(1.5))
-            .border_b_1()
-            .border_color(theme.row_divider)
             .flex()
             .items_center()
-            .justify_between()
-            .gap(rems(1.))
+            .justify_around()
+            .when(can_reset, |actions| {
+                actions.child(
+                    SpringIconButton::new(
+                        "settings-restore-defaults",
+                        CortlandIcon::RotateCcw,
+                        28.,
+                        14.,
+                        false,
+                        theme.text_primary,
+                        theme.row_active,
+                        theme.row_hover,
+                        cx.listener(move |this, _, _, cx| {
+                            this.reset_settings_section(active_section, cx);
+                        }),
+                    )
+                    .tooltip(crate::labels::RESTORE_DEFAULTS.text(), theme),
+                )
+            })
+            .child(
+                SpringIconButton::new(
+                    "close-playback-settings",
+                    CortlandIcon::Close,
+                    28.,
+                    14.,
+                    false,
+                    theme.text_primary,
+                    theme.row_active,
+                    theme.row_hover,
+                    cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                )
+                .tooltip(crate::labels::CLOSE.text(), theme),
+            ),
+        );
+
+        let page_title = div()
+            .flex()
+            .flex_col()
+            .gap(rems(0.25))
+            .pb(rems(0.25))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(rems(0.4375))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font(display_font())
-                            .text_size(rems(0.9375))
-                            .text_color(theme.text_muted)
-                            .child(crate::labels::SETTINGS.text()),
-                    )
-                    .child(
-                        div()
-                            .font(ui_font())
-                            .text_size(rems(0.875))
-                            .text_color(theme.text_muted)
-                            .child("/"),
-                    )
-                    .child(
-                        div()
-                            .font(display_font())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(rems(0.9375))
-                            .text_color(theme.text_primary)
-                            .truncate()
-                            .child(active_label),
-                    ),
+                    .font(ui_font())
+                    .text_size(rems(0.78125))
+                    .text_color(theme.text_muted)
+                    .child(crate::labels::SETTINGS.text()),
             )
             .child(
                 div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(rems(0.25))
-                    .when(
-                        !is_searching && active_section != SettingsSection::Storage,
-                        |actions| {
-                            actions.child(
-                                SpringIconButton::new(
-                                    "settings-restore-defaults",
-                                    CortlandIcon::RotateCcw,
-                                    28.,
-                                    14.,
-                                    false,
-                                    theme.text_secondary,
-                                    theme.row_active,
-                                    theme.settings_control_hover,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.reset_settings_section(active_section, cx);
-                                    }),
-                                )
-                                .tooltip(crate::labels::RESTORE_DEFAULTS.text(), theme),
-                            )
-                        },
-                    )
-                    .child(
-                        SpringIconButton::new(
-                            "close-playback-settings",
-                            CortlandIcon::Close,
-                            28.,
-                            14.,
-                            false,
-                            theme.text_secondary,
-                            theme.row_active,
-                            theme.settings_control_hover,
-                            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
-                        )
-                        .tooltip(crate::labels::CLOSE.text(), theme),
-                    ),
+                    .font(display_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(rems(1.75))
+                    .line_height(rems(2.05))
+                    .text_color(theme.text_primary)
+                    .child(active_label),
             );
 
         let body_groups = if is_searching {
@@ -866,11 +818,12 @@ impl CortlandApp {
             .top(rems(0.5 * page_remaining))
             .opacity(1. - 0.85 * page_remaining)
             .w_full()
-            .max_w(rems(42.))
+            .max_w(rems(44.))
             .mx_auto()
             .flex()
             .flex_col()
-            .gap(rems(1.5));
+            .gap(rems(1.75))
+            .child(page_title);
 
         if is_searching && body_groups.is_empty() {
             inner = inner.child(
@@ -902,17 +855,17 @@ impl CortlandApp {
         }
 
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .child(header)
             .when_some(error_text, |pane, error| {
                 pane.child(
                     div()
                         .flex_none()
-                        .px(rems(1.5))
+                        .px(rems(2.))
                         .py(rems(0.5625))
                         .bg(theme.accent_soft)
                         .border_b_1()
@@ -928,7 +881,7 @@ impl CortlandApp {
                 pane.child(
                     div()
                         .flex_none()
-                        .px(rems(1.5))
+                        .px(rems(2.))
                         .py(rems(0.5625))
                         .bg(theme.settings_card_bg)
                         .border_b_1()
@@ -947,8 +900,9 @@ impl CortlandApp {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .px(rems(2.))
-                        .py(rems(1.5))
+                        .px(rems(2.5))
+                        .pt(rems(3.25))
+                        .pb(rems(3.5))
                         .child(inner),
                     scroll,
                     ScrollEdgeSurface::Solid(theme.settings_surface),
@@ -956,6 +910,7 @@ impl CortlandApp {
                 )
                 .flex_1(),
             )
+            .child(floating_toolbar)
     }
 }
 

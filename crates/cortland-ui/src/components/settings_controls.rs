@@ -71,29 +71,20 @@ pub fn settings_section_header(title: impl Into<SharedString>, theme: CortlandTh
         .text_size(rems(0.9375))
         .line_height(rems(1.25))
         .text_color(theme.text_primary)
-        .px(rems(0.125))
         .child(title.into())
 }
 
 pub fn settings_card(theme: CortlandTheme, rows: Vec<AnyElement>) -> Div {
-    let mut card = div()
-        .w_full()
-        .rounded(rems(0.75))
-        .bg(flat_opaque_fill(theme.settings_card_bg))
-        .border_1()
-        .border_color(theme.settings_card_border)
-        .overflow_hidden()
-        .flex()
-        .flex_col();
+    let mut group = div().w_full().flex().flex_col();
 
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
-            card = card.child(div().w_full().h(px(1.)).bg(theme.row_divider));
+            group = group.child(div().w_full().h(px(1.)).bg(theme.row_divider));
         }
-        card = card.child(row);
+        group = group.child(row);
     }
 
-    card
+    group
 }
 
 fn settings_row_layout(
@@ -104,7 +95,6 @@ fn settings_row_layout(
 ) -> Div {
     div()
         .w_full()
-        .px(rems(1.))
         .py(rems(0.8125))
         .flex()
         .items_center()
@@ -261,7 +251,9 @@ impl RenderOnce for SettingsToggle {
             hover_t,
         );
         let on_bg = lerp_color(self.theme.accent, self.theme.accent_text, hover_t * 0.25);
+        // Keep alpha below 1.0 so the track stays in GPUI's ordered paint pass above settings_surface.
         let track_bg = lerp_color(off_bg, on_bg, checked_t);
+        let track_bg = track_bg.alpha(track_bg.a.min(0.99));
 
         let thumb_w = TOGGLE_THUMB_BASE + press_t * TOGGLE_THUMB_STRETCH;
         let max_left = TOGGLE_WIDTH - TOGGLE_INSET - thumb_w;
@@ -1074,6 +1066,7 @@ impl RenderOnce for SettingsSelect {
                                     let value = opt.value;
                                     SettingsSelectRow {
                                         id: SharedString::from(format!("{select_id}-item-{index}")),
+                                        glyph: None,
                                         label: opt.label,
                                         selected: is_selected,
                                         theme,
@@ -1178,6 +1171,7 @@ impl RenderOnce for SettingsSelect {
 #[derive(IntoElement)]
 struct SettingsSelectRow {
     id: SharedString,
+    glyph: Option<CortlandIcon>,
     label: SharedString,
     selected: bool,
     theme: CortlandTheme,
@@ -1241,19 +1235,36 @@ impl RenderOnce for SettingsSelectRow {
             .on_click(self.on_click)
             .child(
                 div()
-                    .font(ui_font())
-                    .font_weight(if self.selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
+                    .flex()
+                    .items_center()
+                    .gap(rems(0.5))
+                    .when_some(self.glyph, |row, glyph| {
+                        row.child(icon(
+                            glyph,
+                            px(13.5),
+                            if self.selected {
+                                self.theme.text_primary
+                            } else {
+                                self.theme.text_muted
+                            },
+                        ))
                     })
-                    .text_size(rems(0.8125))
-                    .text_color(if self.selected {
-                        self.theme.text_primary
-                    } else {
-                        self.theme.text_secondary
-                    })
-                    .child(self.label),
+                    .child(
+                        div()
+                            .font(ui_font())
+                            .font_weight(if self.selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_size(rems(0.8125))
+                            .text_color(if self.selected {
+                                self.theme.text_primary
+                            } else {
+                                self.theme.text_secondary
+                            })
+                            .child(self.label),
+                    ),
             )
             .child(
                 div()
