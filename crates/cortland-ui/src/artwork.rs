@@ -11,13 +11,15 @@ use image::{
 };
 use std::{
     borrow::Cow,
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
+    marker::PhantomData,
+    ops::Deref,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
+
+mod resample;
 
 const ANGEL_COVER: &[u8] = include_bytes!("../assets/artwork/angel.jpg");
 const SECRET_OF_US_COVER: &[u8] = include_bytes!("../assets/artwork/secret-of-us.jpg");
@@ -48,12 +50,34 @@ pub struct BackdropAsset {
 
 impl BackdropAsset {
     pub(crate) fn color_field_id(width: usize, height: usize, colors: &[[f32; 3]]) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        (width, height).hash(&mut hasher);
-        for rgb in colors {
-            rgb.map(f32::to_bits).hash(&mut hasher);
+        const SEEDS: [u64; 4] = [
+            0x9e37_79b9_7f4a_7c15,
+            0xc2b2_ae3d_27d4_eb4f,
+            0x1656_67b1_9e37_79f9,
+            0xd6e8_feb8_6659_fd93,
+        ];
+        let mix = |state: u64, value: u64, seed: u64| {
+            let product = u128::from(state ^ value) * u128::from(seed);
+            (product as u64 ^ (product >> 64) as u64).wrapping_add(seed)
+        };
+        let pack =
+            |pair: [f32; 2]| u64::from(pair[0].to_bits()) | u64::from(pair[1].to_bits()) << 32;
+        // Independent lanes keep hashing cheap next to the bake itself.
+        let mut lanes = SEEDS;
+        let (blocks, rest) = colors.as_flattened().as_chunks::<8>();
+        for block in blocks {
+            let pairs = block.as_chunks::<2>().0;
+            for ((lane, pair), seed) in lanes.iter_mut().zip(pairs).zip(SEEDS) {
+                *lane = mix(*lane, pack(*pair), seed);
+            }
         }
-        hasher.finish()
+        for &value in rest {
+            lanes[0] = mix(lanes[0], u64::from(value.to_bits()), SEEDS[0]);
+        }
+        let size = (width as u64) << 32 | height as u64;
+        lanes
+            .into_iter()
+            .fold(size, |state, lane| mix(state, lane, SEEDS[1]))
     }
 
     /// Bilinearly samples the backdrop at normalized window coordinates `u, v ∈ [0, 1]`,
@@ -209,23 +233,23 @@ pub(crate) struct FullscreenCover {
 }
 
 pub(crate) fn load_fullscreen_artwork(id: &str) -> Option<FullscreenCover> {
-    Some(bake_fullscreen_artwork(decode_bundled_cover(id)?))
+    Some(bake_fullscreen_artwork(&decode_bundled_cover(id)?))
 }
 
 pub(crate) fn bake_remote_fullscreen_artwork(bytes: &[u8]) -> Option<FullscreenCover> {
-    Some(bake_fullscreen_artwork(decode_remote_artwork(bytes)?))
+    Some(bake_fullscreen_artwork(&*decode_remote_artwork(bytes)?))
 }
 
 const FULLSCREEN_SPILL_WIDTH: f32 = 1.57;
 pub(crate) const FULLSCREEN_SPILL_HEIGHT: f32 = 1.13;
 
-fn bake_fullscreen_artwork(decoded: image::DynamicImage) -> FullscreenCover {
+fn bake_fullscreen_artwork(decoded: &image::DynamicImage) -> FullscreenCover {
     const SIDE: u32 = 1024;
-    let mut pixels = resize_artwork_to_fill(decoded, SIDE, SIDE).into_rgba8();
+    let mut pixels = resize_artwork_to_fill(decoded, SIDE, SIDE).to_rgba8();
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    let reduced = image::imageops::resize(&pixels, SIDE / 4, SIDE / 4, FilterType::Triangle);
+    let reduced = resample::resize(&pixels, (SIDE / 4, SIDE / 4), FilterType::Triangle);
     finish_fullscreen_cover(pixels, reduced, 144)
 }
 
@@ -241,8 +265,8 @@ pub(crate) fn bake_fullscreen_motion(source: image::RgbaImage) -> FullscreenCove
     };
     // Oversample before filtering to retain small accents without scanning a UHD frame.
     let sample_side = (BLUR_SIDE * 3).min(side);
-    let sampled = image::imageops::resize(&sharp, sample_side, sample_side, FilterType::Nearest);
-    let reduced = image::imageops::resize(&sampled, BLUR_SIDE, BLUR_SIDE, FilterType::Triangle);
+    let sampled = resample::nearest(&sharp, sample_side, sample_side);
+    let reduced = resample::resize(&sampled, (BLUR_SIDE, BLUR_SIDE), FilterType::Triangle);
     finish_fullscreen_cover(sharp, reduced, BLUR_SIDE)
 }
 
@@ -305,8 +329,8 @@ impl HeroFraming {
             let top = if h >= w { 0 } else { (h - height) / 2 };
             image::imageops::crop_imm(&source, (w - width) / 2, top, width, height).to_image()
         };
-        let sampled = image::imageops::resize(&pixels, 288, 288, FilterType::Nearest);
-        let reduced = image::imageops::resize(&sampled, 96, 96, FilterType::Triangle);
+        let sampled = resample::nearest(&pixels, 288, 288);
+        let reduced = resample::resize(&sampled, (96, 96), FilterType::Triangle);
         let (soft, diffuse, sigma) = artwork_blurs(&reduced);
         // Keep only the right quarter as a sharp overlay. Both endpoints come
         // from this frame, so the panel spring never waits for another decode.
@@ -366,9 +390,12 @@ impl HeroFraming {
             let bottom = a * smootherstep(lerp(0.32, 0.5, portrait), 1., v);
             for (pixel, &shade) in row.zip(&left) {
                 let strength = lerp(shade * left_strength, 1., bottom);
-                for (c, t) in pixel.0.iter_mut().zip(tint) {
-                    *c = lerp(*c as f32, t, strength).round() as u8;
+                let [b, g, r, alpha] = pixel.0.map(f32::from);
+                let mut shaded = [b, g, r, alpha];
+                for (channel, tint) in shaded.iter_mut().zip([tint[0], tint[1], tint[2], alpha]) {
+                    *channel = lerp(*channel, tint, strength);
                 }
+                pixel.0 = shaded.map(|channel| channel.round() as u8);
             }
         }
     }
@@ -385,7 +412,7 @@ impl FullscreenExposure {
     // motion frame, keeping resizing and per-pixel work off the render thread.
     fn new(soft: &image::RgbaImage) -> Self {
         const SIDE: u32 = 64;
-        let samples = image::imageops::resize(soft, SIDE, SIDE, FilterType::Triangle);
+        let samples = resample::resize(soft, (SIDE, SIDE), FilterType::Triangle);
         let mut dark = image::RgbaImage::new(SIDE, SIDE);
         let mut light = image::RgbaImage::new(SIDE, SIDE);
         for (x, y, pixel) in samples.enumerate_pixels() {
@@ -421,11 +448,10 @@ fn finish_fullscreen_cover(
     let mut portrait = if pixels.width() > PORTRAIT_SIDE_LIMIT {
         let target = PORTRAIT_SIDE_LIMIT;
         if pixels.width() > target * 2 {
-            let sampled =
-                image::imageops::resize(&pixels, target * 2, target * 2, FilterType::Nearest);
-            image::imageops::resize(&sampled, target, target, FilterType::Triangle)
+            let sampled = resample::nearest(&pixels, target * 2, target * 2);
+            resample::resize(&sampled, (target, target), FilterType::Triangle)
         } else {
-            image::imageops::resize(&pixels, target, target, FilterType::Triangle)
+            resample::resize(&pixels, (target, target), FilterType::Triangle)
         }
     } else {
         pixels.clone()
@@ -450,8 +476,13 @@ fn feather_fullscreen_cover(
     let width = pixels.width();
     let blur_height = soft.height();
     // Expand only the columns. Sample the two neighboring blur rows as each output row is baked.
-    let soft = image::imageops::resize(soft, width, blur_height, FilterType::Triangle);
-    let diffuse = image::imageops::resize(diffuse, width, blur_height, FilterType::Triangle);
+    let [soft, diffuse] = [soft, diffuse].map(|blur| -> Vec<f32> {
+        resample::resize(blur, (width, blur_height), FilterType::Triangle)
+            .as_raw()
+            .iter()
+            .map(|&channel| f32::from(channel))
+            .collect()
+    });
     let row_bytes = width as usize * 4;
     let span = width.saturating_sub(1).max(1) as f32;
     let vertical_span = pixels.height().saturating_sub(1).max(1) as f32;
@@ -467,6 +498,12 @@ fn feather_fullscreen_cover(
         })
         .collect();
     let sharp_columns = horizontal.partition_point(|weights| weights[0] == 0.);
+    // One weight per channel lets each row blend as a flat run of floats.
+    let channels =
+        |weight: usize| -> Vec<f32> { horizontal.iter().flat_map(|w| [w[weight]; 4]).collect() };
+    let (softness, diffusion) = (channels(0), channels(1));
+    let mut blended = vec![0_f32; row_bytes];
+    let mut target = vec![0_f32; row_bytes];
     let pixels: &mut [u8] = pixels.as_mut();
     for (y, row) in pixels.chunks_exact_mut(row_bytes).enumerate() {
         let [vertical_soft, vertical_diffuse, vertical_alpha] =
@@ -480,41 +517,46 @@ fn feather_fullscreen_cover(
         let top = blur_y as usize;
         let bottom = (top + 1).min(last_blur_row);
         let row_mix = blur_y - top as f32;
-        let [soft_top, soft_bottom, diffuse_top, diffuse_bottom] = [
-            (soft.as_raw(), top),
-            (soft.as_raw(), bottom),
-            (diffuse.as_raw(), top),
-            (diffuse.as_raw(), bottom),
-        ]
-        .map(|(bytes, row)| &bytes[row * row_bytes..][..row_bytes]);
-        for (x, (pixel, &[softness, diffusion, fade])) in row
+        let start = first_column * 4;
+        let row = &mut row[start..];
+        let blended = &mut blended[start..];
+        let target = &mut target[start..];
+        for (blended, &channel) in blended.iter_mut().zip(&*row) {
+            *blended = f32::from(channel);
+        }
+        for (blur, weights, floor) in [
+            (&soft, &softness, vertical_soft),
+            (&diffuse, &diffusion, vertical_diffuse),
+        ] {
+            let [above, below] = [top, bottom].map(|row| &blur[row * row_bytes..][..row_bytes]);
+            lerp_rows(target, &above[start..], &below[start..], row_mix);
+            soften_row(blended, target, &weights[start..], floor);
+        }
+        for ((blended, pixel), [_, _, fade]) in blended
             .as_chunks_mut::<4>()
             .0
             .iter_mut()
-            .zip(&horizontal)
-            .enumerate()
-            .skip(first_column)
+            .zip(row.as_chunks::<4>().0)
+            .zip(&horizontal[first_column..])
         {
-            let softness = lerp(softness, 1., vertical_soft);
-            let diffusion = lerp(diffusion, 1., vertical_diffuse);
-            let alpha = vertical_alpha * (1. - fade);
-            pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
-            for (c, channel) in pixel[..3].iter_mut().enumerate() {
-                let i = x * 4 + c;
-                let soft = lerp(f32::from(soft_top[i]), f32::from(soft_bottom[i]), row_mix);
-                let diffuse = lerp(
-                    f32::from(diffuse_top[i]),
-                    f32::from(diffuse_bottom[i]),
-                    row_mix,
-                );
-                *channel = lerp(
-                    lerp(f32::from(*channel), soft, softness),
-                    diffuse,
-                    diffusion,
-                )
-                .round() as u8;
-            }
+            blended[3] = f32::from(pixel[3]) * (vertical_alpha * (1. - fade));
         }
+        for (channel, blended) in row.iter_mut().zip(blended) {
+            *channel = blended.round() as u8;
+        }
+    }
+}
+
+// Separate passes over few slices let the compiler prove they don't overlap.
+fn lerp_rows(output: &mut [f32], above: &[f32], below: &[f32], mix: f32) {
+    for ((output, &above), &below) in output.iter_mut().zip(above).zip(below) {
+        *output = lerp(above, below, mix);
+    }
+}
+
+fn soften_row(row: &mut [f32], target: &[f32], weights: &[f32], floor: f32) {
+    for ((channel, &target), &weight) in row.iter_mut().zip(target).zip(weights) {
+        *channel = lerp(*channel, target, lerp(weight, 1., floor));
     }
 }
 
@@ -853,7 +895,8 @@ fn bake_fallback_cover(backdrop: &BackdropAsset, size: u32) -> CoverArt {
 }
 
 pub(crate) fn bake_remote_cover(bytes: &[u8], side: u32) -> Option<CoverArt> {
-    let decoded = resize_artwork_to_fill(decode_remote_artwork(bytes)?, side, side);
+    let decoded = decode_remote_artwork(bytes)?;
+    let decoded = resize_artwork_to_fill(&decoded, side, side);
     Some(bake_squircle_cover(&decoded, side))
 }
 
@@ -874,16 +917,16 @@ impl CardArtworkSize {
 
 pub(crate) fn bake_remote_card(bytes: &[u8], size: CardArtworkSize) -> Option<CoverArt> {
     let decoded = decode_remote_artwork(bytes)?;
-    let decoded = match size {
-        CardArtworkSize::Fixed((width, height)) => resize_artwork_to_fill(decoded, width, height),
+    let card = match size {
+        CardArtworkSize::Fixed((width, height)) => resize_artwork_to_fill(&decoded, width, height),
         CardArtworkSize::Natural(side) if decoded.width().max(decoded.height()) > side => {
-            decoded.resize(side, side, FilterType::Triangle)
+            Cow::Owned(decoded.resize(side, side, FilterType::Triangle))
         }
-        CardArtworkSize::Natural(_) => decoded,
+        CardArtworkSize::Natural(_) => Cow::Borrowed(&*decoded),
     };
-    let (width, height) = (decoded.width(), decoded.height());
-    let waveform_gradient = extract_waveform_gradient(&decoded, true);
-    let mut bgra = decoded.into_rgba8();
+    let (width, height) = (card.width(), card.height());
+    let waveform_gradient = extract_waveform_gradient(&card, true);
+    let mut bgra = card.to_rgba8();
     let mask = squircle_mask((width, height));
     for (pixel, &alpha) in bgra
         .as_flat_samples_mut()
@@ -909,7 +952,7 @@ pub(crate) fn bake_remote_backdrops(bytes: &[u8]) -> Option<[BackdropAsset; 2]> 
 }
 
 pub(crate) fn bake_remote_portrait(bytes: &[u8]) -> Option<CoverImage> {
-    Some(bake_feathered_portrait(&decode_remote_artwork(bytes)?))
+    Some(bake_feathered_portrait(&*decode_remote_artwork(bytes)?))
 }
 
 pub(crate) fn hero_fits_budget(bytes: &[u8], budget: usize) -> bool {
@@ -929,7 +972,7 @@ pub(crate) fn hero_fits_budget(bytes: &[u8], budget: usize) -> bool {
 pub(crate) fn bake_remote_hero(bytes: &[u8]) -> Option<(CoverImage, [BackdropAsset; 2])> {
     let decoded = decode_remote_artwork(bytes)?;
     let backdrops = artwork_backdrops(&decoded);
-    Some((CoverImage::from_rgba(decoded.into_rgba8()), backdrops))
+    Some((CoverImage::from_rgba(decoded.to_rgba8()), backdrops))
 }
 
 #[derive(Clone)]
@@ -940,9 +983,10 @@ pub(crate) struct ArtworkWithBleed {
 }
 
 pub(crate) fn bake_remote_avatar(bytes: &[u8]) -> Option<ArtworkWithBleed> {
-    let avatar = resize_artwork_to_fill(decode_remote_artwork(bytes)?, 96, 96);
+    let decoded = decode_remote_artwork(bytes)?;
+    let avatar = resize_artwork_to_fill(&decoded, 96, 96);
     Some(ArtworkWithBleed {
-        image: CoverImage::from_rgba(avatar.into_rgba8()),
+        image: CoverImage::from_rgba(avatar.to_rgba8()),
         bleed: 0,
     })
 }
@@ -990,22 +1034,15 @@ fn resize_artwork_crop(
     (out_w, out_h): (u32, u32),
     filter: FilterType,
 ) -> image::RgbImage {
+    let crop = (crop_x, crop_y, crop_w, crop_h);
     match decoded {
-        image::DynamicImage::ImageRgb8(rgb) => image::imageops::resize(
-            &*image::imageops::crop_imm(rgb, crop_x, crop_y, crop_w, crop_h),
-            out_w,
-            out_h,
-            filter,
-        ),
-        image::DynamicImage::ImageRgba8(rgba) => {
-            image::DynamicImage::ImageRgba8(image::imageops::resize(
-                &*image::imageops::crop_imm(rgba, crop_x, crop_y, crop_w, crop_h),
-                out_w,
-                out_h,
-                filter,
-            ))
-            .into_rgb8()
+        image::DynamicImage::ImageRgb8(rgb) => {
+            resample::resize_crop(rgb, crop, (out_w, out_h), filter)
         }
+        image::DynamicImage::ImageRgba8(rgba) => image::DynamicImage::ImageRgba8(
+            resample::resize_crop(rgba, crop, (out_w, out_h), filter),
+        )
+        .into_rgb8(),
         _ => decoded
             .crop_imm(crop_x, crop_y, crop_w, crop_h)
             .resize_exact(out_w, out_h, filter)
@@ -1014,24 +1051,77 @@ fn resize_artwork_crop(
 }
 
 fn resize_artwork_to_fill(
-    decoded: image::DynamicImage,
+    decoded: &image::DynamicImage,
     width: u32,
     height: u32,
-) -> image::DynamicImage {
+) -> Cow<'_, image::DynamicImage> {
     let (source_width, source_height) = (decoded.width(), decoded.height());
     if (source_width, source_height) == (width, height) {
-        decoded
+        Cow::Borrowed(decoded)
     } else if u64::from(source_width) * u64::from(height)
         == u64::from(source_height) * u64::from(width)
     {
-        decoded.resize_exact(width, height, FilterType::Triangle)
+        Cow::Owned(resample::resize_exact(
+            decoded,
+            (width, height),
+            FilterType::Triangle,
+        ))
     } else {
-        decoded.resize_to_fill(width, height, FilterType::Triangle)
+        // Cover the target, then trim the longer side evenly.
+        let scale = (f64::from(width) / f64::from(source_width))
+            .max(f64::from(height) / f64::from(source_height));
+        let [scaled_width, scaled_height] = [source_width, source_height]
+            .map(|side| (f64::from(side) * scale).round().max(1.) as u32);
+        let scaled =
+            resample::resize_exact(decoded, (scaled_width, scaled_height), FilterType::Triangle);
+        let left = scaled_width.saturating_sub(width) / 2;
+        let top = scaled_height.saturating_sub(height) / 2;
+        Cow::Owned(scaled.crop_imm(left, top, width, height))
     }
 }
 
-fn decode_remote_artwork(bytes: &[u8]) -> Option<image::DynamicImage> {
-    decode_remote_image(bytes).map(trim_letterbox)
+/// Decoded pixels shared by the jobs currently baking the same download.
+struct DecodedArtwork<'a> {
+    image: Arc<OnceLock<Option<image::DynamicImage>>>,
+    // The address identifies the download only while its bytes stay borrowed.
+    bytes: PhantomData<&'a [u8]>,
+}
+
+impl Deref for DecodedArtwork<'_> {
+    type Target = image::DynamicImage;
+
+    fn deref(&self) -> &Self::Target {
+        self.image.get().unwrap().as_ref().unwrap()
+    }
+}
+
+/// A cover and its backdrop arrive together. Overlapping bakes wait for one decode,
+/// and the pixels are freed with the last of them.
+fn decode_remote_artwork(bytes: &[u8]) -> Option<DecodedArtwork<'_>> {
+    type Decode = OnceLock<Option<image::DynamicImage>>;
+    static ACTIVE: Mutex<Vec<(usize, usize, Weak<Decode>)>> = Mutex::new(Vec::new());
+
+    let (address, length) = (bytes.as_ptr().addr(), bytes.len());
+    let image = {
+        let mut active = ACTIVE.lock().unwrap();
+        active.retain(|(_, _, decode)| decode.strong_count() > 0);
+        let shared = active
+            .iter()
+            .find(|(start, len, _)| (*start, *len) == (address, length))
+            .and_then(|(_, _, decode)| decode.upgrade());
+        shared.unwrap_or_else(|| {
+            let decode = Arc::new(OnceLock::new());
+            active.push((address, length, Arc::downgrade(&decode)));
+            decode
+        })
+    };
+    image
+        .get_or_init(|| decode_remote_image(bytes).map(trim_letterbox))
+        .is_some()
+        .then_some(DecodedArtwork {
+            image,
+            bytes: PhantomData,
+        })
 }
 
 fn trim_letterbox(mut image: image::DynamicImage) -> image::DynamicImage {
@@ -1118,7 +1208,7 @@ struct SquircleMask {
 }
 
 fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
-    use std::{collections::HashMap, sync::Mutex};
+    use std::collections::HashMap;
 
     type Masks = HashMap<(u32, u32), Arc<OnceLock<Arc<SquircleMask>>>>;
     static MASKS: OnceLock<Mutex<Masks>> = OnceLock::new();
@@ -1194,9 +1284,7 @@ fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
         _ if decoded.width() == size && decoded.height() == size => Cow::Owned(decoded.to_rgb8()),
         _ if size <= 144 => Cow::Owned(decoded.thumbnail_exact(size, size).into_rgb8()),
         _ => Cow::Owned(
-            decoded
-                .resize_exact(size, size, FilterType::Triangle)
-                .into_rgb8(),
+            resample::resize_exact(decoded, (size, size), FilterType::Triangle).into_rgb8(),
         ),
     };
     let mask = squircle_mask((size, size));
@@ -1209,13 +1297,9 @@ fn bake_squircle_cover(decoded: &image::DynamicImage, size: u32) -> CoverArt {
         .zip(bgra_raw.as_chunks_mut::<4>().0.iter_mut())
         .zip(&mask.alpha)
     {
-        if alpha == 0 {
-            continue;
-        }
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = alpha;
+        // Transparent corners stay zeroed. A mask keeps the loop free of branches.
+        let covered = if alpha == 0 { 0 } else { 255 };
+        *dst = [src[2] & covered, src[1] & covered, src[0] & covered, alpha];
     }
     let bgra =
         image::RgbaImage::from_raw(size, size, bgra_raw).expect("cover buffer matches dimensions");
@@ -1271,14 +1355,14 @@ fn blurred_backdrop_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
     // high-contrast cover details dissolve into a broad, cohesive color wash
     // rather than patchy blobs.
     let (blur_w, blur_h) = (BACKDROP_WIDTH, BACKDROP_HEIGHT);
-    let small = decoded
-        .resize_exact(blur_w as u32, blur_h as u32, FilterType::Triangle)
-        .to_rgb8();
+    let small = resample::resize_exact(
+        decoded,
+        (blur_w as u32, blur_h as u32),
+        FilterType::Triangle,
+    )
+    .into_rgb8();
 
-    let mut rgb = vec![[0.0_f32; 3]; blur_w * blur_h];
-    for (i, px) in small.pixels().enumerate() {
-        rgb[i] = [f32::from(px[0]), f32::from(px[1]), f32::from(px[2])];
-    }
+    let mut rgb: Vec<_> = small.pixels().map(|px| px.0.map(f32::from)).collect();
     blur_field(&mut rgb, (blur_w, blur_h), (24, 16), 6);
     rgb
 }
@@ -1292,19 +1376,13 @@ fn grade_backdrop(rgb: &[[f32; 3]], waveform: &[[f32; 3]], dark: bool) -> Backdr
     };
 
     // Keep compact graded RGB field for Liquid Glass Snell backdrop sampling
-    let mut graded_rgb = vec![[0.0_f32; 3]; blur_w * blur_h];
-    for y in 0..blur_h {
-        let ny = y as f32 / (blur_h - 1) as f32;
-        for x in 0..blur_w {
-            let nx = x as f32 / (blur_w - 1) as f32;
-            let blended = grade_backdrop_pixel(rgb[y * blur_w + x], nx, ny, base, dark);
-            graded_rgb[y * blur_w + x] = [
-                (blended[0] / 255.0).clamp(0.0, 1.0),
-                (blended[1] / 255.0).clamp(0.0, 1.0),
-                (blended[2] / 255.0).clamp(0.0, 1.0),
-            ];
-        }
-    }
+    let graded_rgb: Vec<_> = rgb
+        .iter()
+        .zip(backdrop_mix(dark))
+        .map(|(&color, &mix)| {
+            grade_backdrop_pixel(color, base, mix).map(|channel| (channel / 255.0).clamp(0.0, 1.0))
+        })
+        .collect();
 
     // Extract 6-column 2D spatial color gradient directly from the blurred album cover
     // (preserving left-to-right and top-to-bottom cover color geography like Alcove).
@@ -1356,59 +1434,42 @@ fn extract_waveform_gradient(decoded: &image::DynamicImage, dark: bool) -> [(Hsl
 }
 
 fn extract_waveform_gradient_rgb(rgb: &image::RgbImage, dark: bool) -> [(Hsla, Hsla); 6] {
-    let (gw, gh) = (WAVEFORM_WIDTH, WAVEFORM_HEIGHT);
-    let (iw, ih) = rgb.dimensions();
-    let crop_h = ((iw as f32 * gh as f32) / gw as f32)
-        .round()
-        .clamp(1.0, ih as f32) as u32;
-    let crop_y = (ih.saturating_sub(crop_h)) / 2;
-    let small = image::imageops::resize(
-        &*image::imageops::crop_imm(rgb, 0, crop_y, iw, crop_h),
-        gw as u32,
-        gh as u32,
+    let small = resample::resize_crop(
+        rgb,
+        waveform_crop(rgb.dimensions()),
+        (WAVEFORM_WIDTH as u32, WAVEFORM_HEIGHT as u32),
         FilterType::Triangle,
     );
-    let mut grid = vec![[0.0_f32; 3]; gw * gh];
-    for (slot, px) in grid.iter_mut().zip(small.as_raw().as_chunks::<3>().0) {
-        *slot = [
-            f32::from(px[0]) / 255.0,
-            f32::from(px[1]) / 255.0,
-            f32::from(px[2]) / 255.0,
-        ];
-    }
-    blur_field(&mut grid, (gw, gh), (5, 5), 3);
-    waveform_gradient(&grid, dark)
+    waveform_gradient(&blurred_waveform(&small), dark)
 }
 
 fn waveform_field(decoded: &image::DynamicImage) -> Vec<[f32; 3]> {
-    // Aspect-fill center crop (24x15, matching the waveform's ~1.6:1 horizontal frame)
-    // just like Alcove's masked artwork layer: naturally crops out top title text
-    // (e.g. Secret of Us) and extreme bottom corner borders (e.g. Angel).
-    let (gw, gh) = (WAVEFORM_WIDTH, WAVEFORM_HEIGHT);
-    let (iw, ih) = (decoded.width(), decoded.height());
-    let crop_h = ((iw as f32 * gh as f32) / gw as f32)
-        .round()
-        .clamp(1.0, ih as f32) as u32;
-    let crop_y = (ih.saturating_sub(crop_h)) / 2;
-    let small = resize_artwork_crop(
+    blurred_waveform(&resize_artwork_crop(
         decoded,
-        (0, crop_y, iw, crop_h),
-        (gw as u32, gh as u32),
+        waveform_crop((decoded.width(), decoded.height())),
+        (WAVEFORM_WIDTH as u32, WAVEFORM_HEIGHT as u32),
         FilterType::Triangle,
-    );
+    ))
+}
 
-    let mut grid = vec![[0.0_f32; 3]; gw * gh];
-    for (i, px) in small.pixels().enumerate() {
-        grid[i] = [
-            f32::from(px[0]) / 255.0,
-            f32::from(px[1]) / 255.0,
-            f32::from(px[2]) / 255.0,
-        ];
-    }
+// Aspect-fill center crop (24x15, matching the waveform's ~1.6:1 horizontal frame)
+// just like Alcove's masked artwork layer: naturally crops out top title text
+// (e.g. Secret of Us) and extreme bottom corner borders (e.g. Angel).
+fn waveform_crop((width, height): (u32, u32)) -> resample::Crop {
+    let crop_height = ((width as f32 * WAVEFORM_HEIGHT as f32) / WAVEFORM_WIDTH as f32)
+        .round()
+        .clamp(1.0, height as f32) as u32;
+    (0, (height - crop_height) / 2, width, crop_height)
+}
+
+fn blurred_waveform(small: &image::RgbImage) -> Vec<[f32; 3]> {
+    let mut grid: Vec<_> = small
+        .pixels()
+        .map(|px| px.0.map(|channel| f32::from(channel) / 255.0))
+        .collect();
     // Smooth cover blur (3 passes of r=5 on 24x15): dissolves dark silhouettes
     // cleanly while preserving each cover's real 2D spatial gradient.
-    blur_field(&mut grid, (gw, gh), (5, 5), 3);
-
+    blur_field(&mut grid, (WAVEFORM_WIDTH, WAVEFORM_HEIGHT), (5, 5), 3);
     grid
 }
 
@@ -1476,29 +1537,38 @@ fn waveform_gradient(grid: &[[f32; 3]], dark: bool) -> [(Hsla, Hsla); 6] {
     })
 }
 
-fn grade_backdrop_pixel(
-    mut color: [f32; 3],
-    nx: f32,
-    ny: f32,
-    base: [f32; 3],
-    dark: bool,
-) -> [f32; 3] {
+fn grade_backdrop_pixel(mut color: [f32; 3], base: [f32; 3], mix: f32) -> [f32; 3] {
     let luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
     for c in &mut color {
         *c = (luma + (*c - luma) * 1.22).clamp(0.0, 255.0);
     }
-    let vertical_calm = (1.0 - ny * 0.56).clamp(0.28, 1.0);
-    let hero_boost = 1.0 + smooth_falloff(((nx - 0.34) * 1.1).hypot(ny - 0.24), 0.72) * 0.35;
-    let mix = if dark {
-        (0.28 * vertical_calm * hero_boost).clamp(0.08, 0.42)
-    } else {
-        (0.16 * vertical_calm * hero_boost).clamp(0.04, 0.24)
-    };
     [
         lerp(base[0], color[0], mix),
         lerp(base[1], color[1], mix),
         lerp(base[2], color[2], mix),
     ]
+}
+
+/// How much artwork color each backdrop pixel keeps over the canvas.
+fn backdrop_mix(dark: bool) -> &'static [f32] {
+    static MIX: [OnceLock<Vec<f32>>; 2] = [const { OnceLock::new() }; 2];
+    MIX[usize::from(dark)].get_or_init(|| {
+        (0..BACKDROP_HEIGHT)
+            .flat_map(|y| (0..BACKDROP_WIDTH).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let nx = x as f32 / (BACKDROP_WIDTH - 1) as f32;
+                let ny = y as f32 / (BACKDROP_HEIGHT - 1) as f32;
+                let vertical_calm = (1.0 - ny * 0.56).clamp(0.28, 1.0);
+                let hero_boost =
+                    1.0 + smooth_falloff(((nx - 0.34) * 1.1).hypot(ny - 0.24), 0.72) * 0.35;
+                if dark {
+                    (0.28 * vertical_calm * hero_boost).clamp(0.08, 0.42)
+                } else {
+                    (0.16 * vertical_calm * hero_boost).clamp(0.04, 0.24)
+                }
+            })
+            .collect()
+    })
 }
 
 fn generate_fallback_backdrop(palette: ArtworkPalette, dark: bool) -> BackdropAsset {
@@ -1887,7 +1957,7 @@ mod tests {
         let source = image::RgbaImage::from_fn(1024, 1024, |x, _| {
             image::Rgba([if x % 2 == 0 { 0 } else { 255 }, 90, 120, 255])
         });
-        let artwork = bake_fullscreen_artwork(source.into()).image;
+        let artwork = bake_fullscreen_artwork(&source.into()).image;
         let side = artwork.size().width.0 as usize;
         let pixels = artwork.0.image.as_bytes(0).unwrap();
         let channel = |x: usize, y: usize, c: usize| pixels[(y * side + x) * 4 + c];
@@ -2102,6 +2172,22 @@ mod tests {
         assert!(owner.upgrade().is_some());
         drop(source);
         assert!(owner.upgrade().is_none());
+    }
+
+    #[test]
+    fn overlapping_bakes_share_one_decode_and_free_it() {
+        let bytes = LATE_NIGHT_DRIVE_COVER.to_vec();
+        let first = decode_remote_artwork(&bytes).unwrap();
+        let second = decode_remote_artwork(&bytes).unwrap();
+        assert!(Arc::ptr_eq(&first.image, &second.image));
+        let copy = bytes.clone();
+        let other = decode_remote_artwork(&copy).unwrap();
+        assert!(!Arc::ptr_eq(&first.image, &other.image));
+
+        let pixels = Arc::downgrade(&first.image);
+        drop((first, second));
+        assert!(pixels.upgrade().is_none());
+        assert!(decode_remote_artwork(b"not an image").is_none());
     }
 
     #[test]
