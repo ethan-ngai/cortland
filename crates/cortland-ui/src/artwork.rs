@@ -1207,18 +1207,37 @@ struct SquircleMask {
     shade: Arc<RenderImage>,
 }
 
-fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
-    use std::collections::HashMap;
+type Masks = std::collections::HashMap<(u32, u32), Arc<OnceLock<Arc<SquircleMask>>>>;
 
-    type Masks = HashMap<(u32, u32), Arc<OnceLock<Arc<SquircleMask>>>>;
+/// Trimmed artwork comes in arbitrary shapes, so idle masks only stay within a budget.
+fn release_unused_masks(masks: &mut Masks) {
+    const MASK_BUDGET: usize = 16 * 1024 * 1024;
+    let bytes: usize = masks
+        .values()
+        .filter_map(|slot| Some(slot.get()?.alpha.len() * 5))
+        .sum();
+    if bytes > MASK_BUDGET {
+        masks.retain(|_, slot| {
+            slot.get().is_none_or(|mask| {
+                Arc::strong_count(mask) > 1 || Arc::strong_count(&mask.shade) > 1
+            })
+        });
+    }
+}
+
+fn squircle_mask((width, height): (u32, u32)) -> Arc<SquircleMask> {
     static MASKS: OnceLock<Mutex<Masks>> = OnceLock::new();
     let slot = {
         let mut masks = MASKS.get_or_init(Mutex::default).lock().unwrap();
-        let slot = masks.entry((width, height)).or_default();
-        if let Some(mask) = slot.get() {
-            return mask.clone();
+        if let Some(slot) = masks.get(&(width, height)) {
+            if let Some(mask) = slot.get() {
+                return mask.clone();
+            }
+            slot.clone()
+        } else {
+            release_unused_masks(&mut masks);
+            masks.entry((width, height)).or_default().clone()
         }
-        slot.clone()
     };
     // Share a single build per size while allowing other sizes to build concurrently.
     slot.get_or_init(|| {
@@ -2172,6 +2191,23 @@ mod tests {
         assert!(owner.upgrade().is_some());
         drop(source);
         assert!(owner.upgrade().is_none());
+    }
+
+    #[test]
+    fn idle_masks_are_released_while_shades_in_use_stay_shared() {
+        let mut masks = Masks::default();
+        for side in 0..40 {
+            let shade = image::RgbaImage::new(1, 1);
+            let mask = Arc::new(SquircleMask {
+                alpha: vec![0; 1024 * 1024],
+                shade: Arc::new(RenderImage::new([image::Frame::new(shade)])),
+            });
+            masks.insert((side, side), Arc::new(OnceLock::from(mask)));
+        }
+        let shade = masks[&(7, 7)].get().unwrap().shade.clone();
+        release_unused_masks(&mut masks);
+        assert_eq!(masks.len(), 1);
+        assert!(Arc::ptr_eq(&masks[&(7, 7)].get().unwrap().shade, &shade));
     }
 
     #[test]
