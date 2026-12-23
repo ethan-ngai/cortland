@@ -453,19 +453,7 @@ fn finish_fullscreen_cover(
     spill_side: u32,
 ) -> FullscreenCover {
     let (soft, diffuse, sigma) = artwork_blurs(&reduced);
-    // Keep the extra framing bounded for UHD motion. Only the visible image is uploaded.
-    const PORTRAIT_SIDE_LIMIT: u32 = 1024;
-    let mut portrait = if pixels.width() > PORTRAIT_SIDE_LIMIT {
-        let target = PORTRAIT_SIDE_LIMIT;
-        if pixels.width() > target * 2 {
-            let sampled = resample::nearest(&pixels, target * 2, target * 2);
-            resample::resize(&sampled, (target, target), FilterType::Triangle)
-        } else {
-            resample::resize(&pixels, (target, target), FilterType::Triangle)
-        }
-    } else {
-        pixels.clone()
-    };
+    let mut portrait = pixels.clone();
     feather_fullscreen_cover(&mut pixels, &soft, &diffuse, true);
     feather_fullscreen_cover(&mut portrait, &soft, &diffuse, false);
     FullscreenCover {
