@@ -17,6 +17,10 @@ use crate::{
         item_menu::MenuTarget,
         loading_indicator::loading_indicator,
         playback_glyph::PlaybackGlyph,
+        queue_layout::{
+            QUEUE_REORDER_DAMPING, QUEUE_REORDER_RESPONSE, QUEUE_REVEAL_RISE, QUEUE_ROW_STRIDE,
+            QueueLayout, QueueRowGeometry, QueueRowSource,
+        },
         scroll_edge_blur::{ScrollEdgeSurface, scroll_edge_blur},
         song_artwork::SongArtwork,
         song_queue_swipe::SongQueueSwipe,
@@ -55,12 +59,12 @@ const LYRIC_SCROLL_SPRING: Spring = Spring::new(Duration::from_millis(460)).with
 const LYRIC_BREAK_SPRING: Spring = Spring::new(Duration::from_millis(380)).with_epsilon(0.001);
 const PANEL_SPRING: Spring = Spring::new(Duration::from_millis(320)).with_damping(0.84);
 const TAB_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_damping(0.92);
-const QUEUE_REORDER_SPRING: Spring = Spring::new(Duration::from_millis(280)).with_damping(0.82);
+const QUEUE_REORDER_SPRING: Spring =
+    Spring::new(QUEUE_REORDER_RESPONSE).with_damping(QUEUE_REORDER_DAMPING);
 const QUEUE_HOVER_SPRING: Spring = Spring::new(Duration::from_millis(165)).with_damping(0.88);
 const QUEUE_PRESS_SPRING: Spring = Spring::new(Duration::from_millis(170)).with_damping(0.62);
 
 const QUEUE_ROW_H: f32 = 50.0;
-const QUEUE_ROW_STRIDE: f32 = 54.0;
 const QUEUE_ARTWORK_SIZE: Pixels = px(36.);
 const QUEUE_SOURCE_ARTWORK_SIZE: Pixels = px(17.);
 const LYRICS_STAGGER_STEP_SECS: f32 = 0.032;
@@ -2143,10 +2147,15 @@ fn render_queue_body(
     let repeat_one = repeat_count.is_some() && app.playback_state().repeat == RepeatMode::One;
     let heading_h = f32::from(window.pixel_snap(rems(1.75).to_pixels(window.rem_size())));
     let reorder_motion = QUEUE_REORDER_SPRING.with_travel(!theme.reduce_motion);
-    let has_source = !repeat_one
-        && app
-            .upcoming_queue_entries()
-            .any(|(entry, _)| entry.placement.is_none());
+    let layout = window
+        .use_keyed_state("queue-row-layout", cx, |_, _| {
+            Rc::new(RefCell::new(QueueLayout::default()))
+        })
+        .read(cx)
+        .clone();
+    let mut rows = layout.borrow_mut();
+    rows.read_upcoming(app, repeat_one);
+    let has_source = !repeat_one && rows.has_source();
     let repeat_summary = repeat_count.filter(|_| !has_source);
     let show_repeat_source_header = repeat_summary.is_some() && !repeat_one;
     let repeated_track = app.current_track().filter(|_| repeat_one);
@@ -2172,64 +2181,35 @@ fn render_queue_body(
         window,
         cx,
     );
-    let mut layout = QueueRowLayout {
-        height: if repeat_one { repeat_height } else { 0. },
-        motion: reorder_motion,
-    };
-    let mut previous_section = None;
-    let mut rows: Vec<_> = app
-        .upcoming_queue_entries()
-        .filter(|(entry, _)| !repeat_one || entry.placement.is_some())
-        .map(|(entry, track)| {
-            let section = QueueSection::for_placement(entry.placement);
-            let heading = (previous_section != Some(section)).then(|| {
-                layout.height += heading_h;
-                section
-            });
-            previous_section = Some(section);
-            layout.push(
-                queue_row_id(entry.source_index, track),
-                track,
-                QueueRowEntry::Upcoming(entry.source_index),
-                heading,
-                window,
-                cx,
-            )
-        })
-        .collect();
-    let can_reorder_upcoming = rows.len() > 1;
-    let repeat_top = if repeat_one { 0. } else { layout.height };
-    if !repeat_one {
-        layout.height += repeat_height;
-    }
+    let upcoming_h = rows.upcoming_height(heading_h);
+    let can_reorder_upcoming = rows.upcoming_len() > 1;
+    let repeat_top = if repeat_one { 0. } else { upcoming_h };
 
     let show_autoplay = has_autoplay_tracks || autoplay_loading.is_some();
     labels.can_clear_autoplay = has_autoplay_tracks;
     let autoplay_top = spring(
         "queue-autoplay-top",
-        layout.height,
+        upcoming_h + repeat_height,
         reorder_motion,
         window,
         cx,
     );
-    let autoplay_start = rows.len();
-    let autoplay_revision = app.autoplay_revision();
-    if show_autoplay {
-        layout.height += heading_h;
-        rows.extend(autoplay.map(|track| {
-            layout.push(
-                format!("autoplay-{}", track.id).into(),
-                track,
-                QueueRowEntry::Autoplay {
-                    revision: autoplay_revision,
-                    occurrence: app.autoplay_occurrence(track),
-                },
-                None,
-                window,
-                cx,
-            )
-        }));
-    }
+    let (lead, trail) = if repeat_one {
+        (repeat_height, 0.)
+    } else {
+        (0., repeat_height)
+    };
+    rows.place(
+        lead,
+        heading_h,
+        (
+            trail + if show_autoplay { heading_h } else { 0. },
+            autoplay.map(|track| track.id.as_str()),
+        ),
+        !theme.reduce_motion,
+        window,
+        cx,
+    );
     let repeat_top = spring("queue-repeat-top", repeat_top, reorder_motion, window, cx);
     let repeat_alpha = spring(
         "queue-repeat-opacity",
@@ -2239,39 +2219,23 @@ fn render_queue_body(
         cx,
     )
     .clamp(0., 1.);
-    for section in [0..autoplay_start, autoplay_start..rows.len()] {
-        let mut below = None;
-        for row in rows[section].iter_mut().rev() {
-            row.below = below;
-            below = Some(row.entry.occurrence());
-        }
-    }
-    for index in 1..autoplay_start {
-        if rows[index].heading.is_none() {
-            let [above, below] = [index - 1, index]
-                .map(|index| SongRow::new(rows[index].entry.occurrence(), &rows[index].track_id));
-            rows[index - 1].neighbors[1] = Some(below);
-            rows[index].neighbors[0] = Some(above);
-        }
-    }
     let queue_end = SongDropTarget::QueueGap(None);
     // With no rows to draw a line between, the whole panel lights up.
-    let panel_highlight = (autoplay_start == 0)
+    let panel_highlight = (rows.upcoming_len() == 0)
         .then(|| drop_highlight(app, "queue-drop", &queue_end, rems(0.75), window, cx))
         .flatten();
     app.scroll_during_drag(scroll, Edges::default());
-    let list_h = layout.reveal_rows(&mut rows, window, cx);
-    let mut previous_bottom = 0.;
-    let headings: Vec<_> = rows
-        .iter_mut()
-        .filter_map(|row| {
-            let gap = (row.slot_y - previous_bottom).clamp(0., heading_h);
-            previous_bottom = row.slot_y + QUEUE_ROW_STRIDE;
-            row.heading
-                .take()
-                .map(|title| (title, row.slot_y - gap, gap / heading_h))
-        })
-        .collect();
+    let list_h = spring(
+        "queue-list-height",
+        rows.height(),
+        reorder_motion,
+        window,
+        cx,
+    )
+    .max(0.);
+    let headings = rows.headings(heading_h);
+    let can_reorder_autoplay = rows.autoplay_len() > 1;
+    drop(rows);
     let pins = window
         .use_keyed_state("queue-interaction-pins", cx, |_, _| {
             Rc::new(QueueInteractionPins::default())
@@ -2279,7 +2243,6 @@ fn render_queue_body(
         .read(cx)
         .clone();
     let app_entity = cx.entity();
-    let can_reorder_autoplay = rows.len() - autoplay_start > 1;
 
     let app_ref = app_entity.downgrade();
     let availability = app.queue_availability();
@@ -2418,6 +2381,22 @@ fn render_queue_body(
                         theme,
                         text_scale,
                     };
+                    let layout = layout.borrow();
+                    let shown = !mask.is_empty()
+                        && bounds.left() < clip.right()
+                        && bounds.right() > clip.left();
+                    // A row still being revealed sits slightly above its slot.
+                    let range = shown.then(|| {
+                        (
+                            f32::from(clip.top() - bounds.top()) - QUEUE_ROW_H,
+                            f32::from(clip.bottom() - bounds.top()) + QUEUE_REVEAL_RISE,
+                        )
+                    });
+                    let rows = layout.rows_near(
+                        (!eager).then_some(range.unwrap_or_default()),
+                        pinned.and_then(|entry| entry.row(context.app, &layout)),
+                        list_h,
+                    );
                     [Some(
                         div()
                             .relative()
@@ -2442,19 +2421,10 @@ fn render_queue_body(
                                         ))
                                 },
                             ))
-                            .children(rows.into_iter().filter_map(|slot| {
-                                let top = bounds.top() + px(slot.top());
-                                (eager
-                                    || pinned == Some(slot.entry)
-                                    || mask.size.width > Pixels::ZERO
-                                        && mask.size.height > Pixels::ZERO
-                                        && bounds.left() < clip.right()
-                                        && bounds.right() > clip.left()
-                                        && top < clip.bottom()
-                                        && top + px(QUEUE_ROW_H) > clip.top())
-                                .then(|| context.build(slot, window, cx))
-                                .flatten()
-                            }))
+                            .children(
+                                rows.into_iter()
+                                    .filter_map(|row| context.build(row, window, cx)),
+                            )
                             .into_any_element(),
                     )]
                 })
@@ -2767,74 +2737,6 @@ fn queue_repeat_status(count: usize, one: bool, theme: CortlandTheme) -> impl In
         })
 }
 
-struct QueueRowLayout {
-    height: f32,
-    motion: Spring,
-}
-
-impl QueueRowLayout {
-    fn push(
-        &mut self,
-        id: SharedString,
-        track: &Track,
-        entry: QueueRowEntry,
-        heading: Option<QueueSection>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> QueueRowSlot {
-        let slot_y = spring(
-            ("queue-y", id.clone()),
-            self.height,
-            self.motion,
-            window,
-            cx,
-        );
-        self.height += QUEUE_ROW_STRIDE;
-        QueueRowSlot {
-            id,
-            heading,
-            track_id: track.id.clone(),
-            entry,
-            below: None,
-            neighbors: [None, None],
-            slot_y,
-            reveal_alpha: 1.,
-        }
-    }
-
-    fn reveal_rows(&self, rows: &mut [QueueRowSlot], window: &mut Window, cx: &mut App) -> f32 {
-        let height = spring("queue-list-height", self.height, self.motion, window, cx).max(0.);
-        // Clipped rows still constrain the row above them. The list edge staggers new tail rows.
-        let mut bottom = height;
-        for row in rows.iter_mut().rev() {
-            row.reveal_alpha = ((bottom - (row.slot_y + QUEUE_ROW_STRIDE * 0.45))
-                / (QUEUE_ROW_STRIDE * 0.55))
-                .clamp(0., 1.);
-            bottom = bottom.min(row.slot_y);
-        }
-        height
-    }
-}
-
-struct QueueRowSlot {
-    id: SharedString,
-    heading: Option<QueueSection>,
-    track_id: String,
-    entry: QueueRowEntry,
-    /// The occurrence under this one in the same list.
-    below: Option<usize>,
-    /// The upcoming songs touching this row, with no heading between them.
-    neighbors: [Option<SongRow>; 2],
-    slot_y: f32,
-    reveal_alpha: f32,
-}
-
-impl QueueRowSlot {
-    fn top(&self) -> f32 {
-        self.slot_y - (1. - self.reveal_alpha) * 6.
-    }
-}
-
 #[derive(Default)]
 struct QueueInteractionPins {
     swipe: Cell<Option<QueueRowEntry>>,
@@ -2855,36 +2757,56 @@ struct QueueRowContext<'a> {
 impl QueueRowContext<'_> {
     fn build(
         &self,
-        slot: QueueRowSlot,
+        slot: QueueRowGeometry,
         window: &mut Window,
         cx: &mut Context<CortlandApp>,
     ) -> Option<SpringQueueRow> {
-        let entry = slot.entry;
-        let top = slot.top();
         let generation = self.generation;
-        let (track, link, can_reorder, above, below) = match entry {
-            QueueRowEntry::Upcoming(occurrence) => {
-                let track = self.app.library_track(&slot.track_id)?;
+        let (track, id, entry, link, can_reorder, above, below) = match slot.source {
+            QueueRowSource::Upcoming(offset) => {
+                let (order, start) = self.app.queue_order();
+                let queued = |offset: usize| {
+                    let entry = order.get(start + offset)?;
+                    Some((entry.source_index, self.app.library_track(&entry.id)?))
+                };
+                let (occurrence, track) = queued(offset)?;
+                let neighbors = slot.neighbors.map(|offset| {
+                    let (occurrence, track) = queued(offset?)?;
+                    Some(SongRow::new(occurrence, &track.id))
+                });
+                let below = slot
+                    .below
+                    .and_then(|offset| Some(order.get(start + offset)?.source_index));
                 (
                     track,
+                    format!("queue-{}-{occurrence}", track.id),
+                    QueueRowEntry::Upcoming(occurrence),
                     SongRowLink::new(
                         self.app,
                         MenuTarget::queue_song(&track.id, generation, occurrence),
                         self.entity.clone(),
                     )
-                    .between(self.app, slot.neighbors),
+                    .between(self.app, neighbors),
                     self.can_reorder_upcoming,
                     SongDropTarget::QueueGap(Some(occurrence)),
-                    SongDropTarget::QueueGap(slot.below),
+                    SongDropTarget::QueueGap(below),
                 )
             }
-            QueueRowEntry::Autoplay {
-                revision,
-                occurrence,
-            } => {
-                let track = self.app.autoplay_track(&slot.track_id)?;
+            QueueRowSource::Autoplay(offset) => {
+                let track = self.app.autoplay_tracks().nth(offset)?;
+                let revision = self.app.autoplay_revision();
+                let occurrence = self.app.autoplay_occurrence(track);
+                let below = slot
+                    .below
+                    .and_then(|offset| self.app.autoplay_tracks().nth(offset))
+                    .map(|track| self.app.autoplay_occurrence(track));
                 (
                     track,
+                    format!("autoplay-{}", track.id),
+                    QueueRowEntry::Autoplay {
+                        revision,
+                        occurrence,
+                    },
                     SongRowLink::autoplay(
                         self.app,
                         &track.id,
@@ -2894,13 +2816,14 @@ impl QueueRowContext<'_> {
                     ),
                     self.can_reorder_autoplay,
                     SongDropTarget::AutoplayGap(Some(occurrence)),
-                    SongDropTarget::AutoplayGap(slot.below),
+                    SongDropTarget::AutoplayGap(below),
                 )
             }
         };
+        let id = SharedString::from(id);
         let gaps = song_gap_zones(
             self.app,
-            slot.id.clone(),
+            id.clone(),
             above,
             below,
             slot.below.is_none(),
@@ -2929,17 +2852,19 @@ impl QueueRowContext<'_> {
             })
         });
         let app = self.entity.clone();
+        let top = slot.top();
+        let track_id = track.id.clone();
         let mut row = self.track_row(
             track,
-            slot.id,
+            id,
             false,
             link,
             Box::new(move |_, _, cx| {
                 let _ = app.update(cx, |app, cx| match entry {
                     QueueRowEntry::Upcoming(occurrence) => {
-                        app.play_queue_entry(occurrence, &slot.track_id, cx)
+                        app.play_queue_entry(occurrence, &track_id, cx)
                     }
-                    QueueRowEntry::Autoplay { .. } => app.play_autoplay_entry(&slot.track_id, cx),
+                    QueueRowEntry::Autoplay { .. } => app.play_autoplay_entry(&track_id, cx),
                 });
             }),
         );
@@ -3194,9 +3119,20 @@ enum QueueRowEntry {
 }
 
 impl QueueRowEntry {
-    fn occurrence(self) -> usize {
+    /// This entry's row, if the queue still holds it.
+    fn row(self, app: &CortlandApp, layout: &QueueLayout) -> Option<usize> {
         match self {
-            Self::Upcoming(occurrence) | Self::Autoplay { occurrence, .. } => occurrence,
+            Self::Upcoming(occurrence) => layout.upcoming_row(occurrence),
+            Self::Autoplay {
+                revision,
+                occurrence,
+            } => app
+                .autoplay_tracks()
+                .position(|track| {
+                    revision == app.autoplay_revision()
+                        && app.autoplay_occurrence(track) == occurrence
+                })
+                .map(|offset| layout.upcoming_len() + offset),
         }
     }
 
@@ -3296,10 +3232,6 @@ impl QueueRowVisual {
 struct QueueRowInteract {
     hovered: bool,
     pressed: bool,
-}
-
-fn queue_row_id(source_index: usize, track: &Track) -> SharedString {
-    format!("queue-{}-{source_index}", track.id).into()
 }
 
 /// Spring-animated Playing Next row keyed by queue entry:

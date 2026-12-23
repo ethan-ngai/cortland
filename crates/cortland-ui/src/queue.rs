@@ -445,6 +445,17 @@ impl CortlandApp {
         }
     }
 
+    /// The playback order and the position of its first upcoming entry.
+    pub(crate) fn queue_order(&self) -> (&Arc<Vec<QueuedTrack>>, usize) {
+        (&self.playback_order, self.upcoming_queue_start())
+    }
+
+    /// Changes when a queued song can have lost its details. Songs held
+    /// outside library collections keep theirs for as long as they are queued.
+    pub(crate) fn queue_details_revision(&self) -> u64 {
+        self.library.track_revision()
+    }
+
     pub(crate) fn queue_generation(&self) -> u64 {
         self.queue_generation
     }

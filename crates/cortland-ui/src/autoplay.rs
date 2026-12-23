@@ -166,10 +166,6 @@ impl CortlandApp {
             .filter(|_| self.autoplay_enabled() && self.playback.repeat == RepeatMode::Off)
     }
 
-    pub(crate) fn autoplay_track(&self, id: &str) -> Option<&Track> {
-        self.autoplay_tracks().find(|track| track.id == id)
-    }
-
     pub(crate) fn autoplay_revision(&self) -> u64 {
         self.autoplay.revision
     }

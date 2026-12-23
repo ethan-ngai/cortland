@@ -152,6 +152,11 @@ impl CatalogCache {
         Some(self.collection_track_revisions[position])
     }
 
+    /// Changes when a listed collection's tracks can have changed.
+    pub fn track_revision(&self) -> u64 {
+        self.collection_track_revisions.iter().sum()
+    }
+
     pub fn artist(&self, id: &str) -> Option<&Artist> {
         self.artist_indices
             .get(id)

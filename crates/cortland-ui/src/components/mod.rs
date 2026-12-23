@@ -18,6 +18,7 @@ pub mod now_playing_dock;
 pub(crate) mod playback_glyph;
 mod pointer_region;
 pub(crate) mod prose;
+mod queue_layout;
 pub(crate) mod scroll_edge_blur;
 mod scroll_gesture;
 pub mod settings_controls;
