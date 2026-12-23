@@ -919,7 +919,7 @@ impl CortlandApp {
         );
     }
 
-    pub(super) fn playing_lyrics_result(&self) -> Option<&CoreResult<Vec<LyricLine>>> {
+    pub(super) fn playing_lyrics_result(&self) -> Option<&CoreResult<Arc<Vec<LyricLine>>>> {
         self.live
             .as_ref()?
             .lyrics

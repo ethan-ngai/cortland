@@ -1,6 +1,8 @@
 mod clock;
 mod follow_stagger;
+mod pane;
 mod pronunciation;
+mod timeline;
 mod vocal_lift;
 mod voice;
 
@@ -47,6 +49,7 @@ use std::{
     hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -82,6 +85,7 @@ enum LyricsFollowTarget {
     Break(usize),
 }
 
+use timeline::Timeline;
 use voice::WrappedLyricRow;
 
 #[derive(Clone)]
@@ -173,7 +177,7 @@ pub(crate) fn render_companion_with_bounds(
     (panel, Some(bounds))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct FullscreenCompanion {
     pub(crate) padding: Pixels,
     pub(crate) text_scale: f32,
@@ -191,16 +195,6 @@ pub(crate) fn render_companion_content(
     cx: &mut Context<CortlandApp>,
 ) -> Div {
     let theme = app.theme();
-    let lyrics = app.current_lyrics();
-    let audio_time = app.lyrics_playhead();
-    let clock = clock::LyricClock::new(lyrics, app.playback_state().active_quality);
-    let playhead = clock.lyric_time(audio_time);
-    let loading = app.lyrics_loading();
-    let writers: Vec<String> = app
-        .current_track()
-        .map(|t| t.writers.clone())
-        .unwrap_or_default();
-
     let tab_t = spring(
         "companion-tab-queue",
         if tab == CompanionTab::Queue {
@@ -214,18 +208,6 @@ pub(crate) fn render_companion_content(
     )
     .clamp(0.0, 1.0);
     let lyrics_alpha = (1.0 - tab_t).clamp(0.0, 1.0);
-    if tab == CompanionTab::Lyrics
-        && app.playback_state().is_playing
-        && !app.playback_pending()
-        && !theme.reduce_motion
-        && lyrics_needs_animation_frame(
-            lyrics,
-            playhead,
-            app.app_settings().lyrics.highlight_mode == LyricHighlightMode::WordByWord,
-        )
-    {
-        window.request_animation_frame();
-    }
     let queue_alpha = tab_t;
     let queue_fade_lengths = fullscreen.map_or(QUEUE_SCROLL_EDGE_LENGTHS, |style| {
         [
@@ -254,35 +236,18 @@ pub(crate) fn render_companion_content(
                 div()
                     .absolute()
                     .inset_0()
-                    .flex()
-                    .flex_col()
                     .opacity(lyrics_alpha)
-                    .child(render_lyrics_body(
-                        app.playback_state().current_track_id.clone(),
-                        lyrics,
-                        audio_time,
-                        clock,
-                        writers,
-                        loading,
-                        app.lyrics_status(),
-                        app.can_retry_lyrics(),
-                        panel_w,
-                        fullscreen,
-                        &app.app_settings().lyrics,
-                        &theme,
-                        &surface,
+                    .child(pane::lyrics_pane(
+                        pane::PaneProps {
+                            tab_open: tab == CompanionTab::Lyrics,
+                            panel_w,
+                            fullscreen,
+                            surface: surface.clone(),
+                        },
                         &lyrics_scroll,
                         window,
                         cx,
-                    ))
-                    .when(!loading && !lyrics.is_empty(), |el| {
-                        el.child(scroll_edge_blur(
-                            &lyrics_scroll,
-                            Axis::Vertical,
-                            surface.clone(),
-                            LYRICS_SCROLL_EDGE_LENGTHS,
-                        ))
-                    }),
+                    )),
             )
         })
         .when(queue_alpha > 0.01, |el| {
@@ -316,26 +281,51 @@ pub(crate) fn render_companion_content(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_lyrics_body(
+struct LyricsContent {
     track_id: Option<String>,
-    lyrics: &[LyricLine],
+    lines: Arc<Vec<LyricLine>>,
+    timeline: Rc<Timeline>,
+    /// Playback is moving and word or break animation may follow it.
+    animate: bool,
     playhead: Duration,
     clock: clock::LyricClock,
     writers: Vec<String>,
     loading: bool,
     status: &'static str,
     retry: bool,
-    panel_w: f32,
-    fullscreen: Option<FullscreenCompanion>,
-    settings: &LyricsSettings,
-    theme: &CortlandTheme,
-    surface: &ScrollEdgeSurface,
+    settings: LyricsSettings,
+    theme: CortlandTheme,
+}
+
+fn render_lyrics_body(
+    app: &Entity<CortlandApp>,
+    content: LyricsContent,
+    props: &pane::PaneProps,
     lyrics_scroll: &ScrollHandle,
     window: &mut Window,
-    cx: &mut Context<CortlandApp>,
+    cx: &mut App,
 ) -> AnyElement {
-    let theme = *theme;
+    let LyricsContent {
+        track_id,
+        lines,
+        timeline,
+        animate,
+        playhead,
+        clock,
+        writers,
+        loading,
+        status,
+        retry,
+        settings,
+        theme,
+    } = content;
+    let lyrics = lines.as_slice();
+    let pane::PaneProps {
+        panel_w,
+        fullscreen,
+        ref surface,
+        ..
+    } = *props;
     let reduce_motion = theme.reduce_motion || cx.reduce_motion();
     let transition_state = window.use_keyed_state("lyrics-track-transition", cx, |_, _| {
         LyricsTrackTransition::default()
@@ -443,7 +433,7 @@ fn render_lyrics_body(
                         "lyrics-retry",
                         crate::labels::RETRY.text(),
                         theme,
-                        cx.listener(|app, _, _, cx| app.retry_lyrics(cx)),
+                        window.listener_for(app, |app, _, _, cx| app.retry_lyrics(cx)),
                     ),
                 ))
             })
@@ -459,9 +449,6 @@ fn render_lyrics_body(
         cx,
     );
     let centered = settings.alignment == LyricAlignment::Centered;
-    let has_duet = lyrics
-        .iter()
-        .any(|line| line.vocalist == LyricVocalist::Secondary);
     let scale = if let Some(style) = fullscreen {
         scale * crate::theme::fullscreen_lyric_size(panel_w, style.text_scale) / 26.
     } else {
@@ -471,7 +458,7 @@ fn render_lyrics_body(
     let line_h = scale * if compact { 29.0 } else { 32.5 };
     let mut pad_l = if compact { 18.0_f32 } else { 24.0_f32 };
     let mut pad_r = if compact { 22.0_f32 } else { 32.0_f32 };
-    if centered || has_duet {
+    if centered || timeline.has_duet {
         let sym = pad_l.min(pad_r);
         pad_l = sym;
         pad_r = sym;
@@ -605,7 +592,7 @@ fn render_lyrics_body(
     let word_by_word = settings.highlight_mode == LyricHighlightMode::WordByWord;
     let next = lyrics.partition_point(|line| line.start <= playhead);
     let follow_index = next.checked_sub(1);
-    let active_break = break_at(lyrics, next, playhead);
+    let active_break = break_at(&timeline, next, playhead);
     let follow_target = active_break
         .map(|(idx, _, _)| LyricsFollowTarget::Break(idx))
         .or_else(|| follow_index.map(LyricsFollowTarget::Line));
@@ -643,7 +630,6 @@ fn render_lyrics_body(
     let mut follow_h = line_h;
     let mut rendered_items = Vec::with_capacity(lyrics.len());
     let eager_rows = window.is_a11y_active();
-    let app = cx.entity();
     let scale_factor = window.scale_factor();
     let device_height = |logical: f32| (logical * scale_factor).round();
     for (idx, line) in lyrics.iter().enumerate() {
@@ -655,46 +641,48 @@ fn render_lyrics_body(
             TextAlign::Left
         };
 
-        let break_row =
-            instrumental_break_before(lyrics, idx).and_then(|(break_start, break_end)| {
-                let is_break_active = (break_start..break_end).contains(&playhead);
-                let break_open = spring(
-                    (idx, "lyric-break-open"),
-                    if is_break_active { 1.0_f32 } else { 0.0 },
-                    LYRIC_BREAK_SPRING.with_travel(!reduce_motion && !changed_track),
-                    window,
-                    cx,
-                )
-                .clamp(0.0, 1.0);
-                let break_h = INSTRUMENTAL_SLOT_H * break_open;
-                if follow_target == Some(LyricsFollowTarget::Break(idx)) {
-                    follow_top = line_top;
-                    follow_h = break_h;
-                }
-                // Collapse the extra gap with the dots so the surrounding rows never jump.
-                line_top += (INSTRUMENTAL_SLOT_H + gap) * break_open;
-                (break_open > 0.0).then(|| {
-                    div()
-                        .pb(px(gap * break_open))
-                        .child(render_instrumental_break(
-                            idx,
-                            break_start,
-                            break_end,
-                            clock,
-                            playhead,
-                            break_open,
-                            break_h,
-                            line_align,
-                            &theme,
-                            reduce_motion,
-                            transition_state.clone(),
-                            cx,
-                        ))
-                })
-            });
+        let timing = &timeline.rows[idx];
+        let break_row = timing.break_before.and_then(|(break_start, break_end)| {
+            let is_break_active = (break_start..break_end).contains(&playhead);
+            let break_open = spring(
+                (idx, "lyric-break-open"),
+                if is_break_active { 1.0_f32 } else { 0.0 },
+                LYRIC_BREAK_SPRING.with_travel(!reduce_motion && !changed_track),
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.0);
+            let break_h = INSTRUMENTAL_SLOT_H * break_open;
+            if follow_target == Some(LyricsFollowTarget::Break(idx)) {
+                follow_top = line_top;
+                follow_h = break_h;
+            }
+            // Collapse the extra gap with the dots so the surrounding rows never jump.
+            line_top += (INSTRUMENTAL_SLOT_H + gap) * break_open;
+            (break_open > 0.0).then(|| {
+                div()
+                    .pb(px(gap * break_open))
+                    .child(render_instrumental_break(
+                        idx,
+                        break_start,
+                        break_end,
+                        clock,
+                        playhead,
+                        break_open,
+                        break_h,
+                        line_align,
+                        &theme,
+                        reduce_motion,
+                        transition_state.clone(),
+                        animate,
+                        app,
+                        window,
+                    ))
+            })
+        });
 
         let started = line.start <= playhead;
-        let vocal_end = line.vocal_end();
+        let vocal_end = timing.vocal_end;
         let before_vocal_end = vocal_end.is_none_or(|end| playhead < end);
         let is_active = started
             && ((follow_target == Some(LyricsFollowTarget::Line(idx))
@@ -743,7 +731,7 @@ fn render_lyrics_body(
             if is_active {
                 1.0
             } else {
-                vocal_lift::line_envelope(line, playhead).max(focus_t)
+                vocal_lift::line_envelope(timing.sung_until, playhead).max(focus_t)
             }
         } else {
             0.0
@@ -765,7 +753,7 @@ fn render_lyrics_body(
         );
         let click_transition = transition_state.clone();
 
-        let on_click = cx.listener(move |this, _, _, cx| {
+        let on_click = window.listener_for(app, move |this, _, _, cx| {
             click_transition.update(cx, |st, _| {
                 st.user_detached = false;
                 st.in_viewport_since = None;
@@ -773,7 +761,8 @@ fn render_lyrics_body(
             });
             this.seek_to(seek_to, cx);
         });
-        let app = app.clone();
+        let row_lines = lines.clone();
+        let sweeping = animate && use_sweep && timing.is_moving(playhead);
         let lyric_font = lyric_font.clone();
         let subline_font = subline_font.clone();
         let wrapped = wrapped.clone();
@@ -857,6 +846,9 @@ fn render_lyrics_body(
         };
         rendered_items.push(move |stagger_y, window: &Window| {
             let row = if eager_rows {
+                if sweeping {
+                    window.request_animation_frame();
+                }
                 build_row(line, window, stagger_y)
             } else {
                 viewport_element_with_style(
@@ -865,16 +857,16 @@ fn render_lyrics_body(
                         min_size: size(Length::Auto, px(min_height.min(slot_h)).into()),
                         ..Default::default()
                     },
-                    move |bounds, window, cx| {
+                    move |bounds, window, _| {
                         let clip = window.content_mask().bounds.dilate(px(64.));
                         // Keep the hovered row alive until its hover-exit event.
                         if !lyric_hovered && !clip.intersects(&bounds) {
                             return [None];
                         }
-                        [app.read(cx)
-                            .current_lyrics()
-                            .get(idx)
-                            .map(|line| build_row(line, window, stagger_y))]
+                        if sweeping {
+                            window.request_animation_frame();
+                        }
+                        [Some(build_row(&row_lines[idx], window, stagger_y))]
                     },
                 )
                 .into_any_element()
@@ -1155,41 +1147,6 @@ fn is_active_in_viewport(top: f32, height: f32, scroll_y: f32, viewport_h: f32) 
     top >= view_top && (top + height) <= view_bottom
 }
 
-fn lyrics_needs_animation_frame(
-    lyrics: &[LyricLine],
-    playhead: Duration,
-    word_by_word: bool,
-) -> bool {
-    if active_instrumental_break(lyrics, playhead).is_some() {
-        return true;
-    }
-    if !word_by_word {
-        return false;
-    }
-    let has_spans = lyrics.iter().any(|line| {
-        !line.spans.is_empty()
-            || line.background.iter().any(|bg| {
-                !bg.vocal.spans.is_empty()
-                    || bg
-                        .romanization
-                        .as_ref()
-                        .is_some_and(|r| !r.spans.is_empty())
-            })
-            || line
-                .romanization
-                .as_ref()
-                .is_some_and(|rom| !rom.spans.is_empty())
-    });
-    if !has_spans {
-        return false;
-    }
-    let settle_tail = Duration::from_millis(700);
-    lyrics.last().is_some_and(|last| {
-        last.vocal_end()
-            .is_none_or(|end| playhead <= end.saturating_add(settle_tail))
-    })
-}
-
 fn inactive_line_alpha(
     is_past: bool,
     distance: usize,
@@ -1243,20 +1200,12 @@ fn instrumental_break_before(lyrics: &[LyricLine], idx: usize) -> Option<(Durati
     (gap >= INTERLUDE_BREAK_MIN).then_some((prev_end, line.start))
 }
 
-fn active_instrumental_break(
-    lyrics: &[LyricLine],
-    playhead: Duration,
-) -> Option<(usize, Duration, Duration)> {
-    let next = lyrics.partition_point(|line| line.start <= playhead);
-    break_at(lyrics, next, playhead)
-}
-
 fn break_at(
-    lyrics: &[LyricLine],
+    timeline: &Timeline,
     next: usize,
     playhead: Duration,
 ) -> Option<(usize, Duration, Duration)> {
-    let (start, end) = instrumental_break_before(lyrics, next)?;
+    let (start, end) = timeline.rows.get(next)?.break_before?;
     (start..end)
         .contains(&playhead)
         .then_some((next, start, end))
@@ -1300,7 +1249,9 @@ fn render_instrumental_break(
     theme: &CortlandTheme,
     reduce_motion: bool,
     transition_state: Entity<LyricsTrackTransition>,
-    cx: &mut Context<CortlandApp>,
+    animate: bool,
+    app: &Entity<CortlandApp>,
+    window: &Window,
 ) -> AnyElement {
     let alphas = instrumental_dot_alphas(
         playhead,
@@ -1330,7 +1281,10 @@ fn render_instrumental_break(
     // Paint dots as vector paths so GPU rasterization uses true floating-point
     // subpixel coordinates (bypassing both Taffy and `paint_quad` integer snapping).
     let dots_canvas = canvas(
-        move |bounds, _, _| {
+        move |bounds, window, _| {
+            if animate && !bounds.intersect(&window.content_mask().bounds).is_empty() {
+                window.request_animation_frame();
+            }
             let start_x = match align {
                 TextAlign::Left => f32::from(bounds.origin.x),
                 TextAlign::Center => {
@@ -1391,7 +1345,7 @@ fn render_instrumental_break(
         .h(px(slot_h))
         .flex_none()
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(window.listener_for(app, move |this, _, _, cx| {
             transition_state.update(cx, |st, _| {
                 st.user_detached = false;
                 st.in_viewport_since = None;
@@ -3378,9 +3332,9 @@ impl RenderOnce for SpringQueueRow {
 #[cfg(test)]
 mod tests {
     use super::{
-        LyricLine, active_instrumental_break, group_segment_words, inactive_line_alpha,
-        instrumental_break_before, instrumental_dot_alphas, is_active_in_viewport,
-        lyrics_needs_animation_frame, stabilize_lyrics_playhead,
+        LyricLine, group_segment_words, inactive_line_alpha, instrumental_break_before,
+        instrumental_dot_alphas, is_active_in_viewport, stabilize_lyrics_playhead,
+        timeline::Timeline,
     };
     use crate::theme::{AppearanceMode, CortlandTheme};
     use cortland_core::{ArtworkPalette, LyricSpan, LyricVocalist};
@@ -3399,6 +3353,14 @@ mod tests {
             romanization: None,
             translation: None,
         }
+    }
+
+    fn active_instrumental_break(
+        lyrics: &[LyricLine],
+        playhead: Duration,
+    ) -> Option<(usize, Duration, Duration)> {
+        let next = lyrics.partition_point(|line| line.start <= playhead);
+        super::break_at(&Timeline::new(lyrics), next, playhead)
     }
 
     #[test]
@@ -3499,22 +3461,11 @@ mod tests {
             start: Duration::from_millis(1_000),
             end: Duration::from_millis(3_000),
         });
-        let lyrics = [line];
-        assert!(lyrics_needs_animation_frame(
-            &lyrics,
-            Duration::from_millis(2_000),
-            true
-        ));
-        assert!(lyrics_needs_animation_frame(
-            &lyrics,
-            Duration::from_millis(3_400),
-            true
-        ));
-        assert!(!lyrics_needs_animation_frame(
-            &lyrics,
-            Duration::from_millis(4_500),
-            true
-        ));
+        let timeline = Timeline::new(&[line]);
+        let moving = |ms| timeline.rows[0].is_moving(Duration::from_millis(ms));
+        assert!(moving(2_000));
+        assert!(moving(3_400));
+        assert!(!moving(4_500));
     }
 
     #[test]

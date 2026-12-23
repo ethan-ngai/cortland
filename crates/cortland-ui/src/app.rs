@@ -113,6 +113,9 @@ use std::{
 const LIVE_PLAYBACK_TICK_MS: u64 = 100;
 const DEMO_PLAYBACK_TICK: Duration = Duration::from_millis(250);
 
+/// Views that follow the playhead read this instead of redrawing the player.
+pub struct PlaybackProgress;
+
 const BACKDROP_SPRING: Spring = Spring::new(Duration::from_millis(520)).with_damping(0.96);
 /// The toolbar floats over the top of each page.
 const STAGE_SCROLL_TOP: Pixels = px(48.);
@@ -327,6 +330,7 @@ pub struct CortlandApp {
     ad_hoc_playing_track: Option<Track>,
     playback: PlaybackState,
     playback_sampled_at: std::time::Instant,
+    playback_progress: Entity<PlaybackProgress>,
     playback_position_epoch: u64,
     playback_occurrence: u64,
     window_visible: bool,
@@ -755,6 +759,7 @@ impl CortlandApp {
             share_handler: None,
             ad_hoc_playing_track: None,
             playback_sampled_at: std::time::Instant::now(),
+            playback_progress: cx.new(|_| PlaybackProgress),
             playback_position_epoch: 0,
             playback_occurrence: 0,
             playback: PlaybackState {
@@ -1279,8 +1284,28 @@ impl CortlandApp {
             .map_or(&[], |id| self.library.lyrics_for(id))
     }
 
+    /// The playing song's lyrics, reusing `held` while it is still that document.
+    pub(crate) fn shared_lyrics(&self, held: &Arc<Vec<LyricLine>>) -> Arc<Vec<LyricLine>> {
+        if let Some(Ok(lyrics)) = self.playing_lyrics_result() {
+            return lyrics.clone();
+        }
+        let lyrics = self.current_lyrics();
+        if held.as_slice() == lyrics {
+            held.clone()
+        } else {
+            Arc::new(lyrics.to_vec())
+        }
+    }
+
     pub(crate) fn lyrics_playhead(&self) -> Duration {
         self.playback_playhead()
+    }
+
+    /// Notified for every position sample. The app itself is notified when a
+    /// sample changes more than the position or reaches another second, which
+    /// is all that the clock labels show.
+    pub fn playback_progress(&self) -> &Entity<PlaybackProgress> {
+        &self.playback_progress
     }
 
     pub(crate) fn scrub_sample(&self) -> Option<ScrubSample> {

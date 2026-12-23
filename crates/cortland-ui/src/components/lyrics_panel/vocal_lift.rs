@@ -1,4 +1,3 @@
-use cortland_core::LyricLine;
 use gpui_kit::{
     Bounds, ContentMask, FontId, Hsla, Pixels, SUBPIXEL_VARIANTS_X, ShapedGlyph, Window, point, px,
     size,
@@ -8,20 +7,8 @@ use std::{ops::Range, time::Duration};
 const SETTLE_TAIL: f32 = 0.65;
 const REST_LIFT_EM: f32 = 0.085;
 
-pub(super) fn line_envelope(line: &LyricLine, playhead: Duration) -> f32 {
-    let Some(last_end) = line
-        .spans
-        .iter()
-        .chain(line.background.iter().flat_map(|bg| {
-            bg.vocal
-                .spans
-                .iter()
-                .chain(bg.romanization.iter().flat_map(|r| &r.spans))
-        }))
-        .chain(line.romanization.iter().flat_map(|vocal| &vocal.spans))
-        .map(|span| span.end)
-        .max()
-    else {
+pub(super) fn line_envelope(sung_until: Option<Duration>, playhead: Duration) -> f32 {
+    let Some(last_end) = sung_until else {
         return 0.0;
     };
     let tail = playhead.saturating_sub(last_end).as_secs_f32();

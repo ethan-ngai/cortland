@@ -10,7 +10,7 @@ const MAX_COMPLETED: usize = 128;
 struct Entry {
     revision: Option<UploadRevision>,
     active: Arc<()>,
-    result: Option<CoreResult<Vec<LyricLine>>>,
+    result: Option<CoreResult<Arc<Vec<LyricLine>>>>,
 }
 
 #[derive(Default)]
@@ -54,7 +54,7 @@ impl LyricsCache {
 
     pub(super) fn preview(&mut self, id: &str, lines: Vec<LyricLine>) {
         if let Some(entry) = self.entries.get_mut(id) {
-            entry.result = Some(Ok(lines));
+            entry.result = Some(Ok(Arc::new(lines)));
         }
     }
 
@@ -65,8 +65,8 @@ impl LyricsCache {
         // Keep a usable preview on failure and preserve its layout on equal results.
         match (&entry.result, &result) {
             (Some(Ok(_)), Err(_)) => {}
-            (Some(Ok(old)), Ok(new)) if old == new => {}
-            _ => entry.result = Some(result),
+            (Some(Ok(old)), Ok(new)) if **old == *new => {}
+            _ => entry.result = Some(result.map(Arc::new)),
         }
         self.recent.push_back(id);
         if self.recent.len() > MAX_COMPLETED
@@ -76,7 +76,7 @@ impl LyricsCache {
         }
     }
 
-    pub(super) fn result(&self, id: &str) -> Option<&CoreResult<Vec<LyricLine>>> {
+    pub(super) fn result(&self, id: &str) -> Option<&CoreResult<Arc<Vec<LyricLine>>>> {
         self.entries.get(id)?.result.as_ref()
     }
 
@@ -172,7 +172,7 @@ mod tests {
             .to_vec();
         assert!(!lines.is_empty());
         cache.finish("a".into(), Ok(lines.clone()));
-        assert_eq!(cache.result("a").unwrap().as_ref().unwrap(), &lines);
+        assert_eq!(**cache.result("a").unwrap().as_ref().unwrap(), lines);
         assert_eq!(cache.recent.len(), 1);
     }
 }
